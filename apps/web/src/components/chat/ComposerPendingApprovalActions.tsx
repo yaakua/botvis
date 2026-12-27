@@ -53,12 +53,12 @@ export const ComposerPendingApprovalActions = memo(function ComposerPendingAppro
   const m = useMessages();
   // Provider options carry server-authored labels; only the built-in defaults are translated.
   const optionLabel = (label: string) => (options === DEFAULT_APPROVAL_OPTIONS ? m(label) : label);
-  const primaryOptions = options.filter(
-    (option) => option.decision === "decline" || option.decision === "accept",
-  );
-  const moreOptions = options.filter(
-    (option) => option.decision !== "decline" && option.decision !== "accept",
-  );
+  const isPrimaryOption = (decision: ProviderApprovalDecision) =>
+    decision === "decline" ||
+    decision === "accept" ||
+    (presentation === "inline" && decision === "acceptForSession");
+  const primaryOptions = options.filter((option) => isPrimaryOption(option.decision));
+  const moreOptions = options.filter((option) => !isPrimaryOption(option.decision));
 
   return (
     <>

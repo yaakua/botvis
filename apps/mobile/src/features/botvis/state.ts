@@ -1,3 +1,4 @@
+import { resolveBotEmptyWelcomeState } from "@t3tools/client-runtime/bot-welcome";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type {
@@ -2799,9 +2800,13 @@ async function performStartNewBotConversation(
   void botvisMobileApi
     .markBotRead(environmentId, bot.id, { readAt, conversationId: conversation.id })
     .catch(() => undefined);
-  if (!bot.chatIntro) {
+  const welcomeState = resolveBotEmptyWelcomeState({ bot });
+  if (welcomeState.shouldAutoEnsureChatProfile) {
     void botvisMobileApi
-      .ensureBotChatProfile(environmentId, bot.id, { locale })
+      .ensureBotChatProfile(environmentId, bot.id, {
+        locale,
+        ...(welcomeState.hasLegacyBoilerplate ? { force: true } : {}),
+      })
       .then(() => bumpBotvisMobileRefresh())
       .catch(() => undefined);
   }
@@ -2894,9 +2899,13 @@ async function performOpenLatestOrCreateBotConversation(
   void botvisMobileApi
     .markBotRead(environmentId, bot.id, { readAt, conversationId: conversation.id })
     .catch(() => undefined);
-  if (!bot.chatIntro) {
+  const welcomeState = resolveBotEmptyWelcomeState({ bot });
+  if (welcomeState.shouldAutoEnsureChatProfile) {
     void botvisMobileApi
-      .ensureBotChatProfile(environmentId, bot.id, { locale })
+      .ensureBotChatProfile(environmentId, bot.id, {
+        locale,
+        ...(welcomeState.hasLegacyBoilerplate ? { force: true } : {}),
+      })
       .then(() => bumpBotvisMobileRefresh())
       .catch(() => undefined);
   }

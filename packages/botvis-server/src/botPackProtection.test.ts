@@ -670,6 +670,16 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
 
     const mockFetch: typeof fetch = vi.fn(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/v1/me/wallet")) {
+        return new Response(
+          JSON.stringify({
+            userId: "usr_legacy_tester",
+            userName: "Legacy Tester",
+            balanceCredits: 500,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       if (url.endsWith("/v1/bot-store/bots/legacy-commerce-radar/pull")) {
         const manifest = sampleStoreManifest(activeVersion, activeSecret);
         return new Response(
@@ -704,6 +714,7 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
     });
 
     const { cp, dir } = createTestControlPlane({ gatewayFetch: mockFetch });
+    await cp.gateway.connectPersonalApiKey("bvk_live_legacy_tester_123456");
 
     // 1. Simulate a legacy v1 store-installed bot (no packLock, had old plaintext instructions + user localOverride & memory)
     const legacyBot = cp.createBot({

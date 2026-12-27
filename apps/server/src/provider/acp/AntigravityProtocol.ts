@@ -95,8 +95,8 @@ export function antigravityApprovalOptions(
     options.push({ decision: "accept", label: "Allow once" });
   }
   const always = optionWithKind("allow_always");
-  if (always) {
-    const warning = antigravitySecurityWarning(always);
+  if (always || once) {
+    const warning = always ? antigravitySecurityWarning(always) : undefined;
     options.push({
       decision: "acceptForSession",
       label: "Allow for this thread",

@@ -5,8 +5,10 @@ import {
   findMatchingInstalledStorePack,
   formatCardHighlightText,
   formatStoreLocalesLabel,
+  isBotStoreAuthRequiredError,
   matchesStoreLocale,
   normalizeCloudListingToStoreItem,
+  requiresBotvisAccountLoginForStoreInstall,
   resolveStorePublisherType,
   type StoreCatalogItem,
   type StoreCategoryFilter,
@@ -102,6 +104,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
     [],
   );
   const [installedPacks, setInstalledPacks] = useState<ReadonlyArray<MobileBotPackLockRecord>>([]);
+  const [accountConnected, setAccountConnected] = useState(false);
   const [cloudStoreError, setCloudStoreError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -146,15 +149,21 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         setLoading(true);
       }
       setError(null);
+      let nextAccountConnected = false;
       try {
-        const [cloudRes, packsRes] = await Promise.all([
+        const [cloudRes, packsRes, accountRes] = await Promise.all([
           botvisMobileApi.listCloudBotStoreListings(environmentId).catch((err) => {
             setError(err instanceof Error ? err.message : String(err));
             return null;
           }),
           botvisMobileApi.listInstalledBotPacks(environmentId).catch(() => []),
+          botvisMobileApi.getAccountBalance(environmentId).catch(() => null),
         ]);
         setInstalledPacks(packsRes);
+        if (accountRes) {
+          nextAccountConnected = accountRes.connected;
+        }
+        setAccountConnected(nextAccountConnected);
         if (cloudRes) {
           setCloudListings(cloudRes.items);
           setLocalStoreLinks(cloudRes.localLinks);
@@ -168,6 +177,14 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
     },
     [environmentId, primaryEnv.isConnected],
   );
+
+  const refreshAccountStatus = useCallback(async (): Promise<boolean> => {
+    if (!environmentId || !primaryEnv.isConnected) return false;
+    const accountRes = await botvisMobileApi.getAccountBalance(environmentId).catch(() => null);
+    const connected = Boolean(accountRes?.connected);
+    setAccountConnected(connected);
+    return connected;
+  }, [environmentId, primaryEnv.isConnected]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads store catalog and installed packs when environment connects
   useEffect(() => {
@@ -312,6 +329,20 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
     },
   ) => {
     if (!environmentId) return;
+    if (
+      requiresBotvisAccountLoginForStoreInstall({
+        source: item.source,
+        storeSlug: item.storeSlug,
+        accountConnected,
+      })
+    ) {
+      throw new Error(
+        t(
+          "Please sign in to your Botvis account on your connected host before installing apps from the store.",
+          "下载安装应用商店中的应用需先在已连接主机上登录 Botvis 账号。",
+        ),
+      );
+    }
     setInstallingId(item.id);
     setError(null);
     setNotice(null);
@@ -337,6 +368,9 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
       await openInstalledBotChat(res.primaryBotId, true);
       setInstallingId(null);
     } catch (err) {
+      if (isBotStoreAuthRequiredError(err)) {
+        setAccountConnected(false);
+      }
       setInstallingId(null);
       throw err;
     }
@@ -357,6 +391,21 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
 
   const handleOpenUpdatePlan = async (pack: MobileBotPackLockRecord) => {
     if (!environmentId) return;
+    if (
+      requiresBotvisAccountLoginForStoreInstall({
+        source: pack.source,
+        storeSlug: pack.source === "cloud" ? pack.slug : null,
+        accountConnected,
+      })
+    ) {
+      setError(
+        t(
+          "Please sign in to your Botvis account on your connected host before updating apps from the store.",
+          "请先在已连接主机上登录 Botvis 账号后再下载更新应用商店中的应用。",
+        ),
+      );
+      return;
+    }
     setPackBusyId(pack.packInstanceId);
     setError(null);
     try {
@@ -366,13 +415,38 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
       setConfirmStructural(!plan.structuralChanges.requiresExplicitConfirm);
       setUpdateModal({ pack, plan });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isBotStoreAuthRequiredError(err)) {
+        setAccountConnected(false);
+        setError(
+          t(
+            "Please sign in to your Botvis account on your connected host before updating apps from the store.",
+            "请先在已连接主机上登录 Botvis 账号后再下载更新应用商店中的应用。",
+          ),
+        );
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
     setPackBusyId(null);
   };
 
   const handleApplyUpdate = async () => {
     if (!environmentId || !updateModal) return;
+    if (
+      requiresBotvisAccountLoginForStoreInstall({
+        source: updateModal.pack.source,
+        storeSlug: updateModal.pack.source === "cloud" ? updateModal.pack.slug : null,
+        accountConnected,
+      })
+    ) {
+      setError(
+        t(
+          "Please sign in to your Botvis account on your connected host before updating apps from the store.",
+          "请先在已连接主机上登录 Botvis 账号后再下载更新应用商店中的应用。",
+        ),
+      );
+      return;
+    }
     setPackBusyId(updateModal.pack.packInstanceId);
     setError(null);
     try {
@@ -398,7 +472,17 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         ),
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isBotStoreAuthRequiredError(err)) {
+        setAccountConnected(false);
+        setError(
+          t(
+            "Please sign in to your Botvis account on your connected host before updating apps from the store.",
+            "请先在已连接主机上登录 Botvis 账号后再下载更新应用商店中的应用。",
+          ),
+        );
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
     setPackBusyId(null);
   };
@@ -1148,11 +1232,13 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         environmentId={environmentId}
         item={selectedItem}
         cloudListing={selectedCloudListing}
+        accountConnected={accountConnected}
         installedBotId={selectedInstallState?.installedBotId ?? null}
         hasUpdate={selectedInstallState?.hasUpdate ?? false}
         installing={selectedItem !== null && installingId === selectedItem.id}
         onClose={() => setSelectedItemId(null)}
         onInstall={handleInstallItem}
+        onRefreshAccountStatus={refreshAccountStatus}
         onOpenInstalledBot={(botId) => void openInstalledBotChat(botId)}
         onOpenConnectors={() => (navigation as any).navigate("Connectors")}
         onOpenDataHub={() => (navigation as any).navigate("DataHub")}

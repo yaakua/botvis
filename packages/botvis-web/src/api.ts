@@ -1861,7 +1861,19 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
 
     async ensureBotChatProfile(
       botId: string,
-      options?: { readonly locale?: "zh" | "en" | undefined; readonly force?: boolean | undefined },
+      options?: {
+        readonly locale?: "zh" | "en" | undefined;
+        readonly force?: boolean | undefined;
+        readonly preview?: boolean | undefined;
+        readonly draft?:
+          | {
+              readonly name?: string | undefined;
+              readonly description?: string | undefined;
+              readonly instructions?: string | undefined;
+              readonly customRoleLabel?: string | null | undefined;
+            }
+          | undefined;
+      },
     ): Promise<{ readonly bot: BotRosterItem; readonly generated: boolean }> {
       const raw = await request<Record<string, unknown>>(
         fillRoute(BOTVIS_HTTP_ROUTES.botChatProfile, { botId }),
@@ -1870,6 +1882,8 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
           body: {
             ...(options?.locale ? { locale: options.locale } : {}),
             ...(options?.force ? { force: true } : {}),
+            ...(options?.preview ? { preview: true } : {}),
+            ...(options?.draft ? { draft: options.draft } : {}),
           },
         },
       );

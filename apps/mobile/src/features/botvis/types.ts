@@ -135,6 +135,17 @@ export interface BotProfile {
   publisherType?: "official" | "developer" | null | undefined;
   chatIntro?: string | null | undefined;
   starterPrompts?: BotStarterPrompt[] | undefined;
+  uiSurface?:
+    | {
+        readonly kind?: string | null | undefined;
+        readonly embeddedAppSlug?: string | null | undefined;
+        readonly declarativeSchema?:
+          | { readonly tabs?: ReadonlyArray<unknown> | null | undefined }
+          | null
+          | undefined;
+      }
+    | null
+    | undefined;
   customRoleLabel?: string | null | undefined;
   role?: BotvisBotRole | undefined;
   projectScope?: BotProjectScope | undefined;

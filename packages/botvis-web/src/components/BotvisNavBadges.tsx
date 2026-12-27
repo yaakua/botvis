@@ -240,7 +240,12 @@ export function BotvisCoordinator() {
       void navigate({
         to: "/$",
         params: { _splat: "bot-store" },
-        search: { install: parsed.slug } as never,
+        search: {
+          install: parsed.slug,
+          ...(parsed.autoInstall ? { autoInstall: "1" } : {}),
+          ...(parsed.source ? { source: parsed.source } : {}),
+          ...(parsed.version ? { version: parsed.version } : {}),
+        } as never,
       });
     }
   }, [navigate]);

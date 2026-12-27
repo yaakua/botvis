@@ -53,6 +53,7 @@ import { BotvisShell } from "../components/BotvisShell.tsx";
 import {
   bumpBotvisEventVersion,
   openBotvisAppDiagnosticModal,
+  openBotvisWelcomeOnboarding,
   quoteBotvisAssetInComposer,
   selectBotvisBot,
   setBotvisDraftConversation,
@@ -75,6 +76,8 @@ import {
   type BotStoreDeployOptions,
   buildBotPackInstallPayload,
   findMatchingInstalledPack,
+  isBotStoreAuthRequiredError,
+  requiresBotvisAccountLoginForStoreInstall,
   resolveBotStoreCardAction,
 } from "./botStoreInstall.logic.ts";
 import {
@@ -165,9 +168,11 @@ function BotvisBotStoreContent({
   const [localStoreLinks, setLocalStoreLinks] = useState<LocalBotStoreLink[]>([]);
   const [cloudStoreError, setCloudStoreError] = useState<string | null>(null);
   const [accountState, setAccountState] = useState<BotvisAccountState | null>(null);
+  const [accountLoaded, setAccountLoaded] = useState(false);
   const [capabilityConfigs, setCapabilityConfigs] = useState<BotvisCapabilityConfigMap | null>(
     null,
   );
+  const [pendingAutoInstallSlug, setPendingAutoInstallSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [category, setCategory] = useState<StoreCategoryFilter>("all");
@@ -230,6 +235,7 @@ function BotvisBotStoreContent({
         setCloudStoreError(cloudRes.remoteError ?? null);
       }
       if (accountRes) setAccountState(accountRes);
+      setAccountLoaded(true);
       if (routingRes) setCapabilityConfigs(routingRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -244,14 +250,19 @@ function BotvisBotStoreContent({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles external deep-link install parameters on route entry
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const handleDeepLink = () => {
+    const handleDeepLink = (force = false) => {
       const parsed = parseBotStoreInstallDeepLink({
         href: window.location.href,
         search: window.location.search,
         hash: window.location.hash,
       });
-      if (!parsed || deepLinkOpenedRef.current === parsed.slug) return;
-      deepLinkOpenedRef.current = parsed.slug;
+      if (!parsed) return;
+      const key = `${parsed.slug}:${parsed.autoInstall ? "auto" : "view"}`;
+      if (!force && deepLinkOpenedRef.current === key) return;
+      deepLinkOpenedRef.current = key;
+      if (parsed.autoInstall) {
+        setPendingAutoInstallSlug(parsed.slug);
+      }
       const existingCloud = cloudListings.find((item) => item.slug === parsed.slug);
       if (existingCloud) {
         onDeepLink(`cloud:${existingCloud.slug}`);
@@ -267,6 +278,7 @@ function BotvisBotStoreContent({
             onDeepLink(`cloud:${res.listing.slug}`);
           })
           .catch((err) => {
+            setPendingAutoInstallSlug(null);
             setError(
               err instanceof Error
                 ? err.message
@@ -278,9 +290,10 @@ function BotvisBotStoreContent({
           });
       }
     };
-    handleDeepLink();
-    window.addEventListener("hashchange", handleDeepLink);
-    return () => window.removeEventListener("hashchange", handleDeepLink);
+    const onHashChange = () => handleDeepLink(true);
+    handleDeepLink(false);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, [api, cloudListings, onDeepLink, t]);
 
   type ImportPreview = Awaited<ReturnType<typeof api.previewImportBotPack>>;
@@ -336,13 +349,40 @@ function BotvisBotStoreContent({
   };
 
   const handleOpenUpdateMerge = async (pack: BotPackLockRecord) => {
+    if (
+      requiresBotvisAccountLoginForStoreInstall({
+        source: pack.source,
+        storeSlug: pack.source === "cloud" ? pack.slug : null,
+        accountConnected: accountState?.connected === true,
+      })
+    ) {
+      setError(
+        t(
+          "Please sign in to your Botvis account before updating apps from the store.",
+          "请先登录 Botvis 账号后再下载更新应用商店中的应用。",
+        ),
+      );
+      openBotvisWelcomeOnboarding();
+      return;
+    }
     setPackBusyId(pack.packInstanceId);
     setError(null);
     try {
       const plan = await api.planBotPackUpdate(pack.packInstanceId, { cloudSlug: pack.slug });
       setActiveUpdateModal({ pack, plan });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isBotStoreAuthRequiredError(err)) {
+        setError(
+          t(
+            "Please sign in to your Botvis account before updating apps from the store.",
+            "请先登录 Botvis 账号后再下载更新应用商店中的应用。",
+          ),
+        );
+        openBotvisWelcomeOnboarding();
+        void loadTemplates();
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setPackBusyId(null);
     }
@@ -600,6 +640,22 @@ function BotvisBotStoreContent({
   };
 
   const handleDeployTemplate = async (tpl: BotTemplate, options?: BotStoreDeployOptions) => {
+    if (
+      requiresBotvisAccountLoginForStoreInstall({
+        source: tpl.source,
+        storeSlug: tpl.storeSlug,
+        accountConnected: accountState?.connected === true,
+      })
+    ) {
+      setError(
+        t(
+          "Please sign in to your Botvis account before downloading and installing store apps.",
+          "下载安装应用商店中的应用需先登录 Botvis 账号，请登录后重试。",
+        ),
+      );
+      openBotvisWelcomeOnboarding();
+      return;
+    }
     setInstallingId(tpl.id);
     setError(null);
     setFailedInstallListingId(null);
@@ -685,9 +741,20 @@ function BotvisBotStoreContent({
       setBotvisWorkspaceMode("bot");
       void navigate({ to: "/$", params: { _splat: "botvis" } });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      if (tpl.source === "cloud" && tpl.storeListingId) {
-        setFailedInstallListingId(tpl.storeListingId);
+      if (isBotStoreAuthRequiredError(err)) {
+        setError(
+          t(
+            "Please sign in to your Botvis account before downloading and installing store apps.",
+            "下载安装应用商店中的应用需先登录 Botvis 账号，请登录后重试。",
+          ),
+        );
+        openBotvisWelcomeOnboarding();
+        void loadTemplates();
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+        if (tpl.source === "cloud" && tpl.storeListingId) {
+          setFailedInstallListingId(tpl.storeListingId);
+        }
       }
     } finally {
       setInstallingId(null);
@@ -732,9 +799,18 @@ function BotvisBotStoreContent({
         }
         existingBotByName={existingBotByName}
         accountState={accountState}
+        accountLoaded={accountLoaded}
         capabilityConfigs={capabilityConfigs}
         installingId={installingId}
-        onBack={onBack}
+        autoInstallRequested={
+          Boolean(selectedTemplate.storeSlug) &&
+          pendingAutoInstallSlug === selectedTemplate.storeSlug
+        }
+        onAutoInstallHandled={() => setPendingAutoInstallSlug(null)}
+        onBack={() => {
+          setPendingAutoInstallSlug(null);
+          onBack();
+        }}
         onDeploy={handleDeployTemplate}
         onOpenBot={handleOpenBot}
         onOpenGatewaySettings={() => {

@@ -448,7 +448,8 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       starterPrompts: Array<{ label: string; prompt: string }>;
     };
     expect(profiledBot.chatIntro).toContain("Updated web fleet maintainer");
-    expect(profiledBot.starterPrompts).toHaveLength(2);
+    expect(profiledBot.chatIntro).not.toContain("managed projects include");
+    expect(profiledBot.starterPrompts).toHaveLength(0);
 
     const chatProfileSecondRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/chat-profile`, {
       method: "POST",
@@ -484,8 +485,8 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       starterPrompts: Array<{ label: string; prompt: string }>;
     };
     expect(regenBot.chatIntro).toContain("CDN & SSL edge monitor");
-    expect(regenBot.chatIntro).toContain("Track certificate expirations");
-    expect(regenBot.starterPrompts).toHaveLength(2);
+    expect(regenBot.chatIntro).not.toContain("Core focus:");
+    expect(regenBot.starterPrompts).toHaveLength(0);
 
     const managedRes = await api(`${BOTVIS_HTTP_BASE_PATH}/bots/bot-web/projects`);
     expect(managedRes.status).toBe(200);

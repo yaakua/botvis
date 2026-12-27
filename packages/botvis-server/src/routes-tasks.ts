@@ -474,13 +474,25 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const outcome = yield* Effect.gen(function* () {
         const botId = requireParam(params, "botId");
         const body = rawBody.trim()
-          ? parseJsonString<{ locale?: "zh" | "en"; force?: boolean }>(rawBody)
+          ? parseJsonString<{
+              locale?: "zh" | "en";
+              force?: boolean;
+              preview?: boolean;
+              draft?: {
+                name?: string;
+                description?: string;
+                instructions?: string;
+                customRoleLabel?: string | null;
+              };
+            }>(rawBody)
           : {};
         const result = yield* ensureBotChatProfile({
           cp,
           botId,
           locale: body.locale === "en" ? "en" : body.locale === "zh" ? "zh" : undefined,
           force: body.force === true,
+          preview: body.preview === true,
+          ...(body.draft ? { draft: body.draft } : {}),
           background: false,
         });
         if (!result) {

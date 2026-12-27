@@ -15,6 +15,7 @@ import {
   HistoryIcon,
   LayoutGridIcon,
   LockIcon,
+  LogInIcon,
   PlayCircleIcon,
   PlugIcon,
   PlusIcon,
@@ -43,7 +44,7 @@ import { Button } from "~/components/ui/button";
 
 import { DataModelPicker, type DataApproval } from "./DataModelPicker.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
-import { useBotvisApi } from "../context/BotvisContext.tsx";
+import { openBotvisWelcomeOnboarding, useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
   cloudListingToBotTemplate,
@@ -56,6 +57,7 @@ import {
   buildSlotBindingOptions,
   canConfirmBotPackInstall,
   mergeCapabilityTableRows,
+  requiresBotvisAccountLoginForStoreInstall,
   resolveSelectedSlotOptionValue,
   summarizeSlotReadiness,
 } from "./botStoreInstall.logic.ts";
@@ -171,8 +173,11 @@ export interface BotStoreDetailPageViewProps {
   readonly cloudListing?: CloudBotStoreListing | null | undefined;
   readonly existingBotByName: ReadonlyMap<string, string>;
   readonly accountState: BotvisAccountState | null;
+  readonly accountLoaded?: boolean | undefined;
   readonly capabilityConfigs: BotvisCapabilityConfigMap | null;
   readonly installingId: string | null;
+  readonly autoInstallRequested?: boolean | undefined;
+  readonly onAutoInstallHandled?: (() => void) | undefined;
   readonly onBack: () => void;
   readonly onDeploy: (tpl: BotTemplate, options: BotStoreDeployOptions) => Promise<void>;
   readonly onOpenBot: (botId: string) => void;
@@ -184,8 +189,11 @@ export function BotStoreDetailPageView({
   cloudListing = null,
   existingBotByName,
   accountState,
+  accountLoaded = true,
   capabilityConfigs,
   installingId,
+  autoInstallRequested = false,
+  onAutoInstallHandled,
   onBack,
   onDeploy,
   onOpenBot,
@@ -345,6 +353,20 @@ export function BotStoreDetailPageView({
       cancelled = true;
     };
   }, [api, installLocale, template.id, template.source, template.storeSlug]);
+
+  const accountConnected = accountState?.connected === true;
+  const prevAccountConnectedRef = useRef(accountConnected);
+  const autoInstallAuthPromptedRef = useRef(false);
+  const autoInstallTriggeredRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-runs live host preflight once the user finishes signing in on this detail page
+  useEffect(() => {
+    const wasConnected = prevAccountConnectedRef.current;
+    prevAccountConnectedRef.current = accountConnected;
+    if (!wasConnected && accountConnected) {
+      autoInstallAuthPromptedRef.current = false;
+      void runDependencyCheck();
+    }
+  }, [accountConnected, runDependencyCheck]);
 
   const handleInstallSingleDep = async (dependencyId: string) => {
     setInstallingDepId(dependencyId);
@@ -560,6 +582,12 @@ export function BotStoreDetailPageView({
     },
   ];
 
+  const requiresLoginToInstall = requiresBotvisAccountLoginForStoreInstall({
+    source: effectiveTemplate.source,
+    storeSlug: effectiveTemplate.storeSlug,
+    accountConnected,
+  });
+
   const models = preflight?.manifest.dataModels;
   const installDisabled =
     Boolean(models?.length && dataApproval?.acceptedDataModels !== models) ||
@@ -569,9 +597,61 @@ export function BotStoreDetailPageView({
       preflight,
       permissionsAccepted,
       allowIncompatibleOs,
+      requiresLogin: requiresLoginToInstall,
       connectorGapCount: slotReadiness.gapCount,
       connectorGapsAcknowledged,
     });
+
+  // Auto-trigger download/install when woken from botvis.dev deep link (?autoInstall=1):
+  // 1) If not logged in yet, open the Botvis sign-in modal right over this detail page and wait.
+  // 2) Once logged in and preflight passes without requiring extra manual approvals, start install.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- executes external deep-link auto-install handoff after account & preflight hydrate
+  useEffect(() => {
+    if (!autoInstallRequested || !accountLoaded) return;
+    if (requiresLoginToInstall) {
+      if (!autoInstallAuthPromptedRef.current) {
+        autoInstallAuthPromptedRef.current = true;
+        openBotvisWelcomeOnboarding();
+      }
+      return;
+    }
+    if (checkingDeps || installingId !== null || autoInstallTriggeredRef.current) return;
+    if (singleInstalledBotId) {
+      onAutoInstallHandled?.();
+      return;
+    }
+    if (installDisabled) {
+      onAutoInstallHandled?.();
+      return;
+    }
+    autoInstallTriggeredRef.current = true;
+    onAutoInstallHandled?.();
+    void onDeploy(template, {
+      ...dataApproval,
+      acceptPermissions: permissionsAccepted,
+      allowIncompatibleOs: Boolean(preflight && !preflight.osCompatible && allowIncompatibleOs),
+      enableAppTelemetry,
+      attemptId: createInstallAttemptId(),
+      slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
+    });
+  }, [
+    accountLoaded,
+    allowIncompatibleOs,
+    autoInstallRequested,
+    checkingDeps,
+    dataApproval,
+    enableAppTelemetry,
+    installDisabled,
+    installingId,
+    onAutoInstallHandled,
+    onDeploy,
+    permissionsAccepted,
+    preflight,
+    requiresLoginToInstall,
+    singleInstalledBotId,
+    slotBindings,
+    template,
+  ]);
 
   return (
     <div
@@ -705,7 +785,7 @@ export function BotStoreDetailPageView({
                   <span>{t("Open App", "打开应用")}</span>
                 </Button>
               ) : null}
-              {hasConnectorGaps && !connectorGapsAcknowledged ? (
+              {!requiresLoginToInstall && hasConnectorGaps && !connectorGapsAcknowledged ? (
                 <Button
                   size="sm"
                   variant="outline"
@@ -722,38 +802,57 @@ export function BotStoreDetailPageView({
                   </span>
                 </Button>
               ) : null}
-              <Button
-                size="sm"
-                variant={singleInstalledBotId ? "outline" : "default"}
-                data-bot-store-confirm-install=""
-                className="h-9 rounded-full px-6 font-semibold shadow-xs"
-                disabled={installDisabled}
-                onClick={() =>
-                  void onDeploy(template, {
-                    ...dataApproval,
-                    acceptPermissions: permissionsAccepted,
-                    allowIncompatibleOs: Boolean(
-                      preflight && !preflight.osCompatible && allowIncompatibleOs,
-                    ),
-                    enableAppTelemetry,
-                    attemptId: createInstallAttemptId(),
-                    slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
-                  })
-                }
-              >
-                <PlusIcon className="size-4" />
-                <span>
-                  {installingId === template.id
-                    ? t("Installing...", "获取中...")
-                    : hasConnectorGaps && connectorGapsAcknowledged
-                      ? t("Get Anyway", "知晓缺口并获取")
-                      : isCluster
-                        ? t("Get Suite", "获取套件")
-                        : singleInstalledBotId
-                          ? t("Install Copy", "再装一份")
-                          : t("Get", "获取")}
-                </span>
-              </Button>
+              {requiresLoginToInstall ? (
+                <Button
+                  size="sm"
+                  variant={singleInstalledBotId ? "outline" : "default"}
+                  data-bot-store-login-to-install=""
+                  className="h-9 rounded-full px-6 font-semibold shadow-xs"
+                  onClick={() => openBotvisWelcomeOnboarding()}
+                >
+                  <LogInIcon className="size-4" />
+                  <span>
+                    {isCluster
+                      ? t("Sign in to Get Suite", "登录后获取套件")
+                      : singleInstalledBotId
+                        ? t("Sign in to Install Copy", "登录后再装一份")
+                        : t("Sign in to Get", "登录后获取")}
+                  </span>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant={singleInstalledBotId ? "outline" : "default"}
+                  data-bot-store-confirm-install=""
+                  className="h-9 rounded-full px-6 font-semibold shadow-xs"
+                  disabled={installDisabled}
+                  onClick={() =>
+                    void onDeploy(template, {
+                      ...dataApproval,
+                      acceptPermissions: permissionsAccepted,
+                      allowIncompatibleOs: Boolean(
+                        preflight && !preflight.osCompatible && allowIncompatibleOs,
+                      ),
+                      enableAppTelemetry,
+                      attemptId: createInstallAttemptId(),
+                      slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
+                    })
+                  }
+                >
+                  <PlusIcon className="size-4" />
+                  <span>
+                    {installingId === template.id
+                      ? t("Installing...", "获取中...")
+                      : hasConnectorGaps && connectorGapsAcknowledged
+                        ? t("Get Anyway", "知晓缺口并获取")
+                        : isCluster
+                          ? t("Get Suite", "获取套件")
+                          : singleInstalledBotId
+                            ? t("Install Copy", "再装一份")
+                            : t("Get", "获取")}
+                  </span>
+                </Button>
+              )}
               <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-muted-foreground">
                 {effectiveTemplate.version ? (
                   <Badge variant="outline" size="sm">
@@ -769,6 +868,20 @@ export function BotStoreDetailPageView({
                 </Badge>
               </div>
             </div>
+            {requiresLoginToInstall ? (
+              <div
+                data-bot-store-login-required-notice=""
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2 text-xs text-foreground"
+              >
+                <LockIcon className="size-3.5 shrink-0 text-primary" />
+                <span>
+                  {t(
+                    "Sign in to your Botvis account to download and install apps from the store.",
+                    "下载安装应用商店中的应用需先登录 Botvis 账号，登录后即可一键获取。",
+                  )}
+                </span>
+              </div>
+            ) : null}
           </div>
         </div>
 

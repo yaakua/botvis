@@ -1415,6 +1415,8 @@
       const normalized = routePath.startsWith("/") ? routePath : `/${routePath}`;
       if (window.location.hash !== `#${normalized}`) {
         window.location.hash = `#${normalized}`;
+      } else {
+        window.dispatchEvent(new Event("hashchange"));
       }
     },
     setFullscreenState: (next) => {

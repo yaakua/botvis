@@ -4,10 +4,12 @@ import {
   filterStoreCatalogItems,
   findMatchingInstalledStorePack,
   formatStoreLocalesLabel,
+  isBotStoreAuthRequiredError,
   matchesStoreLocale,
   normalizeCloudListingToStoreItem,
   normalizeStoreLocale,
   pickRecommendedStoreApps,
+  requiresBotvisAccountLoginForStoreInstall,
   resolveStorePublisherType,
   resolveStoreTemplateCategory,
   type CloudStoreListingLike,
@@ -206,5 +208,35 @@ describe("botStore shared catalog logic", () => {
         excludeSlugs: ["official-top"],
       }).map((item) => item.storeSlug),
     ).toEqual(["official-starter", "dev-popular"]);
+  });
+
+  it("gates cloud store installs behind Botvis account login while allowing local file imports", () => {
+    expect(
+      requiresBotvisAccountLoginForStoreInstall({
+        source: "cloud",
+        storeSlug: "video-studio",
+        accountConnected: false,
+      }),
+    ).toBe(true);
+    expect(
+      requiresBotvisAccountLoginForStoreInstall({
+        source: "cloud",
+        storeSlug: "video-studio",
+        accountConnected: true,
+      }),
+    ).toBe(false);
+    expect(
+      requiresBotvisAccountLoginForStoreInstall({
+        source: "file",
+        storeSlug: null,
+        accountConnected: false,
+      }),
+    ).toBe(false);
+
+    expect(isBotStoreAuthRequiredError({ status: 401, code: "NOT_AUTHENTICATED" })).toBe(true);
+    expect(
+      isBotStoreAuthRequiredError(new Error("下载安装应用商店中的应用需先登录 Botvis 账号")),
+    ).toBe(true);
+    expect(isBotStoreAuthRequiredError(new Error("Network timeout"))).toBe(false);
   });
 });

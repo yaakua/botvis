@@ -4,7 +4,9 @@ import { openCommandPalette } from "~/commandPaletteBus";
 import { useNavigate } from "@tanstack/react-router";
 import {
   CalendarClockIcon,
+  ExternalLinkIcon,
   FolderOpenIcon,
+  PlayIcon,
   StoreIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
@@ -28,6 +30,7 @@ import {
 } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { resolveBotEmptyWelcomeState } from "@t3tools/client-runtime/bot-welcome";
 import type {
   BotProjectExecutionMode,
   BotStarterPrompt,
@@ -72,12 +75,7 @@ import {
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { isScheduleChildConversationId } from "../hubSelection.ts";
-import {
-  BOTVIS_V02_LABELS,
-  localizeBuiltInBotDescription,
-  useBotvisLocale,
-  useBotvisText,
-} from "../i18n.ts";
+import { localizeBuiltInBotDescription, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import {
   buildDefaultBotGuidedEntries,
   isDefaultBotUsingBuiltInCopy,
@@ -209,6 +207,8 @@ export function BotvisBotChatView({
   );
   const [restoringArchived, setRestoringArchived] = useState(false);
   const [botSystems, setBotSystems] = useState<ManagedSystem[]>([]);
+  const [startingEmptySystemId, setStartingEmptySystemId] = useState<string | null>(null);
+  const [emptySystemStartError, setEmptySystemStartError] = useState<string | null>(null);
   const [systemsBarBusy, setSystemsBarBusy] = useState<string | null>(null);
   const [systemsBarDiff, setSystemsBarDiff] = useState<ManagedSystemRepoDiff | null>(null);
   const [systemsBarNotice, setSystemsBarNotice] = useState<string | null>(null);
@@ -393,35 +393,34 @@ export function BotvisBotChatView({
   );
 
   const localChatProfile = generatedChatProfileByBot[botProfileCacheKey];
-  const effectiveChatIntro =
-    (typeof activeBot.chatIntro === "string" && activeBot.chatIntro.trim()
-      ? activeBot.chatIntro.trim()
-      : null) ??
-    localChatProfile?.chatIntro ??
-    null;
+  const localizedFallbackDescription = useMemo(
+    () => localizeBuiltInBotDescription(activeBot.description, locale) ?? null,
+    [activeBot.description, locale],
+  );
+  const emptyWelcomeState = useMemo(
+    () =>
+      resolveBotEmptyWelcomeState({
+        bot: activeBot,
+        isBuiltInDefaultBot,
+        botSystems,
+        overrideChatIntro: localChatProfile?.chatIntro ?? null,
+        overrideStarterPrompts: localChatProfile?.starterPrompts ?? null,
+        localizedFallbackDescription,
+      }),
+    [activeBot, botSystems, isBuiltInDefaultBot, localChatProfile, localizedFallbackDescription],
+  );
 
-  const effectiveStarterPrompts = useMemo<ReadonlyArray<BotStarterPrompt>>(() => {
-    const fromBot = (activeBot.starterPrompts ?? []).filter(
-      (item) => item.label.trim().length > 0 && item.prompt.trim().length > 0,
-    );
-    if (fromBot.length >= 2) return fromBot.slice(0, 2);
-    const fromLocal = (localChatProfile?.starterPrompts ?? []).filter(
-      (item) => item.label.trim().length > 0 && item.prompt.trim().length > 0,
-    );
-    if (fromLocal.length >= 2) return fromLocal.slice(0, 2);
-    return fromBot.length > 0 ? fromBot : fromLocal;
-  }, [activeBot.starterPrompts, localChatProfile]);
-
-  const hasCompleteChatProfile = Boolean(effectiveChatIntro && effectiveStarterPrompts.length >= 2);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily fetches intro and starter prompts for Bots without a complete chat profile
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- lazily fetches intro and starter prompts for Bots without a clean chat profile
   useEffect(() => {
-    if (isBuiltInDefaultBot || hasCompleteChatProfile) return;
+    if (!emptyWelcomeState.shouldAutoEnsureChatProfile) return;
     if (requestedChatProfileBotsRef.current.has(botProfileCacheKey)) return;
     requestedChatProfileBotsRef.current.add(botProfileCacheKey);
     let cancelled = false;
     void api
-      .ensureBotChatProfile(activeBot.id, { locale })
+      .ensureBotChatProfile(activeBot.id, {
+        locale,
+        ...(emptyWelcomeState.hasLegacyBoilerplate ? { force: true } : {}),
+      })
       .then((res) => {
         if (cancelled) return;
         setGeneratedChatProfileByBot((prev) => ({
@@ -445,8 +444,8 @@ export function BotvisBotChatView({
     activeBot.id,
     api,
     botProfileCacheKey,
-    hasCompleteChatProfile,
-    isBuiltInDefaultBot,
+    emptyWelcomeState.hasLegacyBoilerplate,
+    emptyWelcomeState.shouldAutoEnsureChatProfile,
     locale,
     onRefreshHub,
   ]);
@@ -806,6 +805,7 @@ export function BotvisBotChatView({
   );
 
   const isActiveBotStoreApp = isStoreInstalledAiApp(activeBot);
+  const activeDeclarativeSchema = activeBot.uiSurface?.declarativeSchema ?? null;
 
   const customEmptyState = useMemo(() => {
     if (isBuiltInDefaultBot) {
@@ -937,6 +937,144 @@ export function BotvisBotChatView({
       );
     }
 
+    if (emptyWelcomeState.mode === "store_embedded_app") {
+      if (emptyWelcomeState.embeddedKind === "declarative_schema" && activeDeclarativeSchema) {
+        return (
+          <div
+            className="flex min-h-[420px] w-full flex-1 flex-col overflow-hidden"
+            data-botvis-empty-embedded-app="declarative_schema"
+          >
+            <BotDeclarativeWorkbench
+              botId={activeBot.id}
+              botName={activeBot.name}
+              conversationId={effectiveConversationId}
+              schema={activeDeclarativeSchema}
+              onSendToAi={(prompt) => applyStarterPrompt(prompt)}
+            />
+          </div>
+        );
+      }
+      if (emptyWelcomeState.embeddedKind === "embedded_app" && emptyWelcomeState.embeddedSystem) {
+        return (
+          <div
+            className="flex min-h-[420px] w-full flex-1 flex-col overflow-hidden"
+            data-botvis-empty-embedded-app={emptyWelcomeState.embeddedSystem.slug}
+          >
+            <EmbeddedAppView
+              system={emptyWelcomeState.embeddedSystem}
+              onSystemChanged={() => void loadBotSystems()}
+              onSendToAi={(prompt) => applyStarterPrompt(prompt)}
+            />
+          </div>
+        );
+      }
+    }
+
+    if (emptyWelcomeState.mode === "store_app_launcher") {
+      return (
+        <div
+          className="flex min-h-full flex-1 flex-col items-center justify-center px-4 py-8 text-center"
+          data-botvis-empty-app-launcher=""
+        >
+          <div className="flex w-full max-w-lg flex-col items-center gap-4">
+            <div className="botvis-workspace-emblem">
+              <BotvisBotAvatar
+                avatar={activeBot.avatar}
+                botId={activeBot.id}
+                state={activeBotCharacterState}
+                active
+                size={76}
+                storeApp={isActiveBotStoreApp}
+                storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
+              />
+            </div>
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">
+              {activeBot.name}
+            </h2>
+            {emptySystemStartError ? (
+              <p className="w-full rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
+                {emptySystemStartError}
+              </p>
+            ) : null}
+            <div className="w-full space-y-2.5 text-left">
+              {emptyWelcomeState.systems.map((sys) => {
+                const isRunning = sys.status === "running";
+                const isStarting = startingEmptySystemId === sys.id;
+                return (
+                  <div
+                    key={sys.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5 shadow-2xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <LayoutGridIcon className="size-4 shrink-0 text-primary" />
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {sys.name}
+                        </span>
+                        <Badge variant={isRunning ? "secondary" : "outline"} size="sm">
+                          {isRunning ? t("Running", "运行中") : t("Stopped", "未启动")}
+                        </Badge>
+                      </div>
+                      {sys.description ? (
+                        <p className="line-clamp-2 text-xs text-muted-foreground">
+                          {sys.description}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {!isRunning ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          disabled={isStarting}
+                          onClick={() => {
+                            setStartingEmptySystemId(sys.id);
+                            setEmptySystemStartError(null);
+                            void api
+                              .startManagedSystem(sys.id)
+                              .then(() => loadBotSystems())
+                              .catch((err) => {
+                                setEmptySystemStartError(
+                                  err instanceof Error ? err.message : String(err),
+                                );
+                              })
+                              .finally(() => {
+                                setStartingEmptySystemId((curr) => (curr === sys.id ? null : curr));
+                              });
+                          }}
+                        >
+                          <PlayIcon className="size-3.5" />
+                          {isStarting ? t("Starting...", "启动中...") : t("Launch App", "启动应用")}
+                        </Button>
+                      ) : sys.proxyBasePath ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="default"
+                          onClick={() => {
+                            if (resolvedSurface.hasCustomSurface) {
+                              setActiveSurfaceMode("workspace_app");
+                              return;
+                            }
+                            window.open(`${sys.proxyBasePath}/`, "_blank", "noopener,noreferrer");
+                          }}
+                        >
+                          <ExternalLinkIcon className="size-3.5" />
+                          {t("Open App", "打开应用")}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const visibleStarterPrompts = emptyWelcomeState.starterPrompts;
     return (
       <div className="flex min-h-full flex-1 flex-col items-center px-4 text-center">
         <div className="flex flex-1 flex-col items-center justify-center gap-3.5 py-8">
@@ -955,14 +1093,14 @@ export function BotvisBotChatView({
             <h2 className="text-xl font-semibold tracking-tight text-foreground">
               {activeBot.name}
             </h2>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              {effectiveChatIntro ??
-                localizeBuiltInBotDescription(activeBot.description, locale) ??
-                t(BOTVIS_V02_LABELS.hub.unboundHint[0], BOTVIS_V02_LABELS.hub.unboundHint[1])}
-            </p>
+            {emptyWelcomeState.showIntroText && emptyWelcomeState.introText ? (
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {emptyWelcomeState.introText}
+              </p>
+            ) : null}
           </div>
         </div>
-        {showManagedSystemQuickEntry || effectiveStarterPrompts.length > 0 ? (
+        {showManagedSystemQuickEntry || visibleStarterPrompts.length > 0 ? (
           <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-center gap-2.5 pt-2 pb-3">
             {showManagedSystemQuickEntry && systemOnboardingOpen ? (
               <BotSystemOnboardingCard
@@ -979,9 +1117,9 @@ export function BotvisBotChatView({
               />
             ) : null}
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {effectiveStarterPrompts.map((item) => (
+              {visibleStarterPrompts.map((item) => (
                 <button
-                  key={item.label}
+                  key={`${item.label}:${item.prompt}`}
                   type="button"
                   onClick={() => applyStarterPrompt(item.prompt)}
                   className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-left text-[13px] font-medium text-foreground shadow-2xs transition-colors hover:border-primary/40 hover:bg-primary/5 pointer-coarse:min-h-11"
@@ -1019,20 +1157,26 @@ export function BotvisBotChatView({
     );
   }, [
     activeBot.avatar,
-    activeBot.description,
     activeBot.id,
     activeBot.name,
+    activeDeclarativeSchema,
     activeBotCharacterState,
+    api,
     applyStarterPrompt,
     navigate,
     defaultBotGuidedEntries,
-    effectiveChatIntro,
-    effectiveStarterPrompts,
+    effectiveConversationId,
+    emptySystemStartError,
+    emptyWelcomeState,
     handleDefaultBotGuidedEntryClick,
     isActiveBotStoreApp,
     isBuiltInDefaultBot,
+    loadBotSystems,
     locale,
+    resolvedSurface.hasCustomSurface,
+    setActiveSurfaceMode,
     showManagedSystemQuickEntry,
+    startingEmptySystemId,
     systemOnboardingOpen,
     systemOnboardingScopeKey,
     t,

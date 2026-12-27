@@ -192,6 +192,17 @@ describe("botStoreInstall.logic", () => {
       }),
     ).toBe(true);
 
+    // Login gate blocks confirmation until signed in
+    expect(
+      canConfirmBotPackInstall({
+        checkingDeps: false,
+        preflight: compatiblePf,
+        permissionsAccepted: true,
+        allowIncompatibleOs: false,
+        requiresLogin: true,
+      }),
+    ).toBe(false);
+
     // Connector gap gate requires explicit acknowledgment when gaps > 0
     expect(
       canConfirmBotPackInstall({

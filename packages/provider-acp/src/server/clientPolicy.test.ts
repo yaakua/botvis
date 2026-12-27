@@ -344,5 +344,15 @@ describe("makeAcpClientPolicyGrants", () => {
     grants.recordApproval({ toolKind: "execute", scope: "turn", turnKey: "turn-2" });
     assert.isFalse(grants.allowsExecute("turn-1"));
     assert.isTrue(grants.allowsExecute("turn-2"));
+    assert.isFalse(grants.allowsSessionPermission());
+  });
+
+  it("remembers session-wide permission grants only after a session-scoped approval", () => {
+    const grants = makeAcpClientPolicyGrants();
+    assert.isFalse(grants.allowsSessionPermission());
+    grants.recordApproval({ toolKind: "execute", scope: "turn", turnKey: "turn-1" });
+    assert.isFalse(grants.allowsSessionPermission());
+    grants.recordApproval({ toolKind: "execute", scope: "session", turnKey: "turn-1" });
+    assert.isTrue(grants.allowsSessionPermission());
   });
 });

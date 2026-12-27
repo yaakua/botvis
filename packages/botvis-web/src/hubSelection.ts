@@ -333,6 +333,8 @@ export function buildBotEditorSyncKey(
     | "avatar"
     | "description"
     | "instructions"
+    | "chatIntro"
+    | "starterPrompts"
     | "customRoleLabel"
     | "defaultInstanceId"
     | "defaultProvider"
@@ -355,6 +357,8 @@ export function buildBotEditorSyncKey(
     hashAvatarKey(bot.avatar),
     bot.description ?? "",
     bot.instructions ?? "",
+    bot.chatIntro ?? "",
+    bot.starterPrompts ?? [],
     bot.customRoleLabel ?? "",
     bot.defaultInstanceId ?? "",
     bot.defaultProvider ?? bot.provider ?? "",

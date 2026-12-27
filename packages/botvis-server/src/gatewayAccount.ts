@@ -4807,14 +4807,30 @@ export class BotvisGatewayService {
   }
 
   /**
+   * Enforces that the user has signed in to a Botvis account before downloading,
+   * installing, or updating an app from the Cloud Bot Store.
+   */
+  requireSignedInForBotStoreInstall(): void {
+    if (!this.getAccountState().connected) {
+      throw new BotvisGatewayError(
+        "NOT_AUTHENTICATED",
+        "下载安装应用商店中的应用需先登录 Botvis 账号，请登录后重试。",
+        401,
+      );
+    }
+  }
+
+  /**
    * Fetches full pull payload (including protectionMode, publisherType, licenseType, and blueprint)
    * from Bot Store `/v1/bot-store/bots/:slugOrId/pull` for local encrypted installation or in-memory merge.
-   * Falls back to `GET /v1/bot-store/bots/:slugOrId` if `/pull` is unavailable.
+   * Requires a signed-in Botvis account. Falls back to `GET /v1/bot-store/bots/:slugOrId` only if
+   * `/pull` is unavailable on a legacy deployment (never on 401/403).
    */
   async fetchCloudBotStorePullPayload(slugOrId: string): Promise<{
     readonly listing: CloudBotStoreListing;
   }> {
-    const { response, payload } = await this.fetchBotStoreOptionalAuth(
+    this.requireSignedInForBotStoreInstall();
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
       `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
       { method: "POST" },
     );
@@ -4854,7 +4870,16 @@ export class BotvisGatewayService {
       return { listing: mergedListing };
     }
 
-    if (response.status === 403 || response.status === 401) {
+    if (response.status === 401) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "NOT_AUTHENTICATED"),
+        String(payload.error ?? "下载安装应用商店中的应用需先登录 Botvis 账号，请重新登录后重试。"),
+        401,
+        payload,
+      );
+    }
+
+    if (response.status === 403) {
       throw new BotvisGatewayError(
         String(payload.code ?? "BOT_STORE_PULL_FORBIDDEN"),
         String(payload.error ?? `Failed to pull Bot from store (HTTP ${response.status})`),

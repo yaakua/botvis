@@ -89,23 +89,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
                 <ShieldIcon aria-hidden className="size-3 shrink-0" />
                 <T>Waiting for approval</T>
               </span>
-              {onOpenApprovalDialog ? (
-                <>
-                  <span aria-hidden className="text-muted-foreground">
-                    ·
-                  </span>
-                  <InlineButton
-                    tone="default"
-                    disabled={
-                      !canOperateThread || respondingRequestIds.includes(approval.requestId)
-                    }
-                    onClick={() => onOpenApprovalDialog(approval.requestId)}
-                    data-testid="timeline-open-approval-dialog"
-                  >
-                    <T>Open approval</T>
-                  </InlineButton>
-                </>
-              ) : onRespondToApproval ? (
+              {onRespondToApproval ? (
                 <>
                   <span aria-hidden className="text-muted-foreground">
                     ·
@@ -119,6 +103,23 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
                     options={approval.options}
                     onRespondToApproval={onRespondToApproval}
                   />
+                </>
+              ) : null}
+              {onOpenApprovalDialog ? (
+                <>
+                  <span aria-hidden className="text-muted-foreground">
+                    ·
+                  </span>
+                  <InlineButton
+                    tone="muted"
+                    disabled={
+                      !canOperateThread || respondingRequestIds.includes(approval.requestId)
+                    }
+                    onClick={() => onOpenApprovalDialog(approval.requestId)}
+                    data-testid="timeline-open-approval-dialog"
+                  >
+                    <T>Open approval</T>
+                  </InlineButton>
                 </>
               ) : null}
             </>

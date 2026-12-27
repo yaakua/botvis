@@ -579,6 +579,46 @@ describe("AcpRuntimeModel", () => {
     expect(parsePermissionRequest(request).kind).toBe("unknown");
   });
 
+  it("extracts CommandLine and normalized commands instead of falling back to Ran command", () => {
+    const request = {
+      sessionId: "session-1",
+      options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" as const }],
+      toolCall: {
+        toolCallId: "tool-1",
+        title: "Ran command",
+        kind: "execute" as const,
+        rawInput: { CommandLine: "bun test packages/provider-acp" },
+      },
+    };
+
+    expect(parsePermissionRequest(request)).toMatchObject({
+      kind: "execute",
+      detail: "bun test packages/provider-acp",
+    });
+
+    const normalized = parsePermissionRequest(
+      {
+        sessionId: "session-1",
+        options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" as const }],
+        toolCall: {
+          toolCallId: "tool-2",
+          title: "Ran command",
+          rawInput: { customCmd: "ls -la" },
+        },
+      },
+      (toolCall) => ({
+        ...toolCall,
+        kind: "execute",
+        command: "ls -la",
+      }),
+    );
+
+    expect(normalized).toMatchObject({
+      kind: "execute",
+      detail: "ls -la",
+    });
+  });
+
   it("bounds an oversized cumulative tool_call_update content buffer to a tail window", () => {
     const hugeText = Array.from({ length: 2_000 }, (_, i) => `line ${i}: ${"x".repeat(50)}`).join(
       "\n",

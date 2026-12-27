@@ -231,14 +231,19 @@ export interface AcpApprovalGrantInput {
 export interface AcpClientPolicyGrants {
   readonly recordApproval: (input: AcpApprovalGrantInput) => void;
   readonly allowsExecute: (turnKey: string | null) => boolean;
+  readonly allowsSessionPermission: () => boolean;
 }
 
 /** ACP cannot link commands to terminals; approved execute requests grant execution for the turn or accepted session. */
 export function makeAcpClientPolicyGrants(): AcpClientPolicyGrants {
   let sessionExecute = false;
+  let sessionPermission = false;
   let turnExecute: string | null = null;
   return {
     recordApproval: (input) => {
+      if (input.scope === "session") {
+        sessionPermission = true;
+      }
       // Other kinds also show as command cards, but approving them must not open terminals.
       if (input.toolKind !== "execute") return;
       if (input.scope === "session") {
@@ -248,5 +253,6 @@ export function makeAcpClientPolicyGrants(): AcpClientPolicyGrants {
       }
     },
     allowsExecute: (turnKey) => sessionExecute || (turnKey !== null && turnExecute === turnKey),
+    allowsSessionPermission: () => sessionPermission,
   };
 }

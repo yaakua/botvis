@@ -4,10 +4,17 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   LockIcon,
+  PlusIcon,
+  RefreshCwIcon,
   ShuffleIcon,
   SparklesIcon,
   Trash2Icon,
 } from "lucide-react";
+import {
+  MAX_BOT_STARTER_PROMPTS,
+  sanitizeBotChatIntro,
+  sanitizeBotStarterPrompts,
+} from "@t3tools/client-runtime/bot-welcome";
 import type {
   BotMemoryPolicy,
   BotProjectScope,
@@ -205,6 +212,23 @@ export function BotEditorForm({
   const [description, setDescription] = useState(
     bot?.description ?? initialTemplate?.description ?? "",
   );
+  const [chatIntro, setChatIntro] = useState(
+    () => sanitizeBotChatIntro(bot?.chatIntro ?? initialTemplate?.chatIntro ?? null) ?? "",
+  );
+  const [starterPrompts, setStarterPrompts] = useState<
+    Array<{ readonly id: string; readonly label: string; readonly prompt: string }>
+  >(() =>
+    sanitizeBotStarterPrompts(
+      bot?.starterPrompts ?? initialTemplate?.starterPrompts ?? [],
+      MAX_BOT_STARTER_PROMPTS,
+    ).map((item, idx) => ({
+      id: `starter-${idx}-${item.label}`,
+      label: item.label,
+      prompt: item.prompt,
+    })),
+  );
+  const [regeneratingProfile, setRegeneratingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [instructions, setInstructions] = useState(
     bot?.instructions ?? initialTemplate?.instructions ?? "",
   );
@@ -301,6 +325,16 @@ export function BotEditorForm({
     setName(tpl.name);
     setCustomRoleLabel(tpl.customRoleLabel);
     setDescription(tpl.description);
+    setChatIntro(sanitizeBotChatIntro(tpl.chatIntro ?? null) ?? "");
+    setStarterPrompts(
+      sanitizeBotStarterPrompts(tpl.starterPrompts ?? [], MAX_BOT_STARTER_PROMPTS).map(
+        (item, idx) => ({
+          id: `tpl-${tpl.id}-${idx}-${item.label}`,
+          label: item.label,
+          prompt: item.prompt,
+        }),
+      ),
+    );
     setInstructions(tpl.instructions);
     setExecutorSelection(botToExecutorSelection(null, tpl));
     setPermissionMode(tpl.permissionMode);
@@ -314,6 +348,53 @@ export function BotEditorForm({
 
   const toggleId = (list: string[], id: string, setter: (next: string[]) => void) => {
     setter(list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
+  };
+
+  const handleRegenerateChatProfile = async () => {
+    if (!bot || regeneratingProfile) return;
+    setRegeneratingProfile(true);
+    setProfileNotice(null);
+    setError(null);
+    try {
+      const res = await api.ensureBotChatProfile(bot.id, {
+        locale,
+        force: true,
+        preview: true,
+        draft: {
+          name: name.trim() || bot.name,
+          description: description.trim(),
+          ...(!isStoreProtected ? { instructions: instructions.trim() } : {}),
+          customRoleLabel: customRoleLabel.trim() || null,
+        },
+      });
+      const nextIntro = sanitizeBotChatIntro(res.bot.chatIntro ?? null) ?? "";
+      const nextPrompts = sanitizeBotStarterPrompts(
+        res.bot.starterPrompts ?? [],
+        MAX_BOT_STARTER_PROMPTS,
+      );
+      setChatIntro(nextIntro);
+      setStarterPrompts(
+        nextPrompts.map((item, idx) => ({
+          id: `regen-${Date.now()}-${idx}`,
+          label: item.label,
+          prompt: item.prompt,
+        })),
+      );
+      setProfileNotice(
+        t(
+          "Updated draft welcome intro & quick entries. Review and click Save to apply.",
+          "已重新生成欢迎介绍与快捷入口，可微调后点击保存生效。",
+        ),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("Failed to regenerate welcome intro.", "重新生成欢迎介绍失败。"),
+      );
+    } finally {
+      setRegeneratingProfile(false);
+    }
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -347,6 +428,11 @@ export function BotEditorForm({
           ? BOTVIS_BRAND_AVATAR
           : encodeBotAvatar(avatarShape, avatarColor),
       description: description.trim(),
+      chatIntro: chatIntro.trim() || null,
+      starterPrompts: starterPrompts
+        .map((item) => ({ label: item.label.trim(), prompt: item.prompt.trim() }))
+        .filter((item) => item.label.length > 0 && item.prompt.length > 0)
+        .slice(0, MAX_BOT_STARTER_PROMPTS),
       ...(!isStoreProtected ? { instructions: instructions.trim() } : {}),
       localOverride: localOverride.trim(),
       ...(enabledConnectorSlots.length > 0 || (bot?.enabledConnectorSlots?.length ?? 0) > 0
@@ -687,6 +773,163 @@ export function BotEditorForm({
           placeholder={t("Short summary of what this Bot handles", "简要说明该 Bot 负责的工作方向")}
         />
       </label>
+
+      {!isDefaultBot ? (
+        <section
+          data-botvis-welcome-profile-editor=""
+          className={
+            inline
+              ? "space-y-3 rounded-xl border border-border bg-background p-4 text-[13px]"
+              : "space-y-3 rounded-xl border border-border/80 bg-muted/20 p-3.5 text-[13px]"
+          }
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <span className="font-medium text-foreground">
+                {t("Welcome Intro & Quick Entries", "新会话欢迎介绍与快捷入口")}
+              </span>
+              <p className="text-[11px] text-muted-foreground">
+                {t(
+                  "Plain-language feature overview and up to 4 quick-action buttons shown when starting a new chat. Leave quick entries empty to hide them.",
+                  "面向普通用户的简单功能特点介绍，以及新会话下方最多 4 个快捷入口（留空则不显示）。",
+                )}
+              </p>
+            </div>
+            {bot ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={regeneratingProfile || submitting}
+                onClick={() => void handleRegenerateChatProfile()}
+              >
+                <RefreshCwIcon className={`size-3 ${regeneratingProfile ? "animate-spin" : ""}`} />
+                {regeneratingProfile
+                  ? t("Generating...", "正在生成...")
+                  : t("AI Refresh", "AI 一键更新")}
+              </Button>
+            ) : null}
+          </div>
+
+          {profileNotice ? (
+            <div className="rounded-md border border-primary/25 bg-primary/8 px-2.5 py-1.5 text-[11px] text-foreground">
+              {profileNotice}
+            </div>
+          ) : null}
+
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium text-foreground">
+              {t("Feature Overview (User-Facing)", "功能与特点介绍（展示给用户）")}
+            </span>
+            <Textarea
+              rows={2}
+              value={chatIntro}
+              onChange={(e) => {
+                setChatIntro(e.target.value);
+                setProfileNotice(null);
+              }}
+              placeholder={t(
+                "1-2 friendly sentences explaining what this Bot helps with (leave blank to use Description)",
+                "用 1-2 句大白话介绍这个 Bot 能帮你做什么、有什么特点（留空则默认使用上方简介）",
+              )}
+            />
+          </label>
+
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t(
+                  `Quick Entries (${starterPrompts.length}/${MAX_BOT_STARTER_PROMPTS})`,
+                  `快捷功能入口（${starterPrompts.length}/${MAX_BOT_STARTER_PROMPTS}）`,
+                )}
+              </span>
+              {starterPrompts.length < MAX_BOT_STARTER_PROMPTS ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    setStarterPrompts((prev) =>
+                      prev.length >= MAX_BOT_STARTER_PROMPTS
+                        ? prev
+                        : [
+                            ...prev,
+                            {
+                              id: `entry-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                              label: "",
+                              prompt: "",
+                            },
+                          ],
+                    )
+                  }
+                >
+                  <PlusIcon className="size-3" />
+                  {t("Add Entry", "添加入口")}
+                </Button>
+              ) : null}
+            </div>
+
+            {starterPrompts.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border/80 px-3 py-2 text-[11px] text-muted-foreground">
+                {t(
+                  "No quick entries configured. New chats will stay clean without starter buttons.",
+                  "当前未配置快捷入口，新会话将保持干净不展示按钮。",
+                )}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {starterPrompts.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="grid grid-cols-1 gap-1.5 rounded-lg border border-border/70 bg-card/60 p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] sm:items-center"
+                  >
+                    <Input
+                      size="sm"
+                      value={entry.label}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setStarterPrompts((prev) =>
+                          prev.map((item) =>
+                            item.id === entry.id ? { ...item, label: value } : item,
+                          ),
+                        );
+                      }}
+                      placeholder={t(
+                        "Button title (e.g. Organize ideas)",
+                        "入口标题（如：拆解零散想法）",
+                      )}
+                    />
+                    <Input
+                      size="sm"
+                      value={entry.prompt}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setStarterPrompts((prev) =>
+                          prev.map((item) =>
+                            item.id === entry.id ? { ...item, prompt: value } : item,
+                          ),
+                        );
+                      }}
+                      placeholder={t("Prompt filled when clicked", "点击后填入输入框的提示词")}
+                    />
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={t("Remove entry", "删除此入口")}
+                      onClick={() =>
+                        setStarterPrompts((prev) => prev.filter((item) => item.id !== entry.id))
+                      }
+                    >
+                      <Trash2Icon className="size-3.5 text-muted-foreground" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : null}
 
       {isStoreProtected ? (
         <div

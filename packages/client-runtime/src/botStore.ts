@@ -1409,3 +1409,41 @@ export function extractCloudListingDetailMeta(
     exposedApis,
   };
 }
+
+/**
+ * Returns true when installing or updating an AI App Store listing requires the user
+ * to sign in to their Botvis account first. Local offline `.botpack` imports (`source === "file"`)
+ * remain allowed without signing in.
+ */
+export function requiresBotvisAccountLoginForStoreInstall(params: {
+  readonly source?: "cloud" | "builtin" | "file" | undefined;
+  readonly storeSlug?: string | null | undefined;
+  readonly accountConnected: boolean;
+}): boolean {
+  if (params.accountConnected) return false;
+  return params.source === "cloud" || Boolean(params.storeSlug?.trim());
+}
+
+/**
+ * Detects whether an install/update error indicates that Botvis account authentication is required.
+ */
+export function isBotStoreAuthRequiredError(error: unknown): boolean {
+  if (!error) return false;
+  if (typeof error === "object") {
+    const rec = error as Record<string, unknown>;
+    if (rec.status === 401) return true;
+    const code = typeof rec.code === "string" ? rec.code.toUpperCase() : "";
+    if (
+      code === "NOT_AUTHENTICATED" ||
+      code === "AUTH_REQUIRED" ||
+      code === "AUTH_EXPIRED" ||
+      code === "UNAUTHORIZED"
+    ) {
+      return true;
+    }
+  }
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return /NOT_AUTHENTICATED|AUTH_REQUIRED|AUTH_EXPIRED|尚未登录\s*Botvis|先登录\s*Botvis|sign in.*botvis|please sign in first|login required|\bHTTP\s*401\b/i.test(
+    message,
+  );
+}

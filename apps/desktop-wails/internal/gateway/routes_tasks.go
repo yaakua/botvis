@@ -240,6 +240,47 @@ func (s *Server) handleGetBotProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func isLegacyFallbackChatIntro(intro string) bool {
+	trimmed := strings.TrimSpace(intro)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(trimmed, "关联项目覆盖") ||
+		strings.Contains(lower, "managed projects include ") ||
+		strings.Contains(trimmed, "重点覆盖：") ||
+		strings.Contains(lower, "core focus: ") ||
+		strings.Contains(trimmed, "可协助你梳理当前状态、排查潜在风险与问题，并结合上下文给出可执行的处理与优化方案。") ||
+		strings.Contains(lower, "i can help review current status, diagnose risks or blockers, and propose concrete next steps and improvements.")
+}
+
+func isLegacyFallbackStarterPrompt(item domain.BotStarterPrompt) bool {
+	label := strings.TrimSpace(item.Label)
+	if label == "" {
+		return false
+	}
+	lower := strings.ToLower(label)
+	return (strings.HasPrefix(label, "梳理「") && strings.HasSuffix(label, "」当前重点事项")) ||
+		(strings.HasPrefix(label, "排查「") && strings.HasSuffix(label, "」潜在问题与优化项")) ||
+		strings.HasPrefix(lower, "outline priorities for ") ||
+		strings.HasPrefix(lower, "review risks & quick wins for ")
+}
+
+func hasLegacyFallbackChatProfile(bot *domain.BotProfile) bool {
+	if bot == nil {
+		return false
+	}
+	if bot.ChatIntro != nil && isLegacyFallbackChatIntro(*bot.ChatIntro) {
+		return true
+	}
+	for _, item := range bot.StarterPrompts {
+		if isLegacyFallbackStarterPrompt(item) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Request) {
 	if !s.requireControlPlane(w) {
 		return
@@ -250,8 +291,15 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var body struct {
-		Locale string `json:"locale"`
-		Force  bool   `json:"force"`
+		Locale  string `json:"locale"`
+		Force   bool   `json:"force"`
+		Preview bool   `json:"preview"`
+		Draft   *struct {
+			Name            *string `json:"name"`
+			Description     *string `json:"description"`
+			Instructions    *string `json:"instructions"`
+			CustomRoleLabel *string `json:"customRoleLabel"`
+		} `json:"draft"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -266,31 +314,43 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 		writeDomainError(w, domain.NewNotFoundError("bot %q not found", botID))
 		return
 	}
-	if !body.Force && bot.ChatIntro != nil && strings.TrimSpace(*bot.ChatIntro) != "" && len(bot.StarterPrompts) >= 2 {
+	hasCleanProfile := !hasLegacyFallbackChatProfile(bot) &&
+		((bot.ChatIntro != nil && strings.TrimSpace(*bot.ChatIntro) != "") || len(bot.StarterPrompts) > 0)
+	if !body.Force && !body.Preview && hasCleanProfile {
 		writeJSON(w, http.StatusOK, map[string]any{"bot": bot, "generated": false})
 		return
 	}
 
-	isZh := body.Locale == "zh" || (body.Locale != "en" && containsCJK(bot.Name+bot.Description+bot.Instructions))
-	name := strings.TrimSpace(bot.Name)
-	if name == "" {
-		name = "Bot"
-	}
-	var managedProjectNames []string
-	if res, pErr := s.cp.ResolveBotProjects(r.Context(), botID); pErr == nil {
-		for _, proj := range res.Projects {
-			if pName := strings.TrimSpace(proj.Name); pName != "" {
-				managedProjectNames = append(managedProjectNames, pName)
-				if len(managedProjectNames) >= 4 {
-					break
-				}
+	candidate := *bot
+	if body.Draft != nil {
+		if body.Draft.Name != nil && strings.TrimSpace(*body.Draft.Name) != "" {
+			candidate.Name = strings.TrimSpace(*body.Draft.Name)
+		}
+		if body.Draft.Description != nil {
+			candidate.Description = strings.TrimSpace(*body.Draft.Description)
+		}
+		if body.Draft.Instructions != nil {
+			candidate.Instructions = strings.TrimSpace(*body.Draft.Instructions)
+		}
+		if body.Draft.CustomRoleLabel != nil {
+			trimmedRole := strings.TrimSpace(*body.Draft.CustomRoleLabel)
+			if trimmedRole == "" {
+				candidate.CustomRoleLabel = nil
+			} else {
+				candidate.CustomRoleLabel = &trimmedRole
 			}
 		}
 	}
 
-	intro := buildFallbackBotChatIntro(bot, name, managedProjectNames, isZh)
-	var prompts []domain.BotStarterPrompt
-	if isBuiltInDefaultPersonalBot(bot) {
+	isZh := body.Locale == "zh" || (body.Locale != "en" && containsCJK(candidate.Name+candidate.Description+candidate.Instructions))
+	name := strings.TrimSpace(candidate.Name)
+	if name == "" {
+		name = "Bot"
+	}
+
+	intro := buildFallbackBotChatIntro(&candidate, name, isZh)
+	prompts := []domain.BotStarterPrompt{}
+	if isBuiltInDefaultPersonalBot(&candidate) {
 		if isZh {
 			intro = "你好，我是你的个人总控助手 Botvis。直接告诉我你想做什么，无论是配置专属智能体、搭建业务系统或智能客服，还是自动处理日常工作，我都能一步步帮你落地。"
 			prompts = []domain.BotStarterPrompt{
@@ -316,28 +376,13 @@ func (s *Server) handleEnsureBotChatProfile(w http.ResponseWriter, r *http.Reque
 				},
 			}
 		}
-	} else if isZh {
-		prompts = []domain.BotStarterPrompt{
-			{
-				Label:  "梳理「" + name + "」当前重点事项",
-				Prompt: "请围绕「" + name + "」的职责，帮我梳理当前最值得优先推进的事项并给出行动计划。",
-			},
-			{
-				Label:  "排查「" + name + "」潜在问题与优化项",
-				Prompt: "请结合「" + name + "」相关上下文，帮我检查当前存在的风险、阻塞项或可优化点，并提出具体建议。",
-			},
-		}
-	} else {
-		prompts = []domain.BotStarterPrompt{
-			{
-				Label:  "Outline priorities for " + name,
-				Prompt: "Based on " + name + "'s responsibilities, outline the highest-priority next steps and propose an action plan.",
-			},
-			{
-				Label:  "Review risks & quick wins for " + name,
-				Prompt: "Review the current state for " + name + ", highlight key risks or blockers, and suggest concrete improvements.",
-			},
-		}
+	}
+
+	if body.Preview {
+		candidate.ChatIntro = &intro
+		candidate.StarterPrompts = prompts
+		writeJSON(w, http.StatusOK, map[string]any{"bot": &candidate, "generated": true})
+		return
 	}
 
 	updated, err := s.cp.UpdateBot(r.Context(), botID, domain.UpdateBotInput{
@@ -368,83 +413,30 @@ func isBuiltInDefaultPersonalBot(bot *domain.BotProfile) bool {
 	return hasDefaultDescPrefix && isDefaultInstr
 }
 
-func buildFallbackBotChatIntro(bot *domain.BotProfile, name string, projectNames []string, isZh bool) string {
+func buildFallbackBotChatIntro(bot *domain.BotProfile, name string, isZh bool) string {
 	roleLabel := ""
 	if bot.CustomRoleLabel != nil {
 		roleLabel = strings.TrimSpace(*bot.CustomRoleLabel)
 	}
 	descSummary := summarizeBotText(bot.Description, map[bool]int{true: 110, false: 180}[isZh])
-	instrSummary := summarizeBotText(bot.Instructions, map[bool]int{true: 110, false: 180}[isZh])
-	distinctInstr := ""
-	if instrSummary != "" {
-		lowerDesc := strings.ToLower(descSummary)
-		lowerInstr := strings.ToLower(instrSummary)
-		if descSummary == "" || (!strings.Contains(lowerDesc, lowerInstr) && !strings.Contains(lowerInstr, lowerDesc)) {
-			distinctInstr = instrSummary
-		}
-	}
 
-	var capNames []string
-	for _, c := range bot.Capabilities {
-		if t := strings.TrimSpace(c); t != "" {
-			capNames = append(capNames, t)
-			if len(capNames) >= 5 {
-				break
-			}
-		}
-	}
-
-	var parts []string
 	if isZh {
 		if descSummary != "" {
-			parts = append(parts, ensureBotSentenceEnding(descSummary, true))
-		} else if roleLabel != "" {
-			parts = append(parts, "我是「"+name+"」（"+roleLabel+"），专注于该领域的日常分析、排查与执行支持。")
-		} else {
-			parts = append(parts, "我是「"+name+"」，专注于围绕你的目标提供分析建议、方案整理与具体任务执行。")
+			return truncateRunes(ensureBotSentenceEnding(descSummary, true), 220)
 		}
-		if distinctInstr != "" {
-			parts = append(parts, "重点覆盖："+ensureBotSentenceEnding(distinctInstr, true))
+		if roleLabel != "" {
+			return truncateRunes("我是「"+name+"」（"+roleLabel+"），直接告诉我你想处理的事项，我会一步步帮你完成。", 220)
 		}
-		var scopeDetails []string
-		if len(capNames) > 0 {
-			scopeDetails = append(scopeDetails, "能力范围涵盖 "+strings.Join(capNames, "、"))
-		}
-		if len(projectNames) > 0 {
-			scopeDetails = append(scopeDetails, "关联项目覆盖 "+strings.Join(projectNames, "、"))
-		}
-		if len(scopeDetails) > 0 {
-			parts = append(parts, strings.Join(scopeDetails, "，")+"。")
-		} else if len(parts) == 1 {
-			parts = append(parts, "可协助你梳理当前状态、排查潜在风险与问题，并结合上下文给出可执行的处理与优化方案。")
-		}
-		return truncateRunes(strings.Join(parts, ""), 320)
+		return truncateRunes("我是「"+name+"」，直接告诉我你想做的事，我会一步步帮你搞定。", 220)
 	}
 
 	if descSummary != "" {
-		parts = append(parts, ensureBotSentenceEnding(descSummary, false))
-	} else if roleLabel != "" {
-		parts = append(parts, "I am "+name+" ("+roleLabel+"), focused on analysis, troubleshooting, and execution in this domain.")
-	} else {
-		parts = append(parts, "I am "+name+", focused on helping you plan, investigate, and execute tasks tailored to your goals.")
+		return truncateRunes(ensureBotSentenceEnding(descSummary, false), 280)
 	}
-	if distinctInstr != "" {
-		parts = append(parts, "Core focus: "+ensureBotSentenceEnding(distinctInstr, false))
+	if roleLabel != "" {
+		return truncateRunes("I am "+name+" ("+roleLabel+"). Tell me what you need help with and we can get started right away.", 280)
 	}
-	var scopeDetails []string
-	if len(capNames) > 0 {
-		scopeDetails = append(scopeDetails, "capabilities cover "+strings.Join(capNames, ", "))
-	}
-	if len(projectNames) > 0 {
-		scopeDetails = append(scopeDetails, "managed projects include "+strings.Join(projectNames, ", "))
-	}
-	if len(scopeDetails) > 0 {
-		joined := strings.Join(scopeDetails, "; ")
-		parts = append(parts, strings.ToUpper(joined[:1])+joined[1:]+".")
-	} else if len(parts) == 1 {
-		parts = append(parts, "I can help review current status, diagnose risks or blockers, and propose concrete next steps and improvements.")
-	}
-	return truncateRunes(strings.Join(parts, " "), 420)
+	return truncateRunes("I am "+name+". Tell me what you want to get done and I will help you step by step.", 280)
 }
 
 func summarizeBotText(raw string, maxRunes int) string {

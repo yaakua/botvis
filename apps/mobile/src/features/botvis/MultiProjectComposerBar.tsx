@@ -1,3 +1,4 @@
+import { resolveBotEmptyWelcomeState } from "@t3tools/client-runtime/bot-welcome";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
@@ -375,10 +376,8 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   );
 
   const starterPrompts = useMemo(() => {
-    if (props.hasMessages || !resolvedBot?.starterPrompts) return [];
-    return resolvedBot.starterPrompts
-      .filter((item) => item.label.trim().length > 0 && item.prompt.trim().length > 0)
-      .slice(0, 4);
+    if (props.hasMessages || !resolvedBot) return [];
+    return resolveBotEmptyWelcomeState({ bot: resolvedBot }).starterPrompts;
   }, [props.hasMessages, resolvedBot]);
 
   const openPicker = (tab: MentionPickerTab = "projects") => {

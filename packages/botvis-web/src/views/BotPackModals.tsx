@@ -32,8 +32,9 @@ import { Input } from "~/components/ui/input";
 import { Textarea } from "~/components/ui/textarea";
 
 import type { BotRosterItem } from "../api.ts";
-import { useBotvisApi } from "../context/BotvisContext.tsx";
+import { openBotvisWelcomeOnboarding, useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { isBotStoreAuthRequiredError } from "./botStoreInstall.logic.ts";
 import {
   buildStorePublishSuccessNotice,
   partitionExportableBots,
@@ -101,7 +102,17 @@ export function BotPackUpdateMergeModal({
       await onApplied();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isBotStoreAuthRequiredError(err)) {
+        setError(
+          t(
+            "Please sign in to your Botvis account before updating apps from the store.",
+            "请先登录 Botvis 账号后再下载更新应用商店中的应用。",
+          ),
+        );
+        openBotvisWelcomeOnboarding();
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setBusy(null);
     }

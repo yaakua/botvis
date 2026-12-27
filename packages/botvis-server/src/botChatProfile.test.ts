@@ -5,11 +5,12 @@ import {
   hasBotChatProfile,
   hasBotResponsibilityChanged,
   hasBotResponsibilityPatchChanged,
+  hasLegacyFallbackChatProfile,
   parseBotChatProfileResponse,
 } from "./botChatProfile.ts";
 
 describe("botChatProfile", () => {
-  it("builds a localized AI prompt with bot context, skills, and managed projects", () => {
+  it("builds a user-friendly localized AI prompt without leaking managed project lists", () => {
     const prompt = buildBotChatProfileAiPrompt({
       bot: {
         name: "我的域名",
@@ -27,13 +28,15 @@ describe("botChatProfile", () => {
     expect(prompt).toContain("Bot Name: 我的域名");
     expect(prompt).toContain("Role Label: 域名运维");
     expect(prompt).toContain("DNS Audit (Check A/CNAME records)");
-    expect(prompt).toContain("Managed Projects: dns-ops");
+    expect(prompt).not.toContain("Managed Projects:");
+    expect(prompt).not.toContain("dns-ops");
     expect(prompt).not.toContain("host-thread:hidden-1");
-    expect(prompt).toContain("2-3 句");
+    expect(prompt).toContain("1-2 句");
+    expect(prompt).toContain("2-4");
     expect(prompt).toContain("starterPrompts");
   });
 
-  it("parses fenced JSON, raw JSON, and embedded JSON responses into 2 starter prompts", () => {
+  it("parses fenced JSON, raw JSON, and embedded JSON responses into up to 4 starter prompts", () => {
     const fenced = [
       "Here is the profile:",
       "```json",
@@ -49,8 +52,16 @@ describe("botChatProfile", () => {
             prompt: "帮我核对主域名及常用子域名的 DNS 解析记录，检查是否存在冲突或配置遗漏。",
           },
           {
-            label: "多余的第三条会被截断",
-            prompt: "第三条提示词",
+            label: "查询新域名注册建议",
+            prompt: "帮我构思 5 个简短好记的品牌域名。",
+          },
+          {
+            label: "整理域名续费账单",
+            prompt: "汇总我名下域名的年度续费成本。",
+          },
+          {
+            label: "多余的第五条会被截断",
+            prompt: "第五条提示词",
           },
         ],
       }),
@@ -60,57 +71,64 @@ describe("botChatProfile", () => {
     const parsed = parseBotChatProfileResponse(fenced);
     expect(parsed).not.toBeNull();
     expect(parsed?.chatIntro).toBe("帮你统一管理域名资产、DNS 解析记录与 SSL 证书续期提醒。");
-    expect(parsed?.starterPrompts).toHaveLength(2);
+    expect(parsed?.starterPrompts).toHaveLength(4);
     expect(parsed?.starterPrompts[0]?.label).toBe("检查即将到期域名与证书");
-    expect(parsed?.starterPrompts[1]?.label).toBe("排查 DNS 解析配置问题");
+    expect(parsed?.starterPrompts[3]?.label).toBe("整理域名续费账单");
   });
 
-  it("rejects incomplete AI responses with fewer than 2 valid starter prompts", () => {
+  it("rejects empty, malformed, or legacy boilerplate AI responses", () => {
     expect(
       parseBotChatProfileResponse(
         JSON.stringify({
-          chatIntro: "Only one prompt",
-          starterPrompts: [{ label: "One", prompt: "Do one thing" }],
+          chatIntro: "Only intro without prompts",
+          starterPrompts: [],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseBotChatProfileResponse(
+        JSON.stringify({
+          chatIntro: "个人助手。重点覆盖：系统指令...关联项目覆盖 foo、bar。",
+          starterPrompts: [{ label: "梳理「助手」当前重点事项", prompt: "old" }],
         }),
       ),
     ).toBeNull();
     expect(parseBotChatProfileResponse("not json at all")).toBeNull();
   });
 
-  it("builds a detailed multi-sentence fallback profile with scope details and detects completeness", () => {
+  it("builds a clean plain-language fallback without instructions dump, project names, or boilerplate prompts", () => {
     const briefFallback = buildFallbackBotChatProfile(
       {
-        name: "服务器监控",
-        description: "Linux 服务器与 CDN/SSL 巡检",
+        name: "需求收集与任务助手",
+        description: "帮你整理零散想法并拆解成清晰待办",
+        instructions: "你是我专属的个人需求收集与任务拆解助手，接下来我会口述...",
+        capabilities: ["planning"],
       },
       "zh",
+      {
+        skills: [{ name: "Task Split" }],
+        managedProjects: [{ name: "gamertagcraft.com", kind: "app" }],
+      },
     );
 
-    expect(briefFallback.chatIntro).toContain("Linux 服务器与 CDN/SSL 巡检。");
-    expect(briefFallback.chatIntro.length).toBeGreaterThan(30);
-    expect(briefFallback.starterPrompts).toHaveLength(2);
-    expect(briefFallback.starterPrompts[0]?.label).toContain("服务器监控");
+    expect(briefFallback.chatIntro).toBe("帮你整理零散想法并拆解成清晰待办。");
+    expect(briefFallback.chatIntro).not.toContain("重点覆盖：");
+    expect(briefFallback.chatIntro).not.toContain("关联项目覆盖");
+    expect(briefFallback.chatIntro).not.toContain("gamertagcraft.com");
+    expect(briefFallback.starterPrompts).toEqual([]);
     expect(hasBotChatProfile(briefFallback)).toBe(true);
     expect(hasBotChatProfile({ chatIntro: null, starterPrompts: [] })).toBe(false);
-
-    const richFallback = buildFallbackBotChatProfile(
-      {
-        name: "我的域名",
-        description: "负责域名资产盘点、DNS 解析排查与证书到期提醒",
-        instructions: "优先核对 Cloudflare DNS 记录并提前 30 天预警 SSL 续期",
-        capabilities: ["dns", "ssl"],
-      },
-      "zh",
-      {
-        skills: [{ name: "DNS Audit" }],
-        managedProjects: [{ name: "dns-ops", kind: "infra" }],
-      },
-    );
-
-    expect(richFallback.chatIntro).toContain("负责域名资产盘点、DNS 解析排查与证书到期提醒。");
-    expect(richFallback.chatIntro).toContain("重点覆盖：优先核对 Cloudflare DNS 记录");
-    expect(richFallback.chatIntro).toContain("DNS Audit");
-    expect(richFallback.chatIntro).toContain("dns-ops");
+    expect(
+      hasBotChatProfile({
+        chatIntro: "需求助手。重点覆盖：指令...关联项目覆盖 foo。",
+        starterPrompts: [{ label: "梳理「需求助手」当前重点事项", prompt: "old" }],
+      }),
+    ).toBe(false);
+    expect(
+      hasLegacyFallbackChatProfile({
+        chatIntro: "需求助手。关联项目覆盖 foo。",
+      }),
+    ).toBe(true);
   });
 
   it("produces clean localized user-centric fallback copy for the built-in default Bot", () => {

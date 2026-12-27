@@ -3,7 +3,9 @@ import {
   extractCloudListingDetailMeta,
   formatCardHighlightText,
   formatStoreLocalesLabel,
+  isBotStoreAuthRequiredError,
   normalizeCloudListingToStoreItem,
+  requiresBotvisAccountLoginForStoreInstall,
   resolveStoreProtectionMode,
   resolveStorePublisherType,
   type StoreCatalogItem,
@@ -37,6 +39,7 @@ export interface BotStoreDetailSheetProps {
   readonly environmentId: EnvironmentId | null;
   readonly item: StoreCatalogItem | null;
   readonly cloudListing: MobileCloudBotStoreListing | null;
+  readonly accountConnected: boolean;
   readonly installedBotId: string | null;
   readonly hasUpdate: boolean;
   readonly installing: boolean;
@@ -51,6 +54,7 @@ export interface BotStoreDetailSheetProps {
       readonly slotBindings: Readonly<Record<string, MobileBotPackCapabilitySlotBinding>>;
     },
   ) => Promise<void>;
+  readonly onRefreshAccountStatus?: (() => Promise<boolean>) | undefined;
   readonly onOpenInstalledBot: (botId: string) => void;
   readonly onOpenConnectors?: (() => void) | undefined;
   readonly onOpenDataHub?: (() => void) | undefined;
@@ -119,11 +123,13 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
     environmentId,
     item,
     cloudListing,
+    accountConnected,
     installedBotId,
     hasUpdate,
     installing,
     onClose,
     onInstall,
+    onRefreshAccountStatus,
     onOpenInstalledBot,
     onOpenConnectors,
     onOpenDataHub,
@@ -150,6 +156,9 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
   >({});
   const [installingDepId, setInstallingDepId] = useState<string | null>(null);
   const [depInstallNotice, setDepInstallNotice] = useState<string | null>(null);
+  const [checkingAccount, setCheckingAccount] = useState(false);
+  const [accountCheckHint, setAccountCheckHint] = useState<string | null>(null);
+  const [installErrorIsAuth, setInstallErrorIsAuth] = useState(false);
 
   const loadDetailAndPreflight = useCallback(
     async (envId: EnvironmentId, target: StoreCatalogItem) => {
@@ -206,6 +215,8 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
       setSlotBindings({});
       setInstallingDepId(null);
       setDepInstallNotice(null);
+      setAccountCheckHint(null);
+      setInstallErrorIsAuth(false);
       void loadDetailAndPreflight(environmentId, item);
     }, 0);
     return () => {
@@ -265,8 +276,42 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
     setInstallingDepId(null);
   };
 
+  const requiresLoginToInstall = requiresBotvisAccountLoginForStoreInstall({
+    source: effectiveItem?.source,
+    storeSlug: effectiveItem?.storeSlug,
+    accountConnected,
+  });
+
+  const handleRefreshAccount = async () => {
+    if (!onRefreshAccountStatus || checkingAccount) return;
+    void Haptics.selectionAsync();
+    setCheckingAccount(true);
+    setAccountCheckHint(null);
+    let connected = false;
+    try {
+      connected = await onRefreshAccountStatus();
+    } catch {
+      connected = false;
+    }
+    if (connected) {
+      setInstallError(null);
+      setInstallErrorIsAuth(false);
+      if (environmentId && effectiveItem) {
+        void loadDetailAndPreflight(environmentId, effectiveItem);
+      }
+    } else {
+      setAccountCheckHint(
+        t(
+          "Still not signed in on the connected host. Sign in under Settings → Account first.",
+          "已连接主机尚未登录 Botvis 账号，请先在桌面端/网页端「设置 → 账号」登录后再刷新。",
+        ),
+      );
+    }
+    setCheckingAccount(false);
+  };
+
   const canInstallNow = useMemo(() => {
-    if (!effectiveItem || checkingPreflight || installing) return false;
+    if (!effectiveItem || checkingPreflight || installing || requiresLoginToInstall) return false;
     if (!permissionsAccepted) return false;
     if (preflight && !preflight.osCompatible && !allowIncompatibleOs) return false;
     return true;
@@ -277,12 +322,14 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
     installing,
     permissionsAccepted,
     preflight,
+    requiresLoginToInstall,
   ]);
 
   const handleConfirmInstall = async () => {
     if (!effectiveItem || !canInstallNow) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setInstallError(null);
+    setInstallErrorIsAuth(false);
     try {
       await onInstall(effectiveItem, {
         acceptPermissions: permissionsAccepted,
@@ -292,6 +339,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
         slotBindings: effectiveSlotBindings,
       });
     } catch (err) {
+      setInstallErrorIsAuth(isBotStoreAuthRequiredError(err));
       setInstallError(err instanceof Error ? err.message : String(err));
     }
   };
@@ -499,7 +547,9 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                         <Text textRole="footnote" className="text-red-500">
                           {installError}
                         </Text>
-                        {effectiveItem.storeListingId && onReportInstallError ? (
+                        {!installErrorIsAuth &&
+                        effectiveItem.storeListingId &&
+                        onReportInstallError ? (
                           <Button
                             size="compact"
                             tone="secondary"
@@ -1136,7 +1186,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                 </ScrollView>
 
                 {/* Sticky Bottom CTA Bar */}
-                <View className="border-t border-border-subtle bg-screen px-4 py-3">
+                <View className="gap-2.5 border-t border-border-subtle bg-screen px-4 py-3">
                   {installedBotId && !hasUpdate ? (
                     <Button
                       fullWidth
@@ -1148,6 +1198,34 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                         onOpenInstalledBot(installedBotId);
                       }}
                     />
+                  ) : requiresLoginToInstall ? (
+                    <>
+                      <View className="gap-1 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2.5">
+                        <Text textRole="caption" className="font-t3-semibold text-foreground">
+                          {t("Botvis Account Sign-In Required", "下载安装需先登录 Botvis 账号")}
+                        </Text>
+                        <Text textRole="micro" className="leading-relaxed text-foreground-muted">
+                          {accountCheckHint ??
+                            t(
+                              "Sign in on your connected desktop/web host (Settings → Account), then tap below to refresh.",
+                              "请先在已连接的桌面端或网页端（设置 → 账号）登录 Botvis 账号，完成后点击下方按钮刷新。",
+                            )}
+                        </Text>
+                      </View>
+                      <Button
+                        fullWidth
+                        tone="primary"
+                        loading={checkingAccount}
+                        disabled={!onRefreshAccountStatus}
+                        label={
+                          checkingAccount
+                            ? t("Checking Sign-In Status...", "正在检测登录状态...")
+                            : t("I've Signed In · Refresh Status", "已完成登录 · 刷新状态")
+                        }
+                        icon="arrow.clockwise"
+                        onPress={() => void handleRefreshAccount()}
+                      />
+                    </>
                   ) : hasUpdate && onTriggerUpdate ? (
                     <Button
                       fullWidth

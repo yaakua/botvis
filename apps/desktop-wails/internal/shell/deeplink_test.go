@@ -22,6 +22,12 @@ func TestParseBotvisDeepLink(t *testing.T) {
 			wantOK:    true,
 		},
 		{
+			name:      "store install with autoInstall flag",
+			input:     "botvis://store/install/video-studio?autoInstall=1&source=web",
+			wantRoute: "/bot-store?autoInstall=1&install=video-studio&source=web",
+			wantOK:    true,
+		},
+		{
 			name:      "store bare root",
 			input:     "botvis://store",
 			wantRoute: "/bot-store",

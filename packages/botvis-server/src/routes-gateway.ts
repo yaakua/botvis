@@ -1069,6 +1069,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       readonly publisherType?: "official" | "developer" | undefined;
       readonly licenseType?: string | undefined;
     } | null = null;
+    if (body.cloudSlug || body.source === "cloud") {
+      ctx.cp.gateway.requireSignedInForBotStoreInstall();
+    }
     if (body.manifest) {
       manifest = body.manifest;
       source = body.source ?? "file";
@@ -1204,6 +1207,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const body = ctx.readBody() as unknown as BotPackUpdateApplyInput;
       const lock = getInstalledBotPack(ctx.cp, packInstanceId);
       if (!lock) throw new NotFoundError(`Installed Bot Pack "${packInstanceId}" not found`);
+      if (lock.source === "cloud" || body.cloudSlug) {
+        ctx.cp.gateway.requireSignedInForBotStoreInstall();
+      }
       let targetManifest = body.targetManifest;
       if (isStoreProtectedPack(lock)) {
         // C2 + C4: Never trust a client-supplied redacted manifest for store_protected packs.
@@ -1220,8 +1226,8 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         }
       } else if (!targetManifest) {
         const slug = body.cloudSlug?.trim() || lock.slug;
-        const detail = await ctx.cp.gateway.getCloudBotStoreListing(slug);
-        targetManifest = cloudListingToManifestV2(detail.listing);
+        const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug);
+        targetManifest = cloudListingToManifestV2(pulled.listing);
       }
       const updateAttemptId = NodeCrypto.randomUUID();
       try {

@@ -24,7 +24,7 @@ func ParseBotvisDeepLink(rawURL string) (string, bool) {
 	host := strings.ToLower(strings.TrimSpace(parsed.Host))
 	segments := splitCleanPathSegments(parsed.Path)
 
-	// botvis://store/install/<slug> (and optional ?version=...&source=...)
+	// botvis://store/install/<slug> (and optional ?version=...&source=...&autoInstall=1)
 	if host == "store" && len(segments) >= 2 && strings.EqualFold(segments[0], "install") {
 		slug := strings.TrimSpace(segments[1])
 		if slug == "" {
@@ -37,6 +37,9 @@ func ParseBotvisDeepLink(rawURL string) (string, bool) {
 		}
 		if src := strings.TrimSpace(parsed.Query().Get("source")); src != "" {
 			q.Set("source", src)
+		}
+		if autoInstall := strings.TrimSpace(parsed.Query().Get("autoInstall")); autoInstall != "" {
+			q.Set("autoInstall", autoInstall)
 		}
 		return "/bot-store?" + q.Encode(), true
 	}

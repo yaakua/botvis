@@ -2,6 +2,15 @@ export interface ParsedBotStoreDeepLink {
   readonly slug: string;
   readonly version?: string | undefined;
   readonly source?: string | undefined;
+  readonly autoInstall?: boolean | undefined;
+}
+
+function parseAutoInstallFlag(params: URLSearchParams): boolean | undefined {
+  const raw = params.get("autoInstall")?.trim().toLowerCase();
+  if (!raw) return undefined;
+  if (raw === "1" || raw === "true" || raw === "yes") return true;
+  if (raw === "0" || raw === "false" || raw === "no") return false;
+  return undefined;
 }
 
 /**
@@ -24,17 +33,21 @@ export function parseBotStoreInstallDeepLink(input: {
         .map((s) => s.trim())
         .filter(Boolean);
       if (host === "store" && segs[0]?.toLowerCase() === "install" && segs[1]) {
+        const autoInstall = parseAutoInstallFlag(parsed.searchParams);
         return {
           slug: decodeURIComponent(segs[1]),
           version: parsed.searchParams.get("version")?.trim() || undefined,
           source: parsed.searchParams.get("source")?.trim() || undefined,
+          ...(autoInstall !== undefined ? { autoInstall } : {}),
         };
       }
       if (host === "store" && segs.length === 1 && segs[0]) {
+        const autoInstall = parseAutoInstallFlag(parsed.searchParams);
         return {
           slug: decodeURIComponent(segs[0]),
           version: parsed.searchParams.get("version")?.trim() || undefined,
           source: parsed.searchParams.get("source")?.trim() || undefined,
+          ...(autoInstall !== undefined ? { autoInstall } : {}),
         };
       }
     } catch {
@@ -57,10 +70,12 @@ export function parseBotStoreInstallDeepLink(input: {
     if (/^botvis(?:-dev)?:\/\//iu.test(rawInstall)) {
       return parseBotStoreInstallDeepLink({ href: rawInstall });
     }
+    const autoInstall = parseAutoInstallFlag(params);
     return {
       slug: rawInstall,
       version: params.get("version")?.trim() || undefined,
       source: params.get("source")?.trim() || undefined,
+      ...(autoInstall !== undefined ? { autoInstall } : {}),
     };
   };
 

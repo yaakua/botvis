@@ -732,6 +732,7 @@ describe("Asset Hub Auto-Collection, Staging Lifecycle, Filtering, ZIP Bundle & 
       }
 
       if (url.includes("/v1/bot-store/bots/") && url.endsWith("/pull") && method === "POST") {
+        expect(auth).toMatch(/^Bearer bvk_live_/);
         const slug = url.split("/v1/bot-store/bots/")[1]!.replace(/\/pull$/, "");
         const existing = listings.get(slug)!;
         existing.installCount += 1;
@@ -794,11 +795,26 @@ describe("Asset Hub Auto-Collection, Staging Lifecycle, Filtering, ZIP Bundle & 
       expect(published.listing.slug).toBe("crossborder-radar");
       expect(published.listing.latestVersion).toBe("1.0.0");
 
-      // 2. Fresh anonymous new user discovers & pulls v1.0.0
+      // 2. Fresh anonymous new user can browse catalog, but MUST sign in before downloading/installing
       const list1 = await cpNewUser.gateway.listCloudBotStoreListings();
       expect(list1.items).toHaveLength(1);
       expect(list1.items[0]?.isOwner).toBe(false);
 
+      await expect(
+        cpNewUser.gateway.pullCloudBotStoreListing("crossborder-radar"),
+      ).rejects.toMatchObject({
+        status: 401,
+        code: "NOT_AUTHENTICATED",
+      });
+      await expect(
+        cpNewUser.gateway.fetchCloudBotStorePullPayload("crossborder-radar"),
+      ).rejects.toMatchObject({
+        status: 401,
+        code: "NOT_AUTHENTICATED",
+      });
+
+      // Sign in as new user -> pull & install succeeds with Bearer auth
+      await cpNewUser.gateway.connectPersonalApiKey("bvk_live_newuser_token_654321");
       const pulled1 = await cpNewUser.gateway.pullCloudBotStoreListing("crossborder-radar");
       expect(pulled1.action).toBe("installed");
       expect(pulled1.installedVersion).toBe("1.0.0");

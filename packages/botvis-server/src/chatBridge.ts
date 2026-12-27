@@ -4153,15 +4153,26 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
     readonly locale?: "zh" | "en" | undefined;
     readonly force?: boolean | undefined;
     readonly background?: boolean | undefined;
+    readonly preview?: boolean | undefined;
+    readonly draft?:
+      | {
+          readonly name?: string | undefined;
+          readonly description?: string | undefined;
+          readonly instructions?: string | undefined;
+          readonly customRoleLabel?: string | null | undefined;
+        }
+      | undefined;
   }) {
     const current = input.cp.store.getBot(input.botId);
     if (!current) return null;
 
-    if (!input.force && hasBotChatProfile(current)) {
+    if (!input.force && !input.preview && hasBotChatProfile(current)) {
       return { bot: current, generated: false };
     }
 
-    const existingDeferred = inFlightChatProfileGenerations.get(input.botId);
+    const existingDeferred = !input.preview
+      ? inFlightChatProfileGenerations.get(input.botId)
+      : null;
     if (existingDeferred && !input.force) {
       if (input.background) {
         return { bot: current, generated: false };
@@ -4170,8 +4181,10 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
       return { bot: resolvedBot, generated: true };
     }
 
-    const deferred = yield* Deferred.make<BotProfile>();
-    inFlightChatProfileGenerations.set(input.botId, deferred);
+    const deferred = !input.preview ? yield* Deferred.make<BotProfile>() : null;
+    if (deferred) {
+      inFlightChatProfileGenerations.set(input.botId, deferred);
+    }
 
     const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
     const projectsOpt = yield* Effect.serviceOption(ProjectService);
@@ -4185,9 +4198,26 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
         return resolvedBotRef;
       }
 
-      const managedProjects = input.cp.store.resolveBotManagedProjects(latestBot);
+      const candidateBot: BotProfile = input.draft
+        ? {
+            ...latestBot,
+            ...(input.draft.name !== undefined && input.draft.name.trim()
+              ? { name: input.draft.name.trim() }
+              : {}),
+            ...(input.draft.description !== undefined
+              ? { description: input.draft.description.trim() }
+              : {}),
+            ...(input.draft.instructions !== undefined
+              ? { instructions: input.draft.instructions.trim() }
+              : {}),
+            ...(input.draft.customRoleLabel !== undefined
+              ? { customRoleLabel: input.draft.customRoleLabel?.trim() || null }
+              : {}),
+          }
+        : latestBot;
+
       const isProtected = isStoreProtectedBot(input.cp, latestBot);
-      const safeBotForProfile = isProtected ? { ...latestBot, instructions: "" } : latestBot;
+      const safeBotForProfile = isProtected ? { ...candidateBot, instructions: "" } : candidateBot;
       const skills = isProtected
         ? []
         : input.cp.store.governance.listBotSkills(latestBot.id, { enabledOnly: true });
@@ -4205,7 +4235,7 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
         const resolved = resolveHostModelSelection(
           availableProviders,
           {},
-          latestBot,
+          candidateBot,
           systemDefaultSelection,
         );
 
@@ -4232,7 +4262,7 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
             commandId: createCommandId,
             threadId,
             projectId: project.id,
-            title: `${latestBot.name} Profile`,
+            title: `${candidateBot.name} Profile`,
             modelSelection: resolved.modelSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
@@ -4242,7 +4272,6 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
 
           const promptText = buildBotChatProfileAiPrompt({
             bot: safeBotForProfile,
-            managedProjects,
             skills,
             preferredLocale: input.locale,
           });
@@ -4286,10 +4315,18 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
 
       const finalProfile =
         generatedProfile ??
-        buildFallbackBotChatProfile(latestBot, input.locale, {
-          managedProjects,
+        buildFallbackBotChatProfile(candidateBot, input.locale, {
           skills,
         });
+
+      if (input.preview) {
+        resolvedBotRef = {
+          ...candidateBot,
+          chatIntro: finalProfile.chatIntro,
+          starterPrompts: [...finalProfile.starterPrompts],
+        };
+        return resolvedBotRef;
+      }
 
       const stillExists = input.cp.store.getBot(latestBot.id);
       if (stillExists && !hasBotResponsibilityChanged(latestBot, stillExists)) {
@@ -4304,10 +4341,33 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
     }).pipe(
       Effect.catch(() =>
         Effect.sync(() => {
+          if (input.preview) {
+            const fallbackProfile = buildFallbackBotChatProfile(
+              {
+                ...current,
+                ...(input.draft?.name?.trim() ? { name: input.draft.name.trim() } : {}),
+                ...(input.draft?.description !== undefined
+                  ? { description: input.draft.description.trim() }
+                  : {}),
+                ...(input.draft?.instructions !== undefined
+                  ? { instructions: input.draft.instructions.trim() }
+                  : {}),
+                ...(input.draft?.customRoleLabel !== undefined
+                  ? { customRoleLabel: input.draft.customRoleLabel?.trim() || null }
+                  : {}),
+              },
+              input.locale,
+            );
+            resolvedBotRef = {
+              ...current,
+              chatIntro: fallbackProfile.chatIntro,
+              starterPrompts: [...fallbackProfile.starterPrompts],
+            };
+            return resolvedBotRef;
+          }
           const stillExists = input.cp.store.getBot(input.botId);
           if (stillExists && !hasBotResponsibilityChanged(current, stillExists)) {
             const fallbackProfile = buildFallbackBotChatProfile(stillExists, input.locale, {
-              managedProjects: input.cp.store.resolveBotManagedProjects(stillExists),
               skills: input.cp.store.governance.listBotSkills(stillExists.id, {
                 enabledOnly: true,
               }),
@@ -4324,10 +4384,12 @@ export const ensureBotChatProfile = Effect.fn("BotvisChatBridge.ensureBotChatPro
       ),
       Effect.ensuring(
         Effect.gen(function* () {
-          if (inFlightChatProfileGenerations.get(input.botId) === deferred) {
-            inFlightChatProfileGenerations.delete(input.botId);
+          if (deferred) {
+            if (inFlightChatProfileGenerations.get(input.botId) === deferred) {
+              inFlightChatProfileGenerations.delete(input.botId);
+            }
+            yield* Deferred.succeed(deferred, resolvedBotRef).pipe(Effect.ignore);
           }
-          yield* Deferred.succeed(deferred, resolvedBotRef).pipe(Effect.ignore);
         }),
       ),
     );

@@ -172,6 +172,23 @@ describe("Antigravity permissions and questions", () => {
     expect(antigravityApprovalOptions(permissionRequest)[1]).not.toHaveProperty("warning");
   });
 
+  it("still offers Allow for this thread when the agent only returns allow_once", () => {
+    const onceOnly = {
+      ...permissionRequest,
+      options: [
+        { optionId: "run-this-time", name: "Allow", kind: "allow_once" as const },
+        { optionId: "stop-this-command", name: "Deny", kind: "reject_once" as const },
+      ],
+    } satisfies EffectAcpSchema.RequestPermissionRequest;
+
+    expect(antigravityApprovalOptions(onceOnly)).toEqual([
+      { decision: "accept", label: "Allow once" },
+      { decision: "acceptForSession", label: "Allow for this thread" },
+      { decision: "decline", label: "Deny" },
+      { decision: "cancel", label: "Cancel" },
+    ]);
+  });
+
   it("routes the captured native question to single-choice input, not approval", () => {
     expect(isAntigravityUserInputRequest(questionRequest)).toBe(true);
     expect(extractAntigravityUserInputQuestion(questionRequest)).toEqual({

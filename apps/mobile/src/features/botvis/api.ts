@@ -305,6 +305,10 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     chatIntro:
       typeof raw.chatIntro === "string" && raw.chatIntro.trim() ? raw.chatIntro.trim() : null,
     starterPrompts: normalizeBotStarterPrompts(raw.starterPrompts),
+    uiSurface:
+      raw.uiSurface && typeof raw.uiSurface === "object" && !Array.isArray(raw.uiSurface)
+        ? (raw.uiSurface as BotProfile["uiSurface"])
+        : null,
     customRoleLabel: typeof raw.customRoleLabel === "string" ? raw.customRoleLabel : null,
     projectScope: normalizeProjectScope(raw.projectScope),
     skillIds: Array.isArray(raw.skillIds) ? raw.skillIds.map(String) : [],
@@ -684,13 +688,16 @@ export const botvisMobileApi = {
   async ensureBotChatProfile(
     environmentId: EnvironmentId,
     botId: string,
-    opts?: { readonly locale?: "zh" | "en" | undefined },
+    opts?: { readonly locale?: "zh" | "en" | undefined; readonly force?: boolean | undefined },
   ): Promise<{ bot: BotRosterItem; generated: boolean }> {
     const raw = asRecord(
       await requestEnvironmentJson<unknown>(environmentId, {
         path: `${BOTVIS_HTTP_BASE_PATH}/bots/${encodeURIComponent(botId)}/chat-profile`,
         method: "POST",
-        body: opts?.locale ? { locale: opts.locale } : {},
+        body: {
+          ...(opts?.locale ? { locale: opts.locale } : {}),
+          ...(opts?.force ? { force: true } : {}),
+        },
       }),
     );
     return {

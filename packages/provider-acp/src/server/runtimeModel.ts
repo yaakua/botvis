@@ -563,7 +563,12 @@ function extractToolCallCommand(
   kind: string | undefined,
 ): string | undefined {
   if (isRecord(rawInput)) {
-    const directCommand = normalizeCommandValue(rawInput.command);
+    const directCommand =
+      normalizeCommandValue(rawInput.command) ??
+      normalizeCommandValue(rawInput.CommandLine) ??
+      normalizeCommandValue(rawInput.commandLine) ??
+      normalizeCommandValue(rawInput.command_line) ??
+      normalizeCommandValue(rawInput.cmd);
     if (directCommand) {
       return directCommand;
     }
@@ -1321,8 +1326,9 @@ export function withTrackedPermissionToolCall(
 
 export function parsePermissionRequest(
   params: EffectAcpSchema.RequestPermissionRequest,
+  normalizeToolCall?: (toolCall: AcpToolCallState) => AcpToolCallState,
 ): AcpPermissionRequest {
-  const toolCall = makeToolCallState(
+  const rawToolCall = makeToolCallState(
     {
       toolCallId: params.toolCall.toolCallId,
       title: params.toolCall.title,
@@ -1335,7 +1341,12 @@ export function parsePermissionRequest(
     },
     { fallbackStatus: "pending" },
   );
-  const kind = normalizeToolKind(params.toolCall.kind) ?? "unknown";
+  const toolCall =
+    rawToolCall !== undefined && normalizeToolCall !== undefined
+      ? normalizeToolCall(rawToolCall)
+      : rawToolCall;
+  const kind =
+    normalizeToolKind(params.toolCall.kind) ?? normalizeToolKind(toolCall?.kind) ?? "unknown";
   const detail =
     toolCall?.command ??
     toolCall?.title ??

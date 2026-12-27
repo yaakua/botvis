@@ -11,7 +11,14 @@ import type {
   McpConnectorDomain,
 } from "@botvis/contracts";
 
+import {
+  isBotStoreAuthRequiredError,
+  requiresBotvisAccountLoginForStoreInstall,
+} from "@t3tools/client-runtime/bot-store";
+
 import { getMcpDomainLabel } from "./botvisConnectors.logic.ts";
+
+export { isBotStoreAuthRequiredError, requiresBotvisAccountLoginForStoreInstall };
 
 export interface BotStoreDeployOptions extends Pick<
   BotPackInstallInput,
@@ -135,9 +142,11 @@ export function canConfirmBotPackInstall(params: {
   readonly preflight: BotPackPreflightReport | null;
   readonly permissionsAccepted: boolean;
   readonly allowIncompatibleOs: boolean;
+  readonly requiresLogin?: boolean | undefined;
   readonly connectorGapCount?: number | undefined;
   readonly connectorGapsAcknowledged?: boolean | undefined;
 }): boolean {
+  if (params.requiresLogin) return false;
   if (params.checkingDeps) return false;
   if (params.preflight && !params.permissionsAccepted) return false;
   if (params.preflight && !params.preflight.osCompatible && !params.allowIncompatibleOs) {

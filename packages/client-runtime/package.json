@@ -683,6 +683,10 @@
       "types": "./src/botSource.ts",
       "default": "./src/botSource.ts"
     },
+    "./bot-welcome": {
+      "types": "./src/botWelcome.ts",
+      "default": "./src/botWelcome.ts"
+    },
     "./developer-center": {
       "types": "./src/developer-center/index.ts",
       "default": "./src/developer-center/index.ts"

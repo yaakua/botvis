@@ -6104,6 +6104,7 @@ describe("AcpAdapterV2", () => {
               { name: "ELECTRON_RUN_AS_NODE", value: "1" },
               { name: "T3_ACP_MCP_ENDPOINT", value: "http://127.0.0.1:43123/mcp" },
               { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer target-thread-token" },
+              { name: "T3_ACP_MCP_EXPOSURE", value: "gateway" },
             ],
           },
         ],
@@ -6832,6 +6833,148 @@ describe("AcpAdapterV2", () => {
       yield* Fiber.join(turnFiber);
       assert.deepEqual(outcome, { outcome: "selected", optionId });
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "auto-approves subsequent permission requests in the same session after acceptForSession",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
+        let runtimeInput: AcpAdapterV2RuntimeInput | undefined;
+        const makeRuntime = makeMockRuntime({
+          childProcessSpawner,
+          mockAgentPath,
+          environment: { T3_ACP_HANG_PROMPT_FOREVER: "1" },
+          wrapRuntime: (runtime) => ({
+            ...runtime,
+            handleRequestPermission: (handler) =>
+              Effect.sync(() => {
+                requestPermission = handler;
+              }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
+          }),
+        });
+        const instanceId = ProviderInstanceId.make("acp-test-session-auto-approve");
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            interruptPromptOnCancel: true,
+            makeRuntime: (input) =>
+              Effect.sync(() => {
+                runtimeInput = input;
+              }).pipe(Effect.andThen(makeRuntime(input))),
+          },
+          selfInvocation,
+          clientTerminals: {},
+        });
+        const threadId = ThreadId.make("thread-acp-session-auto-approve");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-session-auto-approve"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const turnFiber = yield* runtime
+          .startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread,
+              instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+            }),
+          )
+          .pipe(Effect.forkScoped);
+        if (requestPermission === undefined) {
+          return yield* Effect.die("ACP runtime must register a permission handler");
+        }
+
+        const onceOnlyOptions = [
+          { optionId: "allow-once", name: "Allow once", kind: "allow_once" as const },
+          { optionId: "reject-once", name: "Reject", kind: "reject_once" as const },
+        ];
+        const firstPermissionFiber = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: {
+              toolCallId: "session-approve-1",
+              title: "Ran command",
+              kind: "execute",
+              rawInput: { CommandLine: "echo first" },
+            },
+            options: onceOnlyOptions,
+          },
+          { requestId: "session-approve-req-1", method: "session/request_permission" },
+        ).pipe(Effect.forkScoped);
+
+        const pending = Option.getOrThrow(
+          yield* runtime.events.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "runtime_request.updated" &&
+                event.runtimeRequest.status === "pending",
+            ),
+            Stream.runHead,
+          ),
+        );
+        if (
+          pending.type !== "runtime_request.updated" ||
+          pending.runtimeRequest.providerTurnId === null
+        ) {
+          return yield* Effect.die("Expected an ACP approval request");
+        }
+        const responseFiber = yield* runtime
+          .respondToRuntimeRequest({
+            requestId: pending.runtimeRequest.id,
+            decision: "acceptForSession",
+          })
+          .pipe(Effect.forkScoped);
+        const firstOutcome = yield* Fiber.join(firstPermissionFiber);
+        if (runtimeInput?.onOutgoingResponse === undefined) {
+          return yield* Effect.die("ACP runtime must expose native response acknowledgements");
+        }
+        yield* runtimeInput.onOutgoingResponse("session-approve-req-1");
+        yield* Fiber.join(responseFiber);
+        assert.deepEqual(firstOutcome.outcome, { outcome: "selected", optionId: "allow-once" });
+
+        // A second permission request in the same session auto-approves immediately without prompting.
+        const secondOutcome = yield* requestPermission(
+          {
+            sessionId: "mock-session-1",
+            toolCall: {
+              toolCallId: "session-approve-2",
+              title: "Ran command",
+              kind: "execute",
+              rawInput: { CommandLine: "echo second" },
+            },
+            options: onceOnlyOptions,
+          },
+          { requestId: "session-approve-req-2", method: "session/request_permission" },
+        );
+        assert.deepEqual(secondOutcome.outcome, { outcome: "selected", optionId: "allow-once" });
+
+        yield* runtime.interruptTurn({
+          providerThread,
+          providerTurnId: pending.runtimeRequest.providerTurnId,
+        });
+        yield* Fiber.join(turnFiber);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("replaces the ACP session and clears conversation state on rollback", () =>

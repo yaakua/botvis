@@ -1,3 +1,4 @@
+import { sanitizeBotChatIntro } from "@t3tools/client-runtime/bot-welcome";
 import {
   isScheduleChildConversationId,
   isThreadPendingApprovalOrInput,
@@ -684,9 +685,10 @@ export function resolveBotRowPreview(input: {
     return formattedDesc;
   }
 
+  const cleanIntro = sanitizeBotChatIntro(bot.chatIntro);
   const localizedIntro = localizeDescription
-    ? localizeDescription(bot.chatIntro ?? undefined)
-    : (bot.chatIntro ?? "");
+    ? localizeDescription(cleanIntro ?? undefined)
+    : (cleanIntro ?? "");
   const formattedIntro = formatBotPreviewText(localizedIntro);
   if (formattedIntro) {
     return formattedIntro;

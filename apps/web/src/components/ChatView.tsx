@@ -3730,19 +3730,10 @@ export default function ChatView(props: ChatViewProps) {
     (folders: Parameters<ChatComposerHandle["addDroppedFolders"]>[0]) =>
       composerRef.current?.addDroppedFolders(folders),
   );
-  const [dismissedApprovalDialogIds, setDismissedApprovalDialogIds] = useState<
-    ReadonlySet<RuntimeRequestId>
-  >(() => new Set());
   const [openedApprovalDialogId, setOpenedApprovalDialogId] = useState<RuntimeRequestId | null>(
     null,
   );
   const handleOpenApprovalDialogStable = useStableCallback((requestId: RuntimeRequestId) => {
-    setDismissedApprovalDialogIds((prev) => {
-      if (!prev.has(requestId)) return prev;
-      const next = new Set(prev);
-      next.delete(requestId);
-      return next;
-    });
     setOpenedApprovalDialogId(requestId);
   });
   // Above the early return, where React Compiler can cache it for the side chat pane.
@@ -3891,21 +3882,12 @@ export default function ChatView(props: ChatViewProps) {
   const isApprovalDialogOpen =
     dialogPendingApproval !== null &&
     canOperateThread &&
-    (openedApprovalDialogId === dialogPendingApproval.requestId ||
-      (runtimeMode !== "full-access" &&
-        !dismissedApprovalDialogIds.has(dialogPendingApproval.requestId)));
+    openedApprovalDialogId === dialogPendingApproval.requestId;
 
   const handleApprovalDialogOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) return;
-    if (dialogPendingApproval) {
-      setDismissedApprovalDialogIds((prev) => {
-        if (prev.has(dialogPendingApproval.requestId)) return prev;
-        const next = new Set(prev);
-        next.add(dialogPendingApproval.requestId);
-        return next;
-      });
+    if (!nextOpen) {
+      setOpenedApprovalDialogId(null);
     }
-    setOpenedApprovalDialogId(null);
   };
 
   const composerToolsAction = embedded ? null : botMode ? (

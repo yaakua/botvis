@@ -22,6 +22,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 
 import {
+  bumpBotvisEventVersion,
   openBotvisCreditTopupModal,
   openBotvisWelcomeOnboarding,
   syncBotvisAccountSummary,
@@ -248,6 +249,7 @@ export function BotvisAccountGatewaySettingsPage() {
       const next = await api.logoutAccount();
       setAccount(next);
       syncBotvisAccountSummary(next);
+      bumpBotvisEventVersion();
       setNotice({
         kind: "ok",
         text: t("Signed out and purged local account tokens.", "已安全退出并清除本地登录令牌。"),
