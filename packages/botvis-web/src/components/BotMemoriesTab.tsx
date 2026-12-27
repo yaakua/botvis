@@ -216,6 +216,24 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
     }
   };
 
+  const handleRevertMemory = async (entry: BotMemoryEntry) => {
+    setBusyKey(`revert:${entry.id}`);
+    setError(null);
+    try {
+      const result = await api.revertMemory(entry.id);
+      setNotice(
+        result.restoredMemory
+          ? t("Reverted and restored the previous version.", "已撤销并恢复旧版记忆。")
+          : t("Reverted automatic memory.", "已撤销该自动记忆。"),
+      );
+      bumpBotvisEventVersion();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to revert memory", "撤销记忆失败"));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleSetStatus = async (entry: BotMemoryEntry, status: BotMemoryStatus) => {
     setBusyKey(`status:${entry.id}`);
     setError(null);
@@ -498,9 +516,9 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
             const linkedEntityIds = entry.linkedEntityIds ?? [];
             const sharingBadgeText =
               entry.scope === "global"
-                ? t("Global Shared · All AI Apps", "全局共享 · 全部 AI 应用可见")
+                ? t("Global Shared · All Bots", "全局共享 · 全部 Bot 可见")
                 : entry.scope === "project"
-                  ? t("Project Shared · Cross-App", "项目共享 · 跨 AI 应用")
+                  ? t("Project Shared · Cross-Bot", "项目共享 · 跨 Bot")
                   : scopeLabel(entry.scope);
             return (
               <div key={entry.id} className="space-y-2 p-4 leading-relaxed">
@@ -549,6 +567,10 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                     {entry.createdBy === "bot_auto" ? (
                       <Badge size="sm" variant="outline">
                         {t("Auto-recorded", "自动记录")}
+                      </Badge>
+                    ) : entry.createdBy === "proactive_auto" ? (
+                      <Badge size="sm" variant="outline">
+                        {t("Auto-healed", "主动校正")}
                       </Badge>
                     ) : null}
                   </div>
@@ -670,6 +692,17 @@ export function BotMemoriesTab({ botId, bots = [], projects }: BotMemoriesTabPro
                           )}
                           {entry.userLocked ? t("Unlock", "解锁") : t("Lock", "锁定")}
                         </Button>
+                        {entry.supersedesMemoryId && entry.status === "active" ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busyKey !== null}
+                            onClick={() => void handleRevertMemory(entry)}
+                          >
+                            <RotateCcwIcon className="size-3" />
+                            {t("Restore previous", "恢复旧版")}
+                          </Button>
+                        ) : null}
                         {entry.status === "forgotten" ? (
                           <Button
                             size="xs"

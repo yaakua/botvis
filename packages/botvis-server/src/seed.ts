@@ -10,7 +10,7 @@ export const DEFAULT_SUPERVISOR_CONVERSATION_ID = DEFAULT_CONVERSATION_ID;
 
 const DEFAULT_MEMORY_POLICY = {
   autoRecordRoutineFacts: true,
-  confirmOnConflictUpdate: true,
+  confirmOnConflictUpdate: false,
   confirmOnForget: true,
   confirmOnCrossProjectPromote: true,
 } as const;
@@ -27,7 +27,7 @@ export const DEFAULT_PERSONAL_BOT: BotProfile = {
   description:
     "Your self-growing personal Bot across managed projects. Edit its instructions, scope, or create more Bots anytime.",
   instructions:
-    "You are a self-growing personal Agent independent of any single repository. Chat freely without requiring a project binding, dispatch tasks across managed projects when asked, record routine facts quietly, and ask before conflict updates, forgetting, or cross-project promotions.",
+    "You are a self-growing personal Agent independent of any single repository. Chat freely without requiring a project binding, dispatch tasks across managed projects when asked, and record reusable facts, preferences, and lessons automatically as on-demand memories with one-click undo instead of interrupting the user with confirmation popups.",
   projectScope: { mode: "all" },
   skillIds: [],
   memoryPolicy: { ...DEFAULT_MEMORY_POLICY },

@@ -164,15 +164,18 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(first.marker).toBeTruthy();
           expect(first.update).toBeUndefined();
 
-          const proposals = cp.store.governance.listMemoryProposals({
-            botId: bot.id,
-            status: "pending",
+          const globalMemories = cp.store.governance.listBotMemories({
+            scope: "global",
+            status: "active",
           });
-          expect(proposals).toHaveLength(1);
-          expect(proposals[0]?.targetScope).toBe("global");
-          expect(proposals[0]?.proposedContent).toContain(
-            "Always run smoke tests after deployment",
+          const capturedGlobal = globalMemories.find((m) =>
+            m.content?.includes("Always run smoke tests after deployment"),
           );
+          expect(capturedGlobal).toBeDefined();
+          expect(capturedGlobal?.recallMode).toBe("on_demand");
+          expect(
+            cp.store.governance.listMemoryProposals({ botId: bot.id, status: "pending" }),
+          ).toHaveLength(0);
 
           const enrichments = cp.store.inbox.listThreadTurnContexts(`botvis:conv:${conv.id}`);
           expect(enrichments).toHaveLength(1);
@@ -180,10 +183,10 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(enrichments[0]?.botId).toBe(bot.id);
           expect(enrichments[0]?.citations?.length).toBeGreaterThanOrEqual(1);
           expect(enrichments[0]?.projectHints?.map((h) => h.id)).toEqual([beta.id]);
-          expect(enrichments[0]?.memoryProposalIds).toEqual([proposals[0]!.id]);
+          expect(enrichments[0]?.autoRecordedMemoryIds).toEqual([capturedGlobal!.id]);
 
           expect(events.some((e) => e.type === "thread.context_updated")).toBe(true);
-          expect(events.some((e) => e.type === "memory_proposal.created")).toBe(true);
+          expect(events.some((e) => e.type === "memory.saved")).toBe(true);
 
           // Unchanged follow-up turn returns update: ""
           const second = yield* resolveBotvisTurnContext(
@@ -592,7 +595,13 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           const global = ask("global", "全局记住：默认使用中文");
           yield* resolveBotvisTurnContext(cp, global);
           yield* resolveBotvisTurnContext(cp, global);
-          expect(cp.store.governance.listMemoryProposals()).toHaveLength(1);
+          const globalSaved = cp.store.governance.listBotMemories({
+            scope: "global",
+            status: "active",
+          });
+          expect(globalSaved).toHaveLength(1);
+          expect(globalSaved[0]?.recallMode).toBe("on_demand");
+          expect(cp.store.governance.listMemoryProposals()).toHaveLength(0);
 
           // Colloquial Chinese "你帮我记住..." saves into the current Bot's memory (not global)
           // and notifies the turn context so the model confirms or refines in place without duplicating.
@@ -615,8 +624,10 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(colloquial.text).toContain("[Botvis Memory Note]");
           expect(colloquial.text).toContain(egoMem!.id);
           expect(colloquial.text).toContain("do not write it to global `instructions_update`");
-          expect(cp.store.governance.listBotMemories({ scope: "global" })).toHaveLength(0);
-          expect(cp.store.governance.listMemoryProposals()).toHaveLength(1);
+          expect(
+            cp.store.governance.listBotMemories({ scope: "global", status: "active" }),
+          ).toHaveLength(1);
+          expect(cp.store.governance.listMemoryProposals()).toHaveLength(0);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
@@ -722,7 +733,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             content: "Alpha uses Astro",
             recallReason: "text",
           });
-          expect(enrichments[0]?.memoryProposalIds).toHaveLength(1);
+          expect(enrichments[0]?.autoRecordedMemoryIds).toHaveLength(1);
           expect(enrichments[0]?.projectHints?.map((p) => p.id)).toEqual([beta.id]);
           expect(events.some((e) => e.type === "thread.context_updated")).toBe(true);
 

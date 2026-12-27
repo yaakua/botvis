@@ -1760,18 +1760,30 @@ describe("botvis MCP tools & clean prompt builders", () => {
               botThreadId,
             );
             expect(refinedRes.isError).toBe(false);
-            expect(JSON.parse((refinedRes.content[0] as { text: string }).text).status).toBe(
-              "updated",
-            );
+            const refinedPayload = JSON.parse((refinedRes.content[0] as { text: string }).text) as {
+              status: string;
+              memory: { id: string; recallMode: string };
+              supersededMemoryId: string;
+            };
+            expect(refinedPayload.status).toBe("updated");
+            expect(refinedPayload.supersededMemoryId).toBe(savedPayload.memory.id);
             expect(
-              cp.store.governance.listBotMemories({ botId: videoBot.id, scope: "bot" }),
+              cp.store.governance.listBotMemories({
+                botId: videoBot.id,
+                scope: "bot",
+                status: "active",
+              }),
             ).toHaveLength(1);
+            expect(cp.store.governance.getBotMemory(savedPayload.memory.id)?.status).toBe(
+              "superseded",
+            );
 
-            // 3. Global scope creates a pending proposal instead of silently writing global memory
+            // 3. Global scope saves directly as on_demand without a confirmation popup and can be undone in one click
             const globalRes = yield* invoke(
               "botvis_save_memory",
               {
                 scope: "global",
+                recallMode: "always",
                 content: "所有跨项目脚本统一通过 Secret Vault 读取凭据。",
               },
               botThreadId,
@@ -1779,13 +1791,25 @@ describe("botvis MCP tools & clean prompt builders", () => {
             expect(globalRes.isError).toBe(false);
             const globalPayload = JSON.parse((globalRes.content[0] as { text: string }).text) as {
               status: string;
-              proposalId: string;
+              memory: { id: string; scope: string; recallMode: string };
+              note?: string;
             };
-            expect(globalPayload.status).toBe("pending_proposal");
-            expect(cp.store.governance.listBotMemories({ scope: "global" })).toHaveLength(0);
+            expect(globalPayload.status).toBe("saved");
+            expect(globalPayload.memory.scope).toBe("global");
+            expect(globalPayload.memory.recallMode).toBe("on_demand");
+            expect(globalPayload.note).toContain("on_demand");
+            expect(
+              cp.store.governance.listBotMemories({ scope: "global", status: "active" }),
+            ).toHaveLength(1);
             expect(
               cp.store.governance.listMemoryProposals({ targetScope: "global", status: "pending" }),
-            ).toHaveLength(1);
+            ).toHaveLength(0);
+            // Undo global memory in one click
+            const revertedGlobal = cp.store.governance.revertBotMemory(globalPayload.memory.id);
+            expect(revertedGlobal.revertedMemory.status).toBe("forgotten");
+            expect(
+              cp.store.governance.listBotMemories({ scope: "global", status: "active" }),
+            ).toHaveLength(0);
 
             // 4. Project chat defaults to shared project scope and rejects bot scope
             const projSave = yield* invoke(
@@ -1873,10 +1897,10 @@ describe("botvis MCP tools & clean prompt builders", () => {
             expect(longPayload.memory.recallMode).toBe("on_demand");
             expect(longPayload.note).toContain("on_demand");
 
-            // 5b. requireConfirmation: true creates pending proposals for bot/project/update
-            // without saving immediately, links memoryProposalIds to thread context, and allows
-            // multiple distinct proposals in the same thread.
-            const confirmFirst = yield* invoke(
+            // 5b. Auto-saves directly (even if legacy requireConfirmation: true is passed),
+            // attaches autoRecordedMemoryIds to thread enrichment for lightweight Undo, and
+            // deduplicates repeated saves without creating confirmation popups.
+            const autoFirst = yield* invoke(
               "botvis_save_memory",
               {
                 content: "竖屏 App 演示一律采用 756x1644 Hero 全画幅大手机布局（禁小框分栏）",
@@ -1887,17 +1911,16 @@ describe("botvis MCP tools & clean prompt builders", () => {
               },
               botThreadId,
             );
-            expect(confirmFirst.isError).toBe(false);
-            const confirmFirstPayload = JSON.parse(
-              (confirmFirst.content[0] as { text: string }).text,
-            ) as { status: string; scope: string; proposalId: string };
-            expect(confirmFirstPayload.status).toBe("pending_proposal");
-            expect(confirmFirstPayload.scope).toBe("bot");
-            expect(
-              cp.store.governance.getMemoryProposal(confirmFirstPayload.proposalId)?.status,
-            ).toBe("pending");
-            // Repeating the exact same proposal deduplicates to the existing pending proposal
-            const confirmDup = yield* invoke(
+            expect(autoFirst.isError).toBe(false);
+            const autoFirstPayload = JSON.parse(
+              (autoFirst.content[0] as { text: string }).text,
+            ) as { status: string; memory: { id: string; scope: string; recallMode: string } };
+            expect(autoFirstPayload.status).toBe("saved");
+            expect(autoFirstPayload.memory.scope).toBe("bot");
+            expect(autoFirstPayload.memory.recallMode).toBe("on_demand");
+
+            // Repeating the exact same save is a no-op
+            const autoDup = yield* invoke(
               "botvis_save_memory",
               {
                 content: "竖屏 App 演示一律采用 756x1644 Hero 全画幅大手机布局（禁小框分栏）",
@@ -1905,53 +1928,54 @@ describe("botvis MCP tools & clean prompt builders", () => {
               },
               botThreadId,
             );
-            expect(confirmDup.isError).toBe(false);
-            const confirmDupPayload = JSON.parse(
-              (confirmDup.content[0] as { text: string }).text,
-            ) as { proposalId: string };
-            expect(confirmDupPayload.proposalId).toBe(confirmFirstPayload.proposalId);
+            expect(autoDup.isError).toBe(false);
+            const autoDupPayload = JSON.parse((autoDup.content[0] as { text: string }).text) as {
+              status: string;
+              memory: { id: string };
+            };
+            expect(autoDupPayload.status).toBe("unchanged");
+            expect(autoDupPayload.memory.id).toBe(autoFirstPayload.memory.id);
 
-            // A second distinct proposal in the same thread gets its own proposal ID (no sourceRef collision)
-            const confirmSecond = yield* invoke(
+            const autoSecond = yield* invoke(
               "botvis_save_memory",
               {
                 content: "导出演示视频前必须做首帧和尾帧清晰度抽检",
                 category: "constraint",
-                requireConfirmation: true,
               },
               botThreadId,
             );
-            expect(confirmSecond.isError).toBe(false);
-            const confirmSecondPayload = JSON.parse(
-              (confirmSecond.content[0] as { text: string }).text,
-            ) as { status: string; proposalId: string };
-            expect(confirmSecondPayload.status).toBe("pending_proposal");
-            expect(confirmSecondPayload.proposalId).not.toBe(confirmFirstPayload.proposalId);
+            expect(autoSecond.isError).toBe(false);
+            const autoSecondPayload = JSON.parse(
+              (autoSecond.content[0] as { text: string }).text,
+            ) as { status: string; memory: { id: string } };
+            expect(autoSecondPayload.status).toBe("saved");
 
-            // Both proposal IDs are attached to the thread's turn enrichment
+            // Both auto-recorded memory IDs are attached to the thread's turn enrichment
             const botTurnEnrichments = cp.store.inbox.listThreadTurnContexts(String(botThreadId));
-            const linkedProposalIds = botTurnEnrichments.flatMap((e) => e.memoryProposalIds ?? []);
-            expect(linkedProposalIds).toContain(confirmFirstPayload.proposalId);
-            expect(linkedProposalIds).toContain(confirmSecondPayload.proposalId);
+            const linkedAutoIds = botTurnEnrichments.flatMap((e) => e.autoRecordedMemoryIds ?? []);
+            expect(linkedAutoIds).toContain(autoFirstPayload.memory.id);
+            expect(linkedAutoIds).toContain(autoSecondPayload.memory.id);
+            expect(cp.store.governance.listMemoryProposals({ status: "pending" })).toHaveLength(0);
 
-            // Update proposal via memoryId + requireConfirmation: true does not overwrite until accepted
-            const confirmUpdate = yield* invoke(
+            // Refining via memoryId supersedes non-destructively so users can restore the old version in one click
+            const autoUpdate = yield* invoke(
               "botvis_save_memory",
               {
-                memoryId: savedPayload.memory.id,
+                memoryId: refinedPayload.memory.id,
                 content: "视频封面统一使用 3:4 亮色编辑风格并内嵌 1.25 秒片头",
                 requireConfirmation: true,
               },
               botThreadId,
             );
-            expect(confirmUpdate.isError).toBe(false);
-            const confirmUpdatePayload = JSON.parse(
-              (confirmUpdate.content[0] as { text: string }).text,
-            ) as { status: string; proposalId: string };
-            expect(confirmUpdatePayload.status).toBe("pending_proposal");
-            expect(
-              cp.store.governance.getMemoryProposal(confirmUpdatePayload.proposalId)?.action,
-            ).toBe("update");
+            expect(autoUpdate.isError).toBe(false);
+            const autoUpdatePayload = JSON.parse(
+              (autoUpdate.content[0] as { text: string }).text,
+            ) as { status: string; memory: { id: string }; supersededMemoryId: string };
+            expect(autoUpdatePayload.status).toBe("updated");
+            expect(autoUpdatePayload.supersededMemoryId).toBe(refinedPayload.memory.id);
+            const revertedUpdate = cp.store.governance.revertBotMemory(autoUpdatePayload.memory.id);
+            expect(revertedUpdate.restoredMemory?.id).toBe(refinedPayload.memory.id);
+            expect(revertedUpdate.restoredMemory?.status).toBe("active");
 
             // 6. Rejects secrets, locked edits/forgets, plan mode, subagents, and webhooks
             const secretRes = yield* invoke(

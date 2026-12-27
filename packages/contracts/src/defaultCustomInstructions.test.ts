@@ -37,14 +37,18 @@ it("ships minimal default instructions without legacy UpComputer delegation or o
     /^Change these shared instructions only when the user explicitly asks/,
   );
   expect(DEFAULT_CUSTOM_INSTRUCTIONS).toContain("botvis_save_memory");
-  expect(DEFAULT_CUSTOM_INSTRUCTIONS).toContain("requireConfirmation: true");
+  expect(DEFAULT_CUSTOM_INSTRUCTIONS).not.toContain("requireConfirmation: true");
+  expect(DEFAULT_CUSTOM_INSTRUCTIONS).toContain("one-click Undo");
   expect(upgradeCustomInstructions(DEFAULT_CUSTOM_INSTRUCTIONS)).toBe(DEFAULT_CUSTOM_INSTRUCTIONS);
 });
 
-it("upgrades the earlier Botvis default instructions to mention requireConfirmation popup", () => {
+it("upgrades earlier Botvis default instructions (including requireConfirmation) to auto-memory", () => {
   const previousBotvisDefault =
     "Change these shared instructions only when the user explicitly asks to edit global Settings -> Instructions (all-chats or task-workflow rules), never for ordinary Bot or project memories. Follow a preference the user states for the current work now; do not save it unasked. When the user asks to remember a preference, habit, or rule in a Bot or project chat, save it to Botvis layered memory with botvis_save_memory (defaulting to the current Bot or project) instead of instructions_update; use instructions_update only when explicitly editing Settings -> Instructions, and put rules for one task agent into that agent's own instructions.";
+  const previousConfirmDefault =
+    "Change these shared instructions only when the user explicitly asks to edit global Settings -> Instructions (all-chats or task-workflow rules), never for ordinary Bot or project memories. Follow a preference the user states for the current work now; do not save it silently unasked. If saving a preference, rule, or lesson seems useful, call botvis_save_memory with requireConfirmation: true so a Save or Don't save confirmation dialog pops up instead of asking in plain text. When the user explicitly asks to remember something in a Bot or project chat, save it to Botvis layered memory with botvis_save_memory (defaulting to the current Bot or project) instead of instructions_update; use instructions_update only when explicitly editing Settings -> Instructions, and put rules for one task agent into that agent's own instructions.";
   expect(upgradeCustomInstructions(previousBotvisDefault)).toBe(DEFAULT_CUSTOM_INSTRUCTIONS);
+  expect(upgradeCustomInstructions(previousConfirmDefault)).toBe(DEFAULT_CUSTOM_INSTRUCTIONS);
 });
 
 it("upgrades an untouched saved UpComputer default to the Botvis default", () => {

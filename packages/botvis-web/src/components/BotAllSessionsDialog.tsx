@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   SESSION_TIME_RANGE_OPTIONS,
   type SessionTimeRange,
@@ -147,6 +148,7 @@ export function SessionOwnerAvatar({
           botId={item.bot.id}
           state={resolveBotCharacterState(item.bot)}
           size={30}
+          storeApp={isStoreInstalledAiApp(item.bot)}
           decorative
         />
       ) : item.project ? (
@@ -491,7 +493,7 @@ export function BotAllSessionsDialog({
                 {(
                   [
                     { id: "all", label: t("All", "全部"), count: model.items.length },
-                    { id: "bot", label: t("AI Apps", "AI 应用"), count: model.sourceCounts.bot },
+                    { id: "bot", label: t("Bots", "Bot"), count: model.sourceCounts.bot },
                     {
                       id: "project",
                       label: t("Projects", "项目"),

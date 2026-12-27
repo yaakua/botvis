@@ -180,6 +180,7 @@ export const BOTVIS_HTTP_ROUTES = {
   memoryHistoryOptimization: `${BOTVIS_HTTP_BASE_PATH}/memories/history-optimization`,
   memoryById: `${BOTVIS_HTTP_BASE_PATH}/memories/:memoryId`,
   memoryPromote: `${BOTVIS_HTTP_BASE_PATH}/memories/:memoryId/promote`,
+  memoryRevert: `${BOTVIS_HTTP_BASE_PATH}/memories/:memoryId/revert`,
   memoryProposalsAll: `${BOTVIS_HTTP_BASE_PATH}/memory-proposals`,
   memoryProposalResolveGlobal: `${BOTVIS_HTTP_BASE_PATH}/memory-proposals/:proposalId/resolve`,
   ontologyGraph: `${BOTVIS_HTTP_BASE_PATH}/ontology/graph`,

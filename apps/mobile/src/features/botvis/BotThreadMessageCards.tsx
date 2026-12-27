@@ -1,3 +1,9 @@
+import {
+  describeAutoMemoryNotice,
+  formatAutoMemoryHeadline,
+  formatAutoMemoryScopeLabel,
+  formatAutoMemoryUndoLabel,
+} from "@t3tools/shared/botvisAutoMemory";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
@@ -8,6 +14,7 @@ import { cn } from "../../lib/cn";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import { formatChoiceCardSubmission } from "./threadContext.logic";
 import type {
+  BotAutoMemoryEntry,
   BotChoiceCard,
   BotProjectActionProposal,
   BotQuickCommandProposal,
@@ -413,6 +420,113 @@ export function BotQuickCommandProposalCardMobile({
           </Text>
         </Pressable>
       </View>
+    </View>
+  );
+}
+
+export interface BotAutoMemoryStripMobileProps {
+  readonly memories: ReadonlyArray<BotAutoMemoryEntry>;
+  readonly busyMemoryId: string | null;
+  readonly canOperateThread: boolean;
+  readonly onRevert: (memory: BotAutoMemoryEntry) => void;
+  readonly onRestore: (memory: BotAutoMemoryEntry) => void;
+}
+
+export function BotAutoMemoryStripMobile({
+  memories,
+  busyMemoryId,
+  canOperateThread,
+  onRevert,
+  onRestore,
+}: BotAutoMemoryStripMobileProps) {
+  const t = useBotvisMobileText();
+  const locale = useBotvisMobileLocale();
+  const isZh = locale === "zh";
+
+  if (memories.length === 0) return null;
+
+  return (
+    <View className="mt-2 gap-1.5">
+      {memories.map((memory) => {
+        const notice = describeAutoMemoryNotice(memory);
+        const busy = busyMemoryId === memory.id;
+        return (
+          <View
+            key={memory.id}
+            className={cn(
+              "flex-row items-center justify-between gap-2 rounded-xl border px-3 py-2",
+              notice.isReverted
+                ? "border-border-subtle bg-subtle/50"
+                : "border-emerald-500/30 bg-emerald-500/[0.06]",
+            )}
+          >
+            <View className="min-w-0 flex-1 gap-0.5">
+              <View className="flex-row items-center gap-1.5">
+                <SymbolView
+                  name={notice.isReverted ? "arrow.uturn.backward" : "brain"}
+                  size={12}
+                  tintColor={notice.isReverted ? "#8e8e93" : "#10b981"}
+                />
+                <Text
+                  textRole="micro"
+                  className={cn(
+                    "font-t3-semibold",
+                    notice.isReverted ? "text-foreground-secondary" : "text-foreground",
+                  )}
+                >
+                  {formatAutoMemoryHeadline(notice.kind, isZh)}
+                </Text>
+                <View className="rounded-md border border-border-subtle bg-card/80 px-1.5 py-0.5">
+                  <Text textRole="micro" className="text-foreground-secondary">
+                    {formatAutoMemoryScopeLabel(notice.scope, isZh)}
+                  </Text>
+                </View>
+              </View>
+              <Text textRole="micro" numberOfLines={1} className="text-foreground-secondary">
+                {notice.text}
+              </Text>
+            </View>
+
+            {notice.canRevert ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={!canOperateThread || busy}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onRevert(memory);
+                }}
+                className={cn(
+                  "shrink-0 rounded-lg border border-border bg-card px-2.5 py-1.5 active:opacity-80",
+                  (!canOperateThread || busy) && "opacity-50",
+                )}
+              >
+                <Text textRole="micro" className="font-t3-medium text-foreground">
+                  {busy
+                    ? t("Undoing…", "撤销中…")
+                    : formatAutoMemoryUndoLabel(notice.hasPreviousVersion, isZh)}
+                </Text>
+              </Pressable>
+            ) : notice.canRestore ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={!canOperateThread || busy}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onRestore(memory);
+                }}
+                className={cn(
+                  "shrink-0 rounded-lg border border-border bg-card px-2.5 py-1.5 active:opacity-80",
+                  (!canOperateThread || busy) && "opacity-50",
+                )}
+              >
+                <Text textRole="micro" className="font-t3-medium text-foreground">
+                  {busy ? t("Restoring…", "恢复中…") : t("Restore", "恢复")}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        );
+      })}
     </View>
   );
 }

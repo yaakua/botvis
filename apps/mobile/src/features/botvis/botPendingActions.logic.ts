@@ -161,6 +161,27 @@ export function canDismissBotTaskAttention(
   return task.status !== "approval" && task.status !== "blocked";
 }
 
+export function collectDismissibleBotTaskIds(
+  tasks: ReadonlyArray<Pick<BotInboxTask, "id" | "status" | "needsAction">>,
+): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const task of tasks) {
+    if (!canDismissBotTaskAttention(task)) continue;
+    if (seen.has(task.id)) continue;
+    seen.add(task.id);
+    ids.push(task.id);
+  }
+  return ids;
+}
+
+export function computePendingBannerMaxListHeight(windowHeight: number): number {
+  if (!Number.isFinite(windowHeight) || windowHeight <= 0) {
+    return 240;
+  }
+  return Math.max(180, Math.min(340, Math.round(windowHeight * 0.36)));
+}
+
 export function canRetryBotTask(task: Pick<BotInboxTask, "status">): boolean {
   return task.status === "failed" || task.status === "cancelled";
 }

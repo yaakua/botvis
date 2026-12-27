@@ -1,7 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -15,6 +15,8 @@ import {
 import {
   canDismissBotTaskAttention,
   canRetryBotTask,
+  collectDismissibleBotTaskIds,
+  computePendingBannerMaxListHeight,
   extractBotTaskSessionTarget,
   filterNeedsActionTasksForBot,
   filterPendingApprovalsForBot,
@@ -96,6 +98,8 @@ export function BotPendingActionsBanner(props: BotPendingActionsBannerProps) {
   } = props;
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
+  const { height: windowHeight } = useWindowDimensions();
+  const maxListHeight = computePendingBannerMaxListHeight(windowHeight);
 
   const shouldLoad = botId !== null && (expectedNeedsActionCount > 0 || expectedApprovalsCount > 0);
 
@@ -156,6 +160,7 @@ export function BotPendingActionsBanner(props: BotPendingActionsBannerProps) {
     (task) => !(task.status === "approval" && approvalTaskIds.has(task.id)),
   );
   const totalCount = approvals.length + visibleTasks.length;
+  const dismissibleTaskIds = collectDismissibleBotTaskIds(visibleTasks);
   const showBanner = shouldLoad && totalCount > 0;
 
   if (!showBanner && selectedDetail === null) {
@@ -238,17 +243,45 @@ export function BotPendingActionsBanner(props: BotPendingActionsBannerProps) {
     setBusyKey(null);
   };
 
+  const handleDismissAllTasks = async () => {
+    if (!canOperateThread || busyKey !== null || dismissibleTaskIds.length === 0) return;
+    setBusyKey("dismiss:all");
+    void Haptics.selectionAsync();
+    try {
+      await botvisMobileApi.batchTaskAction(
+        environmentId,
+        "dismiss_attention",
+        dismissibleTaskIds,
+        "mobile_user_batch_confirmed",
+      );
+      const dismissedSet = new Set(dismissibleTaskIds);
+      setLoaded((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((item) => !dismissedSet.has(item.id)),
+      }));
+      onMutated();
+      void loadPendingItems();
+    } catch (error) {
+      Dialog.alert(
+        t("Action failed", "操作失败"),
+        resolveErrorMessage(error, t("Request failed", "请求失败")),
+      );
+    }
+    setBusyKey(null);
+  };
+
   return (
     <>
       {showBanner ? (
         <View className="shrink-0 px-4 pb-2.5">
           <View className="overflow-hidden rounded-2xl border border-amber-500/35 bg-card">
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setCollapsed((prev) => !prev)}
-              className="flex-row items-center justify-between gap-2 bg-amber-500/[0.10] px-3.5 py-2.5 active:bg-amber-500/[0.16]"
-            >
-              <View className="min-w-0 flex-1 flex-row items-center gap-2">
+            <View className="flex-row items-center bg-amber-500/[0.10]">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: !collapsed }}
+                onPress={() => setCollapsed((prev) => !prev)}
+                className="min-w-0 flex-1 flex-row items-center gap-2 px-3.5 py-2.5 active:bg-amber-500/[0.16]"
+              >
                 <View className="size-2 shrink-0 rounded-full bg-amber-500" />
                 <Text
                   textRole="footnote"
@@ -262,207 +295,241 @@ export function BotPendingActionsBanner(props: BotPendingActionsBannerProps) {
                       )
                     : t("1 item needs confirmation", "1 项待处理")}
                 </Text>
-              </View>
-              <SymbolView
-                name={collapsed ? "chevron.down" : "chevron.up"}
-                size={12}
-                tintColorClassName="accent-icon-muted"
-              />
-            </Pressable>
+              </Pressable>
+
+              {canOperateThread && dismissibleTaskIds.length >= 2 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busyKey !== null}
+                  onPress={() => void handleDismissAllTasks()}
+                  className={cn(
+                    "mr-1 rounded-lg border border-amber-500/30 bg-card/80 px-2.5 py-1 active:opacity-75",
+                    busyKey !== null && "opacity-50",
+                  )}
+                >
+                  <Text textRole="micro" className="font-t3-semibold text-adaptive-amber-700-300">
+                    {busyKey === "dismiss:all"
+                      ? t("Clearing…", "处理中…")
+                      : t("Clear all", "全部已处理")}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={collapsed ? t("Expand", "展开") : t("Collapse", "收起")}
+                onPress={() => setCollapsed((prev) => !prev)}
+                className="px-3 py-2.5 active:bg-amber-500/[0.16]"
+              >
+                <SymbolView
+                  name={collapsed ? "chevron.down" : "chevron.up"}
+                  size={12}
+                  tintColorClassName="accent-icon-muted"
+                />
+              </Pressable>
+            </View>
 
             {!collapsed ? (
-              <View className="divide-y divide-border-subtle">
-                {approvals.map((approval) => {
-                  const isBusy = busyKey === `apr:${approval.id}`;
-                  return (
-                    <View key={approval.id} className="gap-2 px-3.5 py-2.5">
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={approval.summary || approval.action}
-                        accessibilityHint={t("View approval details", "点击查看审批详情")}
-                        onPress={() => openDetail({ kind: "approval", approval })}
-                        className="flex-row items-start justify-between gap-2 active:opacity-70"
-                      >
-                        <Text
-                          textRole="footnote"
-                          numberOfLines={2}
-                          className="min-w-0 flex-1 font-t3-medium text-foreground"
-                        >
-                          {approval.summary || approval.action}
-                        </Text>
-                        <View className="shrink-0 flex-row items-center gap-1.5">
-                          <Text textRole="micro" className="text-foreground-tertiary">
-                            {formatRelativeTime(approval.createdAt, locale)}
-                          </Text>
-                          <SymbolView
-                            name="chevron.right"
-                            size={11}
-                            tintColorClassName="accent-icon-muted"
-                          />
-                        </View>
-                      </Pressable>
-                      <View className="flex-row flex-wrap items-center gap-2">
+              <ScrollView
+                style={{ maxHeight: maxListHeight }}
+                nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator
+              >
+                <View className="divide-y divide-border-subtle">
+                  {approvals.map((approval) => {
+                    const isBusy = busyKey === `apr:${approval.id}`;
+                    return (
+                      <View key={approval.id} className="gap-2 px-3.5 py-2.5">
                         <Pressable
                           accessibilityRole="button"
-                          disabled={!canOperateThread || busyKey !== null}
-                          onPress={() => void handleDecideApproval(approval, "approved")}
-                          className={cn(
-                            "rounded-lg bg-amber-500 px-3 py-1.5 active:opacity-80",
-                            (!canOperateThread || busyKey !== null) && "opacity-50",
-                          )}
-                        >
-                          <Text textRole="micro" className="font-t3-bold text-white">
-                            {isBusy ? t("Working…", "处理中…") : t("Approve", "批准")}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          disabled={!canOperateThread || busyKey !== null}
-                          onPress={() => void handleDecideApproval(approval, "rejected")}
-                          className={cn(
-                            "rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80",
-                            (!canOperateThread || busyKey !== null) && "opacity-50",
-                          )}
-                        >
-                          <Text textRole="micro" className="font-t3-medium text-foreground">
-                            {t("Reject", "拒绝")}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
+                          accessibilityLabel={approval.summary || approval.action}
+                          accessibilityHint={t("View approval details", "点击查看审批详情")}
                           onPress={() => openDetail({ kind: "approval", approval })}
-                          className="rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80"
+                          className="flex-row items-start justify-between gap-2 active:opacity-70"
                         >
-                          <Text textRole="micro" className="font-t3-medium text-foreground">
-                            {t("Details", "查看详情")}
+                          <Text
+                            textRole="footnote"
+                            numberOfLines={2}
+                            className="min-w-0 flex-1 font-t3-medium text-foreground"
+                          >
+                            {approval.summary || approval.action}
                           </Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                  );
-                })}
-
-                {visibleTasks.map((task) => {
-                  const sessionTarget = extractBotTaskSessionTarget(task);
-                  const isCurrentConv =
-                    sessionTarget?.kind === "conversation" &&
-                    currentConversationId !== null &&
-                    sessionTarget.conversationId === currentConversationId;
-                  const showOpenSession = sessionTarget !== null && !isCurrentConv;
-                  const showRetry = canRetryBotTask(task);
-                  const showDismiss = canDismissBotTaskAttention(task);
-                  const isBusy = busyKey === `retry:${task.id}` || busyKey === `dismiss:${task.id}`;
-
-                  return (
-                    <View key={task.id} className="gap-2 px-3.5 py-2.5">
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={task.title}
-                        accessibilityHint={t("View task details", "点击查看任务详情")}
-                        onPress={() => openDetail({ kind: "task", task })}
-                        className="flex-row items-start justify-between gap-2 active:opacity-70"
-                      >
-                        <Text
-                          textRole="footnote"
-                          numberOfLines={2}
-                          className="min-w-0 flex-1 font-t3-medium text-foreground"
-                        >
-                          {task.title}
-                        </Text>
-                        <View className="shrink-0 flex-row items-center gap-1.5">
-                          <View className="rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
-                            <Text
-                              textRole="micro"
-                              className="font-t3-medium text-adaptive-amber-700-300"
-                            >
-                              {taskStatusLabel(task.status, t)}
+                          <View className="shrink-0 flex-row items-center gap-1.5">
+                            <Text textRole="micro" className="text-foreground-tertiary">
+                              {formatRelativeTime(approval.createdAt, locale)}
                             </Text>
+                            <SymbolView
+                              name="chevron.right"
+                              size={11}
+                              tintColorClassName="accent-icon-muted"
+                            />
                           </View>
-                          <Text textRole="micro" className="text-foreground-tertiary">
-                            {formatRelativeTime(task.updatedAt, locale)}
-                          </Text>
-                          <SymbolView
-                            name="chevron.right"
-                            size={11}
-                            tintColorClassName="accent-icon-muted"
-                          />
-                        </View>
-                      </Pressable>
-
-                      <View className="flex-row flex-wrap items-center gap-2">
-                        <Pressable
-                          accessibilityRole="button"
-                          disabled={busyKey !== null}
-                          onPress={() => openDetail({ kind: "task", task })}
-                          className={cn(
-                            "rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80",
-                            busyKey !== null && "opacity-50",
-                          )}
-                        >
-                          <Text textRole="micro" className="font-t3-medium text-foreground">
-                            {t("Details", "查看详情")}
-                          </Text>
                         </Pressable>
-
-                        {showOpenSession ? (
+                        <View className="flex-row flex-wrap items-center gap-2">
                           <Pressable
                             accessibilityRole="button"
-                            disabled={busyKey !== null}
-                            onPress={() => {
-                              void Haptics.selectionAsync();
-                              onOpenSession(sessionTarget);
-                            }}
+                            disabled={!canOperateThread || busyKey !== null}
+                            onPress={() => void handleDecideApproval(approval, "approved")}
                             className={cn(
                               "rounded-lg bg-amber-500 px-3 py-1.5 active:opacity-80",
-                              busyKey !== null && "opacity-50",
+                              (!canOperateThread || busyKey !== null) && "opacity-50",
                             )}
                           >
                             <Text textRole="micro" className="font-t3-bold text-white">
-                              {t("Open Session", "进入会话")}
+                              {isBusy ? t("Working…", "处理中…") : t("Approve", "批准")}
                             </Text>
                           </Pressable>
-                        ) : null}
-
-                        {showRetry ? (
                           <Pressable
                             accessibilityRole="button"
                             disabled={!canOperateThread || busyKey !== null}
-                            onPress={() => void handleRetryTask(task)}
+                            onPress={() => void handleDecideApproval(approval, "rejected")}
                             className={cn(
                               "rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80",
                               (!canOperateThread || busyKey !== null) && "opacity-50",
                             )}
                           >
                             <Text textRole="micro" className="font-t3-medium text-foreground">
-                              {isBusy ? t("Working…", "处理中…") : t("Retry", "重试")}
+                              {t("Reject", "拒绝")}
                             </Text>
                           </Pressable>
-                        ) : null}
-
-                        {showDismiss ? (
                           <Pressable
                             accessibilityRole="button"
-                            disabled={!canOperateThread || busyKey !== null}
-                            onPress={() => void handleDismissTask(task)}
-                            className={cn(
-                              "rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80",
-                              (!canOperateThread || busyKey !== null) && "opacity-50",
-                            )}
+                            onPress={() => openDetail({ kind: "approval", approval })}
+                            className="rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80"
                           >
                             <Text textRole="micro" className="font-t3-medium text-foreground">
-                              {isBusy
-                                ? t("Working…", "处理中…")
-                                : task.status === "failed"
-                                  ? t("Dismiss", "忽略")
-                                  : t("Mark Handled", "确认已处理")}
+                              {t("Details", "查看详情")}
                             </Text>
                           </Pressable>
-                        ) : null}
+                        </View>
                       </View>
-                    </View>
-                  );
-                })}
-              </View>
+                    );
+                  })}
+
+                  {visibleTasks.map((task) => {
+                    const sessionTarget = extractBotTaskSessionTarget(task);
+                    const isCurrentConv =
+                      sessionTarget?.kind === "conversation" &&
+                      currentConversationId !== null &&
+                      sessionTarget.conversationId === currentConversationId;
+                    const showOpenSession = sessionTarget !== null && !isCurrentConv;
+                    const showRetry = canRetryBotTask(task);
+                    const showDismiss = canDismissBotTaskAttention(task);
+                    const isBusy =
+                      busyKey === `retry:${task.id}` || busyKey === `dismiss:${task.id}`;
+
+                    return (
+                      <View key={task.id} className="gap-2 px-3.5 py-2.5">
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={task.title}
+                          accessibilityHint={t("View task details", "点击查看任务详情")}
+                          onPress={() => openDetail({ kind: "task", task })}
+                          className="flex-row items-start justify-between gap-2 active:opacity-70"
+                        >
+                          <Text
+                            textRole="footnote"
+                            numberOfLines={2}
+                            className="min-w-0 flex-1 font-t3-medium text-foreground"
+                          >
+                            {task.title}
+                          </Text>
+                          <View className="shrink-0 flex-row items-center gap-1.5">
+                            <View className="rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                              <Text
+                                textRole="micro"
+                                className="font-t3-medium text-adaptive-amber-700-300"
+                              >
+                                {taskStatusLabel(task.status, t)}
+                              </Text>
+                            </View>
+                            <Text textRole="micro" className="text-foreground-tertiary">
+                              {formatRelativeTime(task.updatedAt, locale)}
+                            </Text>
+                            <SymbolView
+                              name="chevron.right"
+                              size={11}
+                              tintColorClassName="accent-icon-muted"
+                            />
+                          </View>
+                        </Pressable>
+
+                        <View className="flex-row flex-wrap items-center gap-2">
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={busyKey !== null}
+                            onPress={() => openDetail({ kind: "task", task })}
+                            className={cn(
+                              "rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80",
+                              busyKey !== null && "opacity-50",
+                            )}
+                          >
+                            <Text textRole="micro" className="font-t3-medium text-foreground">
+                              {t("Details", "查看详情")}
+                            </Text>
+                          </Pressable>
+
+                          {showOpenSession ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={busyKey !== null}
+                              onPress={() => {
+                                void Haptics.selectionAsync();
+                                onOpenSession(sessionTarget);
+                              }}
+                              className={cn(
+                                "rounded-lg bg-amber-500 px-3 py-1.5 active:opacity-80",
+                                busyKey !== null && "opacity-50",
+                              )}
+                            >
+                              <Text textRole="micro" className="font-t3-bold text-white">
+                                {t("Open Session", "进入会话")}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+
+                          {showRetry ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={!canOperateThread || busyKey !== null}
+                              onPress={() => void handleRetryTask(task)}
+                              className={cn(
+                                "rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80",
+                                (!canOperateThread || busyKey !== null) && "opacity-50",
+                              )}
+                            >
+                              <Text textRole="micro" className="font-t3-medium text-foreground">
+                                {isBusy ? t("Working…", "处理中…") : t("Retry", "重试")}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+
+                          {showDismiss ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={!canOperateThread || busyKey !== null}
+                              onPress={() => void handleDismissTask(task)}
+                              className={cn(
+                                "rounded-lg border border-border bg-subtle px-3 py-1.5 active:opacity-80",
+                                (!canOperateThread || busyKey !== null) && "opacity-50",
+                              )}
+                            >
+                              <Text textRole="micro" className="font-t3-medium text-foreground">
+                                {isBusy
+                                  ? t("Working…", "处理中…")
+                                  : task.status === "failed"
+                                    ? t("Dismiss", "忽略")
+                                    : t("Mark Handled", "确认已处理")}
+                              </Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              </ScrollView>
             ) : null}
           </View>
         </View>

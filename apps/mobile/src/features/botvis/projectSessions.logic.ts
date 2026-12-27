@@ -13,6 +13,11 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  extractBotvisConversationId,
+  isBotvisInternalThread,
+  isThreadPendingApprovalOrInput,
+} from "@t3tools/client-runtime/state/workspace-badges";
 import { isListedThreadLineage, type EnvironmentId } from "@t3tools/contracts";
 
 import type { StatusTone } from "../../components/StatusPill";
@@ -346,25 +351,79 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function applyLocalThreadVisits(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   localVisitedAtByKey: Readonly<Record<string, string>>,
+  botReadAtByConversationId?: ReadonlyMap<string, string>,
 ): ReadonlyArray<EnvironmentThreadShell> {
-  if (Object.keys(localVisitedAtByKey).length === 0) {
+  const hasLocalVisits = Object.keys(localVisitedAtByKey).length > 0;
+  const hasBotReads = (botReadAtByConversationId?.size ?? 0) > 0;
+  if (!hasLocalVisits && !hasBotReads) {
     return threads;
   }
   let changed = false;
   const next = threads.map((thread) => {
     const localVisitedAt = localVisitedAtByKey[`${thread.environmentId}:${thread.id}`];
-    if (!localVisitedAt) return thread;
-    const localMs = parseMs(localVisitedAt);
-    if (localMs <= 0) return thread;
-    const serverMs = parseMs(thread.lastVisitedAt);
-    if (serverMs >= localMs) return thread;
+    const convId = hasBotReads ? extractBotvisConversationId(thread) : null;
+    const botReadAt = convId ? botReadAtByConversationId?.get(convId) : undefined;
+    let bestIso = thread.lastVisitedAt ?? null;
+    let bestMs = parseMs(bestIso);
+    for (const candidate of [localVisitedAt, botReadAt]) {
+      if (!candidate) continue;
+      const ms = parseMs(candidate);
+      if (ms > bestMs) {
+        bestMs = ms;
+        bestIso = candidate;
+      }
+    }
+    if (bestIso === (thread.lastVisitedAt ?? null)) return thread;
     changed = true;
     return {
       ...thread,
-      lastVisitedAt: localVisitedAt,
+      lastVisitedAt: bestIso,
     };
   });
   return changed ? next : threads;
+}
+
+/**
+ * Prepares the unified mobile Sessions feed by keeping both Bot conversations and project
+ * sessions together while excluding non-conversation internal Botvis threads, disabled Bot
+ * conversations, and silent non-failed scheduled runs.
+ */
+export function filterUnifiedSessionThreads(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  options?: {
+    readonly silentConversationIds?: ReadonlySet<string> | undefined;
+    readonly disabledConversationIds?: ReadonlySet<string> | undefined;
+  },
+): ReadonlyArray<EnvironmentThreadShell> {
+  const silentIds = options?.silentConversationIds;
+  const disabledIds = options?.disabledConversationIds;
+  let changed = false;
+  const kept: EnvironmentThreadShell[] = [];
+  for (const thread of threads) {
+    const convId = extractBotvisConversationId(thread);
+    if (convId !== null) {
+      if (disabledIds?.has(convId)) {
+        changed = true;
+        continue;
+      }
+      if (silentIds?.has(convId)) {
+        const attention = isThreadPendingApprovalOrInput(thread);
+        const failed = thread.runtime?.status === "failed" || thread.latestRun?.status === "failed";
+        if (!attention && !failed) {
+          changed = true;
+          continue;
+        }
+      }
+      kept.push(thread);
+      continue;
+    }
+    if (isBotvisInternalThread(thread)) {
+      changed = true;
+      continue;
+    }
+    kept.push(thread);
+  }
+  return changed ? kept : threads;
 }
 
 export function resolveSessionRecencyTimestampMs(
@@ -687,13 +746,55 @@ export interface ThreadBotBadgeInfo {
   readonly id: string;
   readonly name: string;
   readonly avatar?: string | null | undefined;
+  readonly conversationTitle?: string | null | undefined;
+}
+
+const RAW_BOTVIS_CONV_TITLE_RE = /^(?:thread\s+)?botvis:conv:/i;
+const GENERIC_BOT_THREAD_TITLES = new Set([
+  "new conversation",
+  "untitled",
+  "untitled conversation",
+  "新对话",
+  "新建对话",
+  "未命名对话",
+]);
+
+function normalizeCleanBotSessionTitle(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed || RAW_BOTVIS_CONV_TITLE_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function resolveUnifiedThreadDisplayTitle(
+  threadTitle: string,
+  bot?: ThreadBotBadgeInfo | null,
+): string {
+  const rawThreadTitle = threadTitle.trim();
+  if (!bot) {
+    return rawThreadTitle;
+  }
+  const cleanConvTitle = normalizeCleanBotSessionTitle(bot.conversationTitle);
+  const cleanThreadTitle = normalizeCleanBotSessionTitle(rawThreadTitle);
+  if (
+    cleanThreadTitle &&
+    !GENERIC_BOT_THREAD_TITLES.has(cleanThreadTitle.toLowerCase()) &&
+    cleanThreadTitle !== bot.name.trim()
+  ) {
+    return cleanThreadTitle;
+  }
+  if (cleanConvTitle) {
+    return cleanConvTitle;
+  }
+  return cleanThreadTitle ?? bot.name;
 }
 
 export function resolveThreadBotBadge(input: {
   readonly thread: EnvironmentThreadShell;
   readonly project: EnvironmentProject | null;
   readonly bots: ReadonlyArray<BotRosterItem>;
-  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
+  readonly conversations: ReadonlyArray<
+    Pick<Conversation, "id" | "botId"> & { readonly title?: string | null | undefined }
+  >;
 }): ThreadBotBadgeInfo | null {
   const isBotThread =
     isBotConversationThread(input.thread, input.project) ||
@@ -708,6 +809,7 @@ export function resolveThreadBotBadge(input: {
   const convId = extractBotConversationIdFromThread(input.thread, input.project);
   if (convId) {
     const conv = input.conversations.find((item) => item.id === convId);
+    const conversationTitle = normalizeCleanBotSessionTitle(conv?.title);
     if (conv?.botId) {
       const bot = input.bots.find((item) => item.id === conv.botId);
       if (bot) {
@@ -715,8 +817,17 @@ export function resolveThreadBotBadge(input: {
           id: bot.id,
           name: bot.name,
           avatar: bot.avatar ?? null,
+          ...(conversationTitle ? { conversationTitle } : {}),
         };
       }
+    }
+    if (conversationTitle) {
+      return {
+        id: "bot",
+        name: "Bot",
+        avatar: null,
+        conversationTitle,
+      };
     }
   }
   return {

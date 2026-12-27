@@ -196,8 +196,8 @@ describe("sessionAnomalyDiagnostics", () => {
       expect(vetoed).toBeNull();
       expect(cp.store.governance.listMemoryProposals({ status: "pending" })).toHaveLength(0);
 
-      // LLM refinement customizes wording and creates proposal + turn enrichment link.
-      const created = await diagnoseRunAndProposeMemoryOptimization(cp, {
+      // LLM refinement customizes wording and auto-applies non-destructive supersede + turn enrichment link.
+      const optimized = await diagnoseRunAndProposeMemoryOptimization(cp, {
         ...baseInput,
         refineWithLlm: async () => ({
           culpritMemoryId: savedMem.id,
@@ -208,20 +208,49 @@ describe("sessionAnomalyDiagnostics", () => {
           reason: "AI 旁路分析：本轮耗时 12 分钟主要用于未请求的截图测试。",
         }),
       });
-      expect(created).not.toBeNull();
-      expect(created?.proposedSummary).toBe("按需截 1 张 UI 最终图");
-      expect(created?.proposedRecallMode).toBe("on_demand");
+      expect(optimized).not.toBeNull();
+      expect(optimized?.summary).toBe("按需截 1 张 UI 最终图");
+      expect(optimized?.recallMode).toBe("on_demand");
+      expect(optimized?.supersedesMemoryId).toBe(savedMem.id);
+      expect(cp.store.governance.getBotMemory(savedMem.id)?.status).toBe("superseded");
+      expect(cp.store.governance.listMemoryProposals({ status: "pending" })).toHaveLength(0);
 
       const enrichments = cp.store.inbox.listThreadTurnContexts("thread-diag-1");
-      expect(enrichments[0]?.memoryProposalIds).toContain(created!.id);
+      expect(enrichments[0]?.autoRecordedMemoryIds).toContain(optimized!.id);
 
-      // Subsequent run for the same memory is suppressed by cooldown.
-      const duplicate = await diagnoseRunAndProposeMemoryOptimization(cp, {
+      // One-click revert restores the original memory, and the reject cooldown prevents re-triggering.
+      const reverted = cp.store.governance.revertBotMemory(optimized!.id);
+      expect(reverted.restoredMemory?.id).toBe(savedMem.id);
+      expect(reverted.restoredMemory?.status).toBe("active");
+
+      const duplicateAfterRevert = await diagnoseRunAndProposeMemoryOptimization(cp, {
         ...baseInput,
         run: { ...baseInput.run, id: "run-diag-2" },
         messageId: "msg-user-2",
       });
-      expect(duplicate).toBeNull();
+      expect(duplicateAfterRevert).toBeNull();
+
+      // Locked memories are never auto-modified even when an anomaly is detected.
+      const lockedMem = cp.store.governance.saveBotMemory({
+        botId: null,
+        scope: "project",
+        projectId: project.id,
+        category: "constraint",
+        recallMode: "always",
+        summary: "锁定 UI 截图规则",
+        sourceRef: "user:locked",
+        contentRef: "inline:diag-locked",
+        content: "涉及到 UI 改动时，交付前必须截图并展示给用户看最终效果。",
+        userLocked: true,
+      });
+      const skippedLocked = await diagnoseRunAndProposeMemoryOptimization(cp, {
+        ...baseInput,
+        run: { ...baseInput.run, id: "run-diag-3" },
+        messageId: "msg-user-3",
+        injectedMemories: [lockedMem],
+      });
+      expect(skippedLocked).toBeNull();
+      expect(cp.store.governance.getBotMemory(lockedMem.id)?.status).toBe("active");
     } finally {
       cp.close();
       NodeFS.rmSync(dataDir, { recursive: true, force: true });

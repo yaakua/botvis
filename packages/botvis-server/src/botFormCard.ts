@@ -353,5 +353,5 @@ export function buildTapFirstGuidance(
   if (bot && bot.tapFirstInteractive === false) {
     return null;
   }
-  return "[Tap-First] Need choices, params, records, CSV import, or table picks? Prefer `botvis_ask_form` over asking the user to type.";
+  return "[Tap-First] Act directly when intent is clear; when user choices, params, CSV import, or table picks are genuinely needed, prefer `botvis_ask_form`.";
 }

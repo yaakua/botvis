@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
 
@@ -83,7 +84,7 @@ function ThreadHeaderTitleContent(props: {
   );
 }
 
-export function ThreadHeader(props: {
+export const ThreadHeader = memo(function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
   readonly environmentLabel?: string | null;
@@ -179,4 +180,4 @@ export function ThreadHeader(props: {
       hideBottomBorder
     />
   );
-}
+});

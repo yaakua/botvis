@@ -8,7 +8,6 @@ import { Platform, ScrollView } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 
 import { useProjects } from "../../state/entities";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
@@ -27,11 +26,7 @@ import {
   useAtomValueWhileVisible,
   useHomeRouteVisible,
 } from "./home-route-visibility";
-import {
-  buildHomeProjectScopes,
-  resolveHomeProjectFilterScope,
-  sortHomeProjectScopes,
-} from "./homeThreadList";
+import { buildHomeProjectScopes, resolveHomeProjectFilterScope } from "./homeThreadList";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
 import { useThreadListActions } from "./useThreadListActions";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -41,18 +36,15 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
-import { ProjectsTabScreen } from "../botvis/ProjectsTabScreen";
 import { DemoFirstUseHero } from "../botvis/DemoFirstUseHero";
 import { DemoSessionsView } from "../botvis/DemoSessionsView";
 import { enableBotvisDemoMode, useBotvisDemoMode } from "../botvis/demoWorkspace";
-import { useSessionsViewMode } from "../botvis/use-sessions-view-mode";
 
 export function HomeRouteScreen() {
   const gt = useGT();
   const m = useMessages();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const { layout, setPrimarySidebarSearchQuery, startNewTask } = useAdaptiveWorkspaceLayout();
-  const { viewMode, setViewMode } = useSessionsViewMode();
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
   const projects = useProjects();
@@ -141,21 +133,6 @@ export function HomeRouteScreen() {
       ),
     [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
   );
-  const projectFilterOptions = useMemo(
-    () =>
-      pickableProjectGroups(
-        sortHomeProjectScopes({
-          scopes: projectScopes,
-          threads,
-          pendingTasks: [],
-          projectSortOrder: "updated_at",
-        }),
-      ).map((scope) => ({
-        key: scope.key,
-        label: scope.title,
-      })),
-    [projectScopes, threads],
-  );
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
 
@@ -166,17 +143,6 @@ export function HomeRouteScreen() {
         onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
         onStartNewTask={startNewTask}
       />
-    );
-  }
-
-  if (viewMode === "projects") {
-    return (
-      <AndroidHomeFabLayout onStartNewTask={startNewTask} disabled={!layout.usesSplitView}>
-        <>
-          <ProjectsTabScreen hostTab="threads" viewMode={viewMode} onChangeViewMode={setViewMode} />
-          <ThreadUndoNotice visible={visible} />
-        </>
-      </AndroidHomeFabLayout>
     );
   }
 
@@ -198,11 +164,7 @@ export function HomeRouteScreen() {
               items: [],
             }}
           />
-          <DemoSessionsView
-            searchQuery={searchQuery}
-            viewMode={viewMode}
-            onChangeViewMode={setViewMode}
-          />
+          <DemoSessionsView searchQuery={searchQuery} />
         </>
       </AndroidHomeFabLayout>
     );
@@ -258,20 +220,29 @@ export function HomeRouteScreen() {
             placeholder: gt("Search", { $context: "search field placeholder" }),
             accessibilityLabel: gt("Search threads"),
           }}
-          filter={{
-            customized: selectedEnvironmentId !== null || selectedProjectKey !== null,
-            items: buildHomeListFilterMenuItems(
-              {
-                environments,
-                projects: projectFilterOptions,
-                selectedEnvironmentId,
-                selectedProjectKey,
-                onEnvironmentChange: setSelectedEnvironmentId,
-                onProjectChange: setSelectedProjectKey,
-              },
-              m,
-            ),
-          }}
+          filter={
+            environments.length > 1
+              ? {
+                  customized: selectedEnvironmentId !== null,
+                  items: buildHomeListFilterMenuItems(
+                    {
+                      environments,
+                      // Projects are always picked through the full-screen searchable
+                      // ProjectFilterSheet rather than a native dropdown menu.
+                      projects: [],
+                      selectedEnvironmentId,
+                      selectedProjectKey: null,
+                      onEnvironmentChange: setSelectedEnvironmentId,
+                      onProjectChange: setSelectedProjectKey,
+                    },
+                    m,
+                  ),
+                }
+              : {
+                  customized: false,
+                  items: [],
+                }
+          }
         />
 
         <HomeScreen
@@ -318,8 +289,6 @@ export function HomeRouteScreen() {
           selectedEnvironmentId={selectedEnvironmentId}
           selectedProjectKey={selectedProjectKey}
           threads={threads}
-          viewMode={viewMode}
-          onChangeViewMode={setViewMode}
           visible={visible}
         />
         <ThreadUndoNotice visible={visible} />

@@ -166,8 +166,8 @@ export function buildComposerSlashCommandItems(
       command: "publish-bot",
       label: "/publish-bot",
       description: tBotvis(
-        "Publish a local AI App or suite to Botvis Store with auto-sanitization",
-        "一键脱敏、生成双语文案并将本地 AI 应用或套件上架到 Botvis AI 应用商店",
+        "Publish a local Bot or suite to Botvis AI App Store with auto-sanitization",
+        "一键脱敏、生成双语文案并将本地 Bot 或套件上架到 Botvis AI 应用商店",
       ),
     },
     {

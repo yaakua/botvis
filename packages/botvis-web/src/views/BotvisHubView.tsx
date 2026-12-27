@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   getSilentScheduleConversationIds,
   subscribeSilentScheduleTargets,
@@ -1094,6 +1095,8 @@ function BotvisHubViewContent() {
               state={resolveBotCharacterState(activeBot)}
               active
               size={22}
+              storeApp={isStoreInstalledAiApp(activeBot)}
+              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               decorative
             />
             <span className="truncate text-[13px] font-semibold text-foreground">
@@ -1418,7 +1421,7 @@ function BotvisHubViewContent() {
         <BotvisPortfolioContent embedded />
       ) : (loading || !botsLoaded) && bots.length === 0 ? (
         <div className="mx-auto my-12 text-center text-xs text-muted-foreground">
-          {t("Loading AI App workspace...", "正在加载 AI 应用工作台...")}
+          {t("Loading Bot workspace...", "正在加载 Bot 工作台...")}
         </div>
       ) : !activeBot ? (
         <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-3">

@@ -99,7 +99,7 @@ import {
 } from "./chatProcess.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 import { NotFoundError } from "./errors.ts";
-import { inheritedSchedulePolicy, proposeCompletionMemory } from "./memoryCapture.ts";
+import { captureCompletionMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
 import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 
 const BOTVIS_CHAT_PROJECT_FOLDER = "botvis-chat";
@@ -5573,10 +5573,9 @@ function suggestReplyMemory(
     (Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string" ? ids[0] : null);
   if (projectId && !cp.store.resolveBotManagedProjects(bot).some((p) => p.id === projectId))
     return null;
-  const proposal = proposeCompletionMemory(cp.store, { ...input, projectId, taskId: task?.id });
-  if (proposal)
-    cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", { proposal });
-  return proposal;
+  const recorded = captureCompletionMemory(cp.store, { ...input, projectId, taskId: task?.id });
+  if (recorded) cp.publishDomainEvent("memory", recorded.id, "memory.saved", { memory: recorded });
+  return recorded;
 }
 
 function suggestTaskMemory(
@@ -5756,7 +5755,7 @@ function finalizeBotAssistantCompletion(input: {
   } catch {
     // Best-effort auto-collection must never block assistant message completion.
   }
-  const proposal =
+  const autoRecordedMemory =
     !proposedPlanMarkdown && input.memoryText
       ? suggestReplyMemory(input.cp, {
           bot: input.bot,
@@ -5768,7 +5767,7 @@ function finalizeBotAssistantCompletion(input: {
         })
       : null;
   if (
-    proposal ||
+    autoRecordedMemory ||
     proposedPlanMarkdown ||
     choiceCard ||
     formCard ||
@@ -5781,7 +5780,7 @@ function finalizeBotAssistantCompletion(input: {
       botId: input.bot?.id ?? null,
       projectId: input.projectId,
       patch: {
-        ...(proposal ? { memoryProposalIds: [proposal.id] } : {}),
+        ...(autoRecordedMemory ? { autoRecordedMemoryIds: [autoRecordedMemory.id] } : {}),
         ...(proposedPlanMarkdown ? { proposedPlanMarkdown } : {}),
         ...(choiceCard ? { choiceCard } : {}),
         ...(formCard ? { formCard } : {}),

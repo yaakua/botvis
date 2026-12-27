@@ -2056,6 +2056,7 @@ export interface ThreadBotvisContextResponse {
   tasks: Task[];
   approvals: ApprovalRequest[];
   memoryProposals: MemoryProposal[];
+  autoRecordedMemories?: BotMemoryEntry[] | undefined;
   quickCommandProposals: QuickCommandProposal[];
   proactiveSuggestions?: ProactiveSuggestion[] | undefined;
   turnEnrichments: ThreadTurnEnrichment[];

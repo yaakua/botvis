@@ -865,7 +865,7 @@ function unwrapArray<T>(raw: unknown, ...keys: string[]): T[] {
 
 const DEFAULT_MEMORY_POLICY: BotMemoryPolicy = {
   autoRecordRoutineFacts: true,
-  confirmOnConflictUpdate: true,
+  confirmOnConflictUpdate: false,
   confirmOnForget: true,
   confirmOnCrossProjectPromote: true,
   inheritGlobalMemory: true,
@@ -897,7 +897,7 @@ function normalizeMemoryPolicy(raw: unknown): BotMemoryPolicy {
       autoRecordRoutineFacts:
         obj.autoRecordRoutineFacts === undefined ? true : Boolean(obj.autoRecordRoutineFacts),
       confirmOnConflictUpdate:
-        obj.confirmOnConflictUpdate === undefined ? true : Boolean(obj.confirmOnConflictUpdate),
+        obj.confirmOnConflictUpdate === undefined ? false : Boolean(obj.confirmOnConflictUpdate),
       confirmOnForget: obj.confirmOnForget === undefined ? true : Boolean(obj.confirmOnForget),
       confirmOnCrossProjectPromote:
         obj.confirmOnCrossProjectPromote === undefined
@@ -3357,6 +3357,27 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
           ...(idempotencyKey ? { idempotencyKey } : {}),
         },
       );
+    },
+
+    async revertMemory(
+      memoryId: string,
+      idempotencyKey?: string,
+    ): Promise<{
+      readonly revertedMemory: BotMemoryEntry;
+      readonly restoredMemory: BotMemoryEntry | null;
+    }> {
+      const raw = await request<Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.memoryRevert, { memoryId }),
+        {
+          method: "POST",
+          body: {},
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+      );
+      return {
+        revertedMemory: raw.revertedMemory as BotMemoryEntry,
+        restoredMemory: (raw.restoredMemory as BotMemoryEntry | null) ?? null,
+      };
     },
 
     async promoteMemory(

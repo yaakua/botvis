@@ -4541,7 +4541,7 @@ export class BotvisGatewayService {
       permissionMode: "approval_required" as PermissionMode,
       memoryPolicy: bot.memoryPolicy ?? {
         autoRecordRoutineFacts: true,
-        confirmOnConflictUpdate: true,
+        confirmOnConflictUpdate: false,
         confirmOnForget: true,
         confirmOnCrossProjectPromote: true,
       },

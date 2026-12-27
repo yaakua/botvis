@@ -144,4 +144,37 @@ describe("BotvisBrandCharacter", () => {
     expect(idleHtml).toContain('data-custom="true"');
     expect(idleHtml).not.toContain("cbc-laptop");
   });
+
+  it("renders the bottom-right Store badge only for Store-installed AI Apps and never for local or default Botvis Bots", () => {
+    const storeAppHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="star:teal"
+        botId="bot-store-app"
+        state="idle"
+        size={40}
+        storeApp
+        storeBadgeLabel="AI App (from Store)"
+        decorative
+      />,
+    );
+    expect(storeAppHtml).toContain("data-botvis-store-app-badge");
+    expect(storeAppHtml).toContain('aria-label="AI App (from Store)"');
+
+    const localBotHtml = renderToStaticMarkup(
+      <BotvisBotAvatar avatar="star:teal" botId="bot-local" state="idle" size={40} decorative />,
+    );
+    expect(localBotHtml).not.toContain("data-botvis-store-app-badge");
+
+    const builtInBrandHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="brand:botvis"
+        botId="bot-default"
+        state="idle"
+        size={40}
+        storeApp
+        decorative
+      />,
+    );
+    expect(builtInBrandHtml).not.toContain("data-botvis-store-app-badge");
+  });
 });

@@ -338,6 +338,7 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     expect(
       governance.autoRecordRoutineMemory({ ...first, projectId: "api" }).recorded,
     ).toBeTruthy();
+    // Locked memories are never silently overwritten or turned into nagging popups.
     governance.updateBotMemory(memory.id, { userLocked: true });
     const change = {
       ...first,
@@ -345,29 +346,42 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
       sourceRef: "message:3",
       memoryPolicy: { confirmOnConflictUpdate: false },
     };
-    const pending = governance.autoRecordRoutineMemory(change).proposal!;
-    expect(pending.targetMemoryId).toBe(memory.id);
-    expect(
-      governance.autoRecordRoutineMemory({
-        ...change,
-        sourceRef: "message:3b",
-        content: "Use  NPM!",
-      }),
-    ).toEqual(noChange);
-    governance.resolveMemoryProposal(pending.id, { decision: "reject" });
-    const stale = governance.autoRecordRoutineMemory({ ...change, sourceRef: "message:3c" });
-    governance.updateBotMemory(memory.id, { status: "forgotten" });
-    expect(() =>
-      governance.resolveMemoryProposal(stale.proposal!.id, { decision: "accept" }),
-    ).toThrow(/no longer active/);
     expect(governance.autoRecordRoutineMemory(change)).toEqual(noChange);
+    expect(governance.getBotMemory(memory.id)?.status).toBe("active");
+
+    // Unlocked conflicting memories auto-supersede without confirmation and can be reverted in one click.
+    governance.updateBotMemory(memory.id, { userLocked: false });
+    const supersededResult = governance.autoRecordRoutineMemory({
+      ...change,
+      sourceRef: "message:3b",
+    });
+    expect(supersededResult.proposal).toBeNull();
+    expect(supersededResult.recorded).toMatchObject({
+      content: "Use npm",
+      recallMode: "on_demand",
+      supersedesMemoryId: memory.id,
+    });
+    expect(governance.getBotMemory(memory.id)?.status).toBe("superseded");
+
+    // One-click revert marks the new memory forgotten and restores the superseded previous version.
+    const reverted = governance.revertBotMemory(supersededResult.recorded!.id);
+    expect(reverted.revertedMemory.status).toBe("forgotten");
+    expect(reverted.restoredMemory?.id).toBe(memory.id);
+    expect(reverted.restoredMemory?.status).toBe("active");
     expect(governance.autoRecordRoutineMemory(first)).toEqual(noChange);
     expect(
       governance.autoRecordRoutineMemory({ ...first, sourceRef: "message:4" }).recorded,
-    ).toBeTruthy();
+    ).toBeNull();
+
+    // Explicit opt-in confirmOnConflictUpdate: true still works when a caller requests proposals.
     const task = { ...first, scope: "task", taskId: "task-1" } as const;
     const original = governance.autoRecordRoutineMemory(task).recorded!;
-    const conflict = { ...task, content: "Use npm", sourceRef: "message:3" };
+    const conflict = {
+      ...task,
+      content: "Use npm",
+      sourceRef: "message:5",
+      memoryPolicy: { confirmOnConflictUpdate: true },
+    };
     const proposal = governance.autoRecordRoutineMemory(conflict).proposal!;
     const accepted = governance.resolveMemoryProposal(proposal.id, { decision: "accept" });
     expect(accepted.memory).toMatchObject({

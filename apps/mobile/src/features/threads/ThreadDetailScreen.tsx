@@ -225,7 +225,10 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
-import type { ThreadContentPresentation } from "./threadContentPresentation";
+import type {
+  ThreadContentPresentation,
+  ThreadLoadingDiagnosticDisplay,
+} from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { MultiProjectComposerBar } from "../botvis/MultiProjectComposerBar";
@@ -235,6 +238,8 @@ import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input"
 
 export interface ThreadDetailScreenProps {
   readonly header?: React.ReactNode;
+  /** Optional floating control rendered directly above `FloatingWorkingControl` in the thumb zone when idle. */
+  readonly floatingTopAccessory?: React.ReactNode;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -253,6 +258,8 @@ export interface ThreadDetailScreenProps {
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly contentPresentation: ThreadContentPresentation;
+  readonly loadingDiagnostic?: ThreadLoadingDiagnosticDisplay | null | undefined;
+  readonly pauseHydration?: boolean | undefined;
   readonly screenTone: StatusTone;
   readonly connectionError: string | null;
   readonly environmentLabel: string | null;
@@ -1624,6 +1631,8 @@ function ThreadDetailBody(
                       : handleEditPendingMessage
                   }
                   contentPresentation={props.contentPresentation}
+                  loadingDiagnostic={props.loadingDiagnostic}
+                  pauseHydration={props.pauseHydration}
                   threadTitle={props.selectedThread.title}
                   latestRun={props.activityRun}
                   activeWorkStartedAt={props.activeWorkStartedAt}
@@ -1727,6 +1736,14 @@ function ThreadDetailBody(
                 pushes the resting content floor up by the same amount. */}
             <View onLayout={handleComposerOverlayLayout} className="w-full">
               <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                {props.floatingTopAccessory &&
+                !props.draftMode &&
+                !isKeyboardVisible &&
+                !props.activePendingApproval &&
+                !props.activePendingUserInput &&
+                props.queuedRunEdit === null
+                  ? props.floatingTopAccessory
+                  : null}
                 <FloatingWorkingControl
                   colorScheme={isDarkMode ? "dark" : "light"}
                   status={floatingStatus}

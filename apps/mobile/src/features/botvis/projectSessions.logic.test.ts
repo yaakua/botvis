@@ -10,11 +10,14 @@ import {
   collectPendingBatchTargets,
   filterThreadsBySessionStatus,
   filterThreadsBySessionTimeRange,
+  filterUnifiedSessionThreads,
   resolveProjectSessionDotClassName,
   resolveProjectSessionStatusTone,
   resolveProjectSessionTitlePresentation,
   resolveSessionTimeRange,
   resolveSessionsViewMode,
+  resolveThreadBotBadge,
+  resolveUnifiedThreadDisplayTitle,
   summarizePendingBatchSelection,
   summarizeSessionStatusCounts,
   toggleSessionStatusFilter,
@@ -610,5 +613,43 @@ describe("projectSessions.logic", () => {
         limited: 0,
       },
     });
+  });
+
+  it("filters internal/silent Bot sessions and resolves clean Bot display titles in unified feed", () => {
+    const botThread = makeThread("botvis:conv:conv-1", {
+      projectId: "botvis-chat-project" as never,
+      title: "botvis:conv:conv-1",
+    });
+    const silentThread = makeThread("botvis:conv:conv-silent", {
+      projectId: "botvis-chat-project" as never,
+      runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+    });
+    const internalTaskThread = makeThread("botvis:task:task-1", {
+      projectId: "botvis-chat-project" as never,
+    });
+    const projectThread = makeThread("proj-thread-1", {
+      projectId: "proj-1" as never,
+      title: "Fix mobile tabs",
+    });
+
+    const filtered = filterUnifiedSessionThreads(
+      [botThread, silentThread, internalTaskThread, projectThread],
+      {
+        silentConversationIds: new Set(["conv-silent"]),
+      },
+    );
+    expect(filtered.map((item) => item.id)).toEqual(["botvis:conv:conv-1", "proj-thread-1"]);
+
+    const botBadge = resolveThreadBotBadge({
+      thread: botThread,
+      project: null,
+      bots: [{ id: "bot-1", name: "Botvis", avatar: null } as never],
+      conversations: [{ id: "conv-1", botId: "bot-1", title: "根据你对我的所有了解" }],
+    });
+    expect(botBadge?.conversationTitle).toBe("根据你对我的所有了解");
+    expect(resolveUnifiedThreadDisplayTitle(botThread.title, botBadge)).toBe(
+      "根据你对我的所有了解",
+    );
+    expect(resolveUnifiedThreadDisplayTitle("Fix mobile tabs", null)).toBe("Fix mobile tabs");
   });
 });

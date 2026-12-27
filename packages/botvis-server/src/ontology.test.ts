@@ -205,7 +205,7 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     expect(convRes.status).toBe(201);
     const convId = (convRes.json.conversation as { id: string }).id;
 
-    // Explicit global memory phrase must NOT auto-save to global; must emit pending proposal
+    // Explicit global memory phrase auto-saves directly as on_demand without a confirmation popup
     const msgRes = await api(
       fillRoute(BOTVIS_HTTP_ROUTES.conversationMessages, { conversationId: convId }),
       {
@@ -219,11 +219,14 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     expect(msgRes.status).toBe(201);
     const autoRecorded = msgRes.json.autoRecordedMemories as BotMemoryEntry[];
     const proposals = msgRes.json.memoryProposals as MemoryProposal[];
-    expect(autoRecorded).toHaveLength(0);
-    expect(proposals).toHaveLength(1);
-    expect(proposals[0]?.targetScope).toBe("global");
-    expect(proposals[0]?.status).toBe("pending");
-    expect(proposals[0]?.proposedContent).toContain("统一用中文");
+    expect(autoRecorded).toHaveLength(1);
+    expect(proposals).toHaveLength(0);
+    const acceptedMemory = autoRecorded[0]!;
+    expect(acceptedMemory.scope).toBe("global");
+    expect(acceptedMemory.botId).toBeNull();
+    expect(acceptedMemory.sourceBotId).toBe(botA.id);
+    expect(acceptedMemory.recallMode).toBe("on_demand");
+    expect(acceptedMemory.content).toContain("统一用中文");
 
     const scoped = await api(
       fillRoute(BOTVIS_HTTP_ROUTES.conversationMessages, { conversationId: convId }),
@@ -236,38 +239,13 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
       { scope: "project", projectId: webProjectId },
     ]);
 
-    // Global memories list should still have 0 active memories, 1 pending global proposal
-    const beforeAccept = await api(BOTVIS_HTTP_ROUTES.globalMemories);
-    expect(beforeAccept.status).toBe(200);
-    expect((beforeAccept.json.memories as BotMemoryEntry[]).length).toBe(0);
+    // Global memories list already shows the auto-saved global memory with 0 pending proposals
+    const globalListRes = await api(BOTVIS_HTTP_ROUTES.globalMemories);
+    expect(globalListRes.status).toBe(200);
     expect(
-      (beforeAccept.json.proposals as MemoryProposal[]).some((p) => p.id === proposals[0]!.id),
+      (globalListRes.json.memories as BotMemoryEntry[]).some((m) => m.id === acceptedMemory.id),
     ).toBe(true);
-
-    // Also visible in cross-bot memory-proposals listing
-    const allProposalsRes = await api(
-      `${BOTVIS_HTTP_ROUTES.memoryProposalsAll}?status=pending&targetScope=global`,
-    );
-    expect(allProposalsRes.status).toBe(200);
-    expect(
-      (allProposalsRes.json.proposals as MemoryProposal[]).some((p) => p.id === proposals[0]!.id),
-    ).toBe(true);
-
-    // Accept the global proposal via global resolve endpoint (no botId required)
-    const resolveRes = await api(
-      fillRoute(BOTVIS_HTTP_ROUTES.memoryProposalResolveGlobal, {
-        proposalId: proposals[0]!.id,
-      }),
-      {
-        method: "POST",
-        body: { decision: "accept" },
-      },
-    );
-    expect(resolveRes.status).toBe(200);
-    const acceptedMemory = resolveRes.json.memory as BotMemoryEntry;
-    expect(acceptedMemory.scope).toBe("global");
-    expect(acceptedMemory.botId).toBeNull();
-    expect(acceptedMemory.sourceBotId).toBe(botA.id);
+    expect((globalListRes.json.proposals as MemoryProposal[]).length).toBe(0);
 
     // Bot B sees this global memory in both its memories list and context preview
     const botBMemories = await api(fillRoute(BOTVIS_HTTP_ROUTES.botMemories, { botId: botB.id }));
@@ -391,6 +369,26 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     expect(delRes.status).toBe(200);
     expect(delRes.json.ok).toBe(true);
     expect(delRes.json.deletedId).toBe(promoted.id);
+
+    // Revert endpoint forgets an auto-saved global memory via HTTP
+    const createGlobalRes = await api(BOTVIS_HTTP_ROUTES.globalMemories, {
+      method: "POST",
+      body: {
+        content: "Original global rule for revert test",
+        summary: "Original global rule",
+        recallMode: "on_demand",
+        createdBy: "bot_auto",
+      },
+    });
+    expect(createGlobalRes.status).toBe(201);
+    const createdGlobal = createGlobalRes.json.memory as BotMemoryEntry;
+    const revertRes = await api(
+      fillRoute(BOTVIS_HTTP_ROUTES.memoryRevert, { memoryId: createdGlobal.id }),
+      { method: "POST", body: {} },
+    );
+    expect(revertRes.status).toBe(200);
+    expect((revertRes.json.revertedMemory as BotMemoryEntry).status).toBe("forgotten");
+    expect(revertRes.json.restoredMemory).toBeNull();
   });
 
   it("keeps the topic directory, entity backlinks and canonical detail in step after commits", async () => {

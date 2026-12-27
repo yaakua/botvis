@@ -1,3 +1,4 @@
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
@@ -21,6 +22,7 @@ export function ThreadListFilters(props: {
   readonly selectedProjectKey: string | null;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
+  readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
   /** List padding the scroller bleeds through so pills start where row content does. */
   readonly gutter: number;
 }) {
@@ -114,6 +116,7 @@ export function ThreadListFilters(props: {
         projects={props.projects}
         selectedProjectKey={props.selectedProjectKey}
         onSelect={props.onProjectChange}
+        onNewThreadInProject={props.onNewThreadInProject}
         onClose={() => setProjectSheetOpen(false)}
       />
     </>

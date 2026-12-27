@@ -120,6 +120,7 @@ import {
 } from "@t3tools/client-runtime/state/threads";
 import { useProjects } from "../../state/entities";
 import {
+  formatThreadSyncDiagnostic,
   projectThreadContentPresentation,
   threadSyncStatusLabel,
 } from "./threadContentPresentation";
@@ -151,6 +152,7 @@ import { BotProjectActionSheet } from "../botvis/BotProjectActionSheet";
 import { formatMcpFormSubmissionForChat } from "@t3tools/client-runtime/bot-form-card";
 import { BotFormCardMobile } from "../botvis/BotFormCardMobile";
 import {
+  BotAutoMemoryStripMobile,
   BotChoiceCardMobile,
   BotProjectActionInlineCardMobile,
   BotQuickCommandProposalCardMobile,
@@ -158,6 +160,12 @@ import {
 import { BotThreadPendingBanner } from "../botvis/BotThreadPendingBanner";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
+import { SessionQuickSwitchPill } from "../botvis/SessionQuickSwitchPill";
+import {
+  resolveThreadMarkVisitedTimestamp,
+  useMobileSessionQuickSwitch,
+  type MobileQuickSwitchItem,
+} from "../botvis/useMobileSessionQuickSwitch";
 import {
   hasThreadContextInteractiveCards,
   resolveMessageInteractiveCards,
@@ -165,6 +173,7 @@ import {
   type PendingThreadProjectAction,
 } from "../botvis/threadContext.logic";
 import type {
+  BotAutoMemoryEntry,
   BotMemoryProposal,
   BotProjectActionProposal,
   BotProjectExecutionMode,
@@ -180,6 +189,8 @@ import {
 } from "../botvis/projectIdentity";
 import {
   bumpBotvisMobileRefresh,
+  markBotvisMobileBotReadOptimistic,
+  markMobileThreadVisited,
   useBotvisWorkspaceSnapshotView,
   useEnsureBotvisProjects,
   useOpenBotConversation,
@@ -263,6 +274,7 @@ function ThreadRouteFallbackLayout(props: {
 function OpeningThreadLoadingScreen(props: {
   readonly environmentId?: EnvironmentId | null;
   readonly threadId?: string | null;
+  readonly diagnosticMessage?: string | null;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -368,7 +380,11 @@ function OpeningThreadLoadingScreen(props: {
           />
         }
       >
-        <LoadingScreen message={gt("Opening thread…")} messagePlacement="above-spinner" embedded />
+        <LoadingScreen
+          message={props.diagnosticMessage ?? gt("Opening thread…")}
+          messagePlacement="above-spinner"
+          embedded
+        />
       </ThreadRouteFallbackLayout>
       {isBotThread ? (
         <BotConversationsDrawer
@@ -489,6 +505,7 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const gt = useGT();
+  const m = useMessages();
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
   const { connectionState } = useRemoteConnectionStatus();
@@ -572,8 +589,25 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   });
 
   if (stillHydrating) {
+    const openingDiagnostic = formatThreadSyncDiagnostic(
+      {
+        status: selectedThreadDetailState.status,
+        hasDetail: Option.isSome(selectedThreadDetailState.data),
+        connectionState: routeConnectionState,
+        connectionAwaitingApproval: routeEnvironmentRuntime?.connectionAwaitingApproval === true,
+        syncDiagnostics: selectedThreadDetailState.syncDiagnostics,
+      },
+      m,
+    );
+    const openingMessage = openingDiagnostic
+      ? `${openingDiagnostic.label} (${openingDiagnostic.causeLabel})`
+      : gt("Opening thread…");
     return withInspectorHeader(
-      <OpeningThreadLoadingScreen environmentId={environmentId} threadId={threadIdRaw} />,
+      <OpeningThreadLoadingScreen
+        environmentId={environmentId}
+        threadId={threadIdRaw}
+        diagnosticMessage={openingMessage}
+      />,
     );
   }
 
@@ -624,8 +658,17 @@ function ThreadRouteContent(
   useRememberThreadProject(selectedThreadProject);
   const [botConversationsVisible, setBotConversationsVisible] = useState(false);
   const [botConversationsFastClose, setBotConversationsFastClose] = useState(false);
+  const [botDrawerInitialScope, setBotDrawerInitialScope] = useState<"global" | "current">(
+    "current",
+  );
   const [projectSessionsVisible, setProjectSessionsVisible] = useState(false);
   const [projectSessionsFastClose, setProjectSessionsFastClose] = useState(false);
+  const [projectDrawerInitialScope, setProjectDrawerInitialScope] = useState<"global" | "current">(
+    "current",
+  );
+  const [skippedQuickSwitchKeys, setSkippedQuickSwitchKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const botDrawerDismiss = useAfterModalDismiss(300);
   const projectDrawerDismiss = useAfterModalDismiss(300);
   const directBotConversationId = extractBotConversationIdFromThread(
@@ -682,6 +725,62 @@ function ThreadRouteContent(
       return;
     }
     replaceThread();
+  };
+  const handleQuickSwitchToGlobalSession = (item: MobileQuickSwitchItem) => {
+    if (!navigation.isFocused()) return;
+    if (selectedThread) {
+      const visitedAt = resolveThreadMarkVisitedTimestamp(selectedThread);
+      markMobileThreadVisited(selectedThread.environmentId, selectedThread.id, visitedAt);
+      if (isBotThread && activeBot) {
+        markBotvisMobileBotReadOptimistic(selectedThread.environmentId, activeBot.id, visitedAt);
+      }
+      if (selectedThread.hasPendingApprovals || selectedThread.hasPendingUserInput) {
+        const currentKey = scopedThreadKey(selectedThread.environmentId, selectedThread.id);
+        setSkippedQuickSwitchKeys((prev) => {
+          if (prev.has(currentKey)) return prev;
+          const next = new Set(prev);
+          next.add(currentKey);
+          return next;
+        });
+      }
+    }
+    const targetThread = item.entry.thread;
+    startOpeningEnvironmentThread(targetThread.environmentId, targetThread.id);
+    const replaceThread = () => {
+      if (!navigation.isFocused()) return;
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: String(targetThread.environmentId),
+          threadId: String(targetThread.id),
+        }),
+      );
+    };
+    if (botConversationsVisible) {
+      setBotConversationsFastClose(true);
+      setBotConversationsVisible(false);
+      botDrawerDismiss.schedule(replaceThread);
+      return;
+    }
+    if (projectSessionsVisible) {
+      setProjectSessionsFastClose(true);
+      setProjectSessionsVisible(false);
+      projectDrawerDismiss.schedule(replaceThread);
+      return;
+    }
+    replaceThread();
+  };
+  const handleOpenGlobalSessionsDrawer = () => {
+    if (isBotThread) {
+      setBotDrawerInitialScope("global");
+      setBotConversationsFastClose(false);
+      setBotConversationsVisible(true);
+      return;
+    }
+    if (selectedThreadProject) {
+      setProjectDrawerInitialScope("global");
+      setProjectSessionsFastClose(false);
+      setProjectSessionsVisible(true);
+    }
   };
   const handleStartNewProjectSession = (project: EnvironmentProject) => {
     cancelOpeningEnvironmentThread();
@@ -923,6 +1022,42 @@ function ThreadRouteContent(
     setThreadContextBusyKey(null);
   };
 
+  const handleRevertAutoMemory = async (memory: BotAutoMemoryEntry) => {
+    if (!selectedThread || !canOperateThread || threadContextBusyKey !== null) return;
+    const fallbackError = tBotvis("Request failed", "请求失败");
+    setThreadContextBusyKey(`auto-memory:${memory.id}`);
+    try {
+      await botvisMobileApi.revertMemory(selectedThread.environmentId, memory.id);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      bumpBotvisMobileRefresh();
+      await botvisThreadContext.refresh();
+    } catch (error) {
+      Dialog.alert(
+        tBotvis("Action failed", "操作失败"),
+        error instanceof Error ? error.message : fallbackError,
+      );
+    }
+    setThreadContextBusyKey(null);
+  };
+
+  const handleRestoreAutoMemory = async (memory: BotAutoMemoryEntry) => {
+    if (!selectedThread || !canOperateThread || threadContextBusyKey !== null) return;
+    const fallbackError = tBotvis("Request failed", "请求失败");
+    setThreadContextBusyKey(`auto-memory:${memory.id}`);
+    try {
+      await botvisMobileApi.restoreMemory(selectedThread.environmentId, memory.id);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      bumpBotvisMobileRefresh();
+      await botvisThreadContext.refresh();
+    } catch (error) {
+      Dialog.alert(
+        tBotvis("Action failed", "操作失败"),
+        error instanceof Error ? error.message : fallbackError,
+      );
+    }
+    setThreadContextBusyKey(null);
+  };
+
   const handleResolveQuickCommandProposal = async (
     proposal: BotQuickCommandProposal,
     decision: "accept" | "reject",
@@ -1069,6 +1204,23 @@ function ThreadRouteContent(
             canOperateThread={canOperateThread}
             onResolve={(decision) => {
               void handleResolveQuickCommandProposal(cards.quickCommandProposal!, decision);
+            }}
+          />
+        ) : null}
+        {cards.autoRecordedMemories.length > 0 ? (
+          <BotAutoMemoryStripMobile
+            memories={cards.autoRecordedMemories}
+            busyMemoryId={
+              threadContextBusyKey?.startsWith("auto-memory:")
+                ? threadContextBusyKey.slice("auto-memory:".length)
+                : null
+            }
+            canOperateThread={canOperateThread}
+            onRevert={(memory) => {
+              void handleRevertAutoMemory(memory);
+            }}
+            onRestore={(memory) => {
+              void handleRestoreAutoMemory(memory);
             }}
           />
         ) : null}
@@ -1697,10 +1849,28 @@ function ThreadRouteContent(
     },
     m,
   );
+  const loadingDiagnostic =
+    creationState === null
+      ? formatThreadSyncDiagnostic(
+          {
+            status: selectedThreadDetailState.status,
+            hasDetail: contentPresentation.kind === "ready",
+            connectionState: routeConnectionState,
+            connectionAwaitingApproval:
+              routeEnvironmentRuntime?.connectionAwaitingApproval === true,
+            syncDiagnostics: selectedThreadDetailState.syncDiagnostics,
+          },
+          m,
+        )
+      : null;
   // A thread this client is creating has nothing older to sync.
   const threadSyncLabel =
     creationState === null
-      ? threadSyncStatusLabel(selectedThreadDetailState.status, contentPresentation.kind, m)
+      ? threadSyncStatusLabel(selectedThreadDetailState.status, contentPresentation.kind, m, {
+          connectionState: routeConnectionState,
+          connectionAwaitingApproval: routeEnvironmentRuntime?.connectionAwaitingApproval === true,
+          syncDiagnostics: selectedThreadDetailState.syncDiagnostics,
+        })
       : null;
   // Transient states go in the header subtitle so the composer's status slot doesn't jump.
   const threadStatusLabel = useDelayedStatus(
@@ -1763,6 +1933,7 @@ function ThreadRouteContent(
                 onOpenBotConversations={
                   isBotThread && activeBot
                     ? () => {
+                        setBotDrawerInitialScope("current");
                         setBotConversationsFastClose(false);
                         setBotConversationsVisible(true);
                       }
@@ -1772,6 +1943,7 @@ function ThreadRouteContent(
                 onOpenProjectSessions={
                   !isBotThread && selectedThreadProject
                     ? () => {
+                        setProjectDrawerInitialScope("current");
                         setProjectSessionsFastClose(false);
                         setProjectSessionsVisible(true);
                       }
@@ -1781,10 +1953,23 @@ function ThreadRouteContent(
               />
             )
           }
+          floatingTopAccessory={
+            props.inspectorPresentation ? null : (
+              <SessionQuickSwitchPillHost
+                environmentId={selectedThread.environmentId}
+                currentThreadId={selectedThread.id}
+                skippedThreadKeys={skippedQuickSwitchKeys}
+                onJumpNext={handleQuickSwitchToGlobalSession}
+                onOpenAllSessions={handleOpenGlobalSessionsDrawer}
+              />
+            )
+          }
           canOperateThread={canOperateThread}
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
           selectedThreadDetailRef={selectedThreadDetailRef}
           contentPresentation={contentPresentation}
+          loadingDiagnostic={loadingDiagnostic}
+          pauseHydration={botConversationsVisible || projectSessionsVisible}
           screenTone={connectionTone(
             routeConnectionState,
             routeEnvironmentRuntime?.connectionAwaitingApproval === true,
@@ -1950,6 +2135,8 @@ function ThreadRouteContent(
           botId={activeBot?.id ?? null}
           botName={activeBot?.name ?? selectedThread.title}
           currentConversationId={botConversationId}
+          currentThreadId={selectedThread.id}
+          initialScope={botDrawerInitialScope}
           environmentId={selectedThread.environmentId}
           onClose={() => {
             setBotConversationsFastClose(false);
@@ -1968,6 +2155,7 @@ function ThreadRouteContent(
               },
             );
           }}
+          onSelectGlobalSession={handleQuickSwitchToGlobalSession}
           onNewConversation={handleCreateNewBotConversation}
         />
       ) : null}
@@ -1977,12 +2165,14 @@ function ThreadRouteContent(
           dismissImmediately={projectSessionsFastClose}
           project={selectedThreadProject}
           currentThreadId={selectedThread.id}
+          initialScope={projectDrawerInitialScope}
           onClose={() => {
             setProjectSessionsFastClose(false);
             setProjectSessionsVisible(false);
           }}
           onDismiss={projectDrawerDismiss.onDismiss}
           onSelectThread={handleSwitchProjectThread}
+          onSelectGlobalSession={handleQuickSwitchToGlobalSession}
           onStartNewSession={handleStartNewProjectSession}
         />
       ) : null}
@@ -2059,15 +2249,44 @@ function ThreadInspectorPreviewWhileVisible(props: Parameters<typeof ThreadInspe
   return panes.auxiliaryPaneVisible ? <ThreadInspectorPreview {...props} /> : null;
 }
 
+/** Isolates workspace-wide thread subscriptions so background unread changes only update the floating quick-switch pill. */
+function SessionQuickSwitchPillHost(props: {
+  readonly environmentId: EnvironmentId;
+  readonly currentThreadId: ThreadId;
+  readonly skippedThreadKeys: ReadonlySet<string>;
+  readonly onJumpNext: (item: MobileQuickSwitchItem) => void;
+  readonly onOpenAllSessions: () => void;
+}) {
+  const quickSwitch = useMobileSessionQuickSwitch({
+    environmentId: props.environmentId,
+    currentThreadId: props.currentThreadId,
+    skippedThreadKeys: props.skippedThreadKeys,
+  });
+  if (quickSwitch.nextAttention === null || quickSwitch.remainingAttentionCount <= 0) {
+    return null;
+  }
+  const nextAttention = quickSwitch.nextAttention;
+  return (
+    <SessionQuickSwitchPill
+      nextItem={nextAttention}
+      remainingCount={quickSwitch.remainingAttentionCount}
+      onJumpNext={() => props.onJumpNext(nextAttention)}
+      onOpenAllSessions={props.onOpenAllSessions}
+    />
+  );
+}
+
 /** Isolates the workspace-wide thread shell subscription so Bot and idle Project threads don't re-render on unrelated thread updates. */
 function ProjectSessionsDrawerHost(props: {
   readonly visible: boolean;
   readonly dismissImmediately: boolean;
   readonly project: EnvironmentProject;
   readonly currentThreadId: ThreadId;
+  readonly initialScope?: "global" | "current" | undefined;
   readonly onClose: () => void;
   readonly onDismiss?: (() => void) | undefined;
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
+  readonly onSelectGlobalSession?: ((item: MobileQuickSwitchItem) => void) | undefined;
   readonly onStartNewSession: (project: EnvironmentProject) => void;
 }) {
   const allThreadShells = useAtomValue(steadyNavigationThreadShellsAtom);

@@ -1,5 +1,7 @@
 import { extractMessageFormCard } from "@t3tools/client-runtime/bot-form-card";
+import { resolveMessageAutoMemories } from "@t3tools/shared/botvisAutoMemory";
 import type {
+  BotAutoMemoryEntry,
   BotChoiceCard,
   BotChoiceOption,
   BotChoiceSelectionMode,
@@ -267,6 +269,9 @@ function mergeTurnEnrichments(
   const memoryProposalIds = dedupeStrings(
     enrichments.flatMap((entry) => entry.memoryProposalIds ?? []),
   );
+  const autoRecordedMemoryIds = dedupeStrings(
+    enrichments.flatMap((entry) => entry.autoRecordedMemoryIds ?? []),
+  );
   const dispatchedTaskIds = dedupeStrings(
     enrichments.flatMap((entry) => entry.dispatchedTaskIds ?? []),
   );
@@ -312,6 +317,7 @@ function mergeTurnEnrichments(
     ...(actionEntry?.projectAction ? { projectAction: actionEntry.projectAction } : {}),
     ...(quickCommandProposal ? { quickCommandProposal } : {}),
     ...(memoryProposalIds.length > 0 ? { memoryProposalIds } : {}),
+    ...(autoRecordedMemoryIds.length > 0 ? { autoRecordedMemoryIds } : {}),
     ...(dispatchedTaskIds.length > 0 ? { dispatchedTaskIds } : {}),
     ...(quickCommandProposalIds.length > 0 ? { quickCommandProposalIds } : {}),
   };
@@ -370,6 +376,7 @@ export interface ResolvedMessageInteractiveCards {
   readonly choiceCard: BotChoiceCard | null;
   readonly formCard: BotFormCard | null;
   readonly quickCommandProposal: BotQuickCommandProposal | null;
+  readonly autoRecordedMemories: ReadonlyArray<BotAutoMemoryEntry>;
 }
 
 /**
@@ -388,7 +395,10 @@ export function hasThreadContextInteractiveCards(
       enrichment.projectAction ||
       enrichment.quickCommandProposal ||
       (enrichment.quickCommandProposalIds !== undefined &&
-        enrichment.quickCommandProposalIds.length > 0)
+        enrichment.quickCommandProposalIds.length > 0) ||
+      (enrichment.autoRecordedMemoryIds !== undefined &&
+        enrichment.autoRecordedMemoryIds.length > 0 &&
+        (context.autoRecordedMemories?.length ?? 0) > 0)
     ) {
       return true;
     }
@@ -467,8 +477,18 @@ export function resolveMessageInteractiveCards(input: {
       ? (context.quickCommandProposals.find((p) => p.id === targetQuickCommandProposalId) ?? null)
       : null;
   const quickCommandProposal = liveProposal ?? directProposal;
+  const autoRecordedMemories = resolveMessageAutoMemories(
+    enrichment?.autoRecordedMemoryIds,
+    context.autoRecordedMemories,
+  );
 
-  if (!projectAction && !choiceCard && !formCard && !quickCommandProposal) {
+  if (
+    !projectAction &&
+    !choiceCard &&
+    !formCard &&
+    !quickCommandProposal &&
+    autoRecordedMemories.length === 0
+  ) {
     return null;
   }
 
@@ -483,6 +503,7 @@ export function resolveMessageInteractiveCards(input: {
     choiceCard,
     formCard,
     quickCommandProposal,
+    autoRecordedMemories,
   };
 }
 

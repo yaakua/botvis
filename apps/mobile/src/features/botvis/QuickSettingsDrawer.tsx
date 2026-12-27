@@ -36,7 +36,6 @@ import {
 } from "./sidebarAppearance.logic";
 import {
   closeQuickSettingsDrawer,
-  openRecentSessionsHistorySheet,
   useBotvisMobileAppearance,
   usePrimaryBotvisEnvironment,
   useQuickSettingsDrawerOpen,
@@ -314,8 +313,8 @@ function QuickSettingsDrawerContent(props: {
     MobileWorkspacePrimaryTab,
     { readonly icon: AppSymbolName; readonly label: string }
   > = {
-    bots: { icon: "robot", label: t("AI Apps", "AI 应用") },
-    threads: { icon: "folder", label: t("Projects & Sessions", "项目与会话") },
+    bots: { icon: "robot", label: t("Bots", "Bot") },
+    threads: { icon: "text.bubble", label: t("Sessions", "会话") },
     schedules: { icon: "calendar.badge.clock", label: t("Schedules", "定时任务") },
   };
 
@@ -524,7 +523,7 @@ function QuickSettingsDrawerContent(props: {
                 </View>
 
                 {/* Relocated Workspace Views (when bottom navigation tabs are hidden in PC Appearance) */}
-                {viewPlacement.drawerTabs.length > 0 || !syncedAppearance.recentSessionsEnabled ? (
+                {viewPlacement.drawerTabs.length > 0 ? (
                   <View className="gap-1.5">
                     <Text
                       textRole="caption"
@@ -537,9 +536,7 @@ function QuickSettingsDrawerContent(props: {
                         const meta = viewTabMeta[tab];
                         const selected = !workspace?.settingsOpen && activeTab === tab;
                         const badge = tabBadges[tab];
-                        const isLastRow =
-                          index === viewPlacement.drawerTabs.length - 1 &&
-                          syncedAppearance.recentSessionsEnabled;
+                        const isLastRow = index === viewPlacement.drawerTabs.length - 1;
                         return (
                           <Pressable
                             key={tab}
@@ -604,24 +601,6 @@ function QuickSettingsDrawerContent(props: {
                           </Pressable>
                         );
                       })}
-                      {!syncedAppearance.recentSessionsEnabled ? (
-                        <DrawerRow
-                          item={{
-                            id: "recent-sessions",
-                            icon: "bubble.left.and.bubble.right",
-                            label: t("Recent Sessions", "最近会话"),
-                            onPress: () => {
-                              void Haptics.selectionAsync();
-                              closeQuickSettingsDrawer();
-                              if (activeTab !== "bots") {
-                                selectWorkspaceTab("bots");
-                              }
-                              openRecentSessionsHistorySheet();
-                            },
-                          }}
-                          isLast
-                        />
-                      ) : null}
                     </View>
                   </View>
                 ) : null}

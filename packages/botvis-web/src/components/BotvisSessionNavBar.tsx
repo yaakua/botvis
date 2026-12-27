@@ -1,9 +1,20 @@
+import { minuteTick } from "@t3tools/client-runtime/clock";
+import {
+  buildSessionQuickSwitchQueue,
+  type QuickSwitchSessionEntry,
+} from "@t3tools/client-runtime/state/session-quick-switch";
+import {
+  getSilentScheduleConversationIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeftIcon, BotIcon, ChevronRightIcon, FolderGit2Icon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import type { ExperimentalWebChatTopBannerProps } from "~/product/WebFeature";
+import { useProjects, useThreadShells } from "~/state/entities";
 import {
   makeBotSessionNavKey,
   makeThreadSessionNavKey,
@@ -12,14 +23,18 @@ import {
   useSessionNavStack,
   type SessionNavEntry,
 } from "~/state/sessionNavStack";
+import { useUiStateStore } from "~/uiStateStore";
 
 import type { TaskDetailResponse } from "../api.ts";
 import {
+  markBotvisBotReadOptimistic,
+  openBotvisAllSessionsDialog,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisRefreshEffect,
+  useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import {
@@ -38,11 +53,54 @@ function entryDisplayLabel(entry: SessionNavEntry): string {
   return title || owner || (entry.kind === "bot" ? "Bot" : "Thread");
 }
 
+function pickLaterReadIso(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string | null {
+  const aMs = a ? Date.parse(a) : Number.NaN;
+  const bMs = b ? Date.parse(b) : Number.NaN;
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    return bMs > aMs ? (b ?? null) : (a ?? null);
+  }
+  if (Number.isFinite(bMs)) return b ?? null;
+  if (Number.isFinite(aMs)) return a ?? null;
+  return null;
+}
+
+const RAW_INTERNAL_THREAD_TITLE_RE = /^(?:thread\s+)?botvis:conv:/i;
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  return target.isContentEditable;
+}
+
 export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
   const navigate = useNavigate();
   const t = useBotvisText();
   const api = useBotvisApi(props.environmentId);
   const snapshot = useBotvisSharedSnapshot(props.environmentId);
+  const botvisStore = useBotvisStore();
+  const allThreads = useThreadShells(true);
+  const projects = useProjects();
+  const claimedThreadKeys = useClaimedSidebarThreadKeys();
+  const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const markThreadVisitedStore = useUiStateStore((state) => state.markThreadVisited);
+  const silentConversationIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleConversationIds,
+    getSilentScheduleConversationIds,
+  );
+  const minuteKey = useSyncExternalStore(
+    minuteTick.subscribe,
+    minuteTick.getSnapshot,
+    minuteTick.getSnapshot,
+  );
+  const nowMs = Date.parse(`${minuteKey}Z`);
+  const [skippedQuickSwitchKeys, setSkippedQuickSwitchKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const navStack = useSessionNavStack();
 
   const rawThreadId = String(props.threadId ?? "").trim();
@@ -263,8 +321,189 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
     [navigateToEntry],
   );
 
+  const botSyncMaps = useMemo(() => {
+    const botById = new Map(snapshot.bots.map((bot) => [bot.id, bot] as const));
+    const botReadAtByConversationId = new Map<string, string>();
+    const botUnreadByConversationId = new Set<string>();
+    const disabledConversationIds = new Set<string>();
+    const conversationById = new Map(
+      botvisStore.conversations.map((conv) => [conv.id, conv] as const),
+    );
+    for (const conv of botvisStore.conversations) {
+      if (!conv.botId) continue;
+      const bot = botById.get(conv.botId);
+      if (!bot) continue;
+      if (bot.enabled === false) {
+        disabledConversationIds.add(conv.id);
+        continue;
+      }
+      const localOverride = botvisStore.localBotReadState[bot.id];
+      if (localOverride?.mode === "unread") {
+        if (bot.lastCompletedAt && localOverride.targetCompletedAt === bot.lastCompletedAt) {
+          botUnreadByConversationId.add(conv.id);
+        }
+        continue;
+      }
+      const effectiveReadAt = pickLaterReadIso(
+        bot.lastReadAt,
+        localOverride?.mode === "read" ? localOverride.readAt : null,
+      );
+      if (effectiveReadAt) {
+        botReadAtByConversationId.set(conv.id, effectiveReadAt);
+      }
+    }
+    return {
+      botById,
+      conversationById,
+      botReadAtByConversationId,
+      botUnreadByConversationId,
+      disabledConversationIds,
+    };
+  }, [botvisStore.conversations, botvisStore.localBotReadState, snapshot.bots]);
+
+  const currentScopedThreadKey = rawThreadId ? `${props.environmentId}:${rawThreadId}` : null;
+
+  const quickSwitch = useMemo(
+    () =>
+      buildSessionQuickSwitchQueue({
+        environmentId: props.environmentId,
+        currentThreadKey: currentScopedThreadKey,
+        projects,
+        threads: allThreads,
+        claimedThreadKeys,
+        threadLastVisitedAtById,
+        botReadAtByConversationId: botSyncMaps.botReadAtByConversationId,
+        botUnreadByConversationId: botSyncMaps.botUnreadByConversationId,
+        silentConversationIds,
+        disabledConversationIds: botSyncMaps.disabledConversationIds,
+        skippedThreadKeys: skippedQuickSwitchKeys,
+        nowMs,
+      }),
+    [
+      allThreads,
+      botSyncMaps.botReadAtByConversationId,
+      botSyncMaps.botUnreadByConversationId,
+      botSyncMaps.disabledConversationIds,
+      claimedThreadKeys,
+      currentScopedThreadKey,
+      nowMs,
+      projects,
+      props.environmentId,
+      silentConversationIds,
+      skippedQuickSwitchKeys,
+      threadLastVisitedAtById,
+    ],
+  );
+
+  const resolveQuickSwitchLabel = useCallback(
+    (entry: QuickSwitchSessionEntry): { readonly owner: string; readonly title: string } => {
+      if (entry.sourceKind === "bot") {
+        const conv =
+          entry.conversationId !== null
+            ? botSyncMaps.conversationById.get(entry.conversationId)
+            : undefined;
+        const bot = conv?.botId ? botSyncMaps.botById.get(conv.botId) : undefined;
+        const owner = bot?.name ?? t("Bot", "Bot");
+        const rawTitle = conv?.title?.trim() || entry.thread.title.trim();
+        const title = rawTitle && !RAW_INTERNAL_THREAD_TITLE_RE.test(rawTitle) ? rawTitle : owner;
+        return { owner, title };
+      }
+      const project = projects.find(
+        (candidate) =>
+          candidate.environmentId === entry.environmentId &&
+          candidate.id === entry.thread.projectId,
+      );
+      const owner = project?.title ?? t("Project", "项目");
+      const title = entry.thread.title.trim() || owner;
+      return { owner, title };
+    },
+    [botSyncMaps.botById, botSyncMaps.conversationById, projects, t],
+  );
+
+  const handleJumpNextAttention = useCallback(() => {
+    const target = quickSwitch.nextAttention;
+    if (!target) return;
+
+    const visitedAt = new Date().toISOString();
+    if (currentScopedThreadKey) {
+      markThreadVisitedStore(currentScopedThreadKey, visitedAt);
+      const currentThread = allThreads.find(
+        (item) => `${item.environmentId}:${item.id}` === currentScopedThreadKey,
+      );
+      if (currentThread?.hasPendingApprovals || currentThread?.hasPendingUserInput) {
+        setSkippedQuickSwitchKeys((prev) => {
+          if (prev.has(currentScopedThreadKey)) return prev;
+          const next = new Set(prev);
+          next.add(currentScopedThreadKey);
+          return next;
+        });
+      }
+    }
+    if (props.isBotMode && props.botId) {
+      markBotvisBotReadOptimistic(props.botId, visitedAt);
+    }
+
+    if (target.sourceKind === "bot" && target.conversationId !== null) {
+      const conv = botSyncMaps.conversationById.get(target.conversationId);
+      if (conv?.botId) {
+        selectBotvisBot(conv.botId);
+        selectBotvisConversation(conv.botId, conv.id);
+        setBotvisWorkspaceMode("bot");
+        void navigate({ to: "/$", params: { _splat: "botvis" } });
+        return;
+      }
+    }
+
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+      },
+    });
+  }, [
+    allThreads,
+    botSyncMaps.conversationById,
+    currentScopedThreadKey,
+    markThreadVisitedStore,
+    navigate,
+    props.botId,
+    props.isBotMode,
+    quickSwitch.nextAttention,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- binds Alt+] shortcut to jump directly to the next unread or pending session
+  useEffect(() => {
+    if (!quickSwitch.nextAttention) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        event.code === "BracketRight" &&
+        !isEditableKeyboardTarget(event.target)
+      ) {
+        event.preventDefault();
+        handleJumpNextAttention();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleJumpNextAttention, quickSwitch.nextAttention]);
+
+  const hasQuickSwitch =
+    quickSwitch.nextAttention !== null && quickSwitch.remainingAttentionCount > 0;
+  const nextAttentionLabel = quickSwitch.nextAttention
+    ? resolveQuickSwitchLabel(quickSwitch.nextAttention)
+    : null;
+  const nextAttentionIsApproval = quickSwitch.nextAttention?.tone === "pending_approval";
+
   const shouldRender =
-    visibleStack.length > 0 || taskId !== null || (!props.isBotMode && hostConvId !== null);
+    visibleStack.length > 0 ||
+    taskId !== null ||
+    (!props.isBotMode && hostConvId !== null) ||
+    hasQuickSwitch;
   if (!shouldRender) {
     return null;
   }
@@ -362,6 +601,73 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {hasQuickSwitch && nextAttentionLabel ? (
+          <div
+            data-botvis-quick-switch-pill=""
+            className={
+              nextAttentionIsApproval
+                ? "inline-flex items-center overflow-hidden rounded-full border border-amber-500/40 bg-background/95 shadow-xs"
+                : "inline-flex items-center overflow-hidden rounded-full border border-emerald-500/40 bg-background/95 shadow-xs"
+            }
+          >
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    onClick={() => openBotvisAllSessionsDialog()}
+                    className={
+                      nextAttentionIsApproval
+                        ? "inline-flex cursor-pointer items-center gap-1 border-r border-border/70 bg-amber-500/12 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                        : "inline-flex cursor-pointer items-center gap-1 border-r border-border/70 bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
+                    }
+                  />
+                }
+              >
+                <span
+                  className={
+                    nextAttentionIsApproval
+                      ? "size-1.5 rounded-full bg-amber-500"
+                      : "size-1.5 rounded-full bg-emerald-500"
+                  }
+                />
+                <span>
+                  {quickSwitch.remainingAttentionCount > 99
+                    ? "99+"
+                    : String(quickSwitch.remainingAttentionCount)}
+                </span>
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">
+                {t("View all active sessions", "查看全部活跃会话")}
+              </TooltipPopup>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    onClick={handleJumpNextAttention}
+                    className="inline-flex cursor-pointer items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+                  />
+                }
+              >
+                <span>
+                  {nextAttentionIsApproval
+                    ? t("Next action", "下一条待处理")
+                    : t("Next unread", "下一条未读")}
+                </span>
+                <span className="max-w-[7rem] truncate text-muted-foreground">
+                  {nextAttentionLabel.owner}
+                </span>
+                <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">
+                {`${nextAttentionLabel.owner} · ${nextAttentionLabel.title} (Alt+])`}
+              </TooltipPopup>
+            </Tooltip>
+          </div>
+        ) : null}
         {taskDetail ? (
           <TaskStatusBadge status={taskDetail.task.status} task={taskDetail.task} />
         ) : null}

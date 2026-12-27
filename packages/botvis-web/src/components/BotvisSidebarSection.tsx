@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { useGT } from "gt-react";
 import {
   BotIcon,
@@ -687,7 +688,7 @@ function BotvisBotsSidebarSection() {
       setConfirmDeleteBot(null);
     } catch (err) {
       setDeleteError(
-        err instanceof Error ? err.message : t("Failed to delete AI App", "删除 AI 应用失败"),
+        err instanceof Error ? err.message : t("Failed to delete Bot", "删除 Bot 失败"),
       );
     } finally {
       setDeletingBot(false);
@@ -835,7 +836,7 @@ function BotvisBotsSidebarSection() {
             )}
           </DialogTitle>
           <DialogDescription>
-            {t("Choose a destination group for this AI App.", "选择该 AI 应用所属的分组。")}
+            {t("Choose a destination group for this Bot.", "选择该 Bot 所属的分组。")}
           </DialogDescription>
         </DialogHeader>
         <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto px-4 pb-3">
@@ -1006,6 +1007,9 @@ function BotvisBotsSidebarSection() {
                 state={resolveBotCharacterState(bot)}
                 active={active}
                 size={hero ? 30 : 26}
+                storeApp={isStoreInstalledAiApp(bot)}
+                storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
+                storeBadgeRingClassName="ring-sidebar"
                 decorative
               />
               {status.kind === "running" || status.kind === "waiting" ? (
@@ -1059,7 +1063,7 @@ function BotvisBotsSidebarSection() {
               </button>
             </SidebarCompactTooltip>
             <SidebarCompactTooltip
-              label={t("Search AI Apps, projects, threads...", "搜索 AI 应用、项目、会话...")}
+              label={t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
             >
               <button
                 type="button"
@@ -1104,10 +1108,10 @@ function BotvisBotsSidebarSection() {
               </div>
             ) : null}
 
-            <SidebarCompactTooltip label={t("New AI App", "新建 AI 应用")}>
+            <SidebarCompactTooltip label={t("New Bot", "新建 Bot")}>
               <button
                 type="button"
-                aria-label={t("New AI App", "新建 AI 应用")}
+                aria-label={t("New Bot", "新建 Bot")}
                 data-track="nav.botvis.new_bot"
                 onClick={createBot}
                 className="mt-1.5 inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-dashed border-sidebar-border/75 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover/70 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
@@ -1249,6 +1253,9 @@ function BotvisBotsSidebarSection() {
               state={resolveBotCharacterState(bot)}
               active={active}
               size={40}
+              storeApp={isStoreInstalledAiApp(bot)}
+              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
+              storeBadgeRingClassName="ring-sidebar"
               decorative
             />
             {status.kind === "running" ? (
@@ -1338,7 +1345,7 @@ function BotvisBotsSidebarSection() {
             {!isPinned || !isDefaultBot ? (
               <button
                 type="button"
-                aria-label={isPinned ? t("Unpin Bot", "取消置顶") : t("Pin AI App", "置顶 AI 应用")}
+                aria-label={isPinned ? t("Unpin Bot", "取消置顶") : t("Pin Bot", "置顶 Bot")}
                 onClick={(e) => {
                   e.stopPropagation();
                   togglePin(bot.id);
@@ -1477,6 +1484,9 @@ function BotvisBotsSidebarSection() {
               state={resolveBotCharacterState(bot)}
               active={active}
               size={42}
+              storeApp={isStoreInstalledAiApp(bot)}
+              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
+              storeBadgeRingClassName="ring-sidebar"
               decorative
             />
             {status.kind === "running" ? (
@@ -1555,7 +1565,7 @@ function BotvisBotsSidebarSection() {
         {!isPinned || !isDefaultBot ? (
           <button
             type="button"
-            aria-label={isPinned ? t("Unpin Bot", "取消置顶") : t("Pin AI App", "置顶 AI 应用")}
+            aria-label={isPinned ? t("Unpin Bot", "取消置顶") : t("Pin Bot", "置顶 Bot")}
             onClick={(e) => {
               e.stopPropagation();
               togglePin(bot.id);
@@ -1763,7 +1773,7 @@ function BotvisBotsSidebarSection() {
                     : "text-sidebar-muted-foreground/70"
                 }`}
               >
-                {t("Drag AI Apps here", "拖入 AI 应用到此分组")}
+                {t("Drag Bots here", "拖入 Bot 到此分组")}
               </div>
             ) : null}
           </div>
@@ -1839,13 +1849,13 @@ function BotvisBotsSidebarSection() {
                 }
               />
               <TooltipPopup side="bottom">
-                {t("Search AI Apps, projects, threads...", "搜索 AI 应用、项目、会话...")}
+                {t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
               </TooltipPopup>
             </Tooltip>
 
             <button
               type="button"
-              aria-label={t("New AI App", "新建 AI 应用")}
+              aria-label={t("New Bot", "新建 Bot")}
               data-testid="botvis-sidebar-new-bot"
               data-track="sidebar.botvis.new_bot"
               onClick={createBot}
@@ -2017,10 +2027,7 @@ function BotvisBotsSidebarSection() {
 
           {bots.length === 0 ? (
             <div className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-              {t(
-                "No AI Apps yet. Click + to create one.",
-                "还没有 AI 应用，点击右上角 + 创建一个。",
-              )}
+              {t("No Bots yet. Click + to create one.", "还没有 Bot，点击右上角 + 创建一个。")}
             </div>
           ) : null}
         </div>

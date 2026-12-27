@@ -66,6 +66,26 @@ export function buildProjectFilterOptions(input: {
   });
 }
 
+export function sortProjectFilterOptions(
+  projects: ReadonlyArray<HomeListFilterMenuProject>,
+): ReadonlyArray<HomeListFilterMenuProject> {
+  const rank = (project: HomeListFilterMenuProject): number => {
+    const priority =
+      (project.abnormalCount ?? 0) + (project.activeCount ?? 0) + (project.unreadCount ?? 0);
+    if (priority > 0) return 0;
+    if ((project.sessionCount ?? 0) > 0) return 1;
+    return 2;
+  };
+  return [...projects].sort((left, right) => {
+    const rankDiff = rank(left) - rank(right);
+    if (rankDiff !== 0) return rankDiff;
+    const leftActive = (left.activeCount ?? 0) + (left.abnormalCount ?? 0);
+    const rightActive = (right.activeCount ?? 0) + (right.abnormalCount ?? 0);
+    if (leftActive !== rightActive) return rightActive - leftActive;
+    return 0;
+  });
+}
+
 export function filterProjectFilterOptions(
   projects: ReadonlyArray<HomeListFilterMenuProject>,
   query: string,

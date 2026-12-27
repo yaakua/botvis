@@ -177,107 +177,109 @@ it.effect("defaults GetToken Claude endpoints to claude-only when modelFilter is
   }),
 );
 
-it.effect("preserves Botvis multi-route channel metadata from /v1/models and /v1/model-pricing", () =>
-  Effect.gen(function* () {
-    const http = HttpClient.make((request) => {
-      if (request.url.endsWith("/v1/model-pricing")) {
+it.effect(
+  "preserves Botvis multi-route channel metadata from /v1/models and /v1/model-pricing",
+  () =>
+    Effect.gen(function* () {
+      const http = HttpClient.make((request) => {
+        if (request.url.endsWith("/v1/model-pricing")) {
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                models: [
+                  {
+                    modelCode: "claude-sonnet-4-6",
+                    baseModelCode: "claude-sonnet-4-6",
+                    routeKey: "default",
+                    routeLabel: "经济线",
+                    routeDescription: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
+                    isDefaultRoute: true,
+                    vendor: "anthropic",
+                    billingMode: "token",
+                    consumptionSpeed: 0.6,
+                    rateDescription: "0.6×",
+                    enabled: true,
+                  },
+                  {
+                    modelCode: "stable/claude-sonnet-4-6",
+                    baseModelCode: "claude-sonnet-4-6",
+                    routeKey: "stable",
+                    routeLabel: "高稳线",
+                    routeDescription: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
+                    isDefaultRoute: false,
+                    vendor: "anthropic",
+                    billingMode: "token",
+                    consumptionSpeed: 1.3,
+                    rateDescription: "1.3×",
+                    enabled: true,
+                  },
+                ],
+              }),
+            ),
+          );
+        }
         return Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
             Response.json({
-              models: [
+              data: [
                 {
-                  modelCode: "claude-sonnet-4-6",
-                  baseModelCode: "claude-sonnet-4-6",
-                  routeKey: "default",
-                  routeLabel: "经济线",
-                  routeDescription: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
-                  isDefaultRoute: true,
-                  vendor: "anthropic",
-                  billingMode: "token",
-                  consumptionSpeed: 0.6,
-                  rateDescription: "0.6×",
-                  enabled: true,
+                  id: "claude-sonnet-4-6",
+                  display_name: "Claude Sonnet 4.6",
+                  platform: "anthropic",
+                  base_model: "claude-sonnet-4-6",
+                  route_key: "default",
+                  channel: "经济线",
+                  channel_description: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
+                  is_default_channel: true,
+                  rate_multiplier: 0.6,
+                  rate_multiplier_description: "0.6×",
                 },
                 {
-                  modelCode: "stable/claude-sonnet-4-6",
-                  baseModelCode: "claude-sonnet-4-6",
-                  routeKey: "stable",
-                  routeLabel: "高稳线",
-                  routeDescription: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
-                  isDefaultRoute: false,
-                  vendor: "anthropic",
-                  billingMode: "token",
-                  consumptionSpeed: 1.3,
-                  rateDescription: "1.3×",
-                  enabled: true,
+                  id: "stable/claude-sonnet-4-6",
+                  display_name: "Claude Sonnet 4.6",
+                  platform: "anthropic",
+                  base_model: "claude-sonnet-4-6",
+                  route_key: "stable",
+                  channel: "高稳线",
+                  channel_description: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
+                  is_default_channel: false,
+                  rate_multiplier: 1.3,
+                  rate_multiplier_description: "1.3×",
                 },
               ],
             }),
           ),
         );
-      }
-      return Effect.succeed(
-        HttpClientResponse.fromWeb(
-          request,
-          Response.json({
-            data: [
-              {
-                id: "claude-sonnet-4-6",
-                display_name: "Claude Sonnet 4.6",
-                platform: "anthropic",
-                base_model: "claude-sonnet-4-6",
-                route_key: "default",
-                channel: "经济线",
-                channel_description: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
-                is_default_channel: true,
-                rate_multiplier: 0.6,
-                rate_multiplier_description: "0.6×",
-              },
-              {
-                id: "stable/claude-sonnet-4-6",
-                display_name: "Claude Sonnet 4.6",
-                platform: "anthropic",
-                base_model: "claude-sonnet-4-6",
-                route_key: "stable",
-                channel: "高稳线",
-                channel_description: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
-                is_default_channel: false,
-                rate_multiplier: 1.3,
-                rate_multiplier_description: "1.3×",
-              },
-            ],
-          }),
-        ),
+      });
+
+      const models = yield* discoverClaudeCustomEndpointModels({
+        baseUrl: "https://gateway.botvis.dev/v1/llm",
+        authToken: "sk-botvis",
+        relayProvider: "botvis",
+        builtInModels,
+      }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+
+      assert.strictEqual(models?.length, 2);
+      assert.strictEqual(models?.[0]?.slug, "claude-sonnet-4-6");
+      assert.strictEqual(models?.[0]?.channelLabel, "经济线");
+      assert.strictEqual(models?.[0]?.channelRouteKey, "default");
+      assert.strictEqual(models?.[0]?.channelBaseModel, "claude-sonnet-4-6");
+      assert.strictEqual(models?.[0]?.isDefaultChannel, true);
+      assert.strictEqual(
+        models?.[0]?.channelDescription,
+        "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
       );
-    });
 
-    const models = yield* discoverClaudeCustomEndpointModels({
-      baseUrl: "https://gateway.botvis.dev/v1/llm",
-      authToken: "sk-botvis",
-      relayProvider: "botvis",
-      builtInModels,
-    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
-
-    assert.strictEqual(models?.length, 2);
-    assert.strictEqual(models?.[0]?.slug, "claude-sonnet-4-6");
-    assert.strictEqual(models?.[0]?.channelLabel, "经济线");
-    assert.strictEqual(models?.[0]?.channelRouteKey, "default");
-    assert.strictEqual(models?.[0]?.channelBaseModel, "claude-sonnet-4-6");
-    assert.strictEqual(models?.[0]?.isDefaultChannel, true);
-    assert.strictEqual(
-      models?.[0]?.channelDescription,
-      "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
-    );
-
-    assert.strictEqual(models?.[1]?.slug, "stable/claude-sonnet-4-6");
-    assert.strictEqual(models?.[1]?.channelLabel, "高稳线");
-    assert.strictEqual(models?.[1]?.channelRouteKey, "stable");
-    assert.strictEqual(models?.[1]?.channelBaseModel, "claude-sonnet-4-6");
-    assert.strictEqual(models?.[1]?.isDefaultChannel, false);
-    assert.strictEqual(
-      models?.[1]?.channelDescription,
-      "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
-    );
-  }),
+      assert.strictEqual(models?.[1]?.slug, "stable/claude-sonnet-4-6");
+      assert.strictEqual(models?.[1]?.channelLabel, "高稳线");
+      assert.strictEqual(models?.[1]?.channelRouteKey, "stable");
+      assert.strictEqual(models?.[1]?.channelBaseModel, "claude-sonnet-4-6");
+      assert.strictEqual(models?.[1]?.isDefaultChannel, false);
+      assert.strictEqual(
+        models?.[1]?.channelDescription,
+        "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
+      );
+    }),
 );

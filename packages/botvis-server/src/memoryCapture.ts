@@ -102,37 +102,19 @@ export function captureUserMemory(
     if (intent.global) {
       const normalized = normalizedMemoryText(content);
       if (!normalized) return empty;
-      const activeGlobals = store.governance.listBotMemories({
-        scope: "global",
-        status: "active",
-      });
-      if (
-        activeGlobals.some(
-          (entry) => normalizedMemoryText(entry.content ?? entry.summary ?? "") === normalized,
-        )
-      ) {
-        return empty;
-      }
-      const pendingGlobals = store.governance.listMemoryProposals({
-        targetScope: "global",
-        status: "pending",
-      });
-      if (pendingGlobals.some((p) => normalizedMemoryText(p.proposedContent) === normalized)) {
-        return empty;
-      }
-      const proposal = store.governance.createMemoryProposal({
+      return store.governance.autoRecordRoutineMemory({
         botId,
-        conversationId,
+        scope: "global",
+        projectId: null,
+        conversationId: null,
         sourceRef,
-        action: "add",
-        targetScope: "global",
-        targetProjectId: projectId,
-        proposedContent: content,
-        proposedSummary: content.slice(0, 80),
+        content,
         category,
-        reason: "Explicit request to share a memory across Bots.",
+        memoryPolicy: {
+          autoRecordRoutineFacts: true,
+          confirmOnConflictUpdate: false,
+        },
       });
-      return { recorded: null, proposal: proposal.status === "pending" ? proposal : null };
     }
     if (!bot) return empty;
     return store.governance.autoRecordRoutineMemory({
@@ -143,7 +125,10 @@ export function captureUserMemory(
       sourceRef,
       content,
       category,
-      memoryPolicy: bot.memoryPolicy,
+      memoryPolicy: {
+        ...bot.memoryPolicy,
+        confirmOnConflictUpdate: false,
+      },
     });
   } catch (error) {
     if (error instanceof PlaintextSecretError) return empty;
@@ -170,11 +155,11 @@ export function completionMemoryStatement(raw: string) {
   } as const;
 }
 
-// A completed reply is model output. Only propose a short, explicitly labelled finding for review.
-export function proposeCompletionMemory(
+// A completed reply is model output. Auto-record short, explicitly labelled findings as on_demand so users can undo instead of confirming.
+export function captureCompletionMemory(
   store: BotvisProjectionsStore,
   input: CaptureInput & { taskId?: string | null | undefined },
-) {
+): BotMemoryEntry | null {
   const { bot, projectId, conversationId, sourceRef } = input;
   if (!bot || bot.memoryPolicy?.autoRecordRoutineFacts === false) return null;
   const intent = completionMemoryStatement(input.text);
@@ -183,39 +168,32 @@ export function proposeCompletionMemory(
   const scope = projectId ? "project" : "bot";
   const key = normalizedMemoryText(content);
   if (!key) return null;
-  const existing = store.governance.listBotMemories({
-    botId: bot.id,
-    scope,
-    projectId,
-    sharedProject: bot.memoryPolicy?.shareProjectMemory,
-  });
-  if (existing.some((m) => normalizedMemoryText(m.content ?? m.summary ?? "") === key)) return null;
-  if (
-    store.governance
-      .listMemoryProposals({ botId: bot.id, targetScope: scope })
-      .some(
-        (p) =>
-          p.sourceRef === sourceRef ||
-          (p.targetProjectId === projectId && normalizedMemoryText(p.proposedContent) === key),
-      )
-  )
-    return null;
   try {
-    return store.governance.createMemoryProposal({
+    const result = store.governance.autoRecordRoutineMemory({
       botId: bot.id,
+      scope,
+      projectId,
       conversationId,
-      sourceRef,
       taskId: input.taskId,
-      action: "add",
-      targetScope: scope,
-      targetProjectId: projectId,
-      proposedContent: content,
-      proposedSummary: content.slice(0, 120),
+      sourceRef,
+      content,
+      summary: content.slice(0, 120),
       category,
-      reason: "Suggested from a completed reply. Review before saving.",
+      memoryPolicy: {
+        ...bot.memoryPolicy,
+        confirmOnConflictUpdate: false,
+      },
     });
+    return result.recorded;
   } catch (error) {
     if (error instanceof PlaintextSecretError) return null;
     throw error;
   }
+}
+
+export function proposeCompletionMemory(
+  store: BotvisProjectionsStore,
+  input: CaptureInput & { taskId?: string | null | undefined },
+) {
+  return captureCompletionMemory(store, input);
 }

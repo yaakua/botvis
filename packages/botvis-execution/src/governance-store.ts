@@ -1413,11 +1413,11 @@ export class GovernanceStore {
       };
       if (this.findMemoryProposalBySource(source)) return noChange;
       const existing = this.listBotMemories({
-        botId: input.botId,
+        botId: input.scope === "global" ? undefined : input.botId,
         scope: input.scope,
-        projectId: input.projectId,
-        conversationId: input.conversationId,
-        taskId: input.taskId,
+        projectId: input.scope === "global" ? null : input.projectId,
+        conversationId: input.scope === "global" ? null : input.conversationId,
+        taskId: input.scope === "global" ? null : input.taskId,
         sharedProject: input.memoryPolicy?.shareProjectMemory,
       });
       // Even a forgotten or superseded entry consumes its source message.
@@ -1434,10 +1434,16 @@ export class GovernanceStore {
       const conflicting = detectRoutineMemoryConflict(active, normalized);
       if (
         conflicting &&
-        (input.memoryPolicy?.confirmOnConflictUpdate !== false ||
+        (input.memoryPolicy?.confirmOnConflictUpdate === true ||
           conflicting.userLocked ||
-          conflicting.botId !== input.botId)
+          (input.scope !== "global" &&
+            conflicting.botId !== null &&
+            conflicting.botId !== input.botId))
       ) {
+        if (conflicting.userLocked) {
+          // Locked user rules are never silently overwritten or turned into nagging popups.
+          return noChange;
+        }
         const pending = this.listMemoryProposals({
           botId: input.botId,
           targetScope,
@@ -1466,11 +1472,17 @@ export class GovernanceStore {
 
       const recorded = this.saveBotMemory({
         ...input,
+        botId: input.scope === "global" ? null : input.botId,
+        sourceBotId: input.botId !== "global" ? input.botId : null,
+        projectId: input.scope === "global" ? null : input.projectId,
+        conversationId: input.scope === "global" ? null : input.conversationId,
+        taskId: input.scope === "global" ? null : input.taskId,
         sourceRef: sourceRef ?? "auto:conversation",
         contentRef: `inline:${id("memref")}`,
         createdBy: "bot_auto",
         supersedesMemoryId: conflicting?.id,
-        recallMode: conflicting?.recallMode,
+        recallMode:
+          input.scope === "global" ? "on_demand" : (conflicting?.recallMode ?? "on_demand"),
         ownerId: conflicting?.ownerId,
         topics: conflicting?.topics,
         linkedEntityIds: conflicting?.linkedEntityIds,
@@ -1481,14 +1493,125 @@ export class GovernanceStore {
 
       this.recordAudit({
         actor: "bot_auto",
-        botId: input.botId,
+        botId: input.scope === "global" ? null : input.botId,
         projectId: input.projectId ?? null,
         taskId: input.taskId ?? null,
-        action: "memory.auto_recorded",
+        action: conflicting ? "memory.auto_superseded" : "memory.auto_recorded",
         originalRequest: recorded.summary ?? recorded.id,
-        result: "recorded",
+        result: recorded.id,
       });
       return { recorded, proposal: null };
+    });
+  }
+
+  /**
+   * Non-destructively replaces an unlocked memory with a new superseding version
+   * so any automatic update or downgrade can be reverted in one click.
+   */
+  supersedeBotMemory(
+    existingId: string,
+    input: {
+      content?: string | undefined;
+      summary?: string | undefined;
+      category?: BotMemoryCategory | undefined;
+      recallMode?: BotMemoryRecallMode | undefined;
+      topics?: string[] | undefined;
+      linkedEntityIds?: string[] | undefined;
+      sourceRef?: string | undefined;
+      createdBy?: string | undefined;
+      actor?: string | undefined;
+      reason?: string | undefined;
+    },
+  ): { memory: BotMemoryEntry; superseded: BotMemoryEntry } {
+    return this.database.transaction(() => {
+      const existing = this.getBotMemory(existingId);
+      if (!existing) throw new Error(`Bot memory ${existingId} not found`);
+      const actor = input.actor ?? "bot_auto";
+      if (existing.userLocked && actor !== "user" && actor !== "local-user") {
+        throw new Error(
+          `Bot memory ${existingId} is userLocked and cannot be modified automatically`,
+        );
+      }
+      const nextContent = (input.content ?? existing.content ?? existing.contentRef).trim();
+      if (!nextContent) {
+        throw new Error("Updated memory content cannot be empty");
+      }
+      if (containsPlaintextSecret(`${nextContent}\n${input.summary ?? ""}`)) {
+        throw new PlaintextSecretError(
+          "Rejected bot memory update: plaintext secret or credential pattern detected",
+        );
+      }
+      const created = this.saveBotMemory({
+        botId: existing.scope === "global" ? null : existing.botId,
+        sourceBotId: existing.sourceBotId ?? existing.botId ?? null,
+        ownerId: existing.ownerId ?? "local",
+        scope: existing.scope,
+        projectId: existing.projectId,
+        taskId: existing.taskId,
+        conversationId: existing.conversationId ?? null,
+        category: input.category ?? existing.category ?? "fact",
+        recallMode: input.recallMode ?? "on_demand",
+        summary: input.summary ?? existing.summary,
+        sourceRef: input.sourceRef ?? existing.sourceRef,
+        contentRef: `inline:${id("memref")}`,
+        content: nextContent,
+        createdBy: input.createdBy ?? actor,
+        userLocked: false,
+        supersedesMemoryId: existing.id,
+        topics: input.topics ?? existing.topics,
+        linkedEntityIds: input.linkedEntityIds ?? existing.linkedEntityIds,
+      });
+      const superseded = this.patchBotMemory(existing.id, { status: "superseded" }, actor);
+      this.recordAudit({
+        actor,
+        botId: created.sourceBotId ?? created.botId,
+        projectId: created.projectId,
+        taskId: created.taskId,
+        action: `memory.superseded:${actor}`,
+        originalRequest: input.reason ?? created.summary ?? created.id,
+        result: `${existing.id}->${created.id}`,
+      });
+      return { memory: created, superseded };
+    });
+  }
+
+  /**
+   * Reverts an auto-recorded or auto-updated memory in one click:
+   * - Marks the memory as forgotten (preserving audit trail and sourceRef dedupe).
+   * - If it superseded an earlier memory, restores that earlier memory to active.
+   */
+  revertBotMemory(
+    memoryId: string,
+    options: { actor?: string | undefined } = {},
+  ): { revertedMemory: BotMemoryEntry; restoredMemory: BotMemoryEntry | null } {
+    return this.database.transaction(() => {
+      const actor = options.actor ?? "user";
+      const existing = this.getBotMemory(memoryId);
+      if (!existing) throw new Error(`Bot memory ${memoryId} not found`);
+      const revertedMemory =
+        existing.status === "forgotten"
+          ? existing
+          : this.patchBotMemory(existing.id, { status: "forgotten" }, actor);
+      let restoredMemory: BotMemoryEntry | null = null;
+      if (existing.supersedesMemoryId) {
+        const previous = this.getBotMemory(existing.supersedesMemoryId);
+        if (previous) {
+          restoredMemory =
+            previous.status === "active"
+              ? previous
+              : this.patchBotMemory(previous.id, { status: "active" }, actor);
+        }
+      }
+      this.recordAudit({
+        actor,
+        botId: revertedMemory.sourceBotId ?? revertedMemory.botId,
+        projectId: revertedMemory.projectId,
+        taskId: revertedMemory.taskId,
+        action: "memory.reverted",
+        originalRequest: revertedMemory.summary ?? revertedMemory.id,
+        result: restoredMemory ? `restored:${restoredMemory.id}` : "forgotten",
+      });
+      return { revertedMemory, restoredMemory };
     });
   }
 
@@ -2011,6 +2134,28 @@ export class GovernanceStore {
       const resolvedMs = Date.parse(String(row.resolved_at ?? ""));
       if (status === "rejected") {
         const refMs = Number.isFinite(resolvedMs) ? resolvedMs : createdMs;
+        if (Number.isFinite(refMs) && nowMs - refMs < rejectCooldownMs) return true;
+      }
+      if (Number.isFinite(createdMs) && nowMs - createdMs < cooldownMs) return true;
+    }
+    const autoAppliedRows = this.db
+      .prepare(
+        `SELECT status, created_at, updated_at FROM bot_memories
+         WHERE supersedes_memory_id = ? AND source_ref LIKE 'anomaly:%'
+         ORDER BY created_at DESC LIMIT 20`,
+      )
+      .all(targetMemoryId) as Array<{
+      status?: unknown;
+      created_at?: unknown;
+      updated_at?: unknown;
+    }>;
+    for (const row of autoAppliedRows) {
+      const status = String(row.status ?? "");
+      const createdMs = Date.parse(String(row.created_at ?? ""));
+      const updatedMs = Date.parse(String(row.updated_at ?? ""));
+      if (status === "forgotten") {
+        // User explicitly reverted this auto-optimization: honor the longer reject cooldown.
+        const refMs = Number.isFinite(updatedMs) ? updatedMs : createdMs;
         if (Number.isFinite(refMs) && nowMs - refMs < rejectCooldownMs) return true;
       }
       if (Number.isFinite(createdMs) && nowMs - createdMs < cooldownMs) return true;

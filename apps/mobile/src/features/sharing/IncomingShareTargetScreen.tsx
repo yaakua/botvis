@@ -1,3 +1,4 @@
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
@@ -467,7 +468,7 @@ export function IncomingShareTargetScreen({
                   >
                     <AppActivityIndicator colorClassName="accent-icon-muted" />
                     <Text className="text-xs text-foreground-muted">
-                      {t("Loading AI Apps...", "正在加载 AI 应用列表...")}
+                      {t("Loading Bots...", "正在加载 Bot 列表...")}
                     </Text>
                   </View>
                 ) : visibleBots.length === 0 ? (
@@ -522,6 +523,8 @@ export function IncomingShareTargetScreen({
                               avatar={bot.avatar}
                               size={36}
                               state="idle"
+                              storeApp={isStoreInstalledAiApp(bot)}
+                              storeBadgeBorderClassName="border-grouped-card"
                             />
                             <View className="min-w-0 flex-1">
                               <View className="flex-row items-center gap-2">

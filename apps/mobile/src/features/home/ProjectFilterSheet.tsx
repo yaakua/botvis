@@ -1,4 +1,5 @@
 import { LegendList } from "@legendapp/list/react-native";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
 import { useMemo, useState } from "react";
@@ -9,12 +10,13 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
-import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { formatWorkspacePathTail } from "../botvis/ProjectSessionsSheet";
 import type { HomeListFilterMenuProject } from "./home-list-filter-menu";
-import { filterProjectFilterOptions } from "./projectFilterSheet.logic";
+import { filterProjectFilterOptions, sortProjectFilterOptions } from "./projectFilterSheet.logic";
+
+type ProjectFilterTab = "all" | "active";
 
 type ProjectFilterRowItem =
   | { readonly kind: "all"; readonly key: "__all__"; readonly totalSessions: number }
@@ -25,6 +27,7 @@ export interface ProjectFilterSheetProps {
   readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
   readonly selectedProjectKey: string | null;
   readonly onSelect: (projectKey: string | null) => void;
+  readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
   readonly onClose: () => void;
 }
 
@@ -32,30 +35,58 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
   const gt = useGT();
   const t = useBotvisMobileText();
   const [query, setQuery] = useState("");
+  const [filterTab, setFilterTab] = useState<ProjectFilterTab>("all");
+
+  const sortedProjects = useMemo(() => sortProjectFilterOptions(props.projects), [props.projects]);
+
+  const activeProjectsCount = useMemo(
+    () =>
+      sortedProjects.filter(
+        (project) =>
+          (project.abnormalCount ?? 0) + (project.activeCount ?? 0) + (project.unreadCount ?? 0) >
+          0,
+      ).length,
+    [sortedProjects],
+  );
 
   const totalSessions = useMemo(
-    () => props.projects.reduce((sum, project) => sum + (project.sessionCount ?? 0), 0),
-    [props.projects],
+    () => sortedProjects.reduce((sum, project) => sum + (project.sessionCount ?? 0), 0),
+    [sortedProjects],
+  );
+
+  const scopedProjects = useMemo(
+    () =>
+      filterTab === "active" && activeProjectsCount > 0
+        ? sortedProjects.filter(
+            (project) =>
+              (project.abnormalCount ?? 0) +
+                (project.activeCount ?? 0) +
+                (project.unreadCount ?? 0) >
+              0,
+          )
+        : sortedProjects,
+    [activeProjectsCount, filterTab, sortedProjects],
   );
 
   const filteredProjects = useMemo(
-    () => filterProjectFilterOptions(props.projects, query),
-    [props.projects, query],
+    () => filterProjectFilterOptions(scopedProjects, query),
+    [scopedProjects, query],
   );
 
   const rows = useMemo<ReadonlyArray<ProjectFilterRowItem>>(() => {
     const items: ProjectFilterRowItem[] = [];
-    if (query.trim().length === 0) {
+    if (query.trim().length === 0 && filterTab === "all") {
       items.push({ kind: "all", key: "__all__", totalSessions });
     }
     for (const project of filteredProjects) {
       items.push({ kind: "project", key: project.key, project });
     }
     return items;
-  }, [filteredProjects, query, totalSessions]);
+  }, [filterTab, filteredProjects, query, totalSessions]);
 
   const handleClose = () => {
     setQuery("");
+    setFilterTab("all");
     props.onClose();
   };
 
@@ -63,7 +94,16 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
     void Haptics.selectionAsync().catch(() => {});
     props.onSelect(projectKey);
     setQuery("");
+    setFilterTab("all");
     props.onClose();
+  };
+
+  const handleNewThread = (project: EnvironmentProject) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setQuery("");
+    setFilterTab("all");
+    props.onClose();
+    props.onNewThreadInProject?.(project);
   };
 
   if (!props.visible) {
@@ -80,18 +120,34 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
       <SafeAreaProvider style={{ flex: 1 }}>
         <View className="flex-1 bg-sheet">
           <SafeAreaView style={{ flex: 1 }}>
-            <SheetHeader
-              presentation="inline"
-              title={gt("Filter threads by project")}
-              subtitle={t(
-                `${props.projects.length} projects`,
-                `共 ${props.projects.length} 个项目`,
-              )}
-              onClose={handleClose}
-              accessibilityLabel={t("Close project filter", "关闭项目筛选")}
-            />
+            <View className="flex-row items-center gap-3 px-4 pt-3 pb-2.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("Close project filter", "关闭项目筛选")}
+                hitSlop={8}
+                onPress={handleClose}
+                className="size-9 items-center justify-center rounded-full bg-subtle active:opacity-70"
+              >
+                <SymbolView name="xmark" size={14} tintColorClassName="accent-icon" />
+              </Pressable>
+              <View className="min-w-0 flex-1">
+                <Text
+                  textRole="headline"
+                  numberOfLines={1}
+                  className="font-t3-bold text-foreground"
+                >
+                  {t("Select project", "选择项目")}
+                </Text>
+                <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                  {t(
+                    `${props.projects.length} projects · Tap to filter or + to start a session`,
+                    `共 ${props.projects.length} 个项目 · 点击筛选会话，点 + 直接新建`,
+                  )}
+                </Text>
+              </View>
+            </View>
 
-            <View className="border-b border-border-subtle px-4 pb-3">
+            <View className="gap-2 border-b border-border-subtle px-4 pb-3">
               <View className="flex-row items-center gap-2 rounded-xl bg-subtle px-3 py-2">
                 <SymbolView
                   name="magnifyingglass"
@@ -124,6 +180,61 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                   </Pressable>
                 ) : null}
               </View>
+
+              {activeProjectsCount > 0 && activeProjectsCount < sortedProjects.length ? (
+                <View className="flex-row items-center gap-1.5">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: filterTab === "all" }}
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setFilterTab("all");
+                    }}
+                    className={cn(
+                      "rounded-full border px-2.5 py-1 active:opacity-75",
+                      filterTab === "all"
+                        ? "border-primary/40 bg-primary/10"
+                        : "border-border-subtle bg-card",
+                    )}
+                  >
+                    <Text
+                      textRole="micro"
+                      className={cn(
+                        "font-t3-medium",
+                        filterTab === "all" ? "text-primary" : "text-foreground-secondary",
+                      )}
+                    >
+                      {t(`All (${sortedProjects.length})`, `全部 (${sortedProjects.length})`)}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: filterTab === "active" }}
+                    onPress={() => {
+                      void Haptics.selectionAsync().catch(() => {});
+                      setFilterTab("active");
+                    }}
+                    className={cn(
+                      "rounded-full border px-2.5 py-1 active:opacity-75",
+                      filterTab === "active"
+                        ? "border-adaptive-sky-600-400 bg-adaptive-sky-500-a12-a16"
+                        : "border-border-subtle bg-card",
+                    )}
+                  >
+                    <Text
+                      textRole="micro"
+                      className={cn(
+                        "font-t3-medium",
+                        filterTab === "active"
+                          ? "text-adaptive-sky-700-300"
+                          : "text-foreground-secondary",
+                      )}
+                    >
+                      {t(`Active (${activeProjectsCount})`, `有动态 (${activeProjectsCount})`)}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View>
 
             {rows.length === 0 ? (
@@ -214,111 +325,134 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                   const activeCount = project.activeCount ?? 0;
                   const unreadCount = project.unreadCount ?? 0;
                   const sessionCount = project.sessionCount ?? 0;
+                  const canCreateInProject =
+                    Boolean(props.onNewThreadInProject) &&
+                    Boolean(project.representative) &&
+                    !project.isScratch;
 
                   return (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={project.label}
-                      accessibilityState={{ selected }}
-                      onPress={() => handlePick(project.key)}
+                    <View
                       className={cn(
-                        "mb-1 flex-row items-center gap-3 rounded-xl px-3 py-2.5 active:opacity-75",
+                        "mb-1 flex-row items-center gap-2 rounded-xl pr-1.5",
                         selected ? "bg-subtle-strong" : "bg-transparent",
                       )}
                     >
-                      {project.representative && !project.isScratch ? (
-                        <ProjectFavicon
-                          environmentId={project.representative.environmentId}
-                          faviconPath={project.representative.faviconPath}
-                          projectIcon={project.representative.projectIcon}
-                          size={32}
-                          projectTitle={project.label}
-                          workspaceRoot={project.representative.workspaceRoot}
-                        />
-                      ) : (
-                        <View className="size-8 items-center justify-center rounded-lg bg-subtle">
-                          <SymbolView
-                            name="folder"
-                            size={16}
-                            tintColorClassName="accent-foreground-muted"
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={project.label}
+                        accessibilityState={{ selected }}
+                        onPress={() => handlePick(project.key)}
+                        className="min-w-0 flex-1 flex-row items-center gap-3 px-3 py-2.5 active:opacity-75"
+                      >
+                        {project.representative && !project.isScratch ? (
+                          <ProjectFavicon
+                            environmentId={project.representative.environmentId}
+                            faviconPath={project.representative.faviconPath}
+                            projectIcon={project.representative.projectIcon}
+                            size={32}
+                            projectTitle={project.label}
+                            workspaceRoot={project.representative.workspaceRoot}
                           />
-                        </View>
-                      )}
+                        ) : (
+                          <View className="size-8 items-center justify-center rounded-lg bg-subtle">
+                            <SymbolView
+                              name="folder"
+                              size={16}
+                              tintColorClassName="accent-foreground-muted"
+                            />
+                          </View>
+                        )}
 
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <Text
-                          textRole="body"
-                          className={cn(
-                            "text-[15px]",
-                            selected
-                              ? "font-t3-semibold text-foreground"
-                              : "font-t3-medium text-foreground",
-                          )}
-                          numberOfLines={1}
-                        >
-                          {project.label}
-                        </Text>
-                        {pathTail.length > 0 ? (
+                        <View className="min-w-0 flex-1 gap-0.5">
                           <Text
-                            className="font-mono text-2xs text-foreground-tertiary"
+                            textRole="body"
+                            className={cn(
+                              "text-[15px]",
+                              selected
+                                ? "font-t3-semibold text-foreground"
+                                : "font-t3-medium text-foreground",
+                            )}
                             numberOfLines={1}
                           >
-                            {pathTail}
+                            {project.label}
                           </Text>
-                        ) : null}
-                      </View>
+                          {pathTail.length > 0 ? (
+                            <Text
+                              className="font-mono text-2xs text-foreground-tertiary"
+                              numberOfLines={1}
+                            >
+                              {pathTail}
+                            </Text>
+                          ) : null}
+                        </View>
 
-                      <View className="shrink-0 flex-row items-center gap-1.5">
-                        {abnormalCount > 0 ? (
-                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
-                            <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                        <View className="shrink-0 flex-row items-center gap-1.5">
+                          {abnormalCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
+                              >
+                                {abnormalCount}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {activeCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
+                              >
+                                {activeCount}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {unreadCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
+                              >
+                                {unreadCount}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {sessionCount > 0 ? (
                             <Text
-                              textRole="micro"
-                              className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
+                              textRole="caption"
+                              className="min-w-[16px] text-right tabular-nums text-foreground-tertiary"
                             >
-                              {abnormalCount}
+                              {sessionCount}
                             </Text>
-                          </View>
-                        ) : null}
-                        {activeCount > 0 ? (
-                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
-                            <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
-                            <Text
-                              textRole="micro"
-                              className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
-                            >
-                              {activeCount}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {unreadCount > 0 ? (
-                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
-                            <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
-                            <Text
-                              textRole="micro"
-                              className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
-                            >
-                              {unreadCount}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {sessionCount > 0 ? (
-                          <Text
-                            textRole="caption"
-                            className="min-w-[16px] text-right tabular-nums text-foreground-tertiary"
-                          >
-                            {sessionCount}
-                          </Text>
-                        ) : null}
-                        {selected ? (
-                          <SymbolView
-                            name="checkmark.circle.fill"
-                            size={18}
-                            tintColorClassName="accent-primary"
-                          />
-                        ) : null}
-                      </View>
-                    </Pressable>
+                          ) : null}
+                          {selected ? (
+                            <SymbolView
+                              name="checkmark.circle.fill"
+                              size={18}
+                              tintColorClassName="accent-primary"
+                            />
+                          ) : null}
+                        </View>
+                      </Pressable>
+
+                      {canCreateInProject && project.representative ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t(
+                            `New session in ${project.label}`,
+                            `在 ${project.label} 中新建会话`,
+                          )}
+                          hitSlop={6}
+                          onPress={() => handleNewThread(project.representative!)}
+                          className="size-8 shrink-0 items-center justify-center rounded-full bg-subtle active:opacity-70"
+                        >
+                          <SymbolView name="plus" size={14} tintColorClassName="accent-icon" />
+                        </Pressable>
+                      ) : null}
+                    </View>
                   );
                 }}
               />

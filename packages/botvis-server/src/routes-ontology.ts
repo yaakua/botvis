@@ -200,6 +200,32 @@ export const BOTVIS_ONTOLOGY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     },
   ),
 
+  defineBotvisRoute("memories.revert", "POST", BOTVIS_HTTP_ROUTES.memoryRevert, async (ctx) => {
+    const memoryId = requireParam(ctx.params, "memoryId");
+    const existing = ctx.cp.store.governance.getBotMemory(memoryId);
+    if (!existing) throw new NotFoundError(`Memory "${memoryId}" not found`);
+    return runWithIdempotency(ctx, "memory.revert", async () => {
+      const result = ctx.cp.store.governance.revertBotMemory(memoryId, { actor: "user" });
+      ctx.cp.publishDomainEvent("memory", result.revertedMemory.id, "memory.updated", {
+        memory: result.revertedMemory,
+      });
+      if (result.restoredMemory) {
+        ctx.cp.publishDomainEvent("memory", result.restoredMemory.id, "memory.updated", {
+          memory: result.restoredMemory,
+        });
+      }
+      return {
+        body: {
+          revertedMemory: result.revertedMemory,
+          restoredMemory: result.restoredMemory,
+        },
+        status: 200,
+        resourceType: "bot_memory",
+        resourceId: memoryId,
+      };
+    });
+  }),
+
   defineBotvisRoute("memories.promote", "POST", BOTVIS_HTTP_ROUTES.memoryPromote, async (ctx) => {
     const memoryId = requireParam(ctx.params, "memoryId");
     const existing = ctx.cp.store.governance.getBotMemory(memoryId);

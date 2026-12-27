@@ -233,7 +233,7 @@ function resolveItemBadgeLabel(
       return {
         label:
           item.group === "bot"
-            ? t("AI App", "AI 应用")
+            ? t("Bot", "Bot")
             : item.group === "project"
               ? t("Project", "项目")
               : t("Schedule", "定时"),

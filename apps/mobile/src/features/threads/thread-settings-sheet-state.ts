@@ -496,9 +496,7 @@ export function buildRelayCatalogModels(input: {
     ...(entry.channelRouteKey ? { channelRouteKey: entry.channelRouteKey } : {}),
     ...(entry.channelBaseModel ? { channelBaseModel: entry.channelBaseModel } : {}),
     ...(entry.channelDescription ? { channelDescription: entry.channelDescription } : {}),
-    ...(entry.isDefaultChannel !== undefined
-      ? { isDefaultChannel: entry.isDefaultChannel }
-      : {}),
+    ...(entry.isDefaultChannel !== undefined ? { isDefaultChannel: entry.isDefaultChannel } : {}),
   });
 
   const channelsByBaseModel = new Map<string, ReadonlyArray<ModelOption>>();

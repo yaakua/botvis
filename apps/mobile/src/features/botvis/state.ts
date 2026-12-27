@@ -4,7 +4,6 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { countProjectBadges } from "@t3tools/client-runtime/state/workspace-badges";
 import {
   countTaskRunBadgeCounts,
   getTaskRunActivityAt,
@@ -63,7 +62,9 @@ import {
 } from "./schedules.logic";
 import { resolveThreadBotBadge, type ThreadBotBadgeInfo } from "./projectSessions.logic";
 import {
+  buildBotConversationSessionSyncMaps,
   computeBotsTabStatusCounts,
+  computeUnifiedSessionsTabStatusCounts,
   resolveWorkspaceTabStatusBadge,
   type WorkspaceTabStatusBadge,
 } from "./tabStatus.logic";
@@ -176,42 +177,6 @@ export function useQuickSettingsDrawerOpen(): boolean {
     subscribeQuickSettingsDrawer,
     () => quickSettingsDrawerOpen,
     () => quickSettingsDrawerOpen,
-  );
-}
-
-let recentSessionsHistorySheetOpen = false;
-const recentSessionsHistorySheetListeners = new Set<() => void>();
-
-function notifyRecentSessionsHistorySheetListeners(): void {
-  for (const listener of recentSessionsHistorySheetListeners) {
-    listener();
-  }
-}
-
-export function openRecentSessionsHistorySheet(): void {
-  if (recentSessionsHistorySheetOpen) return;
-  recentSessionsHistorySheetOpen = true;
-  notifyRecentSessionsHistorySheetListeners();
-}
-
-export function closeRecentSessionsHistorySheet(): void {
-  if (!recentSessionsHistorySheetOpen) return;
-  recentSessionsHistorySheetOpen = false;
-  notifyRecentSessionsHistorySheetListeners();
-}
-
-function subscribeRecentSessionsHistorySheet(listener: () => void): () => void {
-  recentSessionsHistorySheetListeners.add(listener);
-  return () => {
-    recentSessionsHistorySheetListeners.delete(listener);
-  };
-}
-
-export function useRecentSessionsHistorySheetOpen(): boolean {
-  return useSyncExternalStore(
-    subscribeRecentSessionsHistorySheet,
-    () => recentSessionsHistorySheetOpen,
-    () => recentSessionsHistorySheetOpen,
   );
 }
 
@@ -993,10 +958,10 @@ export function useBotvisThreadBotMap(
         conversations: snapshot?.conversations ?? [],
       });
       if (!badge) continue;
-      if (badge.id === "bot" && badge.name === "Bot" && !badge.avatar) {
+      if (badge.id === "bot" && badge.name === "Bot" && !badge.avatar && !badge.conversationTitle) {
         map.set(scopedThreadKey(thread.environmentId, thread.id), fallbackBadge);
       } else {
-        const cacheKey = `${thread.environmentId}:${badge.id}`;
+        const cacheKey = `${thread.environmentId}:${badge.id}:${badge.conversationTitle ?? ""}`;
         let stable = botBadgeCache.get(cacheKey);
         if (!stable) {
           stable = badge;
@@ -1007,6 +972,56 @@ export function useBotvisThreadBotMap(
     }
     return map;
   }, [cacheVersion, projectByKey, threads]);
+}
+
+export interface BotvisUnifiedSessionsSyncState {
+  readonly silentConversationIds: ReadonlySet<string>;
+  readonly botReadAtByConversationId: ReadonlyMap<string, string>;
+  readonly disabledConversationIds: ReadonlySet<string>;
+  readonly botIdByConversationId: ReadonlyMap<string, string>;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+}
+
+export function useBotvisUnifiedSessionsSyncState(): BotvisUnifiedSessionsSyncState {
+  const { environmentId } = usePrimaryBotvisEnvironment();
+  const {
+    bots,
+    conversations,
+    silentConversationIds: rawSilentConversationIds,
+    occurrences,
+  } = useCachedBotvisWorkspaceSnapshot(environmentId);
+  const localReadState = useBotvisMobileLocalReadState(environmentId);
+
+  const silentConversationIds = useMemo(
+    () =>
+      collectSilentScheduleConversationIds({
+        conversations,
+        silentConversationIds: rawSilentConversationIds,
+        occurrences,
+      }),
+    [conversations, occurrences, rawSilentConversationIds],
+  );
+
+  const syncMaps = useMemo(
+    () =>
+      buildBotConversationSessionSyncMaps({
+        bots,
+        conversations,
+        localReadState,
+      }),
+    [bots, conversations, localReadState],
+  );
+
+  return useMemo(
+    () => ({
+      silentConversationIds,
+      botReadAtByConversationId: syncMaps.botReadAtByConversationId,
+      disabledConversationIds: syncMaps.disabledConversationIds,
+      botIdByConversationId: syncMaps.botIdByConversationId,
+      primaryEnvironmentId: environmentId,
+    }),
+    [environmentId, silentConversationIds, syncMaps],
+  );
 }
 
 function useCachedBotvisWorkspaceSnapshot(
@@ -2109,15 +2124,30 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
       }),
     [bots, conversations, threads, localReadState, silentConversationIds],
   );
-  const projectCounts = useMemo(
+  const unifiedSessionCounts = useMemo(
     () =>
-      countProjectBadges({
+      computeUnifiedSessionsTabStatusCounts({
+        environmentId,
         projects,
         threads,
+        bots,
+        conversations,
+        localReadState,
         threadLastVisitedAtById,
+        silentConversationIds,
         nowMs: Date.parse(now),
       }),
-    [projects, threads, threadLastVisitedAtById, now],
+    [
+      environmentId,
+      projects,
+      threads,
+      bots,
+      conversations,
+      localReadState,
+      threadLastVisitedAtById,
+      silentConversationIds,
+      now,
+    ],
   );
   const runs = useMemo(
     () =>
@@ -2143,12 +2173,12 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
   return useMemo(
     () => ({
       bots: resolveWorkspaceTabStatusBadge(botCounts),
-      threads: resolveWorkspaceTabStatusBadge(projectCounts),
+      threads: resolveWorkspaceTabStatusBadge(unifiedSessionCounts),
       schedules: resolveWorkspaceTabStatusBadge(
         countTaskRunBadgeCounts(runs, { localRunReadState, threadLastVisitedAtById }),
       ),
     }),
-    [botCounts, projectCounts, runs, localRunReadState, threadLastVisitedAtById],
+    [botCounts, unifiedSessionCounts, runs, localRunReadState, threadLastVisitedAtById],
   );
 }
 

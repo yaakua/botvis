@@ -1,6 +1,6 @@
-import { buildTaskRunsReadBatch } from "@t3tools/client-runtime/state/task-run-badges";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { type EnvironmentId } from "@t3tools/contracts";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -35,18 +35,9 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
 import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useProjects } from "../../state/entities";
-import { useEnvironmentQuery } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
-import {
-  environmentThreadShells,
-  environmentThreads,
-  threadEnvironment,
-} from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
+import { environmentThreadShells, environmentThreads } from "../../state/threads";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
@@ -58,12 +49,6 @@ import type { WorkspaceSearchTab } from "../layout/workspace/workspace-tabs-stat
 import { openSettings } from "../settings/settings-navigation";
 import { ActionPillButton } from "./ActionPillButton";
 import { botvisMobileApi } from "./api";
-import {
-  buildMobileAllBotSessionsModel,
-  buildMobileMarkAllUnreadSessionsPlan,
-  type MobileAllBotSessionItem,
-} from "./allBotSessions.logic";
-import { RecentSessionsCard, RecentSessionsHistorySheet } from "./RecentSessionsSection";
 import { BotConversationsSheet } from "./BotConversationsSheet";
 import { BotsHeaderControls } from "./BotsHeaderControls";
 import {
@@ -83,7 +68,6 @@ import {
   renameBotGroup,
   resolveBotRowPreview,
   resolveBotRowStatus,
-  resolveMarkReadTimestamp,
   toggleBotGroupCollapsed,
   type BotRowStatus,
   type CachedThreadMessagePreview,
@@ -110,35 +94,24 @@ import {
   useBotvisMobileLocale,
   useBotvisMobileText,
 } from "./i18n";
-import {
-  collectMobileScheduleRuns,
-  toUnifiedBotScheduleItem,
-  toUnifiedProjectScheduleItem,
-} from "./schedules.logic";
+import { extractBotConversationIdFromThread } from "./projectIdentity";
 import {
   bumpBotvisMobileRefresh,
-  closeRecentSessionsHistorySheet,
   markBotvisMobileBotReadOptimistic,
   markBotvisMobileBotUnreadOptimistic,
-  markMobileScheduleRunRead,
   markMobileThreadVisited,
-  openRecentSessionsHistorySheet,
   setBotvisHeaderSummary,
   setBotvisUnreadFilterOnly,
-  setMobileScheduleRunReadOverrides,
   updateBotvisMobileSidebarPreferences,
   useBotvisMobileLocalReadState,
   useBotvisMobileAppearance,
   useBotvisMobileSidebarPreferences,
   useBotvisUnreadFilterOnly,
-  useMobileScheduleRunReadState,
-  useMobileThreadLastVisitedAtById,
   useBotvisWorkspaceSnapshot,
   useCreateBotSheetRequestVersion,
   useEnsureBotvisProjects,
   useOpenBotConversation,
   usePrimaryBotvisEnvironment,
-  useRecentSessionsHistorySheetOpen,
 } from "./state";
 import type { BotRosterItem, BotSidebarGroup, Conversation } from "./types";
 
@@ -415,6 +388,7 @@ function PinnedBotTile(props: {
               botId={bot.id}
               size={42}
               state={rowStatus.characterState}
+              storeApp={isStoreInstalledAiApp(bot)}
             />
             <BotAvatarCornerBadge status={rowStatus} variant="pinned" />
           </View>
@@ -485,6 +459,7 @@ function BotListRow(props: {
             botId={bot.id}
             size={44}
             state={rowStatus.characterState}
+            storeApp={isStoreInstalledAiApp(bot)}
           />
           <BotAvatarCornerBadge status={rowStatus} variant="row" />
         </View>
@@ -617,6 +592,8 @@ function BotActionSheetModal(props: {
                         botId={bot.id}
                         size={32}
                         state={entry.rowStatus.characterState}
+                        storeApp={isStoreInstalledAiApp(bot)}
+                        storeBadgeBorderClassName="border-sheet"
                       />
                       <View className="min-w-0 flex-1">
                         <Text
@@ -1195,24 +1172,15 @@ export function BotsTabScreen(
     });
   });
   const selectDetail = useSelectWorkspaceDetail();
-  const selectTab = useSelectWorkspaceTab();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
-  const localRunReadState = useMobileScheduleRunReadState(primaryEnv.environmentId);
-  const threadLastVisitedAtById = useMobileThreadLastVisitedAtById(primaryEnv.environmentId);
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
-  const projects = useProjects();
   const homeVisible = useHomeRouteVisible();
   const threadShells = useAtomValueWhileVisible(
     environmentThreadShells.threadShellsAtom,
     homeVisible,
-  );
-  const hostTasksQuery = useEnvironmentQuery(
-    primaryEnv.environmentId
-      ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnv.environmentId, input: {} })
-      : null,
   );
   const {
     openingBotId,
@@ -1240,17 +1208,12 @@ export function BotsTabScreen(
   const botActionSheetDismiss = useAfterModalDismiss();
   const groupActionSheetDismiss = useAfterModalDismiss();
   const conversationsSheetDismiss = useAfterModalDismiss();
-  const [allSessionsExpanded, setAllSessionsExpanded] = useState(false);
-  const recentSessionsHistoryOpen = useRecentSessionsHistorySheetOpen();
-  const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
-  const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const createBotRequestVersion = useCreateBotSheetRequestVersion();
   const [handledCreateBotRequestVersion, setHandledCreateBotRequestVersion] =
     useState(createBotRequestVersion);
   const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
   const botLayoutMode = syncedAppearance.botLayout;
-  const showRecentSessionsCard = syncedAppearance.recentSessionsEnabled;
   const inlineSearchRef = useRef<TextInputInstance>(null);
 
   if (createBotRequestVersion !== handledCreateBotRequestVersion) {
@@ -1423,92 +1386,15 @@ export function BotsTabScreen(
     });
   }, [liveBotState.mergedBots, localReadState, silentConversationIds, snapshot.conversations, t]);
 
-  const mobileScheduleRuns = useMemo(() => {
-    const envId = primaryEnv.environmentId;
-    if (!envId) return [];
-    const botNameById = new Map(liveBotState.mergedBots.map((bot) => [bot.id, bot.name] as const));
-    const botAvatarById = new Map(
-      liveBotState.mergedBots.map((bot) => [bot.id, bot.avatar ?? null] as const),
-    );
-    const projectNameById = new Map(
-      projects
-        .filter((project) => project.environmentId === envId)
-        .map((project) => [String(project.id), project.title] as const),
-    );
-    const unifiedSchedules = [
-      ...snapshot.schedules.map((schedule) =>
-        toUnifiedBotScheduleItem({
-          environmentId: envId,
-          schedule,
-          botName: (schedule.botId && botNameById.get(schedule.botId)) || "Bot",
-        }),
-      ),
-      ...(hostTasksQuery.data?.tasks ?? []).map((task) =>
-        toUnifiedProjectScheduleItem({
-          environmentId: envId,
-          task,
-          projectName: projectNameById.get(String(task.projectId)) ?? String(task.projectId),
-          timezone: null,
-        }),
-      ),
-    ];
-    return collectMobileScheduleRuns({
-      environmentId: envId,
-      schedules: unifiedSchedules,
-      occurrences: snapshot.occurrences,
-      botAvatarById,
-      conversationIds: new Set(snapshot.conversations.map((conv) => conv.id)),
-      threads: threadShells.filter((thread) => thread.environmentId === envId),
-    });
-  }, [
-    hostTasksQuery.data?.tasks,
-    liveBotState.mergedBots,
-    primaryEnv.environmentId,
-    projects,
-    snapshot.conversations,
-    snapshot.occurrences,
-    snapshot.schedules,
-    threadShells,
-  ]);
-
-  const allSessionsModel = useMemo(
-    () =>
-      buildMobileAllBotSessionsModel({
-        bots: liveBotState.mergedBots,
-        conversations: snapshot.conversations,
-        threads: threadShells,
-        projects,
-        scheduleRuns: mobileScheduleRuns,
-        localRunReadState,
-        environmentId: primaryEnv.environmentId,
-        livePreviewByThreadKey: liveBotState.livePreviewByThreadKey,
-        cachedMessagePreviewByThreadKey: liveBotState.cachedMessagePreviewByThreadKey,
-        threadLastVisitedAtById,
-        localBotReadState: localReadState,
-        silentConversationIds,
-        searchQuery,
-        unreadOnly: unreadFilterOnly,
-      }),
-    [
-      liveBotState.cachedMessagePreviewByThreadKey,
-      liveBotState.livePreviewByThreadKey,
-      liveBotState.mergedBots,
-      localReadState,
-      localRunReadState,
-      mobileScheduleRuns,
-      primaryEnv.environmentId,
-      projects,
-      searchQuery,
-      silentConversationIds,
-      snapshot.conversations,
-      threadLastVisitedAtById,
-      threadShells,
-      unreadFilterOnly,
-    ],
-  );
-
   const totalRunningCount = useMemo(
-    () => botEntries.filter((entry) => entry.rowStatus.kind === "running").length,
+    () =>
+      botEntries.reduce(
+        (sum, entry) =>
+          entry.rowStatus.kind === "running" || entry.rowStatus.kind === "waiting"
+            ? sum + entry.runningCount + entry.waitingCount
+            : sum,
+        0,
+      ),
     [botEntries],
   );
   const totalUnreadCount = useMemo(
@@ -1693,243 +1579,6 @@ export function BotsTabScreen(
     }
   };
 
-  const resolveSessionItemReadAt = (item: MobileAllBotSessionItem): string => {
-    const candidates = [
-      item.lastActivityAt,
-      item.bot?.lastCompletedAt,
-      item.thread?.latestRun?.completedAt,
-      item.thread?.updatedAt,
-    ];
-    let latest: string | null = null;
-    let latestMs = -Infinity;
-    for (const candidate of candidates) {
-      if (!candidate) continue;
-      const ms = Date.parse(candidate);
-      if (Number.isFinite(ms) && ms > latestMs) {
-        latestMs = ms;
-        latest = candidate;
-      }
-    }
-    return resolveMarkReadTimestamp(latest);
-  };
-
-  const markSessionItemRead = (item: MobileAllBotSessionItem) => {
-    const environmentId = primaryEnv.environmentId;
-    if (!environmentId) return { readAt: resolveMarkReadTimestamp(), hasOtherUnreadForBot: false };
-
-    const readAt = resolveSessionItemReadAt(item);
-    const hasOtherUnreadForBot =
-      item.botId !== null &&
-      allSessionsModel.unreadItems.some(
-        (entry) => entry.botId === item.botId && entry.id !== item.id,
-      );
-
-    if (item.scheduleRun) {
-      markMobileScheduleRunRead(item.scheduleRun);
-      if (!isDemoMode && item.scheduleRun.rootTaskId) {
-        void botvisMobileApi
-          .markTasksRead(environmentId, [item.scheduleRun.rootTaskId])
-          .catch(() => undefined);
-      }
-    }
-
-    if (item.thread) {
-      markMobileThreadVisited(item.thread.environmentId, String(item.thread.id), readAt);
-      if (!isDemoMode) {
-        const shouldDirectVisit =
-          !String(item.thread.id).startsWith("botvis:conv:") || hasOtherUnreadForBot;
-        if (shouldDirectVisit) {
-          void visitThread({
-            environmentId: item.thread.environmentId,
-            input: {
-              threadId: item.thread.id,
-              visitedAt: readAt,
-            },
-          });
-        }
-      }
-    }
-
-    if (item.botId && item.bot && !hasOtherUnreadForBot) {
-      const unreadNow = isBotCompletionUnread(item.bot, localReadState[item.botId]);
-      const hasUnreadOverride = localReadState[item.botId]?.mode === "unread";
-      if (unreadNow || hasUnreadOverride || item.status === "unread") {
-        markBotvisMobileBotReadOptimistic(environmentId, item.botId, readAt);
-        if (!isDemoMode) {
-          void botvisMobileApi
-            .markBotRead(environmentId, item.botId, {
-              readAt,
-              ...(item.conversationId ? { conversationId: item.conversationId } : {}),
-            })
-            .catch(() => undefined);
-        }
-      }
-    }
-
-    return { readAt, hasOtherUnreadForBot };
-  };
-
-  const resolveSessionNavigationTarget = async (
-    item: MobileAllBotSessionItem,
-    readContext: { readonly readAt: string; readonly hasOtherUnreadForBot: boolean },
-  ): Promise<{ readonly environmentId: EnvironmentId; readonly threadId: string } | null> => {
-    if (item.conversation) {
-      const opened = await openExistingConversation(item.conversation, {
-        skipBotWideRead: readContext.hasOtherUnreadForBot,
-        readAt: readContext.readAt,
-      });
-      return opened
-        ? { environmentId: opened.environmentId, threadId: String(opened.threadId) }
-        : null;
-    }
-    if (item.thread) {
-      return { environmentId: item.thread.environmentId, threadId: String(item.thread.id) };
-    }
-    if (item.scheduleRun) {
-      const run = item.scheduleRun;
-      if (run.threadId) {
-        return { environmentId: run.environmentId, threadId: String(run.threadId) };
-      }
-      if (run.occurrenceId) {
-        const ensured = await botvisMobileApi.ensureScheduleOccurrenceSession(
-          run.environmentId,
-          run.occurrenceId,
-        );
-        const opened = await openExistingConversation(ensured.conversation, {
-          skipBotWideRead: readContext.hasOtherUnreadForBot,
-          readAt: readContext.readAt,
-        });
-        return opened
-          ? { environmentId: opened.environmentId, threadId: String(opened.threadId) }
-          : null;
-      }
-      if (item.bot) {
-        const res = await openLatestOrCreateBotConversation(item.bot);
-        return res ? { environmentId: res.environmentId, threadId: String(res.threadId) } : null;
-      }
-    }
-    return null;
-  };
-
-  const handleOpenSessionItem = async (item: MobileAllBotSessionItem) => {
-    const readContext = markSessionItemRead(item);
-    if (isDemoMode) {
-      const fallbackBot = item.bot ?? snapshot.bots[0] ?? null;
-      if (fallbackBot) {
-        openDemoBotConversation(fallbackBot, item.conversationId ?? undefined);
-      }
-      return;
-    }
-    if (openingSessionId !== null) return;
-    const fallbackMessage = t("Request failed", "请求失败");
-    setOpeningSessionId(item.id);
-    try {
-      void Haptics.selectionAsync();
-      const target = await resolveSessionNavigationTarget(item, readContext);
-      if (target) {
-        // Keep the user on the Bots tab so navigating back returns here
-        // instead of dropping them into the Sessions or Schedules tab.
-        navigateToThread(target.environmentId, target.threadId);
-      }
-    } catch (error) {
-      Dialog.alert(
-        t("Could not open conversation", "无法打开对话"),
-        resolveErrorMessage(error, fallbackMessage),
-      );
-    }
-    setOpeningSessionId(null);
-  };
-
-  const handleViewMoreSessions = () => {
-    void Haptics.selectionAsync();
-    selectTab("threads");
-  };
-
-  const handleMarkAllRecentSessionsRead = () => {
-    const environmentId = primaryEnv.environmentId;
-    if (!environmentId) return;
-    const plan = buildMobileMarkAllUnreadSessionsPlan(allSessionsModel.unreadItems);
-    if (plan.count === 0) return;
-
-    const existingThreadKeys = new Set(
-      threadShells.map((thread) => `${thread.environmentId}:${thread.id}`),
-    );
-
-    for (const botRead of plan.botReads) {
-      markBotvisMobileBotReadOptimistic(environmentId, botRead.botId, botRead.readAt);
-      if (!isDemoMode) {
-        void botvisMobileApi
-          .markBotRead(environmentId, botRead.botId, { readAt: botRead.readAt })
-          .catch(() => undefined);
-      }
-    }
-
-    const visitedThreadKeys = new Set<string>();
-    for (const visit of plan.threadVisits) {
-      const scopedKey = `${visit.environmentId}:${visit.threadId}`;
-      visitedThreadKeys.add(scopedKey);
-      markMobileThreadVisited(
-        visit.environmentId as EnvironmentId,
-        visit.threadId,
-        visit.visitedAt,
-      );
-      if (
-        !isDemoMode &&
-        !visit.threadId.startsWith("botvis:conv:") &&
-        existingThreadKeys.has(scopedKey)
-      ) {
-        void visitThread({
-          environmentId: visit.environmentId as EnvironmentId,
-          input: {
-            threadId: ThreadId.make(visit.threadId),
-            visitedAt: visit.visitedAt,
-          },
-        });
-      }
-    }
-
-    if (plan.scheduleRuns.length > 0) {
-      const batch = buildTaskRunsReadBatch(plan.scheduleRuns);
-      if (Object.keys(batch.readOverrides).length > 0) {
-        setMobileScheduleRunReadOverrides(environmentId, batch.readOverrides);
-      }
-      for (const visit of batch.threadVisits) {
-        const scopedKey = `${visit.environmentId}:${visit.threadId}`;
-        if (visitedThreadKeys.has(scopedKey)) continue;
-        visitedThreadKeys.add(scopedKey);
-        markMobileThreadVisited(
-          visit.environmentId as EnvironmentId,
-          visit.threadId,
-          visit.visitedAt,
-        );
-        if (
-          !isDemoMode &&
-          !visit.threadId.startsWith("botvis:conv:") &&
-          existingThreadKeys.has(scopedKey)
-        ) {
-          void visitThread({
-            environmentId: visit.environmentId as EnvironmentId,
-            input: {
-              threadId: ThreadId.make(visit.threadId),
-              visitedAt: visit.visitedAt,
-            },
-          });
-        }
-      }
-      if (!isDemoMode) {
-        const rootTaskIds = new Set<string>();
-        for (const run of plan.scheduleRuns) {
-          if (run.rootTaskId) rootTaskIds.add(run.rootTaskId);
-        }
-        if (rootTaskIds.size > 0) {
-          void botvisMobileApi
-            .markTasksRead(environmentId, [...rootTaskIds])
-            .catch(() => undefined);
-        }
-      }
-    }
-  };
-
   const handleNewConversation = async (bot: BotRosterItem) => {
     if (isDemoMode) {
       const created = createDemoConversation({ botId: bot.id });
@@ -1957,13 +1606,18 @@ export function BotsTabScreen(
     const environmentId = primaryEnv.environmentId;
     if (!environmentId) return;
     void Haptics.selectionAsync();
-    const unreadSessionsForBot = allSessionsModel.unreadItems.filter(
-      (item) => item.botId === bot.id && item.status === "unread",
+    const botConvIds = new Set(
+      snapshot.conversations.filter((conv) => conv.botId === bot.id).map((conv) => conv.id),
     );
+    const botThreads = threadShells.filter((thread) => {
+      if (thread.environmentId !== environmentId) return false;
+      const convId = extractBotConversationIdFromThread(thread);
+      return convId !== null && botConvIds.has(convId);
+    });
     let latestIso: string | null = bot.lastCompletedAt ?? null;
     let latestMs = latestIso ? Date.parse(latestIso) : -Infinity;
-    for (const item of unreadSessionsForBot) {
-      for (const candidate of [item.lastActivityAt, item.thread?.latestRun?.completedAt]) {
+    for (const thread of botThreads) {
+      for (const candidate of [thread.latestRun?.completedAt, thread.updatedAt]) {
         if (!candidate) continue;
         const ms = Date.parse(candidate);
         if (Number.isFinite(ms) && ms > latestMs) {
@@ -1973,13 +1627,8 @@ export function BotsTabScreen(
       }
     }
     const readAt = markBotvisMobileBotReadOptimistic(environmentId, bot.id, latestIso);
-    for (const item of unreadSessionsForBot) {
-      if (item.thread) {
-        markMobileThreadVisited(item.thread.environmentId, String(item.thread.id), readAt);
-      }
-      if (item.scheduleRun) {
-        markMobileScheduleRunRead(item.scheduleRun);
-      }
+    for (const thread of botThreads) {
+      markMobileThreadVisited(thread.environmentId, String(thread.id), readAt);
     }
     if (!isDemoMode) {
       void botvisMobileApi.markBotRead(environmentId, bot.id, { readAt }).catch(() => undefined);
@@ -2057,7 +1706,7 @@ export function BotsTabScreen(
             items: [
               {
                 id: "bots-filter:all",
-                title: t("All AI Apps", "全部 AI 应用"),
+                title: t("All Bots", "全部 Bot"),
                 selected: !unreadFilterOnly,
                 onPress: () => setBotvisUnreadFilterOnly(false),
               },
@@ -2071,7 +1720,7 @@ export function BotsTabScreen(
                 ? [
                     {
                       id: "bots-action:create-bot",
-                      title: t("Create AI App", "创建 AI 应用"),
+                      title: t("Create Bot", "创建 Bot"),
                       icon: "plus" as const,
                       onPress: handleOpenCreateBot,
                     },
@@ -2164,7 +1813,7 @@ export function BotsTabScreen(
                   actionLabel={t("Retry", "重试")}
                   onAction={() => void handleRefresh()}
                 />
-              ) : filteredEntries.length === 0 && allSessionsModel.items.length === 0 ? (
+              ) : filteredEntries.length === 0 ? (
                 <EmptyState
                   variant="plain"
                   title={
@@ -2200,7 +1849,7 @@ export function BotsTabScreen(
                   <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3.5">
                     <View className="gap-0.5">
                       <Text textRole="headline" className="font-t3-bold text-foreground">
-                        {t("Bots · {count}", "机器人 · {count}").replace(
+                        {t("Bots · {count}", "Bot · {count}").replace(
                           "{count}",
                           String(filteredEntries.length),
                         )}
@@ -2232,26 +1881,13 @@ export function BotsTabScreen(
                         tone="primary"
                         icon="plus"
                         accessibilityLabel={t("Create Bot", "创建 Bot")}
-                        label={t("New AI App", "新建 AI 应用")}
+                        label={t("New Bot", "新建 Bot")}
                         disabled={!canCreateBot}
                         onPress={handleOpenCreateBot}
                         haptics={false}
                       />
                     </View>
                   </View>
-
-                  {/* Recent Sessions disclosure (PC parity: always shown when enabled, active rows inline, history sheet on demand) */}
-                  {showRecentSessionsCard ? (
-                    <RecentSessionsCard
-                      model={allSessionsModel}
-                      expanded={allSessionsExpanded}
-                      openingSessionId={openingSessionId}
-                      onToggleExpanded={() => setAllSessionsExpanded((prev) => !prev)}
-                      onMarkAllRead={handleMarkAllRecentSessionsRead}
-                      onOpenHistory={openRecentSessionsHistorySheet}
-                      onSelectSession={(item) => void handleOpenSessionItem(item)}
-                    />
-                  ) : null}
 
                   {/* Pinned Bots: follows synced PC sidebarBotLayout (hybrid / list / cards) */}
                   {partitioned.pinnedEntries.length > 0 ? (
@@ -2521,17 +2157,6 @@ export function BotsTabScreen(
           )}
         </ScreenScrollView>
       </ScreenContent>
-
-      <RecentSessionsHistorySheet
-        visible={recentSessionsHistoryOpen}
-        model={allSessionsModel}
-        locale={locale}
-        openingSessionId={openingSessionId}
-        onClose={closeRecentSessionsHistorySheet}
-        onSelectSession={(item) => void handleOpenSessionItem(item)}
-        onMarkAllRead={handleMarkAllRecentSessionsRead}
-        onViewMore={handleViewMoreSessions}
-      />
 
       <BotConversationsSheet
         visible={conversationsSheetBot !== null}

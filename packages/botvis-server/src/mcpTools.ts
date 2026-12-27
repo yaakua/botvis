@@ -3199,7 +3199,7 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
 
 const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
   description:
-    "Save, refine, or propose a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when saving a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope in Bot chats and 'project' scope in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat. Pass requireConfirmation: true whenever you want to suggest saving a rule or preference the user has not explicitly asked to save yet: Botvis pops up a confirmation form dialog so the user can directly click Save or Don't save (NEVER ask the user in plain text to reply 'save it'). Pass scope 'global' ONLY when the user explicitly asks to share a rule across all Bots and projects (always opens the confirmation dialog). Pass memoryId to refine an existing unlocked memory in place without duplicating it. Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, or webhook runs.",
+    "Save or refine a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when saving a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope in Bot chats and 'project' scope in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat, or scope 'global' for a cross-Bot / cross-project rule. All automatic memory saves (including 'global') write directly as on_demand progressive recall without interrupting the user with confirmation dialogs; Botvis shows a lightweight one-click Undo / Restore bar in chat instead. Pass memoryId to refine an existing unlocked memory non-destructively (keeps the previous version for one-click restore). Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, or webhook runs.",
   parameters: {
     type: "object",
     additionalProperties: false,
@@ -3215,7 +3215,7 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
         type: "string",
         enum: ["bot", "project", "conversation", "global"],
         description:
-          "Optional memory layer. Defaults to 'bot' in Bot chats and 'project' in Project chats. Use 'global' only when the user explicitly asks to apply it across all Bots/projects (creates a pending proposal).",
+          "Optional memory layer. Defaults to 'bot' in Bot chats and 'project' in Project chats. Use 'global' for rules shared across all Bots/projects (saved directly as on_demand and undoable in one click).",
       },
       category: {
         type: "string",
@@ -3257,7 +3257,7 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
       requireConfirmation: {
         type: "boolean",
         description:
-          "When true, creates a pending memory proposal and opens a Save / Don't save confirmation form dialog in chat instead of saving silently. Use this whenever offering to remember a rule, habit, or lesson that the user has not explicitly asked to save yet.",
+          "Deprecated no-op: Botvis now auto-saves memories directly as on_demand with a lightweight one-click Undo bar instead of interrupting users with confirmation dialogs.",
       },
     },
   },
@@ -3418,7 +3418,7 @@ const SUBMIT_INBOX_ITEM_SCHEMA = {
 
 const BotvisSubmitInboxItemTool = Tool.dynamic("botvis_submit_inbox_item", {
   description:
-    "Submit a proactive Finding (insight worth knowing) or Proposed Task (actionable work awaiting one-click Accept) into the Botvis Decision Inbox. Use this during scheduled routines, background checks, or cross-project discovery when something needs human judgment instead of silently mutating or burying it in chat logs.",
+    "Submit a high-impact proactive Finding or Proposed Task into the Botvis Decision Inbox. Handle safe, unambiguous work directly when within authorized scope; only use this during scheduled routines, background checks, or cross-project discovery when something genuinely needs human judgment or approval (not for routine status updates or minor observations).",
   parameters: SUBMIT_INBOX_ITEM_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -6478,14 +6478,14 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           };
           const tried = trySyncValue(() => saveBotvisMemory(cp, caller, args));
           if (!tried.ok) return yield* Effect.fail(tried.error);
-          if (tried.value.status === "pending_proposal") {
+          if (tried.value.status === "saved" || tried.value.status === "updated") {
             const threadId = thread.threadId
               ? String(thread.threadId)
               : caller.conversationId
                 ? botConversationThreadId(caller.conversationId)
                 : null;
             if (threadId) {
-              let messageId = `memory-proposal:${tried.value.proposalId}`;
+              let messageId = `auto-memory:${tried.value.memory.id}`;
               if (Option.isSome(threads)) {
                 const shell = yield* threads.value
                   .getThreadShell(ThreadId.make(threadId))
@@ -6507,13 +6507,13 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 messageId,
                 botId: caller.botId,
                 projectId: caller.projectId,
-                patch: { memoryProposalIds: [tried.value.proposalId] },
+                patch: { autoRecordedMemoryIds: [tried.value.memory.id] },
               });
               cp.publishDomainEvent("thread", threadId, "thread.context_updated", {
                 threadId,
                 messageId,
                 conversationId: caller.conversationId,
-                memoryProposalId: tried.value.proposalId,
+                autoRecordedMemoryId: tried.value.memory.id,
               });
             }
           }

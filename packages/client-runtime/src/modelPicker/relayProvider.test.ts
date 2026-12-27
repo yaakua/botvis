@@ -436,16 +436,15 @@ describe("buildUnifiedRelayCatalog", () => {
       ],
     });
 
-    expect(result.models.map((m) => m.slug)).toEqual([
-      "claude-sonnet-4-6",
-      "deepseek-v4.1-flash",
-    ]);
-    expect(result.channelsByBaseModel.get("claude-sonnet-4-6")?.map((m) => ({
-      slug: m.slug,
-      channelLabel: m.channelLabel,
-      isDefaultChannel: m.isDefaultChannel,
-      channelDescription: m.channelDescription,
-    }))).toEqual([
+    expect(result.models.map((m) => m.slug)).toEqual(["claude-sonnet-4-6", "deepseek-v4.1-flash"]);
+    expect(
+      result.channelsByBaseModel.get("claude-sonnet-4-6")?.map((m) => ({
+        slug: m.slug,
+        channelLabel: m.channelLabel,
+        isDefaultChannel: m.isDefaultChannel,
+        channelDescription: m.channelDescription,
+      })),
+    ).toEqual([
       {
         slug: "claude-sonnet-4-6",
         channelLabel: "经济线",

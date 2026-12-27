@@ -189,7 +189,7 @@ export function buildBotvisCommandPaletteItems(
     items.push({
       id: `botvis:bot:${bot.id}`,
       groupId: "botvis:bots",
-      groupLabel: t("AI Apps", "AI 应用"),
+      groupLabel: t("Bots", "Bot"),
       showInRoot: index < ROOT_BOT_LIMIT,
       title: bot.name,
       ...(description ? { description } : {}),
@@ -266,11 +266,11 @@ export function buildBotvisCommandPaletteItems(
     if (!title) continue;
     const ownerBotId = conv.botId ?? DEFAULT_BOT_ID;
     const ownerBot = botById.get(ownerBotId);
-    const botLabel = ownerBot?.name ?? t("AI App", "AI 应用");
+    const botLabel = ownerBot?.name ?? t("Bot", "Bot");
     items.push({
       id: `botvis:conversation:${conv.id}`,
       groupId: "botvis:conversations",
-      groupLabel: t("AI App Conversations", "AI 应用会话"),
+      groupLabel: t("Bot Conversations", "Bot 会话"),
       title,
       description: botLabel,
       searchTerms: [
@@ -300,7 +300,7 @@ export function buildBotvisCommandPaletteItems(
     if (!name) continue;
     const ownerBot = botById.get(schedule.botId);
     const descParts = [
-      ownerBot?.name ?? t("AI App", "AI 应用"),
+      ownerBot?.name ?? t("Bot", "Bot"),
       schedule.cron,
       ...(schedule.enabled ? [] : [t("Paused", "已暂停")]),
     ].filter((part) => part.length > 0);
@@ -338,8 +338,8 @@ export function buildBotvisCommandPaletteItems(
       id: "botvis:action:new-bot",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("New AI App", "新建 AI 应用"),
-      description: t("Create a new AI App workspace", "创建一个新的 AI 应用"),
+      title: t("New Bot", "新建 Bot"),
+      description: t("Create a new Bot workspace", "创建一个新的 Bot"),
       searchTerms: ["new bot", "create bot", "add bot", "新建 bot", "创建 bot", "机器人"],
       icon: <PlusIcon className={ICON_CLASS} />,
       run: async ({ navigate }) => {

@@ -55,9 +55,9 @@ export const CACHED_THREAD_WINDOW: ThreadWindowBudget = { maxRows: 300, maxBytes
  * and tool outputs) intact without cutting off mid-turn.
  */
 export const MOBILE_BOUNDED_SNAPSHOT_WINDOW: BoundedThreadSnapshotWindowOptions = {
-  maxUserTurns: 4,
-  maxTurnItems: 80,
-  maxEncodedBytes: 384 * 1024,
+  maxUserTurns: 3,
+  maxTurnItems: 48,
+  maxEncodedBytes: 256 * 1024,
 } as const;
 
 export const MOBILE_CACHED_THREAD_WINDOW: ThreadWindowBudget = {

@@ -14,6 +14,50 @@ export interface BotvisBotAvatarProps {
   readonly className?: string | undefined;
   readonly decorative?: boolean | undefined;
   readonly label?: string | undefined;
+  /** Render a compact bottom-right Store badge for AI Apps installed from the Store. */
+  readonly storeApp?: boolean | undefined;
+  readonly storeBadgeLabel?: string | undefined;
+  readonly storeBadgeRingClassName?: string | undefined;
+}
+
+function StoreAppCornerBadge({
+  size,
+  label,
+  ringClassName,
+}: {
+  readonly size: number;
+  readonly label?: string | undefined;
+  readonly ringClassName?: string | undefined;
+}) {
+  const badgeSize = Math.round(Math.max(12, Math.min(20, size * 0.36)));
+  const iconSize = Math.round(badgeSize * 0.68);
+  return (
+    <span
+      data-botvis-store-app-badge=""
+      aria-hidden={label ? undefined : true}
+      aria-label={label}
+      style={{ width: badgeSize, height: badgeSize }}
+      className={`pointer-events-none absolute -right-0.5 -bottom-0.5 inline-flex items-center justify-center rounded-full bg-indigo-500 text-white ring-2 ${ringClassName ?? "ring-background"}`}
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 16 16"
+        width={iconSize}
+        height={iconSize}
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path
+          d="M5.75 6.4V5.1a2.25 2.25 0 0 1 4.5 0v1.3"
+          stroke="currentColor"
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          fill="none"
+        />
+        <rect x="3.2" y="6.2" width="9.6" height="7" rx="1.9" fill="currentColor" />
+      </svg>
+    </span>
+  );
 }
 
 export function BotvisBotAvatar({
@@ -25,37 +69,33 @@ export function BotvisBotAvatar({
   className,
   decorative = false,
   label,
+  storeApp = false,
+  storeBadgeLabel,
+  storeBadgeRingClassName,
 }: BotvisBotAvatarProps) {
-  if (isCustomBotAvatar(avatar)) {
-    return (
-      <CustomBotCharacter
-        src={avatar}
-        state={state}
-        active={active}
-        phaseSeed={botId}
-        size={size}
-        className={className}
-        decorative={decorative}
-        label={label}
-      />
-    );
-  }
-
-  if (isBotvisBrandAvatar(avatar, botId)) {
-    return (
-      <BotvisBrandCharacter
-        state={state}
-        active={active}
-        phaseSeed={botId}
-        size={size}
-        className={className}
-        decorative={decorative}
-        label={label}
-      />
-    );
-  }
-
-  return (
+  const isBrand = isBotvisBrandAvatar(avatar, botId);
+  const avatarNode = isCustomBotAvatar(avatar) ? (
+    <CustomBotCharacter
+      src={avatar}
+      state={state}
+      active={active}
+      phaseSeed={botId}
+      size={size}
+      className={className}
+      decorative={decorative}
+      label={label}
+    />
+  ) : isBrand ? (
+    <BotvisBrandCharacter
+      state={state}
+      active={active}
+      phaseSeed={botId}
+      size={size}
+      className={className}
+      decorative={decorative}
+      label={label}
+    />
+  ) : (
     <ConfigurableBotCharacter
       appearance={resolveBotAppearance(avatar, botId)}
       state={state}
@@ -66,5 +106,21 @@ export function BotvisBotAvatar({
       {...(className !== undefined ? { className } : {})}
       {...(label !== undefined ? { label } : {})}
     />
+  );
+
+  const pixels = Number.isFinite(size) ? size : 40;
+  if (!storeApp || isBrand || pixels < 22) {
+    return avatarNode;
+  }
+
+  return (
+    <span className="relative inline-flex shrink-0 items-center justify-center">
+      {avatarNode}
+      <StoreAppCornerBadge
+        size={pixels}
+        label={storeBadgeLabel}
+        ringClassName={storeBadgeRingClassName}
+      />
+    </span>
   );
 }
