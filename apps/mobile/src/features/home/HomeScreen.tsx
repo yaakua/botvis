@@ -4,6 +4,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { StatusPill } from "../../components/StatusPill";
 import { ActionPillButton } from "../botvis/ActionPillButton";
 import {
@@ -11,9 +12,12 @@ import {
   type PendingBatchAction,
   type PendingBatchActionResult,
 } from "../botvis/BatchPendingSessionsSheet";
-import { SessionsViewModeToggle } from "../botvis/SessionsViewModeToggle";
+import { botvisMobileApi } from "../botvis/api";
 import { useBotvisMobileText } from "../botvis/i18n";
-import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
+import {
+  extractBotConversationIdFromThread,
+  isInternalBotvisChatProject,
+} from "../botvis/projectIdentity";
 import {
   SESSION_TIME_RANGE_OPTIONS,
   applyLocalThreadVisits,
@@ -21,6 +25,7 @@ import {
   collectPendingBatchTargets,
   filterThreadsBySessionStatus,
   filterThreadsBySessionTimeRange,
+  filterUnifiedSessionThreads,
   resolveSessionTimeRange,
   resolveThreadMarkReadTimestamp,
   summarizeSessionStatusCounts,
@@ -30,12 +35,13 @@ import {
   type SessionTimeRange,
 } from "../botvis/projectSessions.logic";
 import {
+  markBotvisMobileBotReadOptimistic,
   markMobileThreadVisited,
   useAllMobileThreadLastVisitedAt,
   useBotvisThreadBotMap,
+  useBotvisUnifiedSessionsSyncState,
 } from "../botvis/state";
 import { useSessionsTimeRange } from "../botvis/use-sessions-time-range";
-import type { SessionsViewMode } from "../botvis/use-sessions-view-mode";
 import { useBarOverlap, useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -154,6 +160,7 @@ import {
   useWorkspaceTabs,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
+import { ProjectFilterSheet } from "./ProjectFilterSheet";
 import { buildProjectFilterOptions } from "./projectFilterSheet.logic";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import { useDynamicSessionQuery } from "./useDynamicSessionQuery";
@@ -206,8 +213,6 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
-  readonly viewMode?: SessionsViewMode;
-  readonly onChangeViewMode?: (mode: SessionsViewMode) => void;
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
@@ -460,7 +465,7 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     return map;
   }, [props.projects]);
-  const threadBotByKey = useBotvisThreadBotMap(props.threads, projectByKey);
+  const unifiedSync = useBotvisUnifiedSessionsSyncState();
 
   const v2ProjectScopeKey = props.selectedProjectKey;
   // An archived project's filter reads as all projects, matching the filter menu.
@@ -507,8 +512,25 @@ export function HomeScreen(props: HomeScreenProps) {
   const { timeRange, setTimeRange } = useSessionsTimeRange();
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
   const effectiveThreads = useMemo(
-    () => applyLocalThreadVisits(props.threads, localVisitedAtByKey),
-    [props.threads, localVisitedAtByKey],
+    () =>
+      filterUnifiedSessionThreads(
+        applyLocalThreadVisits(
+          props.threads,
+          localVisitedAtByKey,
+          unifiedSync.botReadAtByConversationId,
+        ),
+        {
+          silentConversationIds: unifiedSync.silentConversationIds,
+          disabledConversationIds: unifiedSync.disabledConversationIds,
+        },
+      ),
+    [
+      props.threads,
+      localVisitedAtByKey,
+      unifiedSync.botReadAtByConversationId,
+      unifiedSync.silentConversationIds,
+      unifiedSync.disabledConversationIds,
+    ],
   );
   const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const resolvePendingRequestsCommand = useAtomCommand(threadEnvironment.resolvePendingRequests, {
@@ -518,6 +540,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const archiveThreadCommand = useAtomCommand(threadEnvironment.archive, { reportFailure: false });
   const deleteThreadCommand = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>(null);
+  const [projectFilterSheetOpen, setProjectFilterSheetOpen] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [batchPendingOpen, setBatchPendingOpen] = useState(false);
   const [serverPendingThreads, setServerPendingThreads] =
@@ -603,10 +626,31 @@ export function HomeScreen(props: HomeScreenProps) {
     projectIdsByEnv,
     timeRange,
     statusFilter,
-    liveThreads: props.threads,
+    liveThreads: effectiveThreads,
     localVisitedAtByKey,
   });
   const useServerSessions = !hasSearchQuery && dynamicSessionQuery.serverBacked;
+  const serverUnifiedThreads = useMemo(
+    () =>
+      filterUnifiedSessionThreads(
+        applyLocalThreadVisits(
+          dynamicSessionQuery.threads,
+          localVisitedAtByKey,
+          unifiedSync.botReadAtByConversationId,
+        ),
+        {
+          silentConversationIds: unifiedSync.silentConversationIds,
+          disabledConversationIds: unifiedSync.disabledConversationIds,
+        },
+      ),
+    [
+      dynamicSessionQuery.threads,
+      localVisitedAtByKey,
+      unifiedSync.botReadAtByConversationId,
+      unifiedSync.silentConversationIds,
+      unifiedSync.disabledConversationIds,
+    ],
+  );
 
   const liveThreadCountRef = useRef(props.threads.length);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-query server page when threads are added/archived/deleted
@@ -630,7 +674,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const statusFilteredThreads = useMemo(
     () =>
       useServerSessions
-        ? filterThreadsBySessionStatus(dynamicSessionQuery.threads, statusFilter, {
+        ? filterThreadsBySessionStatus(serverUnifiedThreads, statusFilter, {
             now,
             settlementEnvironmentIds,
           })
@@ -640,13 +684,34 @@ export function HomeScreen(props: HomeScreenProps) {
           }),
     [
       useServerSessions,
-      dynamicSessionQuery.threads,
+      serverUnifiedThreads,
       timeRangeFilteredAll.threads,
       statusFilter,
       now,
       settlementEnvironmentIds,
     ],
   );
+  const threadsForBotMap = useMemo(() => {
+    if (!useServerSessions || serverUnifiedThreads.length === 0) {
+      return effectiveThreads;
+    }
+    const seen = new Set<string>();
+    const combined: EnvironmentThreadShell[] = [];
+    for (const thread of effectiveThreads) {
+      const key = scopedThreadKey(thread.environmentId, thread.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(thread);
+    }
+    for (const thread of serverUnifiedThreads) {
+      const key = scopedThreadKey(thread.environmentId, thread.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(thread);
+    }
+    return combined;
+  }, [effectiveThreads, serverUnifiedThreads, useServerSessions]);
+  const threadBotByKey = useBotvisThreadBotMap(threadsForBotMap, projectByKey);
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
@@ -686,6 +751,35 @@ export function HomeScreen(props: HomeScreenProps) {
       : undefined;
     if (messageId) {
       requestThreadMessageJump(scopedThreadKey(thread.environmentId, thread.id), messageId);
+    }
+    const convId = extractBotConversationIdFromThread(thread);
+    if (convId) {
+      const botId = unifiedSync.botIdByConversationId.get(convId);
+      const readAt = resolveThreadMarkReadTimestamp(thread, { now });
+      markMobileThreadVisited(thread.environmentId, String(thread.id), readAt);
+      if (botId) {
+        const hasOtherUnreadForBot = effectiveThreads.some((candidate) => {
+          if (candidate.environmentId !== thread.environmentId || candidate.id === thread.id) {
+            return false;
+          }
+          const otherConvId = extractBotConversationIdFromThread(candidate);
+          if (!otherConvId || unifiedSync.botIdByConversationId.get(otherConvId) !== botId) {
+            return false;
+          }
+          return (
+            buildMarkUnreadThreadsReadPlan([candidate], {
+              now,
+              settlementEnvironmentIds,
+            }).length > 0
+          );
+        });
+        if (!hasOtherUnreadForBot) {
+          markBotvisMobileBotReadOptimistic(thread.environmentId, botId, readAt);
+          void botvisMobileApi
+            .markBotRead(thread.environmentId, botId, { readAt, conversationId: convId })
+            .catch(() => undefined);
+        }
+      }
     }
     onSelectThread(thread);
   };
@@ -915,9 +1009,16 @@ export function HomeScreen(props: HomeScreenProps) {
   const sessionStatusSummary =
     useServerSessions && dynamicSessionQuery.hasLoaded
       ? {
-          activeCount: dynamicSessionQuery.counts.activeCount,
-          abnormalCount: dynamicSessionQuery.counts.abnormalCount,
-          unreadCount: optimisticUnreadCleared ? 0 : dynamicSessionQuery.counts.unreadCount,
+          activeCount: localSessionStatusSummary.activeCount,
+          abnormalCount: Math.max(
+            localSessionStatusSummary.abnormalCount,
+            dynamicSessionQuery.counts.abnormalCount,
+          ),
+          unreadCount: optimisticUnreadCleared
+            ? 0
+            : dynamicSessionQuery.hasMore
+              ? dynamicSessionQuery.counts.unreadCount
+              : localSessionStatusSummary.unreadCount,
         }
       : localSessionStatusSummary;
   const pendingBatchTargets = useMemo(() => {
@@ -955,7 +1056,7 @@ export function HomeScreen(props: HomeScreenProps) {
   };
   const handleMarkAllUnreadRead = async () => {
     if (markingAllRead) return;
-    const loadedSource = useServerSessions ? dynamicSessionQuery.threads : scopedThreadsForSummary;
+    const loadedSource = useServerSessions ? serverUnifiedThreads : scopedThreadsForSummary;
     const loadedPlan = buildMarkUnreadThreadsReadPlan(loadedSource, {
       now,
       settlementEnvironmentIds,
@@ -968,8 +1069,32 @@ export function HomeScreen(props: HomeScreenProps) {
 
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setOptimisticUnreadCleared(true);
+    const botReadsByEnvAndId = new Map<
+      string,
+      { readonly environmentId: EnvironmentId; readonly botId: string; readonly readAt: string }
+    >();
+    const collectBotRead = (
+      environmentId: EnvironmentId,
+      threadId: EnvironmentThreadShell["id"],
+      visitedAt: string,
+    ) => {
+      const convId = extractBotConversationIdFromThread({ id: threadId });
+      if (!convId) return;
+      const botId = unifiedSync.botIdByConversationId.get(convId);
+      if (!botId) return;
+      const key = `${environmentId}:${botId}`;
+      const existing = botReadsByEnvAndId.get(key);
+      if (!existing || Date.parse(visitedAt) > Date.parse(existing.readAt)) {
+        botReadsByEnvAndId.set(key, { environmentId, botId, readAt: visitedAt });
+      }
+    };
+
     for (const target of loadedPlan) {
       markMobileThreadVisited(target.environmentId, String(target.threadId), target.visitedAt);
+      collectBotRead(target.environmentId, target.threadId, target.visitedAt);
+    }
+    for (const botRead of botReadsByEnvAndId.values()) {
+      markBotvisMobileBotReadOptimistic(botRead.environmentId, botRead.botId, botRead.readAt);
     }
 
     setMarkingAllRead(true);
@@ -978,13 +1103,26 @@ export function HomeScreen(props: HomeScreenProps) {
       : null;
     const fullPlan =
       serverUnread !== null
-        ? buildMarkUnreadThreadsReadPlan(serverUnread, {
-            now,
-            settlementEnvironmentIds,
-          })
+        ? buildMarkUnreadThreadsReadPlan(
+            filterUnifiedSessionThreads(serverUnread, {
+              silentConversationIds: unifiedSync.silentConversationIds,
+              disabledConversationIds: unifiedSync.disabledConversationIds,
+            }),
+            {
+              now,
+              settlementEnvironmentIds,
+            },
+          )
         : loadedPlan;
     for (const target of fullPlan) {
       markMobileThreadVisited(target.environmentId, String(target.threadId), target.visitedAt);
+      collectBotRead(target.environmentId, target.threadId, target.visitedAt);
+    }
+    for (const botRead of botReadsByEnvAndId.values()) {
+      markBotvisMobileBotReadOptimistic(botRead.environmentId, botRead.botId, botRead.readAt);
+      void botvisMobileApi
+        .markBotRead(botRead.environmentId, botRead.botId, { readAt: botRead.readAt })
+        .catch(() => undefined);
     }
     await runWithConcurrency(fullPlan, 6, async (target) => {
       if (!readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) return;
@@ -1194,6 +1332,16 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const selectedProjectOption =
+    projectFilterOptions.find((project) => project.key === props.selectedProjectKey) ?? null;
+  const handleNewSession = () => {
+    if (v2ScopedProjectGroup) {
+      props.onNewThreadInProject(v2ScopedProjectGroup.representative);
+      return;
+    }
+    props.onStartNewTask();
+  };
+  const showInlineProjectPill = !(Platform.OS === "ios" && workspace);
   const handleToggleStatusFilter = (target: Exclude<SessionStatusFilter, null>) => {
     void Haptics.selectionAsync().catch(() => {});
     setStatusFilter((current) => toggleSessionStatusFilter(current, target));
@@ -1228,6 +1376,71 @@ export function HomeScreen(props: HomeScreenProps) {
           <SymbolView name="chevron.down" size={9} tintColorClassName="accent-icon-muted" />
         </Pressable>
       </Menu>
+
+      {showInlineProjectPill && projectFilterOptions.length > 0 ? (
+        <View className="flex-row items-center gap-1">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Filter threads by project")}
+            hitSlop={6}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              setProjectFilterSheetOpen(true);
+            }}
+            className={cn(
+              "max-w-[168px] flex-row items-center gap-1 rounded-full border px-2 py-0.5 active:opacity-75",
+              selectedProjectOption
+                ? "border-primary/40 bg-primary/10"
+                : "border-border-subtle bg-card",
+            )}
+          >
+            {selectedProjectOption?.representative && !selectedProjectOption.isScratch ? (
+              <ProjectFavicon
+                environmentId={selectedProjectOption.representative.environmentId}
+                faviconPath={selectedProjectOption.representative.faviconPath}
+                projectIcon={selectedProjectOption.representative.projectIcon}
+                size={12}
+                projectTitle={selectedProjectOption.label}
+                workspaceRoot={selectedProjectOption.representative.workspaceRoot}
+              />
+            ) : (
+              <SymbolView
+                name="folder"
+                size={11}
+                tintColorClassName={selectedProjectOption ? "accent-primary" : "accent-icon-muted"}
+              />
+            )}
+            <Text
+              numberOfLines={1}
+              className={cn(
+                "shrink font-t3-medium text-2xs",
+                selectedProjectOption ? "text-primary" : "text-foreground-secondary",
+              )}
+            >
+              {selectedProjectOption?.label ?? gt("All projects")}
+            </Text>
+            <SymbolView
+              name="chevron.down"
+              size={9}
+              tintColorClassName={selectedProjectOption ? "accent-primary" : "accent-icon-muted"}
+            />
+          </Pressable>
+          {selectedProjectOption ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Reset thread filters")}
+              hitSlop={6}
+              onPress={() => {
+                void Haptics.selectionAsync().catch(() => {});
+                props.onProjectChange(null);
+              }}
+              className="size-5 items-center justify-center rounded-full bg-subtle active:opacity-70"
+            >
+              <SymbolView name="xmark" size={9} tintColorClassName="accent-icon-muted" />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
 
       {sessionStatusSummary.abnormalCount > 0 || statusFilter === "abnormal" ? (
         <StatusPill
@@ -1337,22 +1550,6 @@ export function HomeScreen(props: HomeScreenProps) {
     >
       {Platform.OS === "ios" && workspace ? (
         <View className="gap-1.5 pb-1">
-          {props.viewMode && props.onChangeViewMode ? (
-            <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
-              <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
-                <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-              </View>
-              {props.catalogState.hasConnections ? (
-                <ActionPillButton
-                  tone="primary"
-                  size="sm"
-                  icon="plus"
-                  label={gt("New session", { $context: "button to start a new session" })}
-                  onPress={props.onStartNewTask}
-                />
-              ) : null}
-            </View>
-          ) : null}
           {statusFilterPills}
           <View className="flex-row items-center gap-2">
             <View className="min-w-0 flex-1">
@@ -1364,16 +1561,17 @@ export function HomeScreen(props: HomeScreenProps) {
                 selectedProjectKey={props.selectedProjectKey}
                 onEnvironmentChange={props.onEnvironmentChange}
                 onProjectChange={props.onProjectChange}
+                onNewThreadInProject={props.onNewThreadInProject}
               />
             </View>
-            {props.catalogState.hasConnections && (!props.viewMode || !props.onChangeViewMode) ? (
+            {props.catalogState.hasConnections ? (
               <View className="shrink-0 pr-3.5">
                 <ActionPillButton
                   tone="primary"
                   size="sm"
                   icon="plus"
                   label={gt("New session", { $context: "button to start a new session" })}
-                  onPress={props.onStartNewTask}
+                  onPress={handleNewSession}
                 />
               </View>
             ) : null}
@@ -1383,13 +1581,14 @@ export function HomeScreen(props: HomeScreenProps) {
         <View className="pb-2.5">
           <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
             <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
-              {props.viewMode && props.onChangeViewMode ? (
-                <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-              ) : (
-                <Text textRole="caption" className="text-foreground-muted">
-                  {gt("{count} sessions", { count: props.threads.length })}
-                </Text>
-              )}
+              <Text textRole="headline" className="font-t3-bold text-foreground" numberOfLines={1}>
+                {selectedProjectOption?.label ?? t("All Sessions", "全部会话")}
+              </Text>
+              <Text textRole="caption" className="text-foreground-tertiary">
+                {useServerSessions && dynamicSessionQuery.hasLoaded
+                  ? dynamicSessionQuery.totalCount
+                  : scopedThreadsForSummary.length}
+              </Text>
             </View>
             {props.catalogState.hasConnections ? (
               <ActionPillButton
@@ -1397,7 +1596,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 size="sm"
                 icon="plus"
                 label={gt("New session", { $context: "button to start a new session" })}
-                onPress={props.onStartNewTask}
+                onPress={handleNewSession}
               />
             ) : null}
           </View>
@@ -1473,6 +1672,11 @@ export function HomeScreen(props: HomeScreenProps) {
       <EmptyState
         title={gt("No threads in {name}", { name: v2ScopedProjectGroup.title })}
         detail={gt("Choose another project or create a new task.")}
+        actionLabel={t("New session in {name}", "在 {name} 中新建会话").replace(
+          "{name}",
+          v2ScopedProjectGroup.title,
+        )}
+        onAction={() => props.onNewThreadInProject(v2ScopedProjectGroup.representative)}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : selectedEnvironmentLabel ? (
@@ -1490,19 +1694,31 @@ export function HomeScreen(props: HomeScreenProps) {
     );
 
   const batchPendingSheet = (
-    <BatchPendingSessionsSheet
-      visible={batchPendingOpen}
-      loading={loadingBatchPending}
-      targets={pendingBatchTargets}
-      projectByKey={projectByKey}
-      threadBotByKey={threadBotByKey}
-      onClose={() => {
-        setBatchPendingOpen(false);
-        setServerPendingThreads(null);
-      }}
-      onOpenThread={selectThread}
-      onExecuteBatchAction={handleExecuteBatchPendingAction}
-    />
+    <>
+      <BatchPendingSessionsSheet
+        visible={batchPendingOpen}
+        loading={loadingBatchPending}
+        targets={pendingBatchTargets}
+        projectByKey={projectByKey}
+        threadBotByKey={threadBotByKey}
+        onClose={() => {
+          setBatchPendingOpen(false);
+          setServerPendingThreads(null);
+        }}
+        onOpenThread={selectThread}
+        onExecuteBatchAction={handleExecuteBatchPendingAction}
+      />
+      {showInlineProjectPill ? (
+        <ProjectFilterSheet
+          visible={projectFilterSheetOpen}
+          projects={projectFilterOptions}
+          selectedProjectKey={props.selectedProjectKey}
+          onSelect={props.onProjectChange}
+          onNewThreadInProject={props.onNewThreadInProject}
+          onClose={() => setProjectFilterSheetOpen(false)}
+        />
+      ) : null}
+    </>
   );
 
   const showServerLoadMore = useServerSessions && dynamicSessionQuery.hasMore;

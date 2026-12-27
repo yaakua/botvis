@@ -22,6 +22,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import type {
   BotProjectExecutionMode,
   BotStarterPrompt,
@@ -798,6 +799,8 @@ export function BotvisBotChatView({
     [applyStarterPrompt, navigate],
   );
 
+  const isActiveBotStoreApp = isStoreInstalledAiApp(activeBot);
+
   const customEmptyState = useMemo(() => {
     if (isBuiltInDefaultBot) {
       const iconForEntry = (id: DefaultBotGuidedEntryId) => {
@@ -830,6 +833,8 @@ export function BotvisBotChatView({
                 state={activeBotCharacterState}
                 active
                 size={80}
+                storeApp={isActiveBotStoreApp}
+                storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               />
             </div>
             <div className="max-w-xl space-y-2 break-words">
@@ -907,6 +912,8 @@ export function BotvisBotChatView({
               state={activeBotCharacterState}
               active
               size={80}
+              storeApp={isActiveBotStoreApp}
+              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
             />
           </div>
           <div className="max-w-md space-y-2 break-words">
@@ -986,6 +993,7 @@ export function BotvisBotChatView({
     effectiveChatIntro,
     effectiveStarterPrompts,
     handleDefaultBotGuidedEntryClick,
+    isActiveBotStoreApp,
     isBuiltInDefaultBot,
     locale,
     showManagedSystemQuickEntry,

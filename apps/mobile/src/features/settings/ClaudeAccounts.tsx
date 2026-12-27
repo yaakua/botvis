@@ -32,7 +32,7 @@ import {
 } from "./claude-accounts";
 import type { SettingsTarget } from "./settings-environment-filter";
 
-function useProviderInstanceMutation(environment: SettingsTarget) {
+export function useProviderInstanceMutation(environment: SettingsTarget) {
   const gt = useGT();
   const mutate = useAtomCommand(serverEnvironment.mutateProviderInstance, {
     reportFailure: false,
@@ -209,7 +209,7 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
   );
 }
 
-function ClaudeAccountForm({
+export function ClaudeAccountForm({
   environment,
   instanceId,
   initial,

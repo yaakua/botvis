@@ -101,6 +101,7 @@ import { isInternalBotvisChatProject } from "../botvis/projectIdentity";
 import {
   isProjectThreadActive,
   resolveProjectSessionStatusTone,
+  resolveUnifiedThreadDisplayTitle,
 } from "../botvis/projectSessions.logic";
 import type { ThreadBotBadgeInfo } from "../botvis/state";
 
@@ -855,9 +856,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const timeLabel = props.timeLabel && m(props.timeLabel);
   const snoozeWakeLabelText =
     props.snoozeWakeLabelText === undefined ? undefined : m(props.snoozeWakeLabelText);
+  const displayTitle = resolveUnifiedThreadDisplayTitle(thread.title, props.bot);
   const rowAccessibilityLabel = threadListV2RowAccessibilityLabel(
     {
-      title: thread.title,
+      title: displayTitle,
       variant,
       woke: showsWoke,
       statusLabel: statusTone?.label,
@@ -1388,7 +1390,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 : undefined
             }
           >
-            {thread.title}
+            {displayTitle}
           </Text>
         </View>
         <View className="flex-row items-center gap-1.5" style={{ minHeight: titleLineHeight }}>
@@ -1751,7 +1753,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               )}
               numberOfLines={1}
             >
-              {thread.title}
+              {displayTitle}
             </Text>
             {providerNameLabel ? (
               <Text

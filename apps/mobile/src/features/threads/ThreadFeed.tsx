@@ -132,8 +132,8 @@ import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
 import {
   memo,
+  startTransition,
   useCallback,
-  useDeferredValue,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -259,9 +259,17 @@ import {
   messageFoldRunId,
 } from "../../lib/threadActivity";
 import {
+  formatThreadSyncDiagnostic,
   isThreadFeedWaitingForContent,
   type ThreadContentPresentation,
+  type ThreadLoadingDiagnosticDisplay,
 } from "./threadContentPresentation";
+import {
+  isStagedFeedPending,
+  resolveNextStageAfterYield,
+  sliceStagedThreadFeed,
+  stepThreadFeedHydrationState,
+} from "./threadFeedHydration.logic";
 import { ThreadFeedLoadingState, useThreadFeedLoadingVisible } from "./ThreadFeedLoadingState";
 import { shouldAutoLoadEarlierHistory } from "@t3tools/client-runtime/state/threads";
 import { type ThreadWorkGroupScrollPosition } from "./thread-feed-scroll-position";
@@ -401,6 +409,8 @@ export interface ThreadFeedProps {
   /** Thread states that close the feed: background work, then snooze or settle. */
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly contentPresentation: ThreadContentPresentation;
+  readonly loadingDiagnostic?: ThreadLoadingDiagnosticDisplay | null | undefined;
+  readonly pauseHydration?: boolean | undefined;
   readonly latestRun: ThreadFeedLatestRun | null;
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
@@ -3210,8 +3220,6 @@ function ThreadFeedPlaceholder(props: {
   );
 }
 
-const EMPTY_THREAD_FEED: ReadonlyArray<ThreadFeedEntry> = Object.freeze([]);
-
 // A hook's return value is frozen to the compiler, so ThreadFeed's later
 // hooks can't drag this derivation into an uncached scope.
 function useThreadFeedPresentation(
@@ -4005,13 +4013,34 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const reviewCommentColors = useReviewCommentColors();
   const unsettledTurnId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
-  // Defer mounting a newly loaded feed so urgent header taps (Back, New conversation,
-  // Sessions drawer) can interrupt heavy initial row rendering while the loading skeleton is up.
-  const deferredFeed = useDeferredValue(props.feed, EMPTY_THREAD_FEED);
-  const feedPending = props.feed.length > 0 && deferredFeed.length === 0;
+  const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
+  const hasJumpTarget = Boolean(props.jumpToMessageId);
+  // Mount large feeds in two deterministic stages (1-frame yield -> newest tail -> full)
+  // instead of useDeferredValue, which can starve under synchronous store updates and
+  // still blocks JS/UI when mounting a full conversation in a single commit.
+  const [hydrationState, setHydrationState] = useState(() =>
+    stepThreadFeedHydrationState(null, {
+      key: feedThreadKey,
+      feedLength: props.feed.length,
+      hasJumpTarget,
+    }),
+  );
+  const effectiveHydration = stepThreadFeedHydrationState(hydrationState, {
+    key: feedThreadKey,
+    feedLength: props.feed.length,
+    hasJumpTarget,
+  });
+  if (effectiveHydration !== hydrationState) {
+    setHydrationState(effectiveHydration);
+  }
+  const stagedFeed = useMemo(
+    () => sliceStagedThreadFeed(props.feed, effectiveHydration.stage),
+    [props.feed, effectiveHydration.stage],
+  );
+  const feedPending = isStagedFeedPending(props.feed.length, effectiveHydration.stage);
   const compactionLabelsByEntryId = useMemo(
-    () => threadFeedCompactionLabels(deferredFeed, m),
-    [deferredFeed, m],
+    () => threadFeedCompactionLabels(stagedFeed, m),
+    [stagedFeed, m],
   );
   // LegendList does not invalidate visible rows when only the renderItem closure changes.
   // Include turn completion so unchanged message rows reveal their footer and spacing
@@ -4053,12 +4082,55 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     headerMaterialVisibleRef.current = visible;
     onHeaderMaterialVisibilityChange?.(visible);
   };
-  const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
-  const settling = deferredFeed.length > 0 && landedListKey !== feedThreadKey;
+  const settling = stagedFeed.length > 0 && landedListKey !== feedThreadKey;
+  const feedLength = props.feed.length;
+  const hydrationStage = effectiveHydration.stage;
+  const pauseHydration = props.pauseHydration === true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances staged feed hydration after a 1-frame yield so header interactions stay responsive on thread open
+  useEffect(() => {
+    if (hydrationStage !== "yield" || pauseHydration) return;
+    let cancelled = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const advance = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      const nextStage = resolveNextStageAfterYield({ feedLength, hasJumpTarget });
+      setHydrationState((current) =>
+        current.key === feedThreadKey && current.stage === "yield"
+          ? { key: feedThreadKey, stage: nextStage }
+          : current,
+      );
+    };
+    const frameId = requestAnimationFrame(advance);
+    fallbackTimer = setTimeout(advance, 50);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+    };
+  }, [feedLength, feedThreadKey, hasJumpTarget, hydrationStage, pauseHydration]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the tail-mounted feed to the full loaded window once initial viewport layout settles
+  useEffect(() => {
+    if (hydrationStage !== "tail" || settling || pauseHydration) return;
+    const timer = setTimeout(() => {
+      startTransition(() => {
+        setHydrationState((current) =>
+          current.key === feedThreadKey && current.stage === "tail"
+            ? { key: feedThreadKey, stage: "full" }
+            : current,
+        );
+      });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [feedThreadKey, hydrationStage, pauseHydration, settling]);
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
@@ -4227,7 +4299,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     appendPendingTurn(
       useThreadFeedPresentation(
         props,
-        deferredFeed,
+        stagedFeed,
         expandedTurnIds,
         expandedWorkGroups,
         revealedMessageId,
@@ -4246,12 +4318,24 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     settling: settling || feedPending,
   });
   const showLoadingOverlay = useThreadFeedLoadingVisible(feedThreadKey, waitingForContent);
+  const overlayDiagnostic =
+    props.contentPresentation.kind === "ready" && (settling || feedPending)
+      ? formatThreadSyncDiagnostic(
+          {
+            status: "synchronizing",
+            hasDetail: true,
+            connectionState: "connected",
+            rendering: true,
+          },
+          m,
+        )
+      : (props.loadingDiagnostic ?? null);
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
     jumpReady &&
     !presentedFeed.some((entry) => entry.type === "message" && entry.id === jumpToMessageId)
-      ? messageFoldRunId(deferredFeed, jumpToMessageId, presentedFeed)
+      ? messageFoldRunId(stagedFeed, jumpToMessageId, presentedFeed)
       : null;
   if (jumpRunId && !expandedTurnIds.has(jumpRunId)) {
     setInteractionState((current) => ({
@@ -4322,10 +4406,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     (entry) => (entry.type === "message" ? entry.id : null),
     { anchorOffset: anchorTopInset + CHAT_LIST_ANCHOR_OFFSET },
   );
-  const failedRunIds = failedFeedRunIds(deferredFeed, props.latestRun);
+  const failedRunIds = failedFeedRunIds(stagedFeed, props.latestRun);
   const terminalAssistantMessageIds = (() => {
     const terminalIdsByTurn = new Map<RunId, string>();
-    for (const entry of deferredFeed) {
+    for (const entry of stagedFeed) {
       if (entry.type === "message" && entry.message.role === "assistant" && entry.message.runId) {
         terminalIdsByTurn.set(entry.message.runId, entry.message.id);
       }
@@ -4833,6 +4917,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               horizontalPadding={contentHorizontalPadding}
               indicatorColor={iconSubtleColor}
               label={gt("Loading messages…")}
+              diagnostic={overlayDiagnostic}
             />
           </View>
         ) : presentedFeed.length === 0 &&

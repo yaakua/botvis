@@ -1,7 +1,7 @@
 import { RefreshCwIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { threadSyncLabel, type ThreadSyncPhase } from "../../threadSync";
+import { threadSyncLabel, type ThreadSyncDisplay, type ThreadSyncPhase } from "../../threadSync";
 import { cn } from "~/lib/utils";
 import { useMessages } from "gt-react";
 
@@ -58,12 +58,32 @@ function ThreadNowLine({
   );
 }
 
-function ThreadSyncLine({ phase }: { readonly phase: ThreadSyncPhase }) {
+function ThreadSyncLine({
+  phase,
+  diagnostic,
+}: {
+  readonly phase: ThreadSyncPhase;
+  readonly diagnostic?: ThreadSyncDisplay | null | undefined;
+}) {
   const m = useMessages();
+  const label = diagnostic?.label ?? threadSyncLabel(phase, m);
+  const causeLabel = diagnostic?.causeLabel ?? null;
+  const dotClassName =
+    diagnostic?.category === "network"
+      ? "bg-warning"
+      : diagnostic?.category === "rendering"
+        ? "bg-success"
+        : "bg-info";
   return (
     <div className={lineClassName} role="status" data-composer-sync-status={phase}>
       <RefreshCwIcon aria-hidden />
-      <span className="truncate">{threadSyncLabel(phase, m)}</span>
+      <span className="truncate">{label}</span>
+      {causeLabel ? (
+        <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground/75">
+          <span aria-hidden className={cn("size-1.5 rounded-full", dotClassName)} />
+          <span>{causeLabel}</span>
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -76,19 +96,21 @@ export function ThreadNow({
   attention,
   work,
   syncPhase,
+  syncDiagnostic,
   goal,
 }: {
   /** Something that needs you elsewhere, such as a subagent's question. */
   readonly attention: ThreadNowItem | null;
   readonly work: ThreadNowItem | null;
   readonly syncPhase: ThreadSyncPhase | null;
+  readonly syncDiagnostic?: ThreadSyncDisplay | null | undefined;
   readonly goal: ThreadNowItem | null;
 }): ReactNode {
   return (
     <>
       {attention ? <ThreadNowLine item={attention} announce /> : null}
       {work ? <ThreadNowLine item={work} /> : null}
-      {syncPhase ? <ThreadSyncLine phase={syncPhase} /> : null}
+      {syncPhase ? <ThreadSyncLine phase={syncPhase} diagnostic={syncDiagnostic} /> : null}
       {goal ? <ThreadNowLine item={goal} /> : null}
     </>
   );

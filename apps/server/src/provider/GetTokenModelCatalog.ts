@@ -293,8 +293,7 @@ export function parseModelPricingTableModels(
       nonEmptyString(item.rate_description) ??
       nonEmptyString(item.rate_multiplier_description);
     const channelRouteKey = nonEmptyString(item.routeKey) ?? nonEmptyString(item.route_key);
-    const channelBaseModel =
-      nonEmptyString(item.baseModelCode) ?? nonEmptyString(item.base_model);
+    const channelBaseModel = nonEmptyString(item.baseModelCode) ?? nonEmptyString(item.base_model);
     const channelLabel = nonEmptyString(item.routeLabel) ?? nonEmptyString(item.channel);
     const channelDescription =
       nonEmptyString(item.routeDescription) ?? nonEmptyString(item.channel_description);
@@ -348,8 +347,7 @@ export function parseModelPricingTableMetadata(
       nonEmptyString(item.rate_description) ??
       nonEmptyString(item.rate_multiplier_description);
     const channelRouteKey = nonEmptyString(item.routeKey) ?? nonEmptyString(item.route_key);
-    const channelBaseModel =
-      nonEmptyString(item.baseModelCode) ?? nonEmptyString(item.base_model);
+    const channelBaseModel = nonEmptyString(item.baseModelCode) ?? nonEmptyString(item.base_model);
     const channelLabel = nonEmptyString(item.routeLabel) ?? nonEmptyString(item.channel);
     const channelDescription =
       nonEmptyString(item.routeDescription) ?? nonEmptyString(item.channel_description);

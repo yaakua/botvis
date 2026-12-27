@@ -42,22 +42,24 @@ On the web and on desktop with the bundled server, open `assets/memories` in the
 
 Each turn has limited context space. Expand **Memory Citations** under a reply to see the topics and why entries matched. You can also ask, “List memories under Release, read the iOS rollback steps, and find related decisions.” The Bot can use these tools within the current conversation’s scope.
 
-| Tool                        | Purpose                                                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------- |
-| `botvis_list_memory_topics` | Browse topics and subtopics                                                                   |
-| `botvis_get_memory_topic`   | See summaries and IDs for a topic and its subtopics                                           |
-| `botvis_read_memory`        | Read a memory by ID                                                                           |
-| `botvis_related_memories`   | Find related memories by entity or relation                                                   |
-| `botvis_save_memory`        | Save or refine a memory in the current Bot or project scope (global scope creates a proposal) |
-| `botvis_forget_memory`      | Forget an outdated unlocked memory in the current Bot or project scope                        |
+| Tool                        | Purpose                                                                                         |
+| --------------------------- | ----------------------------------------------------------------------------------------------- |
+| `botvis_list_memory_topics` | Browse topics and subtopics                                                                     |
+| `botvis_get_memory_topic`   | See summaries and IDs for a topic and its subtopics                                             |
+| `botvis_read_memory`        | Read a memory by ID                                                                             |
+| `botvis_related_memories`   | Find related memories by entity or relation                                                     |
+| `botvis_save_memory`        | Save or refine a memory in Bot, project, or global scope (loaded on demand with one-click Undo) |
+| `botvis_forget_memory`      | Forget an outdated unlocked memory within the current scope                                     |
 
 Subsequent lookups reflect saved edits and changes to links. Unlinking an entity keeps the memory and its original scope. **Forget** stops recall and clears manual topics and entity links. If you restore the entry, Botvis assigns topics automatically. You can add manual topics and links again. **Delete** removes the entry and its links. Previous messages remain unchanged.
 
-## Save and review memories in chat
+## Automatic saving and one-click undo in chat
 
-With automatic recording enabled, try “I prefer weekly reports in Chinese” or “Remember that @portal uses pnpm for builds.” Botvis can save an explicit request for the current Bot or the relevant project. Ordinary chat messages stay in the conversation history.
+With automatic recording enabled, Botvis saves preferences, workflow rules, lessons, and “Remember globally” requests directly as **on-demand** memories in the matching Bot, project, or global scope without interrupting you with confirmation popups. Ordinary chat messages stay in conversation history.
 
-“Remember globally” creates a proposal. Detected preference conflicts also require confirmation by default. A separate line in a final reply such as “Lesson learned: Check the health endpoint after switching versions” can only suggest a memory. Review proposals under **Settings → Memories**. You can accept, edit before accepting, or reject them. Only accepted changes take effect.
+After an automatic save, update, or optimization, a compact strip appears under the message so you can click **Undo** or **Restore previous** anytime. Automatic updates supersede earlier entries non-destructively, and entries you manually lock are never overwritten or forgotten automatically.
+
+The Proactive Assistant also audits unlocked memories against recent user behavior and slow-session diagnostics, automatically superseding outdated rules, downgrading over-triggering entries to on-demand, or forgetting one-off noise. Every automatic change remains reversible in **Settings → Memories**.
 
 ## Review memories from past conversations
 

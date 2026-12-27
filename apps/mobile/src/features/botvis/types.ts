@@ -130,6 +130,9 @@ export interface BotProfile {
   avatar?: string | null | undefined;
   description?: string | undefined;
   instructions?: string | undefined;
+  packInstanceId?: string | null | undefined;
+  protectionMode?: "local_share" | "store_protected" | undefined;
+  publisherType?: "official" | "developer" | null | undefined;
   chatIntro?: string | null | undefined;
   starterPrompts?: BotStarterPrompt[] | undefined;
   customRoleLabel?: string | null | undefined;
@@ -484,6 +487,21 @@ export interface BotConversationMessage {
   readonly createdAt?: string | undefined;
 }
 
+export interface BotAutoMemoryEntry {
+  readonly id: string;
+  readonly scope: "global" | "bot" | "project" | "conversation" | "task";
+  readonly summary?: string | null | undefined;
+  readonly content?: string | null | undefined;
+  readonly status?: "active" | "superseded" | "forgotten" | undefined;
+  readonly recallMode?: "auto" | "always" | "on_demand" | undefined;
+  readonly sourceRef?: string | null | undefined;
+  readonly createdBy?: string | null | undefined;
+  readonly supersedesMemoryId?: string | null | undefined;
+  readonly userLocked?: boolean | undefined;
+  readonly createdAt?: string | undefined;
+  readonly updatedAt?: string | undefined;
+}
+
 export interface BotThreadTurnEnrichment {
   readonly threadId: string;
   readonly messageId: string;
@@ -494,6 +512,7 @@ export interface BotThreadTurnEnrichment {
   readonly projectAction?: BotProjectActionProposal | null | undefined;
   readonly quickCommandProposal?: BotQuickCommandProposal | null | undefined;
   readonly memoryProposalIds?: ReadonlyArray<string> | undefined;
+  readonly autoRecordedMemoryIds?: ReadonlyArray<string> | undefined;
   readonly dispatchedTaskIds?: ReadonlyArray<string> | undefined;
   readonly quickCommandProposalIds?: ReadonlyArray<string> | undefined;
   readonly createdAt: string;
@@ -508,6 +527,7 @@ export interface BotThreadContextResponse {
   readonly tasks: ReadonlyArray<BotInboxTask>;
   readonly approvals: ReadonlyArray<BotApprovalRequest>;
   readonly memoryProposals: ReadonlyArray<BotMemoryProposal>;
+  readonly autoRecordedMemories?: ReadonlyArray<BotAutoMemoryEntry> | undefined;
   readonly quickCommandProposals: ReadonlyArray<BotQuickCommandProposal>;
   readonly turnEnrichments: ReadonlyArray<BotThreadTurnEnrichment>;
   readonly legacyMessages: ReadonlyArray<BotConversationMessage>;

@@ -328,6 +328,7 @@ import {
   useThreadLastVisitedAt,
   useQuietThreadVisibleTurnItems,
   useThreadStatus,
+  useThreadSyncDiagnostics,
   useThreadHistory,
   useQuietThreadShell,
   useThreadCheckpointSummaries,
@@ -396,7 +397,7 @@ import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
-import { resolveThreadSyncPhase } from "../threadSync";
+import { resolveThreadSyncDisplay, resolveThreadSyncPhase } from "../threadSync";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
   deriveLatestContextWindowSnapshot,
@@ -655,6 +656,7 @@ export default function ChatView(props: ChatViewProps) {
     ? deriveReportedModelSelection(serverProjection)
     : null;
   const threadStatus = useThreadStatus(routeThreadDetailRef);
+  const threadSyncDiagnostics = useThreadSyncDiagnostics(routeThreadDetailRef);
   const threadSyncPhase = resolveThreadSyncPhase({
     detailExists: serverProjection !== null,
     shellExists: serverThread !== null,
@@ -3617,6 +3619,19 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
+  const shownThreadSyncDiagnostic =
+    shownThreadSyncPhase === null
+      ? null
+      : resolveThreadSyncDisplay(
+          {
+            phase: shownThreadSyncPhase,
+            status: threadStatus,
+            connectionState:
+              activeEnvironment?.connection.phase === "connected" ? "connected" : "connecting",
+            syncDiagnostics: threadSyncDiagnostics,
+          },
+          m,
+        );
   const hasThreadNow =
     attentionNow !== null || workNow !== null || goalNow !== null || shownThreadSyncPhase !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
@@ -3664,6 +3679,7 @@ export default function ChatView(props: ChatViewProps) {
           attention={attentionNow}
           work={workNow}
           syncPhase={shownThreadSyncPhase}
+          syncDiagnostic={shownThreadSyncDiagnostic}
           goal={goalNow}
         />
         {threadStatusLine}

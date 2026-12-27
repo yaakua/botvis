@@ -248,6 +248,9 @@ export interface BotvisMobileBotAvatarProps {
   readonly state?: BotMobileCharacterState | undefined;
   readonly active?: boolean | undefined;
   readonly accessibilityLabel?: string | undefined;
+  /** Render a compact bottom-right Store badge for AI Apps installed from the Store. */
+  readonly storeApp?: boolean | undefined;
+  readonly storeBadgeBorderClassName?: string | undefined;
 }
 
 interface BotHandColors {
@@ -939,6 +942,31 @@ export function isCustomBotAvatar(avatar: string | null | undefined): avatar is 
   return typeof avatar === "string" && /^data:image\/[a-z0-9.+-]+;base64,/i.test(avatar.trim());
 }
 
+function MobileStoreAppCornerBadge(props: {
+  readonly size: number;
+  readonly borderClassName?: string | undefined;
+}) {
+  const badgeSize = Math.round(Math.max(12, Math.min(20, props.size * 0.36)));
+  const iconSize = Math.round(badgeSize * 0.68);
+  return (
+    <View
+      pointerEvents="none"
+      className={`absolute -right-0.5 -bottom-0.5 items-center justify-center rounded-full border-[1.5px] bg-indigo-500 ${props.borderClassName ?? "border-screen"}`}
+      style={{ width: badgeSize, height: badgeSize }}
+    >
+      <Svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none">
+        <Path
+          d="M5.75 6.4V5.1a2.25 2.25 0 0 1 4.5 0v1.3"
+          stroke="#FFFFFF"
+          strokeWidth={1.65}
+          strokeLinecap="round"
+        />
+        <Rect x={3.2} y={6.2} width={9.6} height={7} rx={1.9} fill="#FFFFFF" />
+      </Svg>
+    </View>
+  );
+}
+
 /**
  * PC-matching Botvis character avatar rendered natively via react-native-svg
  * with Reanimated UI-thread live motion and state props (laptop/clock/sign).
@@ -950,46 +978,42 @@ export function BotvisMobileBotAvatar({
   state = "idle",
   active = false,
   accessibilityLabel,
+  storeApp = false,
+  storeBadgeBorderClassName,
 }: BotvisMobileBotAvatarProps) {
-  if (isCustomBotAvatar(avatar)) {
-    const pixels = Number.isFinite(size) ? Math.max(18, size) : 44;
-    return (
-      <View
+  const pixels = Number.isFinite(size) ? Math.max(18, size) : 44;
+  const isBrand = isBotvisBrandAvatar(avatar, botId);
+
+  const avatarNode = isCustomBotAvatar(avatar) ? (
+    <View
+      style={{
+        width: pixels,
+        height: pixels,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+      accessible={Boolean(accessibilityLabel)}
+      accessibilityLabel={accessibilityLabel}
+    >
+      <Image
+        source={{ uri: avatar }}
         style={{
           width: pixels,
           height: pixels,
-          alignItems: "center",
-          justifyContent: "center",
+          borderRadius: Math.round(pixels * 0.22),
         }}
-        accessible={Boolean(accessibilityLabel)}
-        accessibilityLabel={accessibilityLabel}
-      >
-        <Image
-          source={{ uri: avatar }}
-          style={{
-            width: pixels,
-            height: pixels,
-            borderRadius: Math.round(pixels * 0.22),
-          }}
-          contentFit="contain"
-        />
-      </View>
-    );
-  }
-
-  if (isBotvisBrandAvatar(avatar, botId)) {
-    return (
-      <BotvisMobileBrandCharacter
-        botId={botId}
-        size={size}
-        state={state}
-        active={active}
-        accessibilityLabel={accessibilityLabel}
+        contentFit="contain"
       />
-    );
-  }
-
-  return (
+    </View>
+  ) : isBrand ? (
+    <BotvisMobileBrandCharacter
+      botId={botId}
+      size={size}
+      state={state}
+      active={active}
+      accessibilityLabel={accessibilityLabel}
+    />
+  ) : (
     <ConfigurableMobileBotCharacter
       botId={botId}
       appearance={resolveBotAppearance(avatar, botId)}
@@ -998,5 +1022,16 @@ export function BotvisMobileBotAvatar({
       active={active}
       accessibilityLabel={accessibilityLabel}
     />
+  );
+
+  if (!storeApp || isBrand || pixels < 22) {
+    return avatarNode;
+  }
+
+  return (
+    <View style={{ width: pixels, height: pixels, position: "relative" }}>
+      {avatarNode}
+      <MobileStoreAppCornerBadge size={pixels} borderClassName={storeBadgeBorderClassName} />
+    </View>
   );
 }

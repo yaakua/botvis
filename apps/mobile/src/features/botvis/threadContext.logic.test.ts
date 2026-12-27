@@ -470,4 +470,40 @@ describe("threadContext.logic", () => {
     expect(resolved?.formCard?.submitted).toBe(true);
     expect(resolved?.targetFormMessageId).toBe("assistant-msg-1");
   });
+
+  it("resolves auto-recorded memories for mobile inline undo strips", () => {
+    const context = makeEmptyContext({
+      autoRecordedMemories: [
+        {
+          id: "mem-global-1",
+          scope: "global",
+          summary: "全局使用 Secret Vault 保存凭据",
+          status: "active",
+          recallMode: "on_demand",
+        },
+      ],
+      turnEnrichments: [
+        {
+          threadId: "botvis:conv:c1",
+          messageId: "user-msg-1",
+          botId: "bot-1",
+          projectId: null,
+          autoRecordedMemoryIds: ["mem-global-1"],
+          createdAt: "2026-12-27T08:00:00.000Z",
+          updatedAt: "2026-12-27T08:00:01.000Z",
+        },
+      ],
+    });
+
+    expect(hasThreadContextInteractiveCards(context)).toBe(true);
+    const resolved = resolveMessageInteractiveCards({
+      context,
+      messageId: "assistant-msg-1",
+      runId: "run-1",
+      runs: [{ id: "run-1", userMessageId: "user-msg-1" }],
+      allowRunCorrelation: true,
+    });
+    expect(resolved?.autoRecordedMemories).toHaveLength(1);
+    expect(resolved?.autoRecordedMemories[0]?.id).toBe("mem-global-1");
+  });
 });

@@ -306,7 +306,7 @@ function CreateBotSheetContent(props: {
       await props.onCreated(created, groupSelection);
       props.setSubmitting(false);
     } catch (error) {
-      setErrorMessage(resolveErrorMessage(error, t("Failed to create AI App", "创建 AI 应用失败")));
+      setErrorMessage(resolveErrorMessage(error, t("Failed to create Bot", "创建 Bot 失败")));
       props.setSubmitting(false);
     }
   };
@@ -320,7 +320,7 @@ function CreateBotSheetContent(props: {
         >
           <SheetHeader
             presentation="inline"
-            title={t("Create New AI App", "新建 AI 应用")}
+            title={t("Create New Bot", "新建 Bot")}
             onClose={() => {
               if (!props.submitting) props.onClose();
             }}
@@ -380,7 +380,7 @@ function CreateBotSheetContent(props: {
                     setName(value);
                     if (errorMessage) setErrorMessage(null);
                   }}
-                  placeholder={t("Give your AI App a name", "给你的 AI 应用起个名字")}
+                  placeholder={t("Give your Bot a name", "给你的 Bot 起个名字")}
                   placeholderTextColor="#8e8e93"
                   editable={!props.submitting}
                   returnKeyType="done"
@@ -1127,9 +1127,7 @@ function CreateBotSheetContent(props: {
               <Button
                 tone="primary"
                 label={
-                  props.submitting
-                    ? t("Creating...", "创建中...")
-                    : t("Create AI App", "创建 AI 应用")
+                  props.submitting ? t("Creating...", "创建中...") : t("Create Bot", "创建 Bot")
                 }
                 disabled={!canSubmit}
                 onPress={() => void handleSubmit()}

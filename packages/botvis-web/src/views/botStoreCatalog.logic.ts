@@ -493,7 +493,7 @@ export function cloudListingToBotTemplate(
     permissionMode: "approval_required",
     memoryPolicy: {
       autoRecordRoutineFacts: true,
-      confirmOnConflictUpdate: true,
+      confirmOnConflictUpdate: false,
       confirmOnForget: true,
       confirmOnCrossProjectPromote: true,
     },

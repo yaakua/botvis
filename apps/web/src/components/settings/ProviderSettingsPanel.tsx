@@ -52,10 +52,15 @@ import {
 } from "@t3tools/shared/backgroundActivitySettings";
 import {
   isProviderRateLimited,
-  summarizeAntigravityQuotaPools,
   summarizeProviderAccountQuota,
 } from "@t3tools/shared/providerAccountSwitch";
-import { providerRateLimitUntil } from "@t3tools/shared/usageLimits";
+import {
+  buildProviderSettingsRows,
+  isProviderAccountQuotaExhausted,
+  resolveProviderQuotaAvailability,
+  resolveProviderSettingsGroupLabel,
+  type ProviderSettingsInstanceRow,
+} from "@t3tools/client-runtime/provider-settings";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
@@ -85,6 +90,7 @@ import { ChatGptDotIntegrationsSection } from "@botvis/web";
 import { hasBotvisFeature } from "../../product/ProductSlots";
 import { ProviderAccountQuotaPanel } from "./ProviderAccountQuotaPanel";
 import { ProviderPlanBadge } from "./ProviderPlanBadge";
+import { ProviderQuotaAvailabilityBadge } from "./ProviderQuotaAvailabilityBadge";
 import {
   useEnvironmentSettings,
   usePersistEnvironmentProviderInstanceMutation,
@@ -97,7 +103,7 @@ import { ensureLocalApi } from "../../localApi";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { cn } from "../../lib/utils";
 import { resolveAppModelSelectionState } from "../../modelSelection";
-import { detectRelayProvider, providerInstanceEntriesFor } from "../../providerInstances";
+import { providerInstanceEntriesFor } from "../../providerInstances";
 import {
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -226,11 +232,9 @@ import {
   classifyVerificationRecheckOutcome,
   groupProviderSettingsEntries,
   isProviderSettingsGroupKey,
-  isProviderSettingsRelayKind,
   parseProviderSettingsRelayGroupKey,
   type ProviderDetailSection,
   type ProviderSettingsGroupKey,
-  type ProviderSettingsRelayKind,
   type ProviderSettingsView,
   type VerificationRecheckOutcome,
   resolveProviderAccountDescriptor,
@@ -244,26 +248,6 @@ function providerInstanceName(instance: ProviderInstanceConfig): string {
     providerClients.get(instance.driver)?.label ||
     String(instance.driver)
   );
-}
-
-function isProviderAccountQuotaExhausted(
-  provider: ServerProvider | undefined,
-  now: number,
-): boolean | null {
-  if (!provider) return null;
-  if (provider.driver === "antigravity") {
-    const pools = summarizeAntigravityQuotaPools(provider, now);
-    if (pools.length > 0) {
-      return pools.every(
-        ({ pool, windows }) =>
-          windows.some((window) => window.exhausted) ||
-          providerRateLimitUntil(provider, now, pool === "gemini" ? "gemini" : "3p-model") !==
-            undefined,
-      );
-    }
-  }
-  const summary = summarizeProviderAccountQuota(provider, now);
-  return summary ? summary.exhausted : null;
 }
 
 async function confirmProviderInstanceRemoval(
@@ -290,11 +274,6 @@ function providerConfigString(config: unknown, key: string): string | null {
   const value = (config as Record<string, unknown>)[key];
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
-
-const PROVIDER_SETTINGS = providerClients.definitions.map((definition) => ({
-  provider: definition.driverKind,
-  hasDefaultInstance: definition.hasDefaultInstance !== false,
-}));
 
 function configuredBinaryPath(config: unknown): string {
   if (config === null || typeof config !== "object" || !("binaryPath" in config)) return "";
@@ -867,14 +846,6 @@ export function EnvironmentProviderSettings({
     },
   );
 
-  const visibleProviderSettings = PROVIDER_SETTINGS.filter(
-    (providerSettings) =>
-      providerSettings.provider !== "cursor" ||
-      serverProviders.some(
-        (provider) =>
-          provider.instanceId === defaultInstanceIdForDriver(ProviderDriverKind.make("cursor")),
-      ),
-  );
   const resolvedBackgroundActivity = resolveServerBackgroundActivitySettings(settings);
   const providerHealthPreset = getBackgroundActivityPresetSettings(
     resolvedBackgroundActivity.profile,
@@ -1054,107 +1025,17 @@ export function EnvironmentProviderSettings({
     },
   );
 
-  interface InstanceRow {
-    readonly instanceId: ProviderInstanceId;
-    /** Undefined for a default slot the user never configured. */
-    readonly explicitInstance: ProviderInstanceConfig | undefined;
-    readonly driver: ProviderDriverKind;
-    readonly relayProvider?: ProviderSettingsRelayKind | undefined;
-    readonly isDefault: boolean;
-    readonly isDirty?: boolean;
-  }
+  type InstanceRow = ProviderSettingsInstanceRow;
 
   const liveProviderByInstanceId = new Map(
     serverProviders.map((provider) => [provider.instanceId, provider] as const),
   );
 
-  const resolveRowRelayProvider = (
-    instanceId: ProviderInstanceId,
-    explicitInstance: ProviderInstanceConfig | undefined,
-  ): ProviderSettingsRelayKind | undefined => {
-    const liveProvider = liveProviderByInstanceId.get(instanceId);
-    const config =
-      explicitInstance?.config !== null && typeof explicitInstance?.config === "object"
-        ? (explicitInstance.config as Readonly<Record<string, unknown>>)
-        : null;
-    const detected = detectRelayProvider({
-      instanceId,
-      configRelayProvider: config?.relayProvider,
-      endpointUrl: config?.apiBaseUrl ?? liveProvider?.auth.endpoint,
-    });
-    return isProviderSettingsRelayKind(detected) ? detected : undefined;
-  };
-
-  const instancesByDriver = new Map<
-    ProviderDriverKind,
-    Array<[ProviderInstanceId, ProviderInstanceConfig]>
-  >();
-  for (const [rawId, instance] of Object.entries(settings.providerInstances ?? {})) {
-    if (instance.removed && instance.enabled === false) continue;
-    const driver = instance.driver;
-    const list = instancesByDriver.get(driver) ?? [];
-    list.push([rawId as ProviderInstanceId, instance]);
-    instancesByDriver.set(driver, list);
-  }
-
-  const defaultSlotIdsBySource = new Set<string>(
-    visibleProviderSettings.map((providerSettings) =>
-      String(defaultInstanceIdForDriver(providerSettings.provider)),
-    ),
-  );
-
-  const rows: InstanceRow[] = [];
-  const visibleDriverKinds = new Set<ProviderDriverKind>(
-    visibleProviderSettings.map((providerSettings) => providerSettings.provider),
-  );
-
-  for (const providerSettings of visibleProviderSettings) {
-    const driver = providerSettings.provider;
-    const defaultInstanceId = defaultInstanceIdForDriver(driver);
-    const explicitInstance = settings.providerInstances?.[defaultInstanceId];
-    const isDirty = explicitInstance !== undefined;
-    const hasDefaultSlot = providerSettings.hasDefaultInstance || explicitInstance !== undefined;
-    if (
-      hasDefaultSlot &&
-      !(explicitInstance?.removed && explicitInstance.enabled === false) &&
-      (driver === "codex" ||
-        driver === "claudeAgent" ||
-        isDirty ||
-        resolveProviderInstanceEnabled(explicitInstance ?? { driver }) ||
-        defaultInstanceId === targetInstanceId)
-    ) {
-      rows.push({
-        instanceId: defaultInstanceId,
-        explicitInstance,
-        driver,
-        relayProvider: resolveRowRelayProvider(defaultInstanceId, explicitInstance),
-        isDefault: true,
-        isDirty,
-      });
-    }
-    for (const [id, instance] of instancesByDriver.get(providerSettings.provider) ?? []) {
-      if (id === defaultInstanceId) continue;
-      rows.push({
-        instanceId: id,
-        explicitInstance: instance,
-        driver: instance.driver,
-        relayProvider: resolveRowRelayProvider(id, instance),
-        isDefault: false,
-      });
-    }
-  }
-  for (const [driver, list] of instancesByDriver) {
-    if (visibleDriverKinds.has(driver)) continue;
-    for (const [id, instance] of list) {
-      rows.push({
-        instanceId: id,
-        explicitInstance: instance,
-        driver: instance.driver,
-        relayProvider: resolveRowRelayProvider(id, instance),
-        isDefault: defaultSlotIdsBySource.has(String(id)),
-      });
-    }
-  }
+  const rows = buildProviderSettingsRows({
+    settings,
+    serverProviders,
+    targetInstanceId,
+  });
 
   const representativeProjectId = projectIds[0];
   const showProjectOverride =
@@ -1196,13 +1077,25 @@ export function EnvironmentProviderSettings({
       };
     }),
   );
+  let totalQuotaAvailableCount = 0;
+  let totalQuotaExhaustedCount = 0;
+  for (const row of rows) {
+    const instance = row.explicitInstance ?? { driver: row.driver };
+    const enabled = showProjectOverride
+      ? resolveProjectProviderInstanceEnabled(settings, representativeProjectId, row.instanceId)
+      : resolveProviderInstanceEnabled(instance);
+    if (!enabled) continue;
+    const exhausted = isProviderAccountQuotaExhausted(
+      liveProviderByInstanceId.get(row.instanceId),
+      effectiveQuotaNow,
+    );
+    if (exhausted === null) continue;
+    if (exhausted) totalQuotaExhaustedCount += 1;
+    else totalQuotaAvailableCount += 1;
+  }
   const groupedRows = groupProviderSettingsEntries(rows);
   const groupedDrivers = Array.from(new Set(rows.map((row) => row.driver)));
-  const groupLabelForKey = (groupKey: ProviderSettingsGroupKey): string => {
-    const relay = parseProviderSettingsRelayGroupKey(groupKey);
-    if (relay !== null) return PROVIDER_SETTINGS_RELAY_LABELS[relay];
-    return providerClients.get(groupKey as ProviderDriverKind)?.label ?? String(groupKey);
-  };
+  const groupLabelForKey = resolveProviderSettingsGroupLabel;
   const defaultAgent = resolveEffectiveDefaultAgentDriver({
     settings,
     serverProviders,
@@ -3126,10 +3019,16 @@ export function EnvironmentProviderSettings({
                   })}
                 </span>
                 <span className="text-2xs tabular-nums text-muted-foreground">
-                  {gt("{enabled} enabled · {authenticated} signed in", {
-                    enabled: accountsSummary.enabled,
-                    authenticated: accountsSummary.authenticated,
-                  })}
+                  {totalQuotaAvailableCount + totalQuotaExhaustedCount > 0
+                    ? gt("{enabled} enabled · {available} with quota · {exhausted} limit reached", {
+                        enabled: accountsSummary.enabled,
+                        available: totalQuotaAvailableCount,
+                        exhausted: totalQuotaExhaustedCount,
+                      })
+                    : gt("{enabled} enabled · {authenticated} signed in", {
+                        enabled: accountsSummary.enabled,
+                        authenticated: accountsSummary.authenticated,
+                      })}
                 </span>
               </div>
             ) : null}
@@ -3207,6 +3106,13 @@ export function EnvironmentProviderSettings({
                   : null;
                 const singlePlanBadge = singleItem
                   ? resolveProviderPlanBadge(singleLiveProvider, singleInstance)
+                  : null;
+                const singleQuotaAvailability = singleItem
+                  ? resolveProviderQuotaAvailability(
+                      singleLiveProvider,
+                      singleEnabled,
+                      effectiveQuotaNow,
+                    )
                   : null;
                 const singleHasDetailedQuota =
                   singleEnabled &&
@@ -3345,6 +3251,12 @@ export function EnvironmentProviderSettings({
                               <Badge variant="info" size="sm" className="shrink-0">
                                 {gt("Default")}
                               </Badge>
+                            ) : null}
+                            {singleItem ? (
+                              <ProviderQuotaAvailabilityBadge
+                                status={singleQuotaAvailability}
+                                className="shrink-0"
+                              />
                             ) : null}
                             {singleItem ? (
                               <ProviderPlanBadge

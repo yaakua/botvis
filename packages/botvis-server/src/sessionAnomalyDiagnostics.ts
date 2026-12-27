@@ -4,10 +4,8 @@ import {
   type BotMemoryEntry,
   type BotMemoryRecallMode,
   type MemoryOptimizationSuggestionKind,
-  type MemoryProposal,
   type MemoryProposalAction,
   type MemoryProposalDiagnostic,
-  type MemoryProposalTargetScope,
 } from "@botvis/contracts";
 import { ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -522,7 +520,7 @@ export interface DiagnoseRunPersistInput extends AnalyzeRunInput {
 export async function diagnoseRunAndProposeMemoryOptimization(
   cp: BotvisControlPlane,
   input: DiagnoseRunPersistInput,
-): Promise<MemoryProposal | null> {
+): Promise<BotMemoryEntry | null> {
   const candidate = analyzeRunForMemoryAnomalies(input);
   if (!candidate) return null;
 
@@ -532,7 +530,6 @@ export async function diagnoseRunAndProposeMemoryOptimization(
   let finalContent = candidate.proposedContent;
   let finalSummary = candidate.proposedSummary;
   let finalReason = candidate.reason;
-  let finalSuggestionKind: MemoryOptimizationSuggestionKind = candidate.diagnostic.suggestionKind;
 
   if (input.refineWithLlm) {
     const alwaysMemories = input.injectedMemories.filter(
@@ -557,7 +554,6 @@ export async function diagnoseRunAndProposeMemoryOptimization(
         if (matched) {
           finalCulprit = matched;
           if (refined.action) finalAction = refined.action;
-          if (refined.suggestionKind) finalSuggestionKind = refined.suggestionKind;
           if (
             refined.proposedRecallMode === "auto" ||
             refined.proposedRecallMode === "always" ||
@@ -571,12 +567,18 @@ export async function diagnoseRunAndProposeMemoryOptimization(
         }
       }
     } catch {
-      // Fall back to deterministic high-confidence suggestion if LLM refinement fails or times out.
+      // Fall back to deterministic high-confidence optimization if LLM refinement fails or times out.
     }
   }
 
+  // Never automatically mutate a memory the user explicitly locked.
+  const latestCulprit = cp.store.governance.getBotMemory(finalCulprit.id);
+  if (!latestCulprit || latestCulprit.status !== "active" || latestCulprit.userLocked) {
+    return null;
+  }
+
   if (
-    cp.store.governance.hasRecentDiagnosticProposalForMemory(finalCulprit.id, {
+    cp.store.governance.hasRecentDiagnosticProposalForMemory(latestCulprit.id, {
       ...(input.cooldownMs === undefined ? {} : { cooldownMs: input.cooldownMs }),
       ...(input.rejectCooldownMs === undefined ? {} : { rejectCooldownMs: input.rejectCooldownMs }),
     })
@@ -584,38 +586,46 @@ export async function diagnoseRunAndProposeMemoryOptimization(
     return null;
   }
 
-  const targetScope: MemoryProposalTargetScope =
-    finalCulprit.scope === "task" ? "project" : finalCulprit.scope;
-  const diagnostic: MemoryProposalDiagnostic = {
-    ...candidate.diagnostic,
-    originalContent: (finalCulprit.content ?? finalCulprit.summary ?? "").trim(),
-    suggestionKind: finalSuggestionKind,
-  };
-  const proposal = cp.store.governance.createMemoryProposal({
-    sourceRef: `anomaly:${input.threadId}:${input.run.id}:${finalCulprit.id}`,
-    botId: finalCulprit.botId ?? input.botId ?? "global",
-    conversationId: input.conversationId,
-    action: finalAction,
-    targetScope,
-    targetProjectId: targetScope === "project" ? (finalCulprit.projectId ?? input.projectId) : null,
-    targetMemoryId: finalCulprit.id,
-    proposedContent: finalContent,
-    proposedSummary: finalSummary,
-    proposedRecallMode: finalRecallMode,
-    diagnostic,
-    category: finalCulprit.category ?? "preference",
-    reason: finalReason,
-  });
+  const sourceRef = `anomaly:${input.threadId}:${input.run.id}:${latestCulprit.id}`;
+  let appliedMemory: BotMemoryEntry;
+  if (finalAction === "forget") {
+    appliedMemory = cp.store.governance.updateBotMemory(
+      latestCulprit.id,
+      { status: "forgotten" },
+      { actor: "proactive_auto" },
+    );
+    cp.store.governance.recordAudit({
+      actor: "proactive_auto",
+      botId: appliedMemory.sourceBotId ?? appliedMemory.botId,
+      projectId: appliedMemory.projectId,
+      action: "memory.anomaly_forgotten",
+      originalRequest: finalReason,
+      result: appliedMemory.id,
+    });
+    cp.publishDomainEvent("memory", appliedMemory.id, "memory.updated", { memory: appliedMemory });
+  } else {
+    const { memory, superseded } = cp.store.governance.supersedeBotMemory(latestCulprit.id, {
+      content: finalContent,
+      summary: finalSummary,
+      recallMode: finalRecallMode === "always" ? "on_demand" : finalRecallMode,
+      sourceRef,
+      createdBy: "proactive_auto",
+      actor: "proactive_auto",
+      reason: finalReason,
+    });
+    appliedMemory = memory;
+    cp.publishDomainEvent("memory", memory.id, "memory.saved", { memory });
+    cp.publishDomainEvent("memory", superseded.id, "memory.updated", { memory: superseded });
+  }
 
   cp.store.inbox.upsertThreadTurnContext({
     threadId: input.threadId,
     messageId: input.messageId,
     botId: input.botId,
     projectId: input.projectId,
-    patch: { memoryProposalIds: [proposal.id] },
+    patch: { autoRecordedMemoryIds: [appliedMemory.id] },
   });
 
-  cp.publishDomainEvent("memory_proposal", proposal.id, "memory_proposal.created", { proposal });
   cp.publishDomainEvent("thread", input.threadId, "thread.context_updated", {
     threadId: input.threadId,
     messageId: input.messageId,
@@ -624,7 +634,7 @@ export async function diagnoseRunAndProposeMemoryOptimization(
     conversationId: input.conversationId,
   });
 
-  return proposal;
+  return appliedMemory;
 }
 
 export const diagnoseThreadRun = Effect.fn("SessionAnomalyDiagnostics.diagnoseThreadRun")(
@@ -805,14 +815,17 @@ export const THREAD_DIAGNOSE_MEMORY_ROUTE: HttpRouteContribution = defineHttpRou
         catch: (err) => err,
       });
       if (Option.isNone(threadsOpt)) {
-        return jsonResponse({ proposal: null, reason: "thread_service_unavailable" }, 200);
+        return jsonResponse(
+          { memory: null, proposal: null, reason: "thread_service_unavailable" },
+          200,
+        );
       }
       const query = getQueryParams(request);
-      const proposal = yield* diagnoseThreadRun(cp, threadsOpt.value, {
+      const memory = yield* diagnoseThreadRun(cp, threadsOpt.value, {
         threadId: ThreadId.make(rawThreadId),
         projectIdHint: query.get("projectId"),
       });
-      return jsonResponse({ proposal }, 200);
+      return jsonResponse({ memory, proposal: null }, 200);
     }).pipe(
       Effect.catch((err) =>
         Effect.succeed(

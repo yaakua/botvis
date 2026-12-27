@@ -449,6 +449,14 @@ const fleetGuidance = [
   "Follow next. On completion wakes call botvis_swarm with swarmId to promote queued shards, auto-retry transient failures, fast-merge disjoint zero-conflict edits directly in git (or start an integration agent when files overlap/conflict), and fast-forward clean targets. If tasks remain blocked after auto-retry, inspect errors and call botvis_swarm with swarmId plus retryFailed:true or retryIndices when recoverable; otherwise report blockers, partial results and verification honestly. Never bypass a failed check. Start dependent work only after complete.",
 ].join("\n");
 
+function buildAutonomyGuidance(): string {
+  return [
+    "[Autonomy & Low-Friction Execution]",
+    "Execute safe, reversible, and unambiguous work directly within authorized scope and report the result concisely instead of asking for confirmation.",
+    "Reserve user confirmations (`botvis_ask_form`, `requireConfirmation: true`, or `botvis_submit_inbox_item`) strictly for destructive or irreversible changes, external publishing/billing/credential actions, genuinely ambiguous targets or trade-offs, or high-impact findings that truly require human judgment. Do not interrupt for routine status updates or minor fixes you can safely handle yourself.",
+  ].join("\n");
+}
+
 function buildProjectDispatchGuidance(): string {
   return [
     "[Smart Dispatch Decision (Project View)]",
@@ -499,11 +507,11 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_manage_webhook`: for incoming hooks or external event triggers, use this in the owning Bot chat to list, create, edit, pause, resume, rotate or delete. Use named request fields like {{body.domain}} as data. Return the name and where to copy the URL, never credentials.",
     "- `botvis_list_schedules` / `botvis_create_schedule` / `botvis_update_schedule` / `botvis_delete_schedule`: ALWAYS use these to inspect, create, update, or delete Bot scheduled tasks (NEVER use thread-level `schedule_task` / `list_scheduled_tasks` / `delete_scheduled_task`).",
     "- `botvis_list_quick_commands` / `botvis_propose_quick_commands`: inspect existing Quick Commands or propose new reusable commands.",
-    "- `botvis_submit_inbox_item`: submit a proactive Finding (cross-source insight) or Proposed Task (awaiting one-click Accept) to the Botvis Decision Inbox.",
+    "- `botvis_submit_inbox_item`: submit a high-impact Finding or Proposed Task that genuinely requires human judgment to the Botvis Decision Inbox (do not file routine progress updates or safe actions you can execute directly).",
     "- `botvis_proactive_list` / `botvis_proactive_upsert_loop` / `botvis_proactive_resolve`: inspect open loops & proactive suggestions, record follow-up reminders or long-term goals, and resolve pending briefing items when the user responds naturally.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
     "- `botvis_read_memory` / `botvis_get_memory_topic` / `botvis_list_memory_topics` / `botvis_search_memories` / `botvis_related_memories`: progressive memory recall tools. Context includes short guardrails plus a bounded summary/topic index; before acting on a listed rule or topic, call `botvis_read_memory` (supports `id` or batch `ids`) or `botvis_get_memory_topic` to load the full clauses.",
-    '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, propose, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` only when the user explicitly asks for a rule across all Bots and projects, which opens a confirmation dialog). When you want to suggest saving a rule, preference, or lesson the user has not explicitly asked to save yet, call `botvis_save_memory` with `requireConfirmation: true` so a Save / Don\'t save confirmation dialog pops up in chat instead of asking the user to reply in plain text. Memories default to summary-only progressive recall (`auto` -> `on_demand`), so always write a crisp one-line `summary` and `topics`; reserve `recallMode: "always"` strictly for rare short guardrails (<=240 chars). Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
+    '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` for rules shared across all Bots and projects). Save genuinely reusable standing preferences, rules, or lessons directly without asking the user to confirm: Botvis writes them as on-demand progressive recall (`on_demand`) and shows a lightweight one-click Undo bar in chat. Always write a crisp one-line `summary` and `topics`; reserve `recallMode: "always"` strictly for rare short guardrails (<=240 chars, never for global auto-saves). Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
     "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain); if `request_secret` returns an `expiresAt` chosen by the user, pass it to `botvis_save_secret`. Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, never print secret values in chat, and if a secret is marked expired, explicitly inform the user it has expired and needs to be renewed.",
   ].join("\n");
 }
@@ -513,9 +521,8 @@ function buildBotMemoryGuidance(): string {
     "[Botvis Layered Memory]",
     "Botvis provides layered memory in three tiers: short locked/core guardrails inline, graph/topic-ranked `[Relevant memories]` summaries, and a bounded `[Other memories in scope]` or `[More memory topics]` index so standing rules stay discoverable without bloating context.",
     "Before making decisions or taking actions that may touch any listed rule, product, workflow, or topic, call `botvis_read_memory` (`id` or batch `ids`) or `botvis_get_memory_topic` / `botvis_search_memories` / `botvis_related_memories` to read the full details first.",
-    'When the user asks you to remember a preference, habit, workflow rule, constraint, fact, or lesson in this Bot chat, ALWAYS use `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` only for a project-specific rule) and `botvis_forget_memory` to remove outdated unlocked entries. Memories default to summary-only progressive recall (`auto` -> `on_demand`), so always write a crisp one-line `summary` and `topics`, and reserve `recallMode: "always"` strictly for rare short standing guardrails (<=240 chars).',
-    'When you want to suggest or offer saving a reusable preference, constraint, or lesson that the user has not explicitly asked to save yet, ALWAYS call `botvis_save_memory` with `requireConfirmation: true` so Botvis pops up a Save / Don\'t save confirmation form dialog in chat. NEVER ask the user in plain text to reply "save it" or "tell me if you want me to remember this".',
-    'NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`). Only pass `scope: "global"` to `botvis_save_memory` when the user explicitly asks to share a rule across all Bots and projects (which opens a confirmation dialog), and only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.',
+    'When you notice a genuinely reusable standing preference, habit, workflow rule, constraint, or lesson (or when the user asks you to remember something), save it directly via `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` for a project-specific rule or `scope: "global"` for a cross-Bot rule) and use `botvis_forget_memory` to remove outdated unlocked entries. Do not interrupt the user with confirmation dialogs or plain-text "should I save this?" questions: Botvis saves automatically as `on_demand` progressive recall and gives the user a lightweight one-click Undo / Restore bar in chat. Always write a crisp one-line `summary` and `topics`, and reserve `recallMode: "always"` strictly for rare short standing guardrails (<=240 chars).',
+    "Never save trivial one-off facts or secrets (use `botvis_save_secret` for credentials). NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`); only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.",
   ].join("\n");
 }
 
@@ -937,6 +944,7 @@ function persistAndBroadcastTurnEnrichment(
     readonly assembled: AssembledBotContext | null;
     readonly hintProjects: ProjectInstance[];
     readonly proposalIds: string[];
+    readonly autoRecordedMemoryIds?: string[] | undefined;
   },
 ): void {
   const citations = collectCitations(input.assembled);
@@ -947,12 +955,14 @@ function persistAndBroadcastTurnEnrichment(
     workspaceRoot: p.workspaceRoot || p.realPath,
   }));
   const referencedProjectIds = input.hintProjects.map((p) => p.id);
+  const autoRecordedMemoryIds = input.autoRecordedMemoryIds ?? [];
 
   if (
     citations.length === 0 &&
     ontologyHighlights.length === 0 &&
     projectHints.length === 0 &&
-    input.proposalIds.length === 0
+    input.proposalIds.length === 0 &&
+    autoRecordedMemoryIds.length === 0
   ) {
     return;
   }
@@ -968,6 +978,7 @@ function persistAndBroadcastTurnEnrichment(
       ...(projectHints.length > 0 ? { projectHints } : {}),
       ...(referencedProjectIds.length > 0 ? { referencedProjectIds } : {}),
       ...(input.proposalIds.length > 0 ? { memoryProposalIds: input.proposalIds } : {}),
+      ...(autoRecordedMemoryIds.length > 0 ? { autoRecordedMemoryIds } : {}),
     },
   });
 
@@ -1258,9 +1269,11 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       assembled,
       hintProjects,
       proposalIds,
+      autoRecordedMemoryIds: capturedMemory.recorded ? [capturedMemory.recorded.id] : [],
     });
 
     const stableSections: string[] = [
+      buildAutonomyGuidance(),
       buildBotDispatchGuidance(target.bot),
       fleetGuidance,
       buildProgressiveToolDiscoveryGuidance(),
@@ -1447,6 +1460,9 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     assembled,
     hintProjects,
     proposalIds,
+    autoRecordedMemoryIds: capturedProjectMemory.recorded
+      ? [capturedProjectMemory.recorded.id]
+      : [],
   });
 
   const baseText = buildProjectViewBasePrompt({
@@ -1457,6 +1473,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
 
   const stableText = [
     baseText,
+    buildAutonomyGuidance(),
     buildProjectDispatchGuidance(),
     buildProgressiveToolDiscoveryGuidance(),
     fleetGuidance,

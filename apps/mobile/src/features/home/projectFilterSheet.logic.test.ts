@@ -8,7 +8,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { resolveThreadBotBadge } from "../botvis/projectSessions.logic";
 import type { BotRosterItem } from "../botvis/types";
 import type { HomeProjectScope } from "./homeThreadList";
-import { buildProjectFilterOptions, filterProjectFilterOptions } from "./projectFilterSheet.logic";
+import {
+  buildProjectFilterOptions,
+  filterProjectFilterOptions,
+  sortProjectFilterOptions,
+} from "./projectFilterSheet.logic";
 
 const ENV_ID = "env-1" as EnvironmentId;
 const NOW = "2026-12-10T12:00:00.000Z";
@@ -128,6 +132,13 @@ describe("projectFilterSheet.logic", () => {
       filterProjectFilterOptions(options, "/workspace/botvis").map((item) => item.key),
     ).toEqual(["env-1:p-botvis"]);
     expect(filterProjectFilterOptions(options, "missing")).toEqual([]);
+    expect(
+      sortProjectFilterOptions([
+        { key: "idle", label: "Idle", sessionCount: 0, activeCount: 0 },
+        { key: "has-sessions", label: "Recent", sessionCount: 2, activeCount: 0 },
+        { key: "running", label: "Running", sessionCount: 2, activeCount: 1 },
+      ]).map((item) => item.key),
+    ).toEqual(["running", "has-sessions", "idle"]);
   });
 
   it("resolves bot icon and name for bot-generated sessions and falls back gracefully", () => {

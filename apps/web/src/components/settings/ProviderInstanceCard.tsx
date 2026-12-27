@@ -78,8 +78,10 @@ import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
+import { resolveProviderQuotaAvailability } from "@t3tools/client-runtime/provider-settings";
 import { ProviderAccountQuotaPanel } from "./ProviderAccountQuotaPanel";
 import { ProviderPlanBadge } from "./ProviderPlanBadge";
+import { ProviderQuotaAvailabilityBadge } from "./ProviderQuotaAvailabilityBadge";
 import { hasBotvisFeature } from "../../product/ProductSlots";
 import { CodexCompanionDotRow } from "@botvis/web";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
@@ -943,6 +945,11 @@ export function ProviderInstanceCard({
       </TooltipPopup>
     </Tooltip>
   ) : null;
+  const quotaAvailability = resolveProviderQuotaAvailability(
+    liveProvider,
+    enabled,
+    effectiveQuotaNow,
+  );
   const quotaSummary = liveProvider
     ? summarizeProviderAccountQuota(liveProvider, effectiveQuotaNow)
     : null;
@@ -1371,6 +1378,7 @@ export function ProviderInstanceCard({
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="truncate text-sm font-medium text-foreground">{displayName}</span>
+                <ProviderQuotaAvailabilityBadge status={quotaAvailability} />
                 <ProviderPlanBadge planBadge={planBadge} liveProvider={liveProvider} />
                 {subscriptionExpiryBadge}
                 {codexHomeConflictBadge}

@@ -5,6 +5,28 @@ import { EMPTY_THREAD_HISTORY_META, type ThreadHistoryMeta } from "./threadHisto
 
 export type EnvironmentThreadStatus = "empty" | "cached" | "synchronizing" | "live" | "deleted";
 
+export type ThreadSyncStage =
+  | "idle"
+  | "reading-cache"
+  | "waiting-network"
+  | "fetching-http-snapshot"
+  | "fetching-ws-snapshot"
+  | "syncing-events";
+
+export type ThreadSyncTransport = "direct" | "relay";
+
+export interface ThreadSyncDiagnostics {
+  readonly stage: ThreadSyncStage;
+  readonly transport: ThreadSyncTransport | null;
+  readonly fallbackCount: number;
+}
+
+export const IDLE_THREAD_SYNC_DIAGNOSTICS: ThreadSyncDiagnostics = Object.freeze({
+  stage: "idle",
+  transport: null,
+  fallbackCount: 0,
+});
+
 export interface EnvironmentThreadState {
   readonly data: Option.Option<OrchestrationV2ThreadProjection>;
   readonly status: EnvironmentThreadStatus;
@@ -16,6 +38,8 @@ export interface EnvironmentThreadState {
   readonly history: ThreadHistoryMeta;
   /** The last server sequence `data` reflects, so readers can tell a write has landed without searching paged-out history. */
   readonly sequence: number;
+  /** Diagnostic sync stage metadata so clients can distinguish network delays from data loading. */
+  readonly syncDiagnostics?: ThreadSyncDiagnostics | undefined;
 }
 
 export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {
@@ -24,6 +48,7 @@ export const EMPTY_ENVIRONMENT_THREAD_STATE: EnvironmentThreadState = {
   error: Option.none(),
   history: EMPTY_THREAD_HISTORY_META,
   sequence: 0,
+  syncDiagnostics: IDLE_THREAD_SYNC_DIAGNOSTICS,
 };
 
 /**

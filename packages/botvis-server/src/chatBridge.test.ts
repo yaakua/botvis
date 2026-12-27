@@ -3733,16 +3733,20 @@ describe("Botvis chatBridge", () => {
           expect(enrichments[0]?.projectAction).toBeUndefined();
           expect(enrichments[0]?.choiceCard?.question).toBe("Proceed with release?");
           expect(enrichments[0]?.quickCommandProposal?.items[0]?.name).toBe("Host Check");
-          const suggestions = cp.store.governance.listMemoryProposals({ botId: bot.id });
-          expect(suggestions).toMatchObject([
+          const autoSavedMemories = cp.store.governance.listBotMemories({
+            botId: bot.id,
+            status: "active",
+          });
+          expect(autoSavedMemories).toMatchObject([
             {
-              status: "pending",
+              status: "active",
               category: "lesson",
-              proposedContent: "更新 uptime 脚本后需要重载监控配置。",
+              recallMode: "on_demand",
+              content: "更新 uptime 脚本后需要重载监控配置。",
             },
           ]);
-          expect(enrichments[0]?.memoryProposalIds).toEqual([suggestions[0]!.id]);
-          expect(cp.store.governance.listBotMemories({ botId: bot.id })).toHaveLength(0);
+          expect(enrichments[0]?.autoRecordedMemoryIds).toEqual([autoSavedMemories[0]!.id]);
+          expect(cp.store.governance.listMemoryProposals({ botId: bot.id })).toHaveLength(0);
           expect(cp.store.quickCommands.listProposals({ threadId: String(threadId) })).toHaveLength(
             1,
           );
@@ -4368,14 +4372,18 @@ describe("Botvis chatBridge", () => {
             "Verified fact: Local caches expire after one hour.",
           );
           expect(cp.store.inbox.getTask(parentTask.id)?.status).toBe("done");
-          expect(cp.store.governance.listMemoryProposals({ botId: bot.id })).toMatchObject([
+          expect(
+            cp.store.governance.listBotMemories({ botId: bot.id, status: "active" }),
+          ).toMatchObject([
             {
-              status: "pending",
+              status: "active",
               category: "fact",
+              recallMode: "on_demand",
               taskId: task.id,
-              proposedContent: "Local caches expire after one hour.",
+              content: "Local caches expire after one hour.",
             },
           ]);
+          expect(cp.store.governance.listMemoryProposals({ botId: bot.id })).toHaveLength(0);
 
           // Follow-up turn in Project View reopens the task and syncs cancellation
           yield* Queue.offer(eventQueue, {

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   TAB_STATUS_BADGE_COLORS,
   computeBotsTabStatusCounts,
+  computeUnifiedSessionsTabStatusCounts,
   formatTabBadgeAccessibilityLabel,
   resolveWorkspaceTabStatusBadge,
 } from "./tabStatus.logic";
@@ -160,7 +161,7 @@ describe("tabStatus.logic", () => {
     });
 
     expect(counts).toEqual({
-      running: 1,
+      running: 5,
       pendingApproval: 1,
       unread: 2,
     });
@@ -302,7 +303,7 @@ describe("tabStatus.logic", () => {
       ],
       localReadState: {},
     });
-    expect(counts).toEqual({ running: 1, pendingApproval: 0, unread: 0 });
+    expect(counts).toEqual({ running: 2, pendingApproval: 0, unread: 0 });
   });
 
   it("ignores silent scheduled conversation completions in Bots tab unread badge count", () => {
@@ -329,5 +330,132 @@ describe("tabStatus.logic", () => {
       localReadState: {},
     });
     expect(counts).toEqual({ running: 0, pendingApproval: 0, unread: 0 });
+  });
+
+  it("computes unified sessions tab counts merging Bot and project sessions while respecting silent schedules", () => {
+    const projects = [
+      makeProject({ id: "proj-1" as ProjectId, environmentId: "env-1" as EnvironmentId }),
+    ];
+    const bots = [
+      makeBot({ id: "botvis", name: "Botvis", running: 2 }),
+      makeBot({ id: "ops", name: "统一站点运维", running: 1 }),
+      makeBot({ id: "ideas", name: "创意收藏夹", running: 1 }),
+      makeBot({
+        id: "read-bot",
+        name: "Read Bot",
+        lastReadAt: "2026-04-02T10:30:00.000Z",
+      }),
+    ];
+    const conversations = [
+      { id: "c-botvis-1", botId: "botvis" },
+      { id: "c-botvis-2", botId: "botvis" },
+      { id: "c-ops-1", botId: "ops" },
+      { id: "c-ideas-1", botId: "ideas" },
+      { id: "c-silent", botId: "ops" },
+      { id: "c-read", botId: "read-bot" },
+    ];
+    const threads = [
+      makeThread({
+        id: "botvis:conv:c-botvis-1" as ThreadId,
+        projectId: "botvis-chat-project" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread({
+        id: "botvis:conv:c-botvis-2" as ThreadId,
+        projectId: "botvis-chat-project" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread({
+        id: "botvis:conv:c-ops-1" as ThreadId,
+        projectId: "botvis-chat-project" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread({
+        id: "botvis:conv:c-ideas-1" as ThreadId,
+        projectId: "botvis-chat-project" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread({
+        id: "botvis:conv:c-silent" as ThreadId,
+        projectId: "botvis-chat-project" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread({
+        id: "botvis:conv:c-read" as ThreadId,
+        projectId: "botvis-chat-project" as ProjectId,
+        lastVisitedAt: "2026-04-02T09:00:00.000Z",
+        latestRun: {
+          status: "completed",
+          completedAt: "2026-04-02T10:00:00.000Z",
+        } as EnvironmentThreadShell["latestRun"],
+      }),
+      makeThread({
+        id: "p-1" as ThreadId,
+        projectId: "proj-1" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread({
+        id: "p-2" as ThreadId,
+        projectId: "proj-1" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+      makeThread({
+        id: "p-3" as ThreadId,
+        projectId: "proj-1" as ProjectId,
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+      }),
+    ];
+
+    const counts = computeUnifiedSessionsTabStatusCounts({
+      environmentId: "env-1" as EnvironmentId,
+      projects,
+      threads,
+      bots,
+      conversations,
+      localReadState: {},
+      silentConversationIds: new Set(["c-silent"]),
+      nowMs: Date.parse("2026-04-02T11:00:00.000Z"),
+    });
+
+    expect(counts).toEqual({
+      pendingApproval: 0,
+      running: 7,
+      unread: 0,
+    });
+  });
+
+  it("surfaces never-visited completed Bot conversations as unread in unified Sessions tab when Bot has unread completion", () => {
+    const counts = computeUnifiedSessionsTabStatusCounts({
+      environmentId: "env-1" as EnvironmentId,
+      projects: [],
+      threads: [
+        makeThread({
+          id: "botvis:conv:c-new" as ThreadId,
+          projectId: "botvis-chat-project" as ProjectId,
+          lastVisitedAt: null,
+          latestRun: {
+            status: "completed",
+            completedAt: "2026-04-02T10:00:00.000Z",
+          } as EnvironmentThreadShell["latestRun"],
+        }),
+      ],
+      bots: [
+        makeBot({
+          id: "bot-new",
+          lastReadAt: null,
+          lastCompletedAt: "2026-04-02T10:00:00.000Z",
+          hasUnreadCompletion: true,
+        }),
+      ],
+      conversations: [{ id: "c-new", botId: "bot-new" }],
+      localReadState: {},
+      nowMs: Date.parse("2026-04-02T11:00:00.000Z"),
+    });
+
+    expect(counts).toEqual({
+      pendingApproval: 0,
+      running: 0,
+      unread: 1,
+    });
   });
 });

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  formatThreadSyncDiagnostic,
   isThreadFeedWaitingForContent,
   projectThreadContentPresentation,
   stepThreadFeedLoadingDelay,
   THREAD_FEED_LOADING_SHOW_DELAY_MS,
   threadFeedLoadingDeadline,
+  threadSyncStatusLabel,
 } from "./threadContentPresentation";
 
 describe("thread content presentation", () => {
@@ -100,5 +102,53 @@ describe("thread content presentation", () => {
       () => 3_000,
     );
     expect(threadFeedLoadingDeadline(switched)).toBe(3_000 + THREAD_FEED_LOADING_SHOW_DELAY_MS);
+  });
+
+  it("formats distinct network, data loading, and local rendering diagnostics", () => {
+    expect(
+      formatThreadSyncDiagnostic({
+        status: "synchronizing",
+        hasDetail: false,
+        connectionState: "reconnecting",
+        syncDiagnostics: { stage: "waiting-network", transport: "relay", fallbackCount: 0 },
+      }),
+    ).toMatchObject({
+      category: "network",
+      reason: "reconnecting-relay",
+      label: "Reconnecting relay…",
+    });
+
+    expect(
+      formatThreadSyncDiagnostic({
+        status: "synchronizing",
+        hasDetail: false,
+        connectionState: "connected",
+        syncDiagnostics: { stage: "fetching-ws-snapshot", transport: "relay", fallbackCount: 0 },
+      }),
+    ).toMatchObject({
+      category: "data",
+      reason: "fetching-relay",
+      label: "Fetching messages via relay…",
+    });
+
+    expect(
+      formatThreadSyncDiagnostic({
+        status: "synchronizing",
+        hasDetail: true,
+        connectionState: "connected",
+        rendering: true,
+      }),
+    ).toMatchObject({
+      category: "rendering",
+      reason: "rendering-messages",
+      label: "Rendering messages…",
+    });
+
+    expect(
+      threadSyncStatusLabel("synchronizing", "ready", undefined, {
+        connectionState: "connected",
+        syncDiagnostics: { stage: "syncing-events", transport: "relay", fallbackCount: 0 },
+      }),
+    ).toBe("Syncing via relay…");
   });
 });

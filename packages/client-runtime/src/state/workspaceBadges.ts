@@ -99,6 +99,15 @@ export function resolveSidebarCategoryBadgeDisplay(
 }
 
 const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
+const BOTVIS_CONV_THREAD_PREFIX = "botvis:conv:";
+
+export function extractBotvisConversationId(
+  thread: Pick<EnvironmentThreadShell, "id">,
+): string | null {
+  if (!thread.id.startsWith(BOTVIS_CONV_THREAD_PREFIX)) return null;
+  const convId = thread.id.slice(BOTVIS_CONV_THREAD_PREFIX.length).trim();
+  return convId.length > 0 ? convId : null;
+}
 
 export function isBotvisInternalThread(
   thread: Pick<EnvironmentThreadShell, "id" | "projectId">,
@@ -244,12 +253,34 @@ export function countBotBadges<
   let unread = 0;
   for (const bot of bots) {
     if (bot.enabled === false) continue;
-    if (bot.approvals > 0 || bot.needsAction > 0 || (bot.pendingConfirmations ?? 0) > 0) {
-      pendingApproval++;
-    } else if (bot.running > 0 || bot.waiting > 0) running++;
-    else if (isUnread(bot)) unread++;
+    const botPending =
+      normalizeUnreadCount(bot.approvals) +
+      normalizeUnreadCount(bot.needsAction) +
+      normalizeUnreadCount(bot.pendingConfirmations ?? 0);
+    const botRunning = normalizeUnreadCount(bot.running) + normalizeUnreadCount(bot.waiting);
+    if (botPending > 0) {
+      pendingApproval += botPending;
+    } else if (botRunning > 0) {
+      running += botRunning;
+    } else if (isUnread(bot)) {
+      unread += 1;
+    }
   }
   return { pendingApproval, running, unread };
+}
+
+function pickLaterIso(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): string | undefined {
+  const aMs = a ? Date.parse(a) : Number.NaN;
+  const bMs = b ? Date.parse(b) : Number.NaN;
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    return bMs > aMs ? (b ?? undefined) : (a ?? undefined);
+  }
+  if (Number.isFinite(bMs)) return b ?? undefined;
+  if (Number.isFinite(aMs)) return a ?? undefined;
+  return undefined;
 }
 
 export function countProjectBadges(input: {
@@ -286,6 +317,89 @@ export function countProjectBadges(input: {
       input.nowMs,
       input.threadLastVisitedAtById?.[key],
     );
+    if (tone === "pending_approval") pendingApproval++;
+    else if (tone === "running") running++;
+    else if (tone === "unread") unread++;
+  }
+  return { pendingApproval, running, unread };
+}
+
+/**
+ * Counts active, pending-approval, and unread badges across the unified session feed
+ * (both Bot conversations and project threads), excluding silent non-failed scheduled runs
+ * and archived projects.
+ */
+export function countAllSessionBadges(input: {
+  readonly environmentId?: string | null | undefined;
+  readonly projects: readonly EnvironmentProject[];
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly claimedThreadKeys?: ReadonlySet<string> | undefined;
+  readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
+  readonly botReadAtByConversationId?: ReadonlyMap<string, string> | undefined;
+  readonly botUnreadByConversationId?: ReadonlySet<string> | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
+  readonly disabledConversationIds?: ReadonlySet<string> | undefined;
+  readonly nowMs: number;
+}): SidebarViewCategoryBadgeCounts {
+  const projects = buildProjectLookup(input.projects);
+  let pendingApproval = 0;
+  let running = 0;
+  let unread = 0;
+  for (const thread of input.threads) {
+    if (input.environmentId != null && thread.environmentId !== input.environmentId) continue;
+    if (
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.sidebarHidden ||
+      !isListedThread(thread)
+    ) {
+      continue;
+    }
+    const key = `${thread.environmentId}:${thread.id}`;
+    if (
+      input.claimedThreadKeys &&
+      isThreadClaimed(input.claimedThreadKeys, thread.environmentId, key)
+    ) {
+      continue;
+    }
+
+    const convId = extractBotvisConversationId(thread);
+    const localVisitedAt = input.threadLastVisitedAtById?.[key];
+    if (convId !== null) {
+      if (input.disabledConversationIds?.has(convId)) continue;
+      if (input.silentConversationIds?.has(convId)) {
+        const attention = isThreadPendingApprovalOrInput(thread);
+        const failed = thread.runtime?.status === "failed" || thread.latestRun?.status === "failed";
+        if (!attention && !failed) continue;
+      }
+
+      const effectiveLastVisitedAt = pickLaterIso(
+        pickLaterIso(thread.lastVisitedAt, localVisitedAt),
+        input.botReadAtByConversationId?.get(convId),
+      );
+      const effectiveThread =
+        effectiveLastVisitedAt && effectiveLastVisitedAt !== thread.lastVisitedAt
+          ? { ...thread, lastVisitedAt: effectiveLastVisitedAt }
+          : thread;
+      let tone = resolveProjectThreadBadge(effectiveThread, input.nowMs, effectiveLastVisitedAt);
+      if (tone === null && input.botUnreadByConversationId?.has(convId)) {
+        tone = "unread";
+      }
+      if (tone === "pending_approval") pendingApproval++;
+      else if (tone === "running") running++;
+      else if (tone === "unread") unread++;
+      continue;
+    }
+
+    if (isBotvisInternalThread(thread)) continue;
+    if (projects.get(`${thread.environmentId}:${thread.projectId}`)?.archivedAt != null) continue;
+
+    const effectiveLastVisitedAt = pickLaterIso(thread.lastVisitedAt, localVisitedAt);
+    const effectiveThread =
+      effectiveLastVisitedAt && effectiveLastVisitedAt !== thread.lastVisitedAt
+        ? { ...thread, lastVisitedAt: effectiveLastVisitedAt }
+        : thread;
+    const tone = resolveProjectThreadBadge(effectiveThread, input.nowMs, localVisitedAt);
     if (tone === "pending_approval") pendingApproval++;
     else if (tone === "running") running++;
     else if (tone === "unread") unread++;

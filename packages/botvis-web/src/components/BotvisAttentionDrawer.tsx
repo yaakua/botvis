@@ -36,7 +36,7 @@ import {
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { formatRelativeTime, sortInboxTasks } from "../sorting.ts";
-import { abandonTask, canAbandonTask } from "../taskActions.ts";
+import { abandonTask, canAbandonTask, dismissTasksAttention } from "../taskActions.ts";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
 
 type AttentionTab = "approvals" | "tasks";
@@ -90,6 +90,16 @@ export function BotvisAttentionDrawer() {
     [tasks],
   );
 
+  const dismissibleTaskIds = useMemo(
+    () =>
+      actionTasks
+        .filter(
+          (task) => task.needsAction && task.status !== "approval" && task.status !== "blocked",
+        )
+        .map((task) => task.id),
+    [actionTasks],
+  );
+
   const handleDecision = async (approvalId: string, decision: "approved" | "rejected") => {
     setBusyId(approvalId);
     setError(null);
@@ -115,6 +125,23 @@ export function BotvisAttentionDrawer() {
       await loadAttention();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to mark read", "标记已读失败"));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDismissAllAttention = async () => {
+    if (dismissibleTaskIds.length === 0) return;
+    setBusyId("dismiss-all");
+    setError(null);
+    try {
+      await dismissTasksAttention(api, dismissibleTaskIds, "attention_drawer_batch_clear");
+      bumpBotvisEventVersion();
+      await loadAttention();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to clear alerts", "批量消除提醒失败"),
+      );
     } finally {
       setBusyId(null);
     }
@@ -303,17 +330,32 @@ export function BotvisAttentionDrawer() {
               </div>
             ) : (
               <div className="space-y-2.5">
-                {actionTasks.some((task) => !task.isRead) ? (
-                  <div className="flex justify-end">
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={busyId === "mark-read"}
-                      onClick={() => void handleMarkAllRead()}
-                    >
-                      <CheckCheckIcon className="size-3.5" />
-                      {t("Mark all read", "全部标为已读")}
-                    </Button>
+                {actionTasks.some((task) => !task.isRead) || dismissibleTaskIds.length >= 2 ? (
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {dismissibleTaskIds.length >= 2 ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busyId !== null}
+                        onClick={() => void handleDismissAllAttention()}
+                      >
+                        <CheckIcon className="size-3.5" />
+                        {busyId === "dismiss-all"
+                          ? t("Clearing...", "处理中...")
+                          : t("Clear all", "全部已处理")}
+                      </Button>
+                    ) : null}
+                    {actionTasks.some((task) => !task.isRead) ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={busyId !== null}
+                        onClick={() => void handleMarkAllRead()}
+                      >
+                        <CheckCheckIcon className="size-3.5" />
+                        {t("Mark all read", "全部标为已读")}
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
                 <div className="divide-y divide-border rounded-xl border border-border bg-background">

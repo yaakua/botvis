@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   canDismissBotTaskAttention,
   canRetryBotTask,
+  collectDismissibleBotTaskIds,
+  computePendingBannerMaxListHeight,
   extractBotTaskSessionTarget,
   extractProposalDispatchedSessionTarget,
   filterNeedsActionTasksForBot,
@@ -187,5 +189,23 @@ describe("botPendingActions.logic", () => {
       { key: "nested", value: '{"branch"…' },
       { key: "longText", value: "xxxxxxxxx…" },
     ]);
+  });
+
+  it("collects unique dismissible task IDs and bounds pending banner list height", () => {
+    expect(
+      collectDismissibleBotTaskIds([
+        makeTask({ id: "t-1", status: "idea", needsAction: true }),
+        makeTask({ id: "t-2", status: "approval", needsAction: true }),
+        makeTask({ id: "t-3", status: "blocked", needsAction: true }),
+        makeTask({ id: "t-4", status: "failed", needsAction: true }),
+        makeTask({ id: "t-1", status: "idea", needsAction: true }),
+        makeTask({ id: "t-5", status: "failed", needsAction: false }),
+      ]),
+    ).toEqual(["t-1", "t-4"]);
+
+    expect(computePendingBannerMaxListHeight(0)).toBe(240);
+    expect(computePendingBannerMaxListHeight(400)).toBe(180);
+    expect(computePendingBannerMaxListHeight(800)).toBe(288);
+    expect(computePendingBannerMaxListHeight(1200)).toBe(340);
   });
 });

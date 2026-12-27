@@ -1,3 +1,9 @@
+import {
+  getProviderStatusKey,
+  getProviderVersionLabel,
+  isAntigravitySignInUnchecked,
+  type ProviderStatusKey,
+} from "@t3tools/client-runtime/provider-settings";
 import type {
   ServerProvider,
   ServerProviderVersionAdvisory,
@@ -10,6 +16,8 @@ import {
   hasOneClickUpdateProviderCandidate,
   isProviderUpdateCandidate,
 } from "../ProviderUpdateLaunchNotification.logic";
+
+export { getProviderStatusKey, getProviderVersionLabel, type ProviderStatusKey };
 
 export const PROVIDER_STATUS_STYLES = {
   // UpComputer: not reported yet, or its first check is still running.
@@ -33,8 +41,6 @@ export const PROVIDER_STATUS_STYLES = {
   },
 } as const;
 
-export type ProviderStatusKey = keyof typeof PROVIDER_STATUS_STYLES;
-
 /** The server names a custom endpoint in English; other auth labels are product or plan names. */
 export function providerAuthLabel(
   auth: Pick<ServerProvider["auth"], "label" | "type">,
@@ -42,32 +48,6 @@ export function providerAuthLabel(
 ): string | undefined {
   if (auth.type === "customEndpoint") return resolve(msg("Custom API endpoint"));
   return auth.label ?? auth.type;
-}
-
-// Antigravity's local health check verifies installation, not Google sign-in.
-// API-key and Agent Platform warnings still need attention.
-function isAntigravitySignInUnchecked(provider: ServerProvider): boolean {
-  return (
-    provider.driver === "antigravity" &&
-    provider.installed &&
-    provider.status === "warning" &&
-    provider.auth.status === "unknown" &&
-    (provider.auth.type === undefined ||
-      provider.auth.type === "oauth-personal" ||
-      provider.auth.type === "oauth-business")
-  );
-}
-
-/** Until a check reports, a provider is neither missing nor in need of attention. */
-export function getProviderStatusKey(
-  provider: ServerProvider | undefined,
-  enabled: boolean = provider?.enabled ?? true,
-): ProviderStatusKey {
-  if (!enabled || provider?.enabled === false) return "disabled";
-  // UpComputer: `statusPending` marks the placeholder published before the first check.
-  if (provider === undefined || provider.statusPending === true) return "checking";
-  if (isAntigravitySignInUnchecked(provider)) return "neutral";
-  return provider.status;
 }
 
 export function getProviderSummary(
@@ -142,16 +122,6 @@ export function getProviderSummary(
     headline: resolve(msg("Available", { $context: "provider status" })),
     detail: provider.message ?? null,
   };
-}
-
-export function getProviderVersionLabel(version: string | null | undefined) {
-  if (!version) return null;
-  const antigravity = /^agy_acp_server_(\d{4})(\d{2})(\d{2})_\d+(?:_(\w+))?$/.exec(version);
-  if (antigravity) {
-    const [, year, month, day, candidate] = antigravity;
-    return `${year}-${month}-${day}${candidate ? ` ${candidate}` : ""}`;
-  }
-  return /^\d/.test(version) ? `v${version}` : version;
 }
 
 const COMPATIBILITY_TITLES = {

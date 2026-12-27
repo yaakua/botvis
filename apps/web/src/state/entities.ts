@@ -11,8 +11,10 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import {
   EMPTY_THREAD_HISTORY_META,
+  IDLE_THREAD_SYNC_DIAGNOSTICS,
   type EnvironmentThreadStatus,
   type ThreadHistoryMeta,
+  type ThreadSyncDiagnostics,
 } from "@t3tools/client-runtime/state/threads";
 import {
   arrayElementsEqual,
@@ -89,6 +91,9 @@ const EMPTY_UPDATED_AT_ATOM = Atom.make<DateTime.Utc | null>(null).pipe(
 const EMPTY_THREAD_HISTORY_ATOM = Atom.make<ThreadHistoryMeta>(EMPTY_THREAD_HISTORY_META).pipe(
   Atom.withLabel("web-thread-history:empty"),
 );
+const EMPTY_THREAD_SYNC_DIAGNOSTICS_ATOM = Atom.make<ThreadSyncDiagnostics>(
+  IDLE_THREAD_SYNC_DIAGNOSTICS,
+).pipe(Atom.withLabel("web-thread-sync-diagnostics:empty"));
 
 export function useThreadRefs(enabled = true): ReadonlyArray<ScopedThreadRef> {
   return useAtomValue(enabled ? environmentThreadShells.threadRefsAtom : EMPTY_THREAD_REFS_ATOM);
@@ -237,6 +242,14 @@ export function useThreadStatus(ref: ScopedThreadRef | null): EnvironmentThreadS
 export function useThreadHistory(ref: ScopedThreadRef | null): ThreadHistoryMeta {
   return useAtomValue(
     ref === null ? EMPTY_THREAD_HISTORY_ATOM : environmentThreadDetails.historyAtom(ref),
+  );
+}
+
+export function useThreadSyncDiagnostics(ref: ScopedThreadRef | null): ThreadSyncDiagnostics {
+  return useAtomValue(
+    ref === null
+      ? EMPTY_THREAD_SYNC_DIAGNOSTICS_ATOM
+      : environmentThreadDetails.syncDiagnosticsAtom(ref),
   );
 }
 

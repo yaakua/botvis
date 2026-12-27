@@ -123,6 +123,18 @@ export type ProactiveActionKind =
 
 export type ProactiveAnalysisPassKind = "post_turn" | "periodic" | "daily_deep" | "manual";
 
+export type ProactiveMemoryAuditActionKind = "update" | "downgrade_recall" | "forget";
+
+export interface ProactiveMemoryAuditAction {
+  readonly action: ProactiveMemoryAuditActionKind;
+  readonly targetMemoryId: string;
+  readonly content?: string | undefined;
+  readonly summary?: string | undefined;
+  readonly recallMode?: "auto" | "on_demand" | undefined;
+  readonly reason: string;
+  readonly confidence?: number | undefined;
+}
+
 export interface ProactiveAnalysisMeta {
   readonly passKind: ProactiveAnalysisPassKind;
   readonly modelLabel: string | null;

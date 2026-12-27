@@ -51,6 +51,7 @@ import type {
 } from "./developerCenter.types";
 import type {
   BotApprovalRequest,
+  BotAutoMemoryEntry,
   BotBatchTaskAction,
   BotConversationMessage,
   BotInboxProposalDecision,
@@ -91,7 +92,7 @@ let demoProactiveAssistantEnabled = true;
 
 const DEFAULT_MEMORY_POLICY: BotMemoryPolicy = {
   autoRecordRoutineFacts: true,
-  confirmOnConflictUpdate: true,
+  confirmOnConflictUpdate: false,
   confirmOnForget: true,
   confirmOnCrossProjectPromote: true,
   inheritGlobalMemory: true,
@@ -185,7 +186,7 @@ function normalizeMemoryPolicy(raw: unknown): BotMemoryPolicy {
     autoRecordRoutineFacts:
       obj.autoRecordRoutineFacts === undefined ? true : Boolean(obj.autoRecordRoutineFacts),
     confirmOnConflictUpdate:
-      obj.confirmOnConflictUpdate === undefined ? true : Boolean(obj.confirmOnConflictUpdate),
+      obj.confirmOnConflictUpdate === undefined ? false : Boolean(obj.confirmOnConflictUpdate),
     confirmOnForget: obj.confirmOnForget === undefined ? true : Boolean(obj.confirmOnForget),
     confirmOnCrossProjectPromote:
       obj.confirmOnCrossProjectPromote === undefined
@@ -262,6 +263,15 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     avatar: typeof raw.avatar === "string" ? raw.avatar : null,
     description: typeof raw.description === "string" ? raw.description : undefined,
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
+    packInstanceId:
+      typeof raw.packInstanceId === "string" && raw.packInstanceId.trim()
+        ? raw.packInstanceId.trim()
+        : null,
+    protectionMode: raw.protectionMode === "store_protected" ? "store_protected" : "local_share",
+    publisherType:
+      raw.publisherType === "official" || raw.publisherType === "developer"
+        ? raw.publisherType
+        : null,
     chatIntro:
       typeof raw.chatIntro === "string" && raw.chatIntro.trim() ? raw.chatIntro.trim() : null,
     starterPrompts: normalizeBotStarterPrompts(raw.starterPrompts),
@@ -1244,6 +1254,7 @@ export const botvisMobileApi = {
         tasks: [],
         approvals: [],
         memoryProposals: [],
+        autoRecordedMemories: [],
         quickCommandProposals: [],
         turnEnrichments: [],
         legacyMessages: [],
@@ -1295,6 +1306,49 @@ export const botvisMobileApi = {
       })
       .filter((item): item is BotMemoryProposal => item !== null);
 
+    const autoRecordedMemories: BotAutoMemoryEntry[] = unwrapArray<Record<string, unknown>>(
+      raw.autoRecordedMemories ?? [],
+      "autoRecordedMemories",
+    )
+      .map((item): BotAutoMemoryEntry | null => {
+        const id = typeof item.id === "string" ? item.id.trim() : "";
+        if (!id) return null;
+        const scope =
+          item.scope === "global" ||
+          item.scope === "bot" ||
+          item.scope === "project" ||
+          item.scope === "conversation" ||
+          item.scope === "task"
+            ? item.scope
+            : "bot";
+        const status =
+          item.status === "active" || item.status === "superseded" || item.status === "forgotten"
+            ? item.status
+            : "active";
+        const recallMode =
+          item.recallMode === "auto" ||
+          item.recallMode === "always" ||
+          item.recallMode === "on_demand"
+            ? item.recallMode
+            : "on_demand";
+        return {
+          id,
+          scope,
+          summary: typeof item.summary === "string" ? item.summary : null,
+          content: typeof item.content === "string" ? item.content : null,
+          status,
+          recallMode,
+          sourceRef: typeof item.sourceRef === "string" ? item.sourceRef : null,
+          createdBy: typeof item.createdBy === "string" ? item.createdBy : null,
+          supersedesMemoryId:
+            typeof item.supersedesMemoryId === "string" ? item.supersedesMemoryId : null,
+          userLocked: Boolean(item.userLocked),
+          createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
+          updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : undefined,
+        };
+      })
+      .filter((item): item is BotAutoMemoryEntry => item !== null);
+
     const quickCommandProposals: BotQuickCommandProposal[] = unwrapArray<Record<string, unknown>>(
       raw.quickCommandProposals ?? [],
       "quickCommandProposals",
@@ -1327,6 +1381,9 @@ export const botvisMobileApi = {
           ...(quickCommandProposal ? { quickCommandProposal } : {}),
           memoryProposalIds: Array.isArray(item.memoryProposalIds)
             ? item.memoryProposalIds.filter((id): id is string => typeof id === "string")
+            : undefined,
+          autoRecordedMemoryIds: Array.isArray(item.autoRecordedMemoryIds)
+            ? item.autoRecordedMemoryIds.filter((id): id is string => typeof id === "string")
             : undefined,
           dispatchedTaskIds: Array.isArray(item.dispatchedTaskIds)
             ? item.dispatchedTaskIds.filter((id): id is string => typeof id === "string")
@@ -1375,6 +1432,7 @@ export const botvisMobileApi = {
       tasks,
       approvals,
       memoryProposals,
+      autoRecordedMemories,
       quickCommandProposals,
       turnEnrichments,
       legacyMessages,
@@ -1453,6 +1511,28 @@ export const botvisMobileApi = {
       ...(raw.mcpResult !== undefined ? { mcpResult: raw.mcpResult } : {}),
       ...(typeof raw.summary === "string" ? { summary: raw.summary } : {}),
     };
+  },
+
+  async revertMemory(environmentId: EnvironmentId, memoryId: string): Promise<void> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return;
+    }
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/memories/${encodeURIComponent(memoryId)}/revert`,
+      method: "POST",
+      body: {},
+    });
+  },
+
+  async restoreMemory(environmentId: EnvironmentId, memoryId: string): Promise<void> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return;
+    }
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/memories/${encodeURIComponent(memoryId)}`,
+      method: "PATCH",
+      body: { status: "active" },
+    });
   },
 
   async resolveMemoryProposal(

@@ -167,49 +167,39 @@ describe("one-time memory history optimization", () => {
           );
           expect(status).toMatchObject({
             status: "completed",
-            saved: 1,
-            proposed: 6,
+            saved: 7,
+            proposed: 0,
             canRollback: true,
           });
-          const saved = cp.store.governance.listBotMemories({ botId: bot.id, scope: "bot" });
-          expect(saved.map((m) => m.content)).toEqual(["用中文回复"]);
-          const pending = cp.store.governance.listMemoryProposals({ status: "pending" });
-          expect(
-            pending
-              .filter((p) => p.proposedContent === "发布使用灰度切换")
-              .map((p) => p.targetScope),
-          ).toEqual(["bot"]);
-          expect(pending.some((p) => p.category === "constraint")).toBe(true);
-          expect(pending.find((p) => p.proposedContent.includes("跨 Bot"))?.targetScope).toBe(
-            "global",
-          );
-          expect(pending.find((p) => p.proposedContent.includes("按月归档"))?.targetProjectId).toBe(
-            project.id,
-          );
-          expect(pending.some((p) => p.proposedContent.includes("未授权项目"))).toBe(false);
-          expect(saved[0]?.linkedEntityIds).toEqual([
+          const allSaved = cp.store.governance.listBotMemories({
+            includeAll: true,
+            status: "active",
+          });
+          expect(allSaved.every((m) => m.recallMode === "on_demand")).toBe(true);
+          const chinesePref = allSaved.find((m) => m.content === "用中文回复")!;
+          expect(chinesePref).toBeTruthy();
+          expect(chinesePref.linkedEntityIds).toEqual([
             cp.store.ontology.getEntityByRef("bot", bot.id)?.id,
           ]);
-          const projectNote = pending.find((p) => p.proposedContent.includes("保留七天"))!;
+          expect(allSaved.some((m) => m.category === "constraint")).toBe(true);
+          expect(allSaved.find((m) => m.content?.includes("跨 Bot"))?.scope).toBe("global");
+          expect(allSaved.some((m) => m.content?.includes("未授权项目"))).toBe(false);
+          const projectNote = allSaved.find((m) => m.content?.includes("保留七天"))!;
           expect(projectNote).toMatchObject({
-            targetScope: "project",
-            targetProjectId: project.id,
-          });
-          const accepted = cp.store.governance.resolveMemoryProposal(projectNote.id, {
-            decision: "accept",
-          }).memory!;
-          expect(accepted).toMatchObject({
             scope: "project",
             projectId: project.id,
             linkedEntityIds: [env.id],
           });
+          expect(cp.store.governance.listMemoryProposals({ status: "pending" })).toHaveLength(0);
           expect(cp.store.inbox.listConversationMessages(conv.id)).toEqual(old);
           const again = yield* cp.memoryHistory.run(() => Effect.die("completed backfill re-ran"));
           expect(again).toEqual(status);
-          cp.store.governance.updateBotMemory(saved[0]!.id, { content: "用户编辑后的中文偏好" });
+          cp.store.governance.updateBotMemory(chinesePref.id, {
+            content: "用户编辑后的中文偏好",
+          });
           expect(cp.memoryHistory.control("rollback").status).toBe("rolled_back");
-          expect(cp.store.governance.getBotMemory(accepted.id)).toBeTruthy();
-          expect(cp.store.governance.getBotMemory(saved[0]!.id)?.content).toContain("用户编辑后");
+          expect(cp.store.governance.getBotMemory(projectNote.id)).toBeNull();
+          expect(cp.store.governance.getBotMemory(chinesePref.id)?.content).toContain("用户编辑后");
           expect(cp.store.governance.listMemoryProposals({ status: "pending" })).toHaveLength(0);
           expect((yield* cp.memoryHistory.run(() => Effect.die("rollback re-ran"))).status).toBe(
             "rolled_back",
@@ -308,15 +298,12 @@ describe("one-time memory history optimization", () => {
             status: "completed",
             scanned: 2,
             saved: 0,
-            proposed: 2,
+            proposed: 0,
           });
-          const pending = cp.store.governance.listMemoryProposals({ status: "pending" });
-          expect(pending.map((p) => p.proposedContent).sort()).toEqual(
-            ["用中文回复", "仓库路径由管理员维护"].sort(),
+          expect(cp.store.governance.listMemoryProposals({ status: "pending" })).toHaveLength(0);
+          expect(cp.store.governance.listBotMemories({ botId: bot.id, scope: "bot" })).toHaveLength(
+            1,
           );
-          cp.store.governance.resolveMemoryProposal(pending[0]!.id, { decision: "reject" });
-          cp.memoryHistory.control("rollback");
-          expect(cp.store.governance.getMemoryProposal(pending[0]!.id)?.status).toBe("rejected");
           expect(
             cp.store.governance.listBotMemories({ botId: bot.id, scope: "bot" })[0]?.userLocked,
           ).toBe(true);

@@ -47,6 +47,13 @@ import {
   getSilentScheduleTaskIds,
   subscribeSilentScheduleTargets,
 } from "@t3tools/client-runtime/state/task-run-badges";
+import {
+  describeAutoMemoryNotice,
+  formatAutoMemoryHeadline,
+  formatAutoMemoryScopeLabel,
+  formatAutoMemoryUndoLabel,
+  resolveMessageAutoMemories,
+} from "@t3tools/shared/botvisAutoMemory";
 import { AuthOrchestrationOperateScope, type EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { deriveThreadPendingBackgroundTasks } from "~/components/ChatView.logic";
@@ -172,7 +179,6 @@ import {
   getMemoryProposalDialogSessionSnapshot,
   isAnomalyMemoryProposal,
   markMemoryProposalDismissedInSession,
-  pickAutoOpenMemoryProposal,
   requestOpenMemoryProposalDialog,
   resolveMessageMemoryProposals,
   shouldUseGlobalProposalResolve,
@@ -1858,20 +1864,14 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
 
   const activeMemoryDialogProposal = useMemo(() => {
     if (memoryDialogSession.requestedProposalId) {
-      const explicit = summary.pendingMemoryProposals.find(
-        (proposal) => proposal.id === memoryDialogSession.requestedProposalId,
+      return (
+        summary.pendingMemoryProposals.find(
+          (proposal) => proposal.id === memoryDialogSession.requestedProposalId,
+        ) ?? null
       );
-      if (explicit) return explicit;
     }
-    return pickAutoOpenMemoryProposal(
-      summary.pendingMemoryProposals,
-      memoryDialogSession.dismissedIds,
-    );
-  }, [
-    memoryDialogSession.dismissedIds,
-    memoryDialogSession.requestedProposalId,
-    summary.pendingMemoryProposals,
-  ]);
+    return null;
+  }, [memoryDialogSession.requestedProposalId, summary.pendingMemoryProposals]);
 
   const overlayLinkedTasks = useMemo(() => {
     const existingThreadIds = new Set<string>();
@@ -2270,6 +2270,11 @@ function useFooterDetails(props: ThreadFooterProps) {
     () => resolveMessageMemoryProposals(enrichment?.memoryProposalIds, context.memoryProposals),
     [context.memoryProposals, enrichment?.memoryProposalIds],
   );
+  const messageAutoMemories = useMemo(
+    () =>
+      resolveMessageAutoMemories(enrichment?.autoRecordedMemoryIds, context.autoRecordedMemories),
+    [context.autoRecordedMemories, enrichment?.autoRecordedMemoryIds],
+  );
 
   const targetActionMessageId = useBotAction
     ? legacyFallback.messageId
@@ -2283,7 +2288,8 @@ function useFooterDetails(props: ThreadFooterProps) {
     proactiveCard !== null ||
     quickCommandProposal !== null ||
     projectAction !== null ||
-    messageMemoryProposals.length > 0;
+    messageMemoryProposals.length > 0 ||
+    messageAutoMemories.length > 0;
   if (!hasDetails && !enrichment?.dispatchedTaskIds?.length) return null;
   return {
     enrichment,
@@ -2296,6 +2302,7 @@ function useFooterDetails(props: ThreadFooterProps) {
     quickCommandProposal,
     projectAction,
     messageMemoryProposals,
+    messageAutoMemories,
     targetActionMessageId,
     hasDetails,
     threadTitle: projection?.thread.title?.trim(),
@@ -2322,6 +2329,7 @@ function ThreadMessageFooterView(
     quickCommandProposal,
     projectAction,
     messageMemoryProposals,
+    messageAutoMemories,
     targetActionMessageId,
     hasDetails,
     threadTitle,
@@ -2335,6 +2343,7 @@ function ThreadMessageFooterView(
   const [citationsExpanded, setCitationsExpanded] = useState(false);
   const [projectActionDialogOpen, setProjectActionDialogOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [busyAutoMemoryId, setBusyAutoMemoryId] = useState<string | null>(null);
   const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
 
   const projectsById = useMemo(
@@ -2539,6 +2548,42 @@ function ThreadMessageFooterView(
       await refresh();
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handleRevertAutoMemory = async (memoryId: string, hasPreviousVersion: boolean) => {
+    setBusyAutoMemoryId(memoryId);
+    try {
+      await api.revertMemory(memoryId);
+      bumpBotvisEventVersion();
+      await refresh();
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: hasPreviousVersion
+            ? t("Restored previous memory", "已恢复旧版记忆")
+            : t("Auto-memory undone", "已撤销自动记忆"),
+        }),
+      );
+    } finally {
+      setBusyAutoMemoryId((current) => (current === memoryId ? null : current));
+    }
+  };
+
+  const handleRestoreAutoMemory = async (memoryId: string) => {
+    setBusyAutoMemoryId(memoryId);
+    try {
+      await api.updateMemory(memoryId, { status: "active" });
+      bumpBotvisEventVersion();
+      await refresh();
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: t("Memory restored", "已恢复记忆"),
+        }),
+      );
+    } finally {
+      setBusyAutoMemoryId((current) => (current === memoryId ? null : current));
     }
   };
 
@@ -2769,6 +2814,79 @@ function ThreadMessageFooterView(
             })
           }
         />
+      ) : null}
+
+      {messageAutoMemories.length > 0 ? (
+        <div className="space-y-1.5" data-botvis-message-auto-memories="">
+          {messageAutoMemories.map((memory) => {
+            const isZh = t("en", "zh") === "zh";
+            const notice = describeAutoMemoryNotice(memory);
+            const busy = busyAutoMemoryId === memory.id;
+            return (
+              <div
+                key={memory.id}
+                data-botvis-auto-memory-notice={memory.id}
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+                  notice.isReverted
+                    ? "border-border/60 bg-muted/25 text-muted-foreground"
+                    : "border-emerald-500/25 bg-emerald-500/[0.06] text-foreground",
+                )}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <BrainIcon
+                    className={cn(
+                      "size-3.5 shrink-0",
+                      notice.isReverted
+                        ? "text-muted-foreground"
+                        : "text-emerald-600 dark:text-emerald-400",
+                    )}
+                  />
+                  <span className="shrink-0 font-medium">
+                    {formatAutoMemoryHeadline(notice.kind, isZh)}
+                  </span>
+                  <Badge variant="outline" size="sm" className="shrink-0">
+                    {formatAutoMemoryScopeLabel(notice.scope, isZh)}
+                  </Badge>
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+                    {notice.text}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {notice.canRevert ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={busy}
+                      data-botvis-auto-memory-undo={memory.id}
+                      onClick={() =>
+                        void handleRevertAutoMemory(memory.id, notice.hasPreviousVersion)
+                      }
+                    >
+                      <RotateCcwIcon className="size-3" />
+                      {busy
+                        ? t("Undoing...", "撤销中...")
+                        : formatAutoMemoryUndoLabel(notice.hasPreviousVersion, isZh)}
+                    </Button>
+                  ) : notice.canRestore ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={busy}
+                      data-botvis-auto-memory-restore={memory.id}
+                      onClick={() => void handleRestoreAutoMemory(memory.id)}
+                    >
+                      <RotateCcwIcon className="size-3" />
+                      {busy ? t("Restoring...", "恢复中...") : t("Restore", "恢复")}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : null}
 
       {messageMemoryProposals.length > 0 ? (

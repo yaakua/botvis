@@ -132,8 +132,6 @@ function resolveSource(store: BotvisProjectionsStore, msg: Message) {
   return { botId: "global", projectId, conversationId: null, sourceRef, sourceRefs };
 }
 
-const SAFE_PREFERENCE =
-  /^(?:我偏好(?:用|使用)?(?:简体中文|繁体中文|中文|英文|英语)(?:回复|回答|交流)?|i prefer (?:replies in )?(?:english|chinese)(?: replies| responses)?)\s*[.。!！]?$/iu;
 const SENSITIVE =
   /密码|口令|密钥|验证码|私钥|令牌|助记词|\b(?:password|passphrase|secret|token|api[ _-]?key|otp|private key)\b/iu;
 
@@ -178,20 +176,18 @@ function processMessage(
   const linkedEntityIds =
     entity?.status === "active" && entity.ownerId === "local" ? [entity.id] : [];
   try {
-    if (
-      decision === "allow" &&
-      scope === "bot" &&
-      category === "preference" &&
-      SAFE_PREFERENCE.test(msg.text.trim())
-    ) {
+    if (decision === "allow") {
       const memory = store.governance.saveBotMemory({
         id: id("history_v1_memory"),
-        botId,
+        botId: scope === "global" ? null : botId,
+        sourceBotId: botId !== "global" ? botId : null,
         scope,
-        conversationId,
+        projectId: scope === "project" ? projectId : null,
+        conversationId: scope === "global" ? null : conversationId,
         sourceRef,
         content,
         category,
+        recallMode: "on_demand",
         createdBy: "history_v1",
         contentRef: "inline:" + sha256Hex(content),
         linkedEntityIds,
@@ -200,25 +196,6 @@ function processMessage(
         JSON.stringify(store.governance.getBotMemory(memory.id)),
       );
       state.saved++;
-    } else {
-      const proposalId = id("history_v1_proposal");
-      const proposal = store.governance.createMemoryProposal({
-        id: proposalId,
-        botId,
-        conversationId,
-        sourceRef,
-        action: "add",
-        targetScope: scope,
-        targetProjectId: scope === "project" ? projectId : null,
-        proposedContent: content,
-        category,
-        linkedEntityIds,
-        reason:
-          msg.role === "user"
-            ? "Historical user request. Review before saving."
-            : "Historical assistant conclusion. Review before saving.",
-      });
-      if (proposal.id === proposalId) state.proposed++;
     }
   } catch (error) {
     if (!(error instanceof PlaintextSecretError)) throw error;

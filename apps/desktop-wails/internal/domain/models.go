@@ -149,7 +149,7 @@ func DefaultBotProjectScope() BotProjectScope {
 func DefaultBotMemoryPolicy() BotMemoryPolicy {
 	return BotMemoryPolicy{
 		AutoRecordRoutineFacts:       true,
-		ConfirmOnConflictUpdate:      true,
+		ConfirmOnConflictUpdate:      false,
 		ConfirmOnForget:              true,
 		ConfirmOnCrossProjectPromote: true,
 	}

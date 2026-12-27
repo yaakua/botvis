@@ -825,7 +825,9 @@ export class BotvisControlPlane {
         const existing = existingByName.get(normalizedKey);
         if (existing) return existing;
       }
-      const mergedTags = [...new Set([...(source.suggestedTags ?? []), ...extraTags])];
+      const mergedTags = [
+        ...new Set([...(source.suggestedTags ?? []), `store:${source.id}`, ...extraTags]),
+      ];
       const instructions = extraInstruction
         ? `${source.instructions}\n\n${extraInstruction}`
         : source.instructions;
@@ -979,7 +981,7 @@ export class BotvisControlPlane {
       skillIds: input.skillIds ?? [],
       memoryPolicy: {
         autoRecordRoutineFacts: input.memoryPolicy?.autoRecordRoutineFacts ?? true,
-        confirmOnConflictUpdate: input.memoryPolicy?.confirmOnConflictUpdate ?? true,
+        confirmOnConflictUpdate: input.memoryPolicy?.confirmOnConflictUpdate ?? false,
         confirmOnForget: input.memoryPolicy?.confirmOnForget ?? true,
         confirmOnCrossProjectPromote: input.memoryPolicy?.confirmOnCrossProjectPromote ?? true,
         inheritGlobalMemory: input.memoryPolicy?.inheritGlobalMemory ?? true,

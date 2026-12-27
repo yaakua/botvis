@@ -423,6 +423,10 @@
       "types": "./src/state/workspaceBadges.ts",
       "default": "./src/state/workspaceBadges.ts"
     },
+    "./state/session-quick-switch": {
+      "types": "./src/state/sessionQuickSwitch.ts",
+      "default": "./src/state/sessionQuickSwitch.ts"
+    },
     "./state/task-run-badges": {
       "types": "./src/state/taskRunBadges.ts",
       "default": "./src/state/taskRunBadges.ts"
@@ -659,6 +663,10 @@
       "types": "./src/providerClients.ts",
       "default": "./src/providerClients.ts"
     },
+    "./provider-settings": {
+      "types": "./src/providerSettings.ts",
+      "default": "./src/providerSettings.ts"
+    },
     "./provider-instance-ids": {
       "types": "./src/providerInstanceIds.ts",
       "default": "./src/providerInstanceIds.ts"
@@ -666,6 +674,10 @@
     "./bot-form-card": {
       "types": "./src/botFormCard.ts",
       "default": "./src/botFormCard.ts"
+    },
+    "./bot-source": {
+      "types": "./src/botSource.ts",
+      "default": "./src/botSource.ts"
     },
     "./developer-center": {
       "types": "./src/developer-center/index.ts",

@@ -17,7 +17,6 @@ import { openSettings } from "../settings/settings-navigation";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { DemoConversationModal } from "./DemoConversationModal";
 import { DemoModeBanner } from "./DemoModeBanner";
-import { SessionsViewModeToggle } from "./SessionsViewModeToggle";
 import {
   type DemoProjectSession,
   type DemoProjectSessionStatus,
@@ -28,7 +27,6 @@ import {
   useDemoWorkspaceRevision,
 } from "./demoWorkspace";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
-import type { SessionsViewMode } from "./use-sessions-view-mode";
 
 type DemoSessionStatusFilter = "all" | "attention" | "running" | "unread";
 
@@ -73,11 +71,7 @@ function statusMeta(
   }
 }
 
-export function DemoSessionsView(props: {
-  readonly searchQuery: string;
-  readonly viewMode?: SessionsViewMode | undefined;
-  readonly onChangeViewMode?: ((mode: SessionsViewMode) => void) | undefined;
-}) {
+export function DemoSessionsView(props: { readonly searchQuery: string }) {
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
   const navigation = useNavigation();
@@ -127,16 +121,12 @@ export function DemoSessionsView(props: {
         className="border-b border-border-subtle bg-screen px-3.5 pb-2"
       >
         <View className="flex-row flex-wrap items-center justify-between gap-2">
-          {props.viewMode && props.onChangeViewMode ? (
-            <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-          ) : (
-            <Text textRole="caption" className="text-foreground-muted">
-              {t("{count} sample sessions", "{count} 个示例会话").replace(
-                "{count}",
-                String(sessions.length),
-              )}
-            </Text>
-          )}
+          <Text textRole="caption" className="text-foreground-muted">
+            {t("{count} sample sessions", "{count} 个示例会话").replace(
+              "{count}",
+              String(sessions.length),
+            )}
+          </Text>
           <View className="flex-row flex-wrap items-center gap-1.5">
             {attentionCount > 0 || statusFilter === "attention" ? (
               <StatusPill

@@ -4,6 +4,7 @@ import {
   botConversationThreadId,
   readInboxProposal,
   type BatchTaskAction,
+  type BotMemoryEntry,
   type BotMemoryPolicy,
   type BotProfile,
   type BotProjectExecutionMode,
@@ -1772,6 +1773,27 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             }
             const refreshed = cp.store.inbox.getTask(item.taskId);
             if (refreshed) {
+              if (action === "dismiss_attention" || action === "cancel") {
+                const proactiveSugId =
+                  typeof refreshed.metadata?.proactiveSuggestionId === "string"
+                    ? refreshed.metadata.proactiveSuggestionId
+                    : null;
+                if (proactiveSugId) {
+                  yield* Effect.try({
+                    try: () =>
+                      resolveProactiveSuggestion(
+                        cp,
+                        proactiveSugId,
+                        {
+                          action: action === "dismiss_attention" ? "complete" : "dismiss",
+                          note: typeof body.reason === "string" ? body.reason : undefined,
+                        },
+                        { skipInboxSync: true },
+                      ),
+                    catch: (err) => err,
+                  }).pipe(Effect.ignore);
+                }
+              }
               cp.publishDomainEvent("task", item.taskId, "task.updated", { task: refreshed });
             }
           }
@@ -2001,6 +2023,18 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           b.createdAt.localeCompare(a.createdAt),
         );
 
+        const autoRecordedMemoriesById = new Map<string, BotMemoryEntry>();
+        for (const enrichment of turnEnrichments) {
+          for (const mid of enrichment.autoRecordedMemoryIds ?? []) {
+            if (!mid || autoRecordedMemoriesById.has(mid)) continue;
+            const found = cp.store.governance.getBotMemory(mid);
+            if (found) autoRecordedMemoriesById.set(found.id, found);
+          }
+        }
+        const autoRecordedMemories = Array.from(autoRecordedMemoriesById.values()).toSorted(
+          (a, b) => b.createdAt.localeCompare(a.createdAt),
+        );
+
         const qcById = new Map<string, QuickCommandProposal>();
         for (const prop of cp.listQuickCommandProposals({ threadId })) {
           qcById.set(prop.id, prop);
@@ -2047,6 +2081,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           tasks,
           approvals,
           memoryProposals,
+          autoRecordedMemories,
           quickCommandProposals,
           proactiveSuggestions,
         } satisfies Omit<ThreadBotvisContextResponse, "turnEnrichments" | "legacyMessages">;
@@ -2068,6 +2103,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
               quickCommandProposal: entry.quickCommandProposal,
               quickCommandProposalIds: entry.quickCommandProposalIds,
               memoryProposalIds: entry.memoryProposalIds,
+              autoRecordedMemoryIds: entry.autoRecordedMemoryIds,
               dispatchedTaskIds: entry.dispatchedTaskIds,
             })),
             legacyMessages: conversationId

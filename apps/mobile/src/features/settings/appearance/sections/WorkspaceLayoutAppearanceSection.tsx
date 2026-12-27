@@ -80,7 +80,7 @@ export function WorkspaceLayoutAppearanceSection() {
     BotSidebarViewTab,
     { readonly icon: AppSymbolName; readonly label: string }
   > = {
-    bots: { icon: "robot", label: t("AI Apps", "AI 应用") },
+    bots: { icon: "robot", label: t("Bots", "Bot") },
     projects: { icon: "folder", label: t("Projects & Sessions", "项目与会话") },
     tasks: { icon: "calendar.badge.clock", label: t("Schedules", "定时任务") },
   };
@@ -108,7 +108,7 @@ export function WorkspaceLayoutAppearanceSection() {
           label={t("Recent Sessions panel", "最近会话面板")}
           subtitle={t(
             "Show the Recent Sessions card above Bots. When off, access session history from Quick Settings.",
-            "在机器人列表顶部显示最近会话折叠卡片；关闭后移入左上角快捷抽屉。",
+            "在 Bot 列表顶部显示最近会话折叠卡片；关闭后移入左上角快捷抽屉。",
           )}
           value={appearance.recentSessionsEnabled}
           disabled={disabled}

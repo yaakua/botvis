@@ -36,8 +36,6 @@ import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab
 import { openSettings } from "../settings/settings-navigation";
 import { ActionPillButton } from "./ActionPillButton";
 import { BotsHeaderControls } from "./BotsHeaderControls";
-import { SessionsViewModeToggle } from "./SessionsViewModeToggle";
-import type { SessionsViewMode } from "./use-sessions-view-mode";
 import {
   ProjectSessionsSheet,
   formatWorkspacePathTail,
@@ -206,8 +204,6 @@ export function ProjectsTabScreen(
   props: {
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
     readonly hostTab?: "projects" | "threads";
-    readonly viewMode?: SessionsViewMode;
-    readonly onChangeViewMode?: (mode: SessionsViewMode) => void;
   } = {},
 ) {
   const hostTab = props.hostTab ?? "projects";
@@ -475,9 +471,6 @@ export function ProjectsTabScreen(
         >
           <View className="flex-row flex-wrap items-center justify-between gap-1.5">
             <View className="max-w-full flex-row flex-wrap items-center gap-2">
-              {props.viewMode && props.onChangeViewMode ? (
-                <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-              ) : null}
               <View className="flex-row flex-wrap items-center gap-1">
                 <Chip
                   variant="neutral"
@@ -815,9 +808,6 @@ export function ProjectsTabScreen(
       >
         <View className="flex-row flex-wrap items-center justify-between gap-1.5">
           <View className="max-w-full flex-row flex-wrap items-center gap-2">
-            {props.viewMode && props.onChangeViewMode ? (
-              <SessionsViewModeToggle value={props.viewMode} onChange={props.onChangeViewMode} />
-            ) : null}
             <View className="flex-row flex-wrap items-center gap-1">
               <Chip
                 variant="neutral"

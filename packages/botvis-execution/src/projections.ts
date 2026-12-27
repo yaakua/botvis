@@ -135,7 +135,7 @@ function rowToProject(row: Record<string, unknown>): ProjectInstance {
 
 const DEFAULT_BOT_MEMORY_POLICY: BotMemoryPolicy = {
   autoRecordRoutineFacts: true,
-  confirmOnConflictUpdate: true,
+  confirmOnConflictUpdate: false,
   confirmOnForget: true,
   confirmOnCrossProjectPromote: true,
   inheritGlobalMemory: true,

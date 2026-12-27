@@ -562,7 +562,7 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
         makeBot({
           id: "bot-running",
           name: "Running Bot",
-          running: 1,
+          running: 2,
         }),
         makeBot({
           id: "bot-unread",
@@ -598,7 +598,7 @@ describe("BotvisTrayUnreadCoordinator.logic", () => {
     });
 
     expect(counts).toEqual({
-      bots: { pendingApproval: 1, running: 1, unread: 1 },
+      bots: { pendingApproval: 1, running: 2, unread: 1 },
       projects: { pendingApproval: 1, running: 1, unread: 1 },
       tasks: { pendingApproval: 1, running: 2, unread: 4 },
     });

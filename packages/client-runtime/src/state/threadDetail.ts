@@ -34,7 +34,12 @@ import type {
   ThreadStructureTurnItem,
   ThreadStructureVisibleTurnItem,
 } from "./models.ts";
-import { EMPTY_ENVIRONMENT_THREAD_STATE, type EnvironmentThreadState } from "./threadState.ts";
+import {
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  IDLE_THREAD_SYNC_DIAGNOSTICS,
+  type EnvironmentThreadState,
+  type ThreadSyncDiagnostics,
+} from "./threadState.ts";
 import {
   createQuestionHistoryProjector,
   derivePendingThreadRequests,
@@ -609,6 +614,12 @@ export function createEnvironmentThreadDetailAtoms<E>(
       Atom.withLabel(`environment-thread-history:${key}`),
     ),
   );
+  const syncDiagnosticsAtomFamily = Atom.family((key: string) =>
+    Atom.make(
+      (get): ThreadSyncDiagnostics =>
+        get(threadStateValueAtomFamily(key)).syncDiagnostics ?? IDLE_THREAD_SYNC_DIAGNOSTICS,
+    ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-sync-diagnostics:${key}`)),
+  );
 
   const workspaceMutationIdAtomFamily = Atom.family((key: string) =>
     Atom.make((get) =>
@@ -646,6 +657,7 @@ export function createEnvironmentThreadDetailAtoms<E>(
     sequenceAtom: (ref: ScopedThreadRef) => sequenceAtomFamily(threadKey(ref)),
     errorAtom: (ref: ScopedThreadRef) => errorAtomFamily(threadKey(ref)),
     historyAtom: (ref: ScopedThreadRef) => historyAtomFamily(threadKey(ref)),
+    syncDiagnosticsAtom: (ref: ScopedThreadRef) => syncDiagnosticsAtomFamily(threadKey(ref)),
   };
 }
 

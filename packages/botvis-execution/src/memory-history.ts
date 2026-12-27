@@ -107,6 +107,7 @@ export class MemoryHistory {
     const has = this.db.prepare("SELECT 1 FROM memory_history_keys WHERE key = ?");
     const rules = this.db.prepare(`
       SELECT 1 FROM bot_memories WHERE scope = $scope AND status = 'active'
+        AND COALESCE(created_by, '') <> 'history_v1'
         AND (category IN ('preference', 'constraint') OR user_locked = 1)
         AND (scope <> 'bot' OR bot_id = $bot)
         AND (scope <> 'project' OR project_id = $project)

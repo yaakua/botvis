@@ -73,8 +73,12 @@ import {
 } from "./threadWindow.ts";
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
+  IDLE_THREAD_SYNC_DIAGNOSTICS,
   type EnvironmentThreadState,
   type EnvironmentThreadStatus,
+  type ThreadSyncDiagnostics,
+  type ThreadSyncStage,
+  type ThreadSyncTransport,
 } from "./threadState.ts";
 
 const THREAD_SUBSCRIPTION_RETRY_DELAY = "250 millis";
@@ -238,6 +242,36 @@ function matchesThreadSnapshot(
   );
 }
 
+function resolveSyncTransport(target: { readonly _tag: string }): ThreadSyncTransport {
+  return target._tag === "RelayConnectionTarget" ? "relay" : "direct";
+}
+
+function patchSyncDiagnostics(
+  current: ThreadSyncDiagnostics | undefined,
+  patch: {
+    readonly stage: ThreadSyncStage;
+    readonly transport?: ThreadSyncTransport | null | undefined;
+    readonly fallbackDelta?: number | undefined;
+    readonly resetFallbacks?: boolean | undefined;
+  },
+): ThreadSyncDiagnostics {
+  const prev = current ?? IDLE_THREAD_SYNC_DIAGNOSTICS;
+  const transport = patch.transport !== undefined ? patch.transport : prev.transport;
+  const fallbackCount = patch.resetFallbacks ? 0 : prev.fallbackCount + (patch.fallbackDelta ?? 0);
+  if (
+    prev.stage === patch.stage &&
+    prev.transport === transport &&
+    prev.fallbackCount === fallbackCount
+  ) {
+    return prev;
+  }
+  return {
+    stage: patch.stage,
+    transport,
+    fallbackCount,
+  };
+}
+
 function cachedThreadState(value: EnvironmentThreadState): EnvironmentThreadState {
   return {
     ...value,
@@ -292,6 +326,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   );
   const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
   const environmentId = supervisor.target.environmentId;
+  const defaultTransport = resolveSyncTransport(supervisor.target);
   const candidate = resumeCache?.snapshot;
   const retained =
     candidate &&
@@ -338,6 +373,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           onSome: historyMetaFromCachedSnapshot,
         }),
         sequence: initialSequence,
+        syncDiagnostics: {
+          stage: Option.isSome(cachedThread) ? "syncing-events" : "waiting-network",
+          transport: defaultTransport,
+          fallbackCount: 0,
+        },
       };
   const state = yield* SubscriptionRef.make(initialState);
   const canLoadHistory = Option.isSome(httpClient) && Option.isSome(historyController);
@@ -456,6 +496,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
   yield* runCachePersistence(persistence, persist).pipe(Effect.forkScoped);
 
+  const setSyncDiagnostics = (patch: {
+    readonly stage: ThreadSyncStage;
+    readonly transport?: ThreadSyncTransport | null | undefined;
+    readonly fallbackDelta?: number | undefined;
+    readonly resetFallbacks?: boolean | undefined;
+  }) =>
+    SubscriptionRef.update(state, (current) => {
+      if (current.status === "deleted") return current;
+      const nextDiagnostics = patchSyncDiagnostics(current.syncDiagnostics, patch);
+      return nextDiagnostics === current.syncDiagnostics
+        ? current
+        : { ...current, syncDiagnostics: nextDiagnostics };
+    });
+
   const setConnecting = SubscriptionRef.update(state, (current) =>
     current.status === "deleted" || Option.isSome(current.error)
       ? current
@@ -463,6 +517,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ...current,
           status: "synchronizing" as const,
           error: Option.none(),
+          syncDiagnostics: patchSyncDiagnostics(current.syncDiagnostics, {
+            stage: "waiting-network",
+            transport: current.syncDiagnostics?.transport ?? defaultTransport,
+          }),
         },
   );
   const setReady = SubscriptionRef.update(state, (current) =>
@@ -472,6 +530,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           ...current,
           status: "synchronizing" as const,
           error: Option.none(),
+          syncDiagnostics: patchSyncDiagnostics(current.syncDiagnostics, {
+            stage: Option.isSome(current.data) ? "syncing-events" : "fetching-ws-snapshot",
+            transport: current.syncDiagnostics?.transport ?? defaultTransport,
+          }),
         },
   );
   const setDisconnected = Effect.gen(function* () {
@@ -479,6 +541,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     yield* SubscriptionRef.update(state, (current) => ({
       ...current,
       status: current.status === "deleted" ? current.status : statusWithoutLiveData(current.data),
+      syncDiagnostics:
+        current.status === "deleted"
+          ? IDLE_THREAD_SYNC_DIAGNOSTICS
+          : patchSyncDiagnostics(current.syncDiagnostics, {
+              stage: "waiting-network",
+              transport: current.syncDiagnostics?.transport ?? defaultTransport,
+            }),
     }));
   });
   const setStreamError = (message: string) =>
@@ -556,6 +625,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       error: Option.none(),
       history: EMPTY_THREAD_HISTORY_META,
       sequence: yield* SubscriptionRef.get(lastSequence),
+      syncDiagnostics: IDLE_THREAD_SYNC_DIAGNOSTICS,
     });
     yield* remember;
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
@@ -792,7 +862,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       yield* Ref.set(awaitingCompletion, false);
       yield* SubscriptionRef.update(state, (current) =>
         Option.isSome(current.data) && current.status !== "deleted" && Option.isNone(current.error)
-          ? { ...current, status: "live" as const, error: Option.none() }
+          ? {
+              ...current,
+              status: "live" as const,
+              error: Option.none(),
+              syncDiagnostics: patchSyncDiagnostics(current.syncDiagnostics, {
+                stage: "idle",
+                resetFallbacks: true,
+              }),
+            }
           : current,
       );
       return;
@@ -1188,6 +1266,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         yield* Ref.set(socketOnlyOpen, socketOnly);
 
         if (Option.isNone(current.data) && !socketOnly) {
+          yield* setSyncDiagnostics({
+            stage: "waiting-network",
+            transport: defaultTransport,
+          });
           const prepared = yield* SubscriptionRef.get(supervisor.prepared).pipe(
             Effect.flatMap(
               Option.match({
@@ -1202,6 +1284,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               }),
             ),
           );
+          const httpTransport = resolveSyncTransport(prepared.target);
+          yield* setSyncDiagnostics({
+            stage: "fetching-http-snapshot",
+            transport: httpTransport,
+          });
           const missCheckGen = missingWakeGeneration;
           const httpResult: ThreadSnapshotLoader.ThreadSnapshotLoadResult =
             yield* snapshotLoader.load(prepared, threadId);
@@ -1253,6 +1340,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               return yield* Effect.never;
             }
             case "unavailable": {
+              yield* setSyncDiagnostics({
+                stage: "fetching-ws-snapshot",
+                transport: httpTransport,
+                fallbackDelta: 1,
+              });
               break;
             }
           }
@@ -1261,6 +1353,15 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         const sequence = yield* SubscriptionRef.get(lastSequence);
         const canResume = Option.isSome(current.data);
         const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
+        const currentPrepared = Option.getOrNull(yield* SubscriptionRef.get(supervisor.prepared));
+        const activeTransport =
+          currentPrepared !== null
+            ? resolveSyncTransport(currentPrepared.target)
+            : defaultTransport;
+        yield* setSyncDiagnostics({
+          stage: canResume ? "syncing-events" : "fetching-ws-snapshot",
+          transport: activeTransport,
+        });
 
         return {
           threadId,
@@ -1292,17 +1393,32 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         onDefect: Effect.fn("EnvironmentThreadState.onDefect")(function* (cause) {
           if (yield* failedSocketOnlyOpen) {
             yield* Ref.set(socketOnlyOpen, false);
+            yield* setSyncDiagnostics({
+              stage: "fetching-http-snapshot",
+              fallbackDelta: 1,
+            });
             return yield* Queue.offer(resubscribes, undefined);
           }
           if (!Cause.hasDies(cause)) {
             return yield* setStreamError(THREAD_SYNC_ERROR);
           }
+          yield* setSyncDiagnostics({
+            stage: "waiting-network",
+            fallbackDelta: 1,
+          });
           yield* backOffAfterDefect;
           yield* Queue.offer(resubscribes, undefined);
         }),
         onExpectedFailure: Effect.fn("EnvironmentThreadState.onExpectedFailure")(function* (cause) {
           const retryOverHttp = !isAuthorizationFailure(cause) && (yield* failedSocketOnlyOpen);
-          if (!retryOverHttp) yield* setStreamError(formatThreadError(cause));
+          if (retryOverHttp) {
+            yield* setSyncDiagnostics({
+              stage: "fetching-http-snapshot",
+              fallbackDelta: 1,
+            });
+          } else {
+            yield* setStreamError(formatThreadError(cause));
+          }
         }),
         retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
         resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
@@ -1451,4 +1567,5 @@ export {
 export * from "./olderSettledThreads.ts";
 export * from "./threadShell.ts";
 export * from "./threadState.ts";
+export * from "./threadSyncDiagnostics.ts";
 export * from "./threadTagFilter.ts";

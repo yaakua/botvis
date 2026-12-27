@@ -18,6 +18,7 @@ import {
   type ProactiveCategory,
   type ProactiveDeliveryChannel,
   type ProactiveFeedbackAction,
+  type ProactiveMemoryAuditAction,
   type ProactiveOpenLoop,
   type ProactiveOpenLoopKind,
   type ProactiveQuietHoursConfig,
@@ -38,6 +39,7 @@ import {
   getLocalDayBounds,
   getSecretExpirationInfo,
   id,
+  PlaintextSecretError,
   redactSecrets,
   sha256Hex,
   type ProactiveCursorPosition,
@@ -78,12 +80,39 @@ const INTERNAL_THREAD_PREFIXES = [
 const MAX_SCAN_MESSAGES_PER_SOURCE = 120;
 const FIRST_RUN_LOOKBACK_MS = 7 * 86_400_000;
 const STALLED_TASK_THRESHOLD_MS = 3 * 86_400_000;
+const MAX_STALLED_TASK_AGE_MS = 14 * 86_400_000;
+const MAX_PENDING_PROACTIVE_INBOX_ITEMS = 5;
 const REMIND_COOLDOWN_MS = 24 * 3_600_000;
 const MAX_LOOP_REMIND_COUNT = 3;
+const MAX_PROACTIVE_MEMORY_ACTIONS_PER_PASS = 5;
+const MIN_PROACTIVE_MEMORY_ACTION_CONFIDENCE = 0.8;
 const PERIODIC_INTERVAL_MS = 2 * 3_600_000;
 const POST_TURN_DEBOUNCE_MS = 15_000;
 const TICK_INTERVAL_MINUTES = 15;
 const CJK_RE = /[\u3400-\u9fff]/u;
+
+function isScheduledOccurrenceTask(task: Pick<Task, "source" | "scheduleId" | "title">): boolean {
+  return (
+    task.source === "schedule" ||
+    task.scheduleId !== null ||
+    /^\[Schedule\]\s*/i.test(task.title.trim())
+  );
+}
+
+/** Non-schedule tasks quietly stuck (3-14d) without an existing needsAction alert. */
+function isEligibleStalledTask(task: Task, nowMs: number): boolean {
+  if (task.archivedAt) return false;
+  if (task.metadata?.proactiveSuggestionId) return false;
+  if (isScheduledOccurrenceTask(task)) return false;
+  if (task.needsAction) return false;
+  if (task.status !== "in_progress" && task.status !== "to_verify" && task.status !== "blocked") {
+    return false;
+  }
+  const updatedMs = Date.parse(task.updatedAt);
+  if (!Number.isFinite(updatedMs)) return false;
+  const ageMs = nowMs - updatedMs;
+  return ageMs >= STALLED_TASK_THRESHOLD_MS && ageMs <= MAX_STALLED_TASK_AGE_MS;
+}
 
 export interface ProactiveMessageSample {
   readonly source: "thread" | "conversation";
@@ -165,6 +194,7 @@ export interface ProactiveLlmOutput {
         readonly dedupeKey?: string | undefined;
       }>
     | undefined;
+  readonly memoryActions?: ReadonlyArray<ProactiveMemoryAuditAction> | undefined;
   readonly modelLabel?: string | null | undefined;
   readonly estimatedTokens?: number | undefined;
 }
@@ -623,10 +653,12 @@ export const collectProactivePerception = Effect.fn("ProactiveAssistant.collectP
     recentMessages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     newMessages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
-    // 3. Tasks & stalled work
+    // 3. Tasks & stalled work (exclude recurring schedule run rows and already-dismissed tasks)
+    const nowMs = now.getTime();
     const allTasks = cp.store.inbox.listTasks({ includeArchived: false, limit: 200 });
     const activeTasks = allTasks.filter((t) => {
       if (t.metadata?.proactiveSuggestionId) return false;
+      if (isScheduledOccurrenceTask(t)) return false;
       if (
         t.primaryProjectId &&
         managedProjectIds.size > 0 &&
@@ -634,13 +666,16 @@ export const collectProactivePerception = Effect.fn("ProactiveAssistant.collectP
       ) {
         return false;
       }
-      return (
-        t.status === "in_progress" ||
-        t.status === "needs_user" ||
-        t.status === "to_verify" ||
-        t.status === "failed" ||
-        t.status === "blocked"
-      );
+      if (isEligibleStalledTask(t, nowMs)) return true;
+      if (t.status === "in_progress" || t.status === "to_verify") return true;
+      if (
+        t.needsAction &&
+        (t.status === "needs_user" || t.status === "failed" || t.status === "blocked")
+      ) {
+        const updatedMs = Date.parse(t.updatedAt);
+        return Number.isFinite(updatedMs) && nowMs - updatedMs <= MAX_STALLED_TASK_AGE_MS;
+      }
+      return false;
     });
     const recentlyDoneTasks = allTasks.filter(
       (t) =>
@@ -649,7 +684,7 @@ export const collectProactivePerception = Effect.fn("ProactiveAssistant.collectP
         (t.completedAt ?? t.updatedAt) >= lookbackFloorIso,
     );
 
-    // 4. Schedules & consecutive failures
+    // 4. Schedules & consecutive failures (only enabled schedules whose latest failure is recent)
     const schedules = cp.store.schedules.listSchedules().filter((s) => s.enabled);
     const failingSchedules: ProactivePerceptionBundle["failingSchedules"][number][] = [];
     for (const schedule of schedules) {
@@ -659,12 +694,13 @@ export const collectProactivePerception = Effect.fn("ProactiveAssistant.collectP
         if (occ.status === "failed") consecutiveFailures += 1;
         else break;
       }
-      if (consecutiveFailures >= 2) {
+      const latestAt = occs[0]?.completedAt ?? occs[0]?.scheduledAt ?? null;
+      if (consecutiveFailures >= 2 && latestAt && latestAt >= lookbackFloorIso) {
         failingSchedules.push({
           schedule,
           consecutiveFailures,
           lastError: occs[0]?.error ?? null,
-          lastOccurrenceAt: occs[0]?.completedAt ?? occs[0]?.scheduledAt ?? null,
+          lastOccurrenceAt: latestAt,
         });
       }
     }
@@ -751,6 +787,88 @@ export const collectProactivePerception = Effect.fn("ProactiveAssistant.collectP
     };
   },
 );
+
+/** Auto-clears invalid stalled-task alerts (e.g. historical [Schedule] runs) without lowering feedback weights. */
+export function reconcileStaleStalledSuggestions(
+  cp: BotvisControlPlane,
+  botId: string,
+  now: Date,
+  zh: boolean,
+): number {
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const note = zh
+    ? "源任务为周期定时运行或已无需跟进，系统自动清理。"
+    : "Auto-cleared because source task is a scheduled run or no longer stalled.";
+  let closedCount = 0;
+
+  const stalledLoops = cp.store.proactive
+    .listOpenLoops({
+      botId,
+      status: ["open", "reminded", "snoozed"],
+      limit: 200,
+    })
+    .filter((loop) => loop.triggerType === "stalled_progress");
+
+  for (const loop of stalledLoops) {
+    const looksLikeSchedule = /^\[Schedule\]\s*/i.test(loop.title.trim());
+    const taskId = loop.relatedTaskIds[0] ?? null;
+    const task = taskId ? cp.store.inbox.getTask(taskId) : null;
+    if (looksLikeSchedule || !task || !isEligibleStalledTask(task, nowMs)) {
+      const closed = cp.store.proactive.transitionOpenLoop(loop.id, "dismiss", { note });
+      if (closed) closedCount += 1;
+    }
+  }
+
+  const pendingSuggestions = cp.store.proactive
+    .listSuggestions({
+      botId,
+      status: ["pending", "snoozed"],
+      limit: 200,
+    })
+    .filter((s) => s.dedupeKey.startsWith("sug:stalled:"));
+
+  for (const sug of pendingSuggestions) {
+    const strippedTitle = sug.title
+      .replace(/^(?:跟进停滞任务[：:]\s*|Follow up stalled task:\s*)/iu, "")
+      .trim();
+    const looksLikeSchedule = /^\[Schedule\]\s*/i.test(strippedTitle);
+    const loop = sug.openLoopId ? cp.store.proactive.getOpenLoop(sug.openLoopId) : null;
+    const taskId =
+      sug.evidence.find((e) => e.kind === "task")?.refId ?? loop?.relatedTaskIds[0] ?? null;
+    const task = taskId ? cp.store.inbox.getTask(taskId) : null;
+    if (!looksLikeSchedule && task && isEligibleStalledTask(task, nowMs)) {
+      continue;
+    }
+    const updated = cp.store.proactive.updateSuggestion(sug.id, {
+      status: "dismissed",
+      feedbackAction: "dismiss",
+      feedbackNote: note,
+      snoozedUntil: null,
+      resolvedAt: nowIso,
+    });
+    if (!updated) continue;
+    if (
+      loop &&
+      (loop.status === "open" || loop.status === "reminded" || loop.status === "snoozed")
+    ) {
+      const closed = cp.store.proactive.transitionOpenLoop(loop.id, "dismiss", { note });
+      if (closed) closedCount += 1;
+    }
+    if (updated.messageId) {
+      updateProactiveCardInsideMessage(cp, updated.messageId, updated);
+    }
+    syncInboxTaskForSuggestionResolution(cp, updated, "dismiss");
+    cp.publishDomainEvent("proactive", updated.id, "proactive.updated", {
+      botId: updated.botId,
+      suggestionId: updated.id,
+      status: updated.status,
+      action: "dismiss",
+    });
+  }
+
+  return closedCount;
+}
 
 /**
  * Layer 2: Deterministic extraction, auto-resolution, and candidate generation.
@@ -1027,10 +1145,14 @@ function extractAndReconcileDeterministic(
     }
   }
 
-  // C. Stalled tasks (`progress_followup`)
+  // C. Auto-reconcile legacy/invalid stalled-task alerts (e.g. historical [Schedule] runs or
+  // already-dismissed/completed tasks) without penalizing user feedback weights.
+  closedLoops += reconcileStaleStalledSuggestions(cp, botId, now, zh);
+
+  // Stalled non-schedule tasks (`progress_followup`)
   for (const task of perception.activeTasks) {
+    if (!isEligibleStalledTask(task, nowMs)) continue;
     const updatedMs = Date.parse(task.updatedAt);
-    if (!Number.isFinite(updatedMs) || nowMs - updatedMs < STALLED_TASK_THRESHOLD_MS) continue;
     const days = Math.max(3, Math.floor((nowMs - updatedMs) / 86_400_000));
     const dedupeKey = makeDedupeKey("stalled", [task.id]);
     const loop = cp.store.proactive.upsertOpenLoop({
@@ -1054,14 +1176,14 @@ function extractAndReconcileDeterministic(
         },
       ],
       confidence: 0.85,
-      importance: task.status === "failed" ? "high" : "normal",
+      importance: "normal",
       dedupeKey,
     });
     candidates.push({
       dedupeKey: `sug:${dedupeKey}`,
       openLoopId: loop.id,
       category: "progress_followup",
-      priority: task.status === "failed" ? "high" : "normal",
+      priority: "normal",
       title: zh ? `跟进停滞任务：${task.title}` : `Follow up stalled task: ${task.title}`,
       whatFound: zh
         ? `任务「${task.title}」当前状态为 ${task.status}，已连续 ${days} 天没有新进展。`
@@ -1466,11 +1588,18 @@ function buildProactiveAnalysisPrompt(context: {
   const taskLines = perception.activeTasks
     .slice(0, 15)
     .map((t) => `- ${t.id}: [${t.status}] ${t.title} (updated=${t.updatedAt})`);
+  const auditableMemories = perception.memories
+    .filter((m) => (m.status ?? "active") === "active" && !m.userLocked)
+    .slice(0, 40);
+  const memoryLines = auditableMemories.map(
+    (m) =>
+      `- id=${m.id} | scope=${m.scope} | recall=${m.recallMode ?? "auto"} | cat=${m.category ?? "fact"} | summary=${redactSecrets(m.summary ?? m.content ?? "").redacted.slice(0, 160)}`,
+  );
 
   const header =
     locale === "zh"
-      ? `你是 Botvis 的主动助手分析引擎（模式: ${passKind}）。请基于以下增量事实，仅输出高可信度的 JSON 结果，不要寒暄或编造事实，如果没有值得打扰的新建议请返回空数组。`
-      : `You are Botvis's Proactive Assistant analysis engine (mode: ${passKind}). Based strictly on the delta below, output concise high-confidence JSON only. Return empty arrays when nothing warrants interruption.`;
+      ? `你是 Botvis 的主动助手分析引擎（模式: ${passKind}）。请基于以下增量事实，仅输出高可信度、确实需要用户介入的 JSON 结果；默认保持安静，常规执行、周期定时任务历史记录或琐碎提醒不要打扰用户，没有高价值建议时返回空数组。同时请对照用户最近的行为与对话，审校下方未锁定的历史记忆：仅当有明确证据表明某条旧记忆已与用户最新习惯相悖、过时、重复冗余或属于一次性噪音时，才在 memoryActions 中输出高置信度（>=0.8）的自动修正动作（update / downgrade_recall / forget）；正常有效的记忆请勿改动。`
+      : `You are Botvis's Proactive Assistant analysis engine (mode: ${passKind}). Based strictly on the delta below, output concise high-confidence JSON only for items that genuinely warrant user attention. Default to silence: never nag about routine work, historical recurring schedule runs, or minor items. Also audit the unlocked memories below against the user's recent behavior: only emit high-confidence (>=0.8) entries in memoryActions (update, downgrade_recall, or forget) when recent behavior clearly shows an older memory is contradicted, outdated, redundant, or one-off noise; leave valid memories untouched.`;
 
   return [
     header,
@@ -1489,6 +1618,9 @@ function buildProactiveAnalysisPrompt(context: {
     "Active tasks:",
     taskLines.length > 0 ? taskLines.join("\n") : "(none)",
     "",
+    "Unlocked active memories (audit against recent behavior; only change if clearly contradicted, outdated, duplicate, or noise):",
+    memoryLines.length > 0 ? memoryLines.join("\n") : "(none)",
+    "",
     "Recent messages:",
     msgLines.length > 0 ? msgLines.join("\n") : "(none)",
     "",
@@ -1496,7 +1628,8 @@ function buildProactiveAnalysisPrompt(context: {
     "{",
     '  "closedLoopIds": ["loop_..."],',
     '  "openLoops": [{ "kind": "open_loop", "category": "forgotten_followup", "title": "...", "summary": "...", "userIntent": "...", "triggerType": "condition_met", "triggerDescription": "...", "dueAt": null, "relatedProjectIds": [], "confidence": 0.85, "importance": "high" }],',
-    '  "suggestions": [{ "category": "forgotten_followup", "priority": "high", "title": "...", "whatFound": "...", "whyNow": "...", "whatCanDo": "...", "primaryActionLabel": "...", "actionKind": "chat_prompt", "actionPrompt": "...", "targetProjectIds": [], "confidence": 0.85 }]',
+    '  "suggestions": [{ "category": "forgotten_followup", "priority": "high", "title": "...", "whatFound": "...", "whyNow": "...", "whatCanDo": "...", "primaryActionLabel": "...", "actionKind": "chat_prompt", "actionPrompt": "...", "targetProjectIds": [], "confidence": 0.85 }],',
+    '  "memoryActions": [{ "action": "update", "targetMemoryId": "mem_...", "content": "...", "summary": "...", "recallMode": "on_demand", "reason": "...", "confidence": 0.9 }]',
     "}",
   ].join("\n");
 }
@@ -1597,10 +1730,167 @@ function parseProactiveLlmResponse(rawText: string): ProactiveLlmOutput | null {
             dedupeKey: typeof item.dedupeKey === "string" ? item.dedupeKey : undefined,
           }))
       : [];
-    return { closedLoopIds, openLoops, suggestions };
+    const memoryActions: ProactiveMemoryAuditAction[] = Array.isArray(parsed.memoryActions)
+      ? parsed.memoryActions
+          .filter(
+            (item): item is Record<string, unknown> => Boolean(item) && typeof item === "object",
+          )
+          .filter(
+            (item) =>
+              (item.action === "update" ||
+                item.action === "downgrade_recall" ||
+                item.action === "forget") &&
+              typeof item.targetMemoryId === "string" &&
+              item.targetMemoryId.trim().length > 0 &&
+              typeof item.reason === "string" &&
+              item.reason.trim().length > 0,
+          )
+          .map((item) => ({
+            action: item.action as ProactiveMemoryAuditAction["action"],
+            targetMemoryId: String(item.targetMemoryId).trim(),
+            content: typeof item.content === "string" ? item.content.trim() : undefined,
+            summary: typeof item.summary === "string" ? item.summary.trim() : undefined,
+            recallMode:
+              item.recallMode === "auto" || item.recallMode === "on_demand"
+                ? item.recallMode
+                : undefined,
+            reason: String(item.reason).trim(),
+            confidence: typeof item.confidence === "number" ? item.confidence : undefined,
+          }))
+      : [];
+    return { closedLoopIds, openLoops, suggestions, memoryActions };
   } catch {
     return null;
   }
+}
+
+/**
+ * Applies high-confidence proactive memory self-healing actions without interrupting the user.
+ * - Never touches userLocked or non-active memories.
+ * - Updates and recall downgrades always supersede non-destructively (one-click undoable).
+ * - Forgets mark status="forgotten" (one-click restorable).
+ */
+export function applyProactiveMemoryAuditActions(
+  cp: BotvisControlPlane,
+  input: {
+    readonly botId: string;
+    readonly passKind: ProactiveAnalysisPassKind;
+    readonly actions: ReadonlyArray<ProactiveMemoryAuditAction>;
+    readonly allowedMemoryIds: ReadonlySet<string>;
+  },
+): ReadonlyArray<{
+  readonly action: ProactiveMemoryAuditAction["action"];
+  readonly targetMemoryId: string;
+  readonly resultingMemoryId: string;
+}> {
+  const applied: Array<{
+    readonly action: ProactiveMemoryAuditAction["action"];
+    readonly targetMemoryId: string;
+    readonly resultingMemoryId: string;
+  }> = [];
+  const handledIds = new Set<string>();
+
+  for (const item of input.actions) {
+    if (applied.length >= MAX_PROACTIVE_MEMORY_ACTIONS_PER_PASS) break;
+    if (handledIds.has(item.targetMemoryId)) continue;
+    if (!input.allowedMemoryIds.has(item.targetMemoryId)) continue;
+    const confidence = item.confidence ?? 0;
+    if (confidence < MIN_PROACTIVE_MEMORY_ACTION_CONFIDENCE) continue;
+
+    const existing = cp.store.governance.getBotMemory(item.targetMemoryId);
+    if (!existing || existing.status !== "active" || existing.userLocked) continue;
+
+    try {
+      if (item.action === "forget") {
+        const forgotten = cp.store.governance.updateBotMemory(
+          existing.id,
+          { status: "forgotten" },
+          { actor: "proactive_auto" },
+        );
+        cp.publishDomainEvent("memory", forgotten.id, "memory.updated", { memory: forgotten });
+        cp.store.governance.recordAudit({
+          actor: "proactive_auto",
+          botId: forgotten.sourceBotId ?? forgotten.botId ?? input.botId,
+          projectId: forgotten.projectId,
+          action: "memory.proactive_forgotten",
+          originalRequest: item.reason,
+          result: forgotten.id,
+        });
+        handledIds.add(existing.id);
+        applied.push({
+          action: "forget",
+          targetMemoryId: existing.id,
+          resultingMemoryId: forgotten.id,
+        });
+        continue;
+      }
+
+      if (item.action === "downgrade_recall") {
+        if ((existing.recallMode ?? "auto") !== "always") continue;
+        const { memory, superseded } = cp.store.governance.supersedeBotMemory(existing.id, {
+          content: item.content?.trim() || existing.content,
+          summary: item.summary?.trim() || existing.summary,
+          recallMode: "on_demand",
+          sourceRef: `proactive:audit:${input.passKind}:${existing.id}`,
+          createdBy: "proactive_auto",
+          actor: "proactive_auto",
+          reason: item.reason,
+        });
+        cp.publishDomainEvent("memory", memory.id, "memory.saved", { memory });
+        cp.publishDomainEvent("memory", superseded.id, "memory.updated", { memory: superseded });
+        cp.store.governance.recordAudit({
+          actor: "proactive_auto",
+          botId: memory.sourceBotId ?? memory.botId ?? input.botId,
+          projectId: memory.projectId,
+          action: "memory.proactive_downgraded",
+          originalRequest: item.reason,
+          result: `${superseded.id}->${memory.id}`,
+        });
+        handledIds.add(existing.id);
+        applied.push({
+          action: "downgrade_recall",
+          targetMemoryId: existing.id,
+          resultingMemoryId: memory.id,
+        });
+        continue;
+      }
+
+      // action === "update"
+      const nextContent = item.content?.trim() ?? "";
+      if (!nextContent) continue;
+      if (nextContent === (existing.content ?? "").trim()) continue;
+      const { memory, superseded } = cp.store.governance.supersedeBotMemory(existing.id, {
+        content: nextContent,
+        summary: item.summary?.trim() || nextContent.slice(0, 120),
+        recallMode: "on_demand",
+        sourceRef: `proactive:audit:${input.passKind}:${existing.id}`,
+        createdBy: "proactive_auto",
+        actor: "proactive_auto",
+        reason: item.reason,
+      });
+      cp.publishDomainEvent("memory", memory.id, "memory.saved", { memory });
+      cp.publishDomainEvent("memory", superseded.id, "memory.updated", { memory: superseded });
+      cp.store.governance.recordAudit({
+        actor: "proactive_auto",
+        botId: memory.sourceBotId ?? memory.botId ?? input.botId,
+        projectId: memory.projectId,
+        action: "memory.proactive_updated",
+        originalRequest: item.reason,
+        result: `${superseded.id}->${memory.id}`,
+      });
+      handledIds.add(existing.id);
+      applied.push({
+        action: "update",
+        targetMemoryId: existing.id,
+        resultingMemoryId: memory.id,
+      });
+    } catch (error) {
+      if (error instanceof PlaintextSecretError) continue;
+      throw error;
+    }
+  }
+
+  return applied;
 }
 
 let proactiveRunNonce = 0;
@@ -2235,6 +2525,16 @@ export const runProactiveAnalysisPass = Effect.fn("ProactiveAssistant.runAnalysi
           confidence: sug.confidence ?? 0.8,
         });
       }
+
+      if (llmResult.memoryActions && llmResult.memoryActions.length > 0) {
+        const allowedMemoryIds = new Set(perception.memories.map((m) => m.id));
+        applyProactiveMemoryAuditActions(cp, {
+          botId,
+          passKind,
+          actions: llmResult.memoryActions,
+          allowedMemoryIds,
+        });
+      }
     }
   }
 
@@ -2260,6 +2560,30 @@ export const runProactiveAnalysisPass = Effect.fn("ProactiveAssistant.runAnalysi
   const remainingDailyChatQuota = forceDeliver
     ? Math.max(1, config.dailyMessageLimit - todayDelivered)
     : Math.max(0, config.dailyMessageLimit - todayDelivered);
+
+  // Cap Decision Inbox proactive suggestions as well so a single pass never floods the user
+  // with dozens of low-priority "needs confirmation" cards.
+  const existingPendingInboxSuggestions = cp.store.proactive
+    .listSuggestions({
+      botId,
+      status: "pending",
+      deliveryChannel: "inbox",
+      limit: 100,
+    })
+    .filter((s) => Boolean(s.inboxTaskId));
+  const todayDeliveredInbox = existingPendingInboxSuggestions.filter(
+    (s) => s.createdAt >= dayBounds.startIso && s.createdAt <= dayBounds.endIso,
+  ).length;
+  const maxDailyInboxQuota = Math.max(1, config.dailyMessageLimit);
+  const remainingInboxQuota = forceDeliver
+    ? Math.max(1, MAX_PENDING_PROACTIVE_INBOX_ITEMS - existingPendingInboxSuggestions.length)
+    : Math.max(
+        0,
+        Math.min(
+          maxDailyInboxQuota - todayDeliveredInbox,
+          MAX_PENDING_PROACTIVE_INBOX_ITEMS - existingPendingInboxSuggestions.length,
+        ),
+      );
 
   const scoredCandidates = Array.from(candidateMap.values())
     .map((cand) => {
@@ -2330,6 +2654,9 @@ export const runProactiveAnalysisPass = Effect.fn("ProactiveAssistant.runAnalysi
 
     const wantsInbox = !prefersChat || chatEligible.length >= remainingDailyChatQuota;
     if (wantsInbox) {
+      if (inboxEligible.length >= remainingInboxQuota) {
+        continue;
+      }
       const saved = cp.store.proactive.createOrUpdateSuggestion({
         botId,
         openLoopId: cand.openLoopId,
@@ -2413,7 +2740,11 @@ export const runProactiveAnalysisPass = Effect.fn("ProactiveAssistant.runAnalysi
 
   // Deliver consolidated chat briefing
   const toDeliverChat = dedupedChatEligible.slice(0, remainingDailyChatQuota);
-  const overflowToInbox = dedupedChatEligible.slice(remainingDailyChatQuota);
+  const inboxOverflowCapacity = Math.max(0, remainingInboxQuota - inboxEligible.length);
+  const overflowToInbox = dedupedChatEligible.slice(
+    remainingDailyChatQuota,
+    remainingDailyChatQuota + inboxOverflowCapacity,
+  );
   for (const extra of overflowToInbox) {
     const moved = cp.store.proactive.updateSuggestion(extra.id, { deliveryChannel: "inbox" });
     if (moved) inboxEligible.push(moved);
@@ -2636,6 +2967,16 @@ export const watchProactiveAssistant = Effect.fn("ProactiveAssistant.watch")(fun
 ) {
   const isVitest = Boolean(process.env.VITEST);
   if (isVitest) return;
+
+  // Immediately clear any legacy false-positive stalled-task suggestions (e.g. historical
+  // [Schedule] runs) on startup at zero LLM cost.
+  yield* Effect.sync(() => {
+    try {
+      reconcileStaleStalledSuggestions(cp, DEFAULT_PROACTIVE_BOT_ID, cp.nowDate(), true);
+    } catch {
+      // Ignore transient startup cleanup errors; periodic pass will retry.
+    }
+  });
 
   const threadsOpt = yield* Effect.serviceOption(ThreadManagementService);
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;

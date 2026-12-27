@@ -8,6 +8,7 @@ import { describe, expect } from "vite-plus/test";
 import {
   formatActiveProactiveBriefingContext,
   isWithinQuietHours,
+  reconcileStaleStalledSuggestions,
   resolveProactiveSuggestion,
   runProactiveAnalysisPass,
 } from "./proactiveAssistant.ts";
@@ -307,6 +308,317 @@ describe("ProactiveAssistant 5-layer engine", () => {
             const allSugs = cp.store.proactive.listSuggestions({ botId: "bot-default" });
             expect(allSugs.some((s) => s.category === "personal_care")).toBe(false);
             expect(allSugs.some((s) => s.category === "cross_project_opportunity")).toBe(true);
+          }),
+          Effect.sync(cleanup),
+        );
+      }),
+  );
+
+  effectIt.effect(
+    "audits existing unlocked memories against recent user behavior, auto-heals with one-click revert, and protects userLocked memories",
+    () =>
+      Effect.gen(function* () {
+        const nowRef = { current: new Date("2026-12-27T09:10:00.000Z") };
+        const { cp, cleanup } = createTestControlPlane(nowRef);
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            cp.store.proactive.updateConfig("bot-default", {
+              quietHours: { enabled: false, start: "22:00", end: "08:00", timezone: "UTC" },
+            });
+
+            const outdatedMem = cp.store.governance.saveBotMemory({
+              botId: "bot-default",
+              scope: "bot",
+              category: "preference",
+              recallMode: "on_demand",
+              summary: "使用 npm 跑脚本",
+              content: "运行构建与测试脚本时默认使用 npm。",
+              sourceRef: "auto:old",
+              contentRef: "inline:old-npm",
+            });
+            const noisyAlwaysMem = cp.store.governance.saveBotMemory({
+              botId: null,
+              scope: "global",
+              category: "preference",
+              recallMode: "always",
+              summary: "每次回复都附长模板",
+              content: "每次回复都附上完整检查清单。",
+              sourceRef: "auto:always",
+              contentRef: "inline:always-checklist",
+            });
+            const triviaMem = cp.store.governance.saveBotMemory({
+              botId: "bot-default",
+              scope: "bot",
+              category: "fact",
+              recallMode: "on_demand",
+              summary: "今天下午三点开短会",
+              content: "今天下午三点开一个临时短会。",
+              sourceRef: "auto:trivia",
+              contentRef: "inline:trivia",
+            });
+            const lockedMem = cp.store.governance.saveBotMemory({
+              botId: null,
+              scope: "global",
+              category: "constraint",
+              recallMode: "always",
+              summary: "严禁明文保存密钥",
+              content: "严禁在代码或记忆中写入明文密钥。",
+              sourceRef: "manual",
+              contentRef: "inline:locked-sec",
+              userLocked: true,
+            });
+
+            const conv = cp.store.inbox.createConversation({
+              botId: "bot-default",
+              title: "Daily Work",
+              scope: "bot",
+              projectId: null,
+            });
+            cp.store.inbox.addConversationMessage({
+              conversationId: conv.id,
+              senderType: "user",
+              senderId: "local-user",
+              kind: "text",
+              content: "最近都改用 vp 跑测试了，别再用 npm，也别每次回复都附长清单。",
+            });
+
+            yield* runProactiveAnalysisPass(cp, {
+              botId: "bot-default",
+              passKind: "daily_deep",
+              locale: "zh",
+              llmAnalyzer: async () => ({
+                memoryActions: [
+                  {
+                    action: "update",
+                    targetMemoryId: outdatedMem.id,
+                    summary: "使用 vp 跑脚本",
+                    content: "运行构建与测试脚本时默认使用 vp。",
+                    reason: "用户近期行为已全面切换为 vp。",
+                    confidence: 0.92,
+                  },
+                  {
+                    action: "downgrade_recall",
+                    targetMemoryId: noisyAlwaysMem.id,
+                    reason: "用户反馈无需每次附长清单，改为按需加载。",
+                    confidence: 0.88,
+                  },
+                  {
+                    action: "forget",
+                    targetMemoryId: triviaMem.id,
+                    reason: "一次性临时会议信息已过期。",
+                    confidence: 0.9,
+                  },
+                  {
+                    action: "forget",
+                    targetMemoryId: lockedMem.id,
+                    reason: "Should never forget locked memory",
+                    confidence: 0.99,
+                  },
+                  {
+                    action: "forget",
+                    targetMemoryId: outdatedMem.id,
+                    reason: "Low confidence duplicate ignored",
+                    confidence: 0.5,
+                  },
+                ],
+                modelLabel: "mock/deep",
+                estimatedTokens: 200,
+              }),
+            });
+
+            // 1. Outdated memory was superseded non-destructively and can be reverted in one click
+            expect(cp.store.governance.getBotMemory(outdatedMem.id)?.status).toBe("superseded");
+            const activeBotMems = cp.store.governance.listBotMemories({
+              botId: "bot-default",
+              scope: "bot",
+              status: "active",
+            });
+            const updatedMem = activeBotMems.find((m) => m.supersedesMemoryId === outdatedMem.id);
+            expect(updatedMem).toBeDefined();
+            expect(updatedMem?.content).toContain("vp");
+            expect(updatedMem?.recallMode).toBe("on_demand");
+            expect(updatedMem?.createdBy).toBe("proactive_auto");
+
+            // 2. Over-triggering global memory was downgraded to on_demand non-destructively
+            expect(cp.store.governance.getBotMemory(noisyAlwaysMem.id)?.status).toBe("superseded");
+            const activeGlobals = cp.store.governance.listBotMemories({
+              scope: "global",
+              status: "active",
+            });
+            const downgradedGlobal = activeGlobals.find(
+              (m) => m.supersedesMemoryId === noisyAlwaysMem.id,
+            );
+            expect(downgradedGlobal?.recallMode).toBe("on_demand");
+
+            // 3. One-off trivia was forgotten (restorable)
+            expect(cp.store.governance.getBotMemory(triviaMem.id)?.status).toBe("forgotten");
+
+            // 4. userLocked memory was untouched
+            expect(cp.store.governance.getBotMemory(lockedMem.id)?.status).toBe("active");
+
+            // 5. Reverting the proactive update restores the original memory cleanly
+            const reverted = cp.store.governance.revertBotMemory(updatedMem!.id);
+            expect(reverted.revertedMemory.status).toBe("forgotten");
+            expect(reverted.restoredMemory?.id).toBe(outdatedMem.id);
+            expect(reverted.restoredMemory?.status).toBe("active");
+          }),
+          Effect.sync(cleanup),
+        );
+      }),
+  );
+
+  effectIt.effect(
+    "excludes historical [Schedule] occurrences and already-alerted tasks from stalled-task suggestions, auto-clears legacy false alarms, and caps Inbox delivery",
+    () =>
+      Effect.gen(function* () {
+        const nowRef = { current: new Date("2026-12-27T08:10:00.000Z") };
+        const { cp, cleanup } = createTestControlPlane(nowRef);
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            cp.store.proactive.updateConfig("bot-default", {
+              quietHours: { enabled: false, start: "22:00", end: "08:00", timezone: "UTC" },
+              dailyMessageLimit: 2,
+              proactivityLevel: "balanced",
+            });
+
+            const fiveDaysAgo = "2026-12-22T08:00:00.000Z";
+
+            // 1. Historical failed [Schedule] task should NEVER generate a stalled-task alert
+            const schedTask = cp.store.inbox.createTask({
+              title: "[Schedule] youtube运营 · 每日视频复盘与发布",
+              description: "Daily YouTube review",
+              scope: "bot",
+              assignedBotId: "bot-default",
+              source: "schedule",
+              scheduleId: "sched-yt-1",
+              status: "failed",
+              needsAction: true,
+            });
+            cp.store.inbox.upsertTaskRow({ ...schedTask, updatedAt: fiveDaysAgo });
+
+            // 2. Non-schedule failed task already has needsAction=true -> do NOT wrap in a duplicate proactive task
+            const alreadyNeedsActionTask = cp.store.inbox.createTask({
+              title: "已有待处理提醒的失败任务",
+              description: "Already surfaced directly",
+              scope: "bot",
+              assignedBotId: "bot-default",
+              source: "manual",
+              status: "failed",
+              needsAction: true,
+            });
+            cp.store.inbox.upsertTaskRow({ ...alreadyNeedsActionTask, updatedAt: fiveDaysAgo });
+
+            // 3. Simulate a legacy false-positive proactive suggestion + inbox idea task pointing to schedTask
+            const legacyLoop = cp.store.proactive.upsertOpenLoop({
+              botId: "bot-default",
+              kind: "open_loop",
+              category: "progress_followup",
+              title: schedTask.title,
+              summary: schedTask.description,
+              userIntent: schedTask.title,
+              triggerType: "stalled_progress",
+              relatedTaskIds: [schedTask.id],
+              dedupeKey: `stalled:${schedTask.id}`,
+            });
+            const legacyIdea = cp.store.inbox.createTask({
+              title: `跟进停滞任务：${schedTask.title}`,
+              description: "Legacy false positive",
+              scope: "bot",
+              assignedBotId: "bot-default",
+              source: "system",
+              status: "idea",
+              needsAction: true,
+              metadata: {
+                inboxProposal: {
+                  kind: "finding",
+                  dedupeKey: `sug:stalled:${schedTask.id}`,
+                  resolution: null,
+                },
+              },
+            });
+            const legacySug = cp.store.proactive.createOrUpdateSuggestion({
+              botId: "bot-default",
+              openLoopId: legacyLoop.id,
+              category: "progress_followup",
+              priority: "high",
+              deliveryChannel: "inbox",
+              title: `跟进停滞任务：${schedTask.title}`,
+              whatFound: "Legacy false positive",
+              whyNow: "Legacy",
+              whatCanDo: "Check",
+              primaryActionLabel: "检查状态",
+              actionKind: "chat_prompt",
+              actionPrompt: "Check",
+              evidence: [{ kind: "task", refId: schedTask.id, label: schedTask.title }],
+              analysisMeta: {
+                passKind: "periodic",
+                modelLabel: null,
+                dataScopes: ["tasks"],
+                estimatedTokens: 0,
+                confidence: 0.85,
+                score: 0.9,
+                analyzedAt: fiveDaysAgo,
+              },
+              inboxTaskId: legacyIdea.id,
+              status: "pending",
+              dedupeKey: `sug:stalled:${schedTask.id}`,
+            });
+            cp.store.inbox.upsertTaskRow({
+              ...legacyIdea,
+              metadata: { ...legacyIdea.metadata, proactiveSuggestionId: legacySug.id },
+            });
+
+            // 4. Create 4 genuinely stalled non-schedule in_progress tasks (needsAction=false, 5 days old)
+            for (let i = 1; i <= 4; i += 1) {
+              const stalled = cp.store.inbox.createTask({
+                title: `进行中停滞任务 ${i}`,
+                description: `Quietly stuck task ${i}`,
+                scope: "bot",
+                assignedBotId: "bot-default",
+                source: "manual",
+                status: "in_progress",
+                needsAction: false,
+              });
+              cp.store.inbox.upsertTaskRow({ ...stalled, updatedAt: fiveDaysAgo });
+            }
+
+            const pass = yield* runProactiveAnalysisPass(cp, {
+              botId: "bot-default",
+              passKind: "periodic",
+              locale: "zh",
+            });
+
+            // Legacy false-positive [Schedule] suggestion and its linked Inbox task were auto-cleared
+            expect(cp.store.proactive.getSuggestion(legacySug.id)?.status).toBe("dismissed");
+            expect(cp.store.proactive.getOpenLoop(legacyLoop.id)?.status).toBe("dismissed");
+            const clearedIdea = cp.store.inbox.getTask(legacyIdea.id);
+            expect(clearedIdea?.status).toBe("cancelled");
+            expect(clearedIdea?.needsAction).toBe(false);
+
+            // Auto-cleanup did not penalize progress_followup feedback weight
+            const progressStat = cp.store.proactive
+              .getFeedbackStats("bot-default")
+              .find((s) => s.category === "progress_followup");
+            expect(progressStat?.weight ?? 1.0).toBe(1.0);
+
+            // Neither the schedule task nor the already-needsAction failed task generated a suggestion
+            const allPending = cp.store.proactive.listSuggestions({
+              botId: "bot-default",
+              status: "pending",
+            });
+            expect(allPending.some((s) => s.title.includes("[Schedule]"))).toBe(false);
+            expect(allPending.some((s) => s.title.includes("已有待处理提醒的失败任务"))).toBe(
+              false,
+            );
+
+            // Inbox delivery is capped at dailyMessageLimit (2), NOT all 4 stalled tasks
+            expect(pass.deliveredInboxCount).toBe(2);
+            expect(allPending).toHaveLength(2);
+
+            // Reconcile is idempotent when invoked directly
+            expect(reconcileStaleStalledSuggestions(cp, "bot-default", nowRef.current, true)).toBe(
+              0,
+            );
           }),
           Effect.sync(cleanup),
         );
