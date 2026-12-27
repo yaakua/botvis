@@ -17,6 +17,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { tickTextContent } from "~/lib/tickTextContent";
 
 import { useBotvisText } from "../i18n.ts";
+import { BreathingStatusDot } from "./StatusBadges.tsx";
 import {
   formatSessionBackgroundElapsed,
   type SessionBackgroundTaskItem,
@@ -61,9 +62,10 @@ export function SessionBackgroundTasksSection({
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary"
-            aria-hidden="true"
+          <BreathingStatusDot
+            className="size-1.5"
+            dotClassName="bg-sky-500"
+            haloClassName="bg-sky-500/45"
           />
           <span className="truncate text-[11px] font-semibold text-foreground">
             {t("Session Background Tasks", "会话临时后台任务")}

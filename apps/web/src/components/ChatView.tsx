@@ -8,7 +8,7 @@ import {
   ACCOUNT_SWITCH_CONTINUATION_PROMPT,
   hasOtherSameDriverProviderAccounts,
   resolveNewThreadModelSelectionWithAutoSwitch,
-  selectAutoSwitchSiblingAccount,
+  resolveUsageLimitRecoveryAccountSelection,
 } from "@t3tools/shared/providerAccountSwitch";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
@@ -2837,7 +2837,16 @@ export default function ChatView(props: ChatViewProps) {
   });
   const [limitRecoveryNow] = useState(() => Date.now());
   const openModelPickerForLimitRecoveryStable = useStableCallback(() => {
-    composerRef.current?.openModelPicker();
+    const rateLimitedSelection = activeThreadShell?.modelSelection;
+    composerRef.current?.openModelPicker(
+      rateLimitedSelection
+        ? {
+            instanceId: rateLimitedSelection.instanceId,
+            preferredModel: rateLimitedSelection.model,
+            openAccountSwitcher: true,
+          }
+        : { openAccountSwitcher: true },
+    );
   });
   const canSwitchLimitRecoveryAccount =
     canOperateThread &&
@@ -2846,9 +2855,9 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadShell.settledOverride !== "settled";
   const limitRecoverySiblingAccount =
     limitRecoveryRun !== null && canSwitchLimitRecoveryAccount
-      ? selectAutoSwitchSiblingAccount({
-          currentInstanceId: activeThreadShell.modelSelection.instanceId,
-          model: activeThreadShell.modelSelection.model,
+      ? resolveUsageLimitRecoveryAccountSelection({
+          rateLimitedSelection: activeThreadShell.modelSelection,
+          draftSelection: composerSelectedModelSelection,
           providers: providerStatuses,
           now: limitRecoveryNow,
           settings,

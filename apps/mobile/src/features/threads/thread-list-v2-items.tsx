@@ -39,12 +39,21 @@ import type { MenuAction } from "@react-native-menu/menu";
 import { useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { memo, useCallback, useMemo, useState, type ComponentProps } from "react";
-import { Platform, Pressable, Text as RNText, useWindowDimensions, View } from "react-native";
+import {
+  Animated,
+  Platform,
+  Pressable,
+  Text as RNText,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
+import { BreathingStatusDot, useBreathingStatusMotion } from "../../components/BreathingStatusDot";
+import type { StatusTone } from "../../components/StatusPill";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import {
@@ -132,6 +141,54 @@ function ThreadListV2Duration(props: {
       </RNText>
     </>
   );
+}
+
+function ThreadRowStatusBadge(props: {
+  readonly statusTone: StatusTone;
+  readonly selected: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly durationStartedAt: string | null | undefined;
+}) {
+  const breathing = props.statusTone.breathing === true;
+  const { animated, pillOpacity } = useBreathingStatusMotion(breathing);
+  const dotClass = props.selected ? "bg-white" : props.statusTone.dotClassName;
+  const badge = (
+    <View
+      className={cn(
+        "flex-row items-center gap-1 rounded-full px-2 py-0.5",
+        props.selected ? "bg-white/20" : props.statusTone.pillClassName,
+      )}
+    >
+      {dotClass ? (
+        breathing ? (
+          <BreathingStatusDot size={6} dotClassName={dotClass} />
+        ) : (
+          <View className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
+        )
+      ) : null}
+      <Text
+        className={cn(
+          "text-2xs font-t3-bold",
+          props.selected
+            ? selectedThreadRowColors.foregroundClassName
+            : props.statusTone.textClassName,
+        )}
+      >
+        {props.statusTone.label}
+        {props.durationStartedAt !== undefined ? (
+          <ThreadListV2Duration
+            environmentId={props.environmentId}
+            startedAt={props.durationStartedAt}
+            leadingSpace
+          />
+        ) : null}
+      </Text>
+    </View>
+  );
+  if (breathing && animated && !props.selected) {
+    return <Animated.View style={{ opacity: pillOpacity }}>{badge}</Animated.View>;
+  }
+  return badge;
 }
 
 const CARD_MENU_ACTIONS: MenuAction[] = [
@@ -1438,36 +1495,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               </View>
             </Pressable>
           ) : statusTone ? (
-            <View
-              className={cn(
-                "flex-row items-center gap-1 rounded-full px-2 py-0.5",
-                selected ? "bg-white/20" : statusTone.pillClassName,
-              )}
-            >
-              {statusTone.dotClassName ? (
-                <View
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    selected ? "bg-white" : statusTone.dotClassName,
-                  )}
-                />
-              ) : null}
-              <Text
-                className={cn(
-                  "text-2xs font-t3-bold",
-                  selected ? selectedThreadRowColors.foregroundClassName : statusTone.textClassName,
-                )}
-              >
-                {statusTone.label}
-                {durationStartedAt !== undefined ? (
-                  <ThreadListV2Duration
-                    environmentId={thread.environmentId}
-                    startedAt={durationStartedAt}
-                    leadingSpace
-                  />
-                ) : null}
-              </Text>
-            </View>
+            <ThreadRowStatusBadge
+              statusTone={statusTone}
+              selected={selected}
+              environmentId={thread.environmentId}
+              durationStartedAt={durationStartedAt}
+            />
           ) : (
             <Text
               className={cn(

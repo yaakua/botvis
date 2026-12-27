@@ -255,6 +255,8 @@ export interface ThreadDetailScreenProps {
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly canOperateThread: boolean;
   readonly selectedThread: EnvironmentThreadShell;
+  /** Server thread model selection before local draft overrides (for usage-limit recovery). */
+  readonly serverModelSelection?: EnvironmentThreadShell["modelSelection"] | null;
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly contentPresentation: ThreadContentPresentation;
@@ -1808,6 +1810,10 @@ function ThreadDetailBody(
                     thread={props.selectedThread}
                     environmentId={props.environmentId}
                     serverConfig={props.serverConfig}
+                    rateLimitedModelSelection={
+                      props.serverModelSelection ?? props.selectedThread.modelSelection
+                    }
+                    draftModelSelection={props.selectedThread.modelSelection}
                     canSwitchAccount={
                       props.canOperateThread &&
                       props.canSwitchThreadProvider &&
@@ -1815,6 +1821,8 @@ function ThreadDetailBody(
                       !props.activePendingUserInput
                     }
                     onChooseAccount={() => {
+                      const rateLimitedSelection =
+                        props.serverModelSelection ?? props.selectedThread.modelSelection;
                       Keyboard.dismiss();
                       navigation.dispatch(
                         StackActions.push("ThreadSettingsSheet", {
@@ -1822,6 +1830,8 @@ function ThreadDetailBody(
                           threadId: props.selectedThread.id,
                           draftKey: props.composerDraftKey ?? selectedThreadKey,
                           initialOpenAccountSwitcher: true,
+                          initialAgentInstanceId: rateLimitedSelection.instanceId,
+                          initialPreferredModel: rateLimitedSelection.model,
                         } satisfies ExistingThreadSettingsRouteParams),
                       );
                     }}

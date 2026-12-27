@@ -6,18 +6,17 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import {
   extractInitialEnrichedLinkUrls,
-  markdownWithFileEmbeds,
-  markdownForNativeParsing,
-  markdownWithInlineFileLinks,
-  markdownWithTableBreaks,
-  markdownWithTextDirection,
-  prepareNativeMarkdownCached,
+  prepareNativeMarkdownWithEmbedsCached,
+  splitOversizedMarkdownForMobile,
+  splitStandaloneMarkdownAudioEmbeds,
 } from "../lib/markdownDocument";
 import { useGT } from "gt-react-native";
 import {
   isValidElement,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
@@ -231,17 +230,44 @@ function codeBlockElement(
   return undefined;
 }
 
-const EMPTY_FILE_HREFS: ReadonlySet<string> = new Set();
+/**
+ * Isolates and batches Android slot-resize re-measure signals per Markdown chunk so
+ * multiple images decoding in the same frame trigger at most one Fabric re-measure,
+ * and an image in one chunk of a long reply never re-measures sibling chunks.
+ */
+function AndroidSlotLayoutScope(props: {
+  readonly children: (slotLayoutRevision: number) => ReactNode;
+}) {
+  const [slotLayoutRevision, setSlotLayoutRevision] = useState(0);
+  const pendingFrameRef = useRef<number | null>(null);
+  const notifySlotSizeChange = useCallback(() => {
+    if (Platform.OS !== "android" || pendingFrameRef.current !== null) return;
+    pendingFrameRef.current = requestAnimationFrame(() => {
+      pendingFrameRef.current = null;
+      setSlotLayoutRevision((current) => current + 1);
+    });
+  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels any pending Android slot re-measure frame when the chunk unmounts
+  useEffect(
+    () => () => {
+      if (pendingFrameRef.current !== null) {
+        cancelAnimationFrame(pendingFrameRef.current);
+        pendingFrameRef.current = null;
+      }
+    },
+    [],
+  );
+  return (
+    <MarkdownBlockSlotLayoutContext value={notifySlotSizeChange}>
+      {props.children(slotLayoutRevision)}
+    </MarkdownBlockSlotLayoutContext>
+  );
+}
 
 export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { renderImage, resolveImageSource, fileEmbedLabel } = props;
   const gt = useGT();
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();
-  const [slotLayoutRevision, setSlotLayoutRevision] = useState(0);
-  const notifySlotSizeChange = useCallback(() => {
-    if (Platform.OS !== "android") return;
-    setSlotLayoutRevision((current) => current + 1);
-  }, []);
   // The library fills in {n}, {content} and {speech} itself when VoiceOver or TalkBack speaks.
   const accessibilityLabels = useMemo<AccessibilityLabels>(
     () => ({
@@ -263,23 +289,24 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     }),
     [gt],
   );
-  const { markdown, fileHrefs } = useMemo(() => {
-    if (!fileEmbedLabel || !props.markdown.includes("![")) {
-      return {
-        markdown: prepareNativeMarkdownCached(props.markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
-        fileHrefs: EMPTY_FILE_HREFS,
-      };
-    }
-    const content = markdownWithInlineFileLinks(
-      markdownForNativeParsing(props.markdown),
-      ENRICHED_INLINE_FILE_LINK_REGEX,
-    );
-    const files = markdownWithFileEmbeds(content, fileEmbedLabel);
-    return {
-      ...files,
-      markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown)),
-    };
-  }, [props.markdown, fileEmbedLabel]);
+  const { markdown, fileHrefs } = useMemo(
+    () =>
+      prepareNativeMarkdownWithEmbedsCached(
+        props.markdown,
+        ENRICHED_INLINE_FILE_LINK_REGEX,
+        fileEmbedLabel,
+      ),
+    [props.markdown, fileEmbedLabel],
+  );
+  const standaloneAudioSegments = useMemo(
+    () => (renderImage ? splitStandaloneMarkdownAudioEmbeds(markdown) : null),
+    [markdown, renderImage],
+  );
+  const oversizedMarkdownChunks = useMemo(
+    () => (standaloneAudioSegments ? null : splitOversizedMarkdownForMobile(markdown)),
+    [markdown, standaloneAudioSegments],
+  );
+  const isMultiChunk = standaloneAudioSegments !== null || oversizedMarkdownChunks !== null;
   const textLinkRegex = useMemo(
     () => enrichedTextLinkRegex(props.skills, props.models),
     [props.skills, props.models],
@@ -311,11 +338,23 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         extras.push(link.url);
       }
     }
-    setExtraLinkUrls((previous) =>
-      previous.length === extras.length && previous.every((url, index) => url === extras[index])
+    setExtraLinkUrls((previous) => {
+      if (isMultiChunk) {
+        const merged = [...previous];
+        let changed = false;
+        for (const url of extras) {
+          if (!merged.includes(url)) {
+            merged.push(url);
+            changed = true;
+          }
+        }
+        return changed ? merged : previous;
+      }
+      return previous.length === extras.length &&
+        previous.every((url, index) => url === extras[index])
         ? previous
-        : extras,
-    );
+        : extras;
+    });
   };
   const linkUrls = useMemo(() => {
     if (extraLinkUrls.length === 0) return initialLinkUrls;
@@ -459,19 +498,12 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           }
         : undefined;
 
-    return (
-      <MarkdownBlockSlotLayoutContext value={notifySlotSizeChange}>
-        <View
-          style={{
-            flexShrink: 1,
-            minWidth: 0,
-            marginTop: props.marginTop,
-            marginBottom: props.marginBottom,
-          }}
-        >
+    const renderEnrichedChunk = (chunkMarkdown: string, key?: string) => (
+      <AndroidSlotLayoutScope key={key}>
+        {(slotLayoutRevision) => (
           <EnrichedMarkdownText
             nativeID={slotLayoutRevision > 0 ? `md-slot-rev-${slotLayoutRevision}` : undefined}
-            markdown={markdown}
+            markdown={chunkMarkdown}
             markdownStyle={markdownStyle}
             writingDirection={props.writingDirection}
             onLinksChange={onLinksChange}
@@ -518,8 +550,62 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
             linkPillContent={linkPillContent}
             accessibilityLabels={accessibilityLabels}
           />
-        </View>
-      </MarkdownBlockSlotLayoutContext>
+        )}
+      </AndroidSlotLayoutScope>
+    );
+
+    const renderMarkdownSegment = (segmentMarkdown: string, keyPrefix: string) => {
+      const subChunks = splitOversizedMarkdownForMobile(segmentMarkdown);
+      if (subChunks === null) {
+        return renderEnrichedChunk(segmentMarkdown, keyPrefix);
+      }
+      return subChunks.map((chunk) =>
+        renderEnrichedChunk(chunk.markdown, `${keyPrefix}:${chunk.sourceOffset}`),
+      );
+    };
+
+    const renderedAudioSegments =
+      standaloneAudioSegments && renderImage
+        ? standaloneAudioSegments.map((segment) => {
+            if (segment.kind === "markdown") {
+              return renderMarkdownSegment(segment.markdown, `md:${segment.sourceOffset}`);
+            }
+            const element = renderImage({
+              href: segment.href,
+              alt: segment.alt,
+              title: segment.title,
+            });
+            return isValidElement(element) ? (
+              <View key={`audio:${segment.sourceOffset}`} style={{ width: "100%" }}>
+                {element}
+              </View>
+            ) : null;
+          })
+        : null;
+    const hasExtractedAudioElements =
+      renderedAudioSegments !== null &&
+      standaloneAudioSegments !== null &&
+      standaloneAudioSegments.every(
+        (segment, index) => segment.kind !== "audio" || renderedAudioSegments[index] !== null,
+      );
+
+    return (
+      <View
+        style={{
+          flexShrink: 1,
+          minWidth: 0,
+          marginTop: props.marginTop,
+          marginBottom: props.marginBottom,
+        }}
+      >
+        {hasExtractedAudioElements
+          ? renderedAudioSegments
+          : oversizedMarkdownChunks
+            ? oversizedMarkdownChunks.map((chunk) =>
+                renderEnrichedChunk(chunk.markdown, `chunk:${chunk.sourceOffset}`),
+              )
+            : renderEnrichedChunk(markdown)}
+      </View>
     );
   };
 

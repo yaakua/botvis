@@ -186,11 +186,17 @@ function RunStatusDot({
   }
   if (indicatorKind === "running") {
     return (
-      <Loader2Icon
+      <span
         aria-hidden="true"
         data-indicator="running"
-        className={cn("size-3 shrink-0 motion-safe:animate-spin text-info-foreground", className)}
-      />
+        className={cn("inline-flex size-3 shrink-0 items-center justify-center", className)}
+      >
+        <BreathingStatusDot
+          className="size-1.5"
+          dotClassName="bg-sky-500"
+          haloClassName="bg-sky-500/45"
+        />
+      </span>
     );
   }
   const colorClass =

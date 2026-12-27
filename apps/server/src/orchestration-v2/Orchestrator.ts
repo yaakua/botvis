@@ -8666,11 +8666,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           })
           .pipe(mapDispatchError(command))
       : null;
-    const canResumeAcrossInstances =
-      !freshContext &&
-      isProviderSwitch &&
-      activeProviderThread.nativeThreadRef !== null &&
-      providerSwitchPlan?.transition.type === "restart_and_resume";
     const releasableSessions = uniqueSessions([
       ...projection.providerSessions.filter(
         (session) =>
@@ -8681,10 +8676,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
     ]);
     const sessionsToDetach: Array<OrchestrationV2ProviderSession> = [];
+    let busySessionRetainedForSwitch = false;
     for (const detaching of releasableSessions) {
       if (yield* sessionHasBackgroundWork(detaching, projection.providerThreads)) {
         // A schedule has nobody to wait or press Stop; like a queued fresh start, leave it running.
         if (freshContext && command.scheduledTaskId !== undefined) continue;
+        // Switching providers or accounts starts a separate provider session. Leaving a busy
+        // previous session running avoids ending its background agents or commands (matching
+        // queued handoffs); if the planned transition was `restart_and_resume`, fall back to a
+        // context handoff so the target account starts its own native thread without forking.
+        if (
+          !freshContext &&
+          isProviderSwitch &&
+          (providerSwitchPlan?.transition.type === "create_with_handoff" ||
+            providerSwitchPlan?.transition.type === "restart_and_resume")
+        ) {
+          busySessionRetainedForSwitch = true;
+          continue;
+        }
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -8695,6 +8704,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       sessionsToDetach.push(detaching);
     }
+    const canResumeAcrossInstances =
+      !freshContext &&
+      isProviderSwitch &&
+      !busySessionRetainedForSwitch &&
+      activeProviderThread.nativeThreadRef !== null &&
+      providerSwitchPlan?.transition.type === "restart_and_resume";
 
     if (
       pendingForkTransfer === undefined &&

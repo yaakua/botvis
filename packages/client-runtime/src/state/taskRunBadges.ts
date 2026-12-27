@@ -32,6 +32,7 @@ let silentScheduleConversationIds: ReadonlySet<string> = EMPTY_STRING_SET;
 let silentScheduleThreadKeys: ReadonlySet<string> = EMPTY_STRING_SET;
 let silentScheduleTaskIds: ReadonlySet<string> = EMPTY_STRING_SET;
 let silentScheduleOccurrenceIds: ReadonlySet<string> = EMPTY_STRING_SET;
+let scheduledTaskThreadKeys: ReadonlySet<string> = EMPTY_STRING_SET;
 const silentScheduleListeners = new Set<() => void>();
 
 function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -47,14 +48,18 @@ export function setSilentScheduleTargets(input: {
   readonly threadKeys: ReadonlySet<string>;
   readonly taskIds?: ReadonlySet<string> | undefined;
   readonly occurrenceIds?: ReadonlySet<string> | undefined;
+  readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
 }): void {
   const nextTaskIds = input.taskIds ?? EMPTY_STRING_SET;
   const nextOccurrenceIds = input.occurrenceIds ?? EMPTY_STRING_SET;
+  const nextScheduledThreadKeys = input.scheduledTaskThreadKeys ?? EMPTY_STRING_SET;
   const convChanged = !setsEqual(silentScheduleConversationIds, input.conversationIds);
   const threadChanged = !setsEqual(silentScheduleThreadKeys, input.threadKeys);
   const taskChanged = !setsEqual(silentScheduleTaskIds, nextTaskIds);
   const occChanged = !setsEqual(silentScheduleOccurrenceIds, nextOccurrenceIds);
-  if (!convChanged && !threadChanged && !taskChanged && !occChanged) return;
+  const scheduledThreadsChanged = !setsEqual(scheduledTaskThreadKeys, nextScheduledThreadKeys);
+  if (!convChanged && !threadChanged && !taskChanged && !occChanged && !scheduledThreadsChanged)
+    return;
   silentScheduleConversationIds =
     input.conversationIds.size === 0 ? EMPTY_STRING_SET : new Set(input.conversationIds);
   silentScheduleThreadKeys =
@@ -62,6 +67,8 @@ export function setSilentScheduleTargets(input: {
   silentScheduleTaskIds = nextTaskIds.size === 0 ? EMPTY_STRING_SET : new Set(nextTaskIds);
   silentScheduleOccurrenceIds =
     nextOccurrenceIds.size === 0 ? EMPTY_STRING_SET : new Set(nextOccurrenceIds);
+  scheduledTaskThreadKeys =
+    nextScheduledThreadKeys.size === 0 ? EMPTY_STRING_SET : new Set(nextScheduledThreadKeys);
   for (const listener of silentScheduleListeners) {
     listener();
   }
@@ -69,6 +76,10 @@ export function setSilentScheduleTargets(input: {
 
 export function getSilentScheduleConversationIds(): ReadonlySet<string> {
   return silentScheduleConversationIds;
+}
+
+export function getScheduledTaskThreadKeys(): ReadonlySet<string> {
+  return scheduledTaskThreadKeys;
 }
 
 export function getSilentScheduleTaskIds(): ReadonlySet<string> {

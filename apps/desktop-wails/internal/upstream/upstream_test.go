@@ -568,3 +568,87 @@ func TestBootstrapPipeStrategyAndWindowsPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestSupervisorRestartWithEntryHotSwapAndRollback(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node binary not available in PATH")
+	}
+
+	tmpDir := t.TempDir()
+	writeMockServer := func(dirName, version string) string {
+		distDir := filepath.Join(tmpDir, dirName, "dist")
+		if err := os.MkdirAll(distDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		entry := filepath.Join(distDir, "bin.mjs")
+		script := `import fs from "node:fs";
+import http from "node:http";
+const fdIdx = process.argv.indexOf("--bootstrap-fd");
+const bootFd = Number(process.argv[fdIdx + 1]);
+let raw = "";
+const s = fs.createReadStream(null, { fd: bootFd, encoding: "utf8" });
+s.on("data", (c) => { raw += c; });
+s.on("end", () => {
+  const boot = JSON.parse(raw.trim());
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/.well-known/t3/environment") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ environmentId: "env-ota-test", serverVersion: ` + "`" + version + "`" + ` }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  srv.listen(boot.port, boot.host);
+});
+`
+		if err := os.WriteFile(entry, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+
+	v1Entry := writeMockServer("srv-v1", "26.1227.1")
+	v2Entry := writeMockServer("srv-v2", "26.1227.5")
+	badDir := filepath.Join(tmpDir, "srv-bad", "dist")
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	badEntry := filepath.Join(badDir, "bin.mjs")
+	if err := os.WriteFile(badEntry, []byte("process.exit(1);\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sup := NewSupervisor(Options{
+		EntryPath:        v1Entry,
+		BaseDir:          tmpDir,
+		BootstrapSecret:  "ota-restart-secret",
+		ReadinessTimeout: 5 * time.Second,
+		PollInterval:     25 * time.Millisecond,
+		StopGraceTimeout: 1 * time.Second,
+	})
+	defer func() { _ = sup.Stop(context.Background()) }()
+
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("Start v1: %v", err)
+	}
+	if st := sup.Status(); !st.Ready || st.ServerVersion != "26.1227.1" {
+		t.Fatalf("expected v1 ready, got %+v", st)
+	}
+
+	// Hot-swap to v2 OTA server bundle.
+	if err := sup.RestartWithEntry(context.Background(), v2Entry); err != nil {
+		t.Fatalf("RestartWithEntry v2: %v", err)
+	}
+	if st := sup.Status(); !st.Ready || st.ServerVersion != "26.1227.5" || filepath.Clean(st.EntryPath) != filepath.Clean(v2Entry) {
+		t.Fatalf("expected v2 ready after hot-swap, got %+v", st)
+	}
+
+	// Failing OTA entry automatically rolls back to v2 so the desktop stays healthy.
+	if err := sup.RestartWithEntry(context.Background(), badEntry); err == nil {
+		t.Fatal("expected RestartWithEntry to fail for crashing server entry")
+	}
+	if st := sup.Status(); !st.Ready || st.ServerVersion != "26.1227.5" || filepath.Clean(st.EntryPath) != filepath.Clean(v2Entry) {
+		t.Fatalf("expected automatic rollback to v2, got %+v", st)
+	}
+}

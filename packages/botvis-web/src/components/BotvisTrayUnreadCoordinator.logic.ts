@@ -5,6 +5,8 @@ import {
   countProjectBadges,
   isBotvisInternalThread,
   isListedThread,
+  isScheduleChildConversationId,
+  isScheduledTaskExecutionThread,
   isThreadClaimed,
   resolveProjectThreadBadge,
   type SidebarViewCategoryBadgeCounts,
@@ -42,6 +44,7 @@ export interface TrayUnreadBuildInput {
   readonly threadLastVisitedAtById: Readonly<Record<string, string>>;
   readonly livePreviewByThreadKey?: Readonly<Record<string, string | null>> | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
+  readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
   readonly t: BotvisTextTranslator;
   readonly nowMs?: number;
 }
@@ -116,6 +119,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
     threadLastVisitedAtById,
     livePreviewByThreadKey,
     silentConversationIds,
+    scheduledTaskThreadKeys,
     t,
   } = input;
   const nowMs = input.nowMs ?? Date.now();
@@ -151,7 +155,8 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
       thread.sidebarHidden === true ||
-      !isListedThread(thread)
+      !isListedThread(thread) ||
+      isScheduledTaskExecutionThread(thread, scheduledTaskThreadKeys)
     ) {
       continue;
     }
@@ -159,6 +164,7 @@ export function buildTrayUnreadState(input: TrayUnreadBuildInput): DesktopTrayUn
     const key = `${thread.environmentId}:${thread.id}`;
     const convId = conversationIdForHostThread(thread);
     if (convId) {
+      if (isScheduleChildConversationId(convId)) continue;
       const conv = convById.get(convId);
       const bot = conv?.botId ? botsById.get(conv.botId) : undefined;
       if (!bot || bot.enabled === false) continue;
@@ -479,6 +485,7 @@ export function buildSidebarCategoryBadgeCounts(
     threadLastVisitedAtById,
     livePreviewByThreadKey,
     silentConversationIds,
+    scheduledTaskThreadKeys,
     taskCounts,
   } = input;
   const nowMs = input.nowMs ?? Date.now();
@@ -501,6 +508,7 @@ export function buildSidebarCategoryBadgeCounts(
       threads,
       claimedThreadKeys,
       threadLastVisitedAtById,
+      scheduledTaskThreadKeys,
       nowMs,
     }),
     tasks: {

@@ -305,6 +305,7 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   readonly accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
   readonly disabledInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
   readonly selectableUnavailableInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
+  readonly initialOpen?: boolean | undefined;
   readonly onSelectAccount: (instanceId: ProviderInstanceId) => void;
   readonly onAccountSelectionModeChange?:
     | ((mode: ModelPickerAccountSelectionMode, instanceId: ProviderInstanceId) => void)
@@ -314,7 +315,9 @@ export const ModelPickerAccountSwitcher = memo(function ModelPickerAccountSwitch
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
-  const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
+  const [openGroupKey, setOpenGroupKey] = useState<string | null>(() =>
+    props.initialOpen === true ? props.group.key : null,
+  );
   const isMultiAccount = props.group.entries.length > 1;
   const isOpen = isMultiAccount && openGroupKey === props.group.key;
   const isControlledMode = props.accountSelectionMode !== undefined;

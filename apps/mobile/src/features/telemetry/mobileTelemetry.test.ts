@@ -253,4 +253,14 @@ describe("mobileTelemetry", () => {
       ),
     ).toBe(true);
   });
+
+  it("suppresses default telemetry pings on China Android builds unless explicitly opted in", async () => {
+    const { client, fetchSpy } = createTestClient({
+      os: "android",
+      isChinaAndroid: true,
+      env: {},
+    });
+    expect(await client.sendPingIfDue()).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

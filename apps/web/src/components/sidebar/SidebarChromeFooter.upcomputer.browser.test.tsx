@@ -3,9 +3,12 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import {
+  getSidebarViewMode,
   resetSidebarViewModeForTest,
   setSidebarFeedbackUnreadCount,
+  setSidebarViewUnreadCounts,
 } from "../../sidebarViewMode/sidebarViewMode";
+import { persistClientSettingsPatch } from "../../hooks/useSettings";
 import {
   COMPACT_FOOTER_STATES,
   FULL_FOOTER_STATES,
@@ -178,5 +181,37 @@ it("header More actions opens the full secondary menu (including embedded host s
     await expect.element(page.getByTestId("sidebar-more-feedback-badge")).toHaveTextContent("3");
   } finally {
     setSidebarFeedbackUnreadCount(0);
+  }
+});
+
+it("shows hidden Tasks tab unread badge on the More actions icon and switches back to Tasks view when clicked", async () => {
+  resetSidebarViewModeForTest("bots");
+  setSidebarFeedbackUnreadCount(0);
+  setSidebarViewUnreadCounts({
+    bots: { pendingApproval: 0, running: 0, unread: 0 },
+    projects: { pendingApproval: 0, running: 0, unread: 0 },
+    tasks: { pendingApproval: 0, running: 0, unread: 12 },
+  });
+  await persistClientSettingsPatch({ sidebarHiddenViewModes: ["tasks"] });
+  try {
+    await using screen = await render(
+      <SidebarProvider>
+        <div data-sidebar-compact="false" className="w-64">
+          <SidebarChromeHeader isElectron={false} />
+        </div>
+      </SidebarProvider>,
+    );
+    await expect
+      .element(screen.getByTestId("sidebar-more-actions-feedback-badge"))
+      .toHaveTextContent("12");
+    await userEvent.click(screen.getByRole("button", { name: "More actions (12)" }));
+    await expect
+      .element(page.getByTestId("sidebar-more-view-mode-tasks-badge"))
+      .toHaveTextContent("12");
+    await userEvent.click(page.getByTestId("sidebar-more-view-mode-tasks"));
+    expect(getSidebarViewMode()).toBe("tasks");
+  } finally {
+    await persistClientSettingsPatch({ sidebarHiddenViewModes: [] });
+    resetSidebarViewModeForTest("bots");
   }
 });

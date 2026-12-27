@@ -14,27 +14,33 @@ import type {
   HomeListFilterMenuProject,
 } from "./home-list-filter-menu";
 import { ProjectFilterSheet } from "./ProjectFilterSheet";
+import { BOT_SESSIONS_FILTER_KEY, type BotFilterOptionSummary } from "./projectFilterSheet.logic";
+import { useBotvisMobileText } from "../botvis/i18n";
 
 export function ThreadListFilters(props: {
   readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
   readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+  readonly botSummary?: BotFilterOptionSummary | undefined;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
+  readonly hideProjectChip?: boolean | undefined;
   /** List padding the scroller bleeds through so pills start where row content does. */
   readonly gutter: number;
 }) {
   const gt = useGT();
+  const t = useBotvisMobileText();
   const { themeAppearance } = useAppearancePreferences();
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
   );
-  const selectedProject = props.projects.find(
-    (project) => project.key === props.selectedProjectKey,
-  );
+  const isBotScopeSelected = props.selectedProjectKey === BOT_SESSIONS_FILTER_KEY;
+  const selectedProject = isBotScopeSelected
+    ? undefined
+    : props.projects.find((project) => project.key === props.selectedProjectKey);
   const selectedProjectIcon =
     selectedProject?.representative && !selectedProject.isScratch ? (
       <ProjectFavicon
@@ -83,21 +89,28 @@ export function ThreadListFilters(props: {
             }
           }}
         />
-        <Chip
-          label={selectedProject?.label ?? gt("All projects")}
-          accessibilityLabel={gt("Filter threads by project")}
-          selected={selectedProject !== undefined}
-          leading={selectedProjectIcon}
-          icon={selectedProject?.isScratch ? "folder" : undefined}
-          trailingIcon="chevron.down"
-          glass
-          colorScheme={themeAppearance}
-          onPress={() => {
-            void Haptics.selectionAsync().catch(() => {});
-            setProjectSheetOpen(true);
-          }}
-        />
-        {props.selectedEnvironmentId !== null || props.selectedProjectKey !== null ? (
+        {props.hideProjectChip ? null : (
+          <Chip
+            label={
+              isBotScopeSelected
+                ? t("Bot Sessions", "Bot 会话")
+                : (selectedProject?.label ?? t("Projects & Bots", "项目 / Bot"))
+            }
+            accessibilityLabel={gt("Filter threads by project")}
+            selected={isBotScopeSelected || selectedProject !== undefined}
+            leading={selectedProjectIcon}
+            icon={isBotScopeSelected ? "robot" : selectedProject?.isScratch ? "folder" : undefined}
+            trailingIcon="chevron.down"
+            glass
+            colorScheme={themeAppearance}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              setProjectSheetOpen(true);
+            }}
+          />
+        )}
+        {props.selectedEnvironmentId !== null ||
+        (!props.hideProjectChip && props.selectedProjectKey !== null) ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt("Reset thread filters")}
@@ -114,6 +127,7 @@ export function ThreadListFilters(props: {
       <ProjectFilterSheet
         visible={projectSheetOpen}
         projects={props.projects}
+        botSummary={props.botSummary}
         selectedProjectKey={props.selectedProjectKey}
         onSelect={props.onProjectChange}
         onNewThreadInProject={props.onNewThreadInProject}

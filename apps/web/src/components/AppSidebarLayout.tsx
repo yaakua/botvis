@@ -49,6 +49,7 @@ import { useCloseMobileSidebarOnNavigate } from "./sidebar/closeMobileSidebarOnN
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import { productSurface } from "../product/productFlags";
+import { ProductSecondarySidebar } from "../product/ProductSlots";
 import {
   sidebarTriggerShown,
   useAdaptiveSidebar,
@@ -520,6 +521,7 @@ export function AppSidebarLayout({
               <ThreadSidebar routeReveal={sidebarRouteReveal} />
               <SidebarRail onDoubleClick={adaptiveSidebar?.reset ?? resetSidebarWidth} />
             </Sidebar>
+            <ProductSecondarySidebar />
           </>
         ) : null}
         {children}

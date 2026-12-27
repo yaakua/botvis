@@ -3505,7 +3505,7 @@ it.effect(
       assert.deepEqual(page1.threadIds, [id("pinned-old"), id("approval-recent")]);
       assert.isNotNull(page1.nextCursor);
 
-      // Page 2 using keyset cursor -> no duplicates, no skips
+      // Page 2 using keyset cursor -> no duplicates, no skips (running & unread before idle)
       const page2 = yield* store.queryThreadSessions({
         timeRange: "3d",
         status: "all",
@@ -3513,7 +3513,7 @@ it.effect(
         limit: 2,
       });
       assert.equal(page2.hasMore, true);
-      assert.deepEqual(page2.threadIds, [id("unread-recent-1"), id("unread-recent-2")]);
+      assert.deepEqual(page2.threadIds, [id("running-old"), id("unread-recent-1")]);
 
       // Page 3 -> remaining rows and hasMore=false
       const page3 = yield* store.queryThreadSessions({
@@ -3524,7 +3524,7 @@ it.effect(
       });
       assert.equal(page3.hasMore, false);
       assert.isNull(page3.nextCursor);
-      assert.deepEqual(page3.threadIds, [id("idle-recent"), id("running-old")]);
+      assert.deepEqual(page3.threadIds, [id("unread-recent-2"), id("idle-recent")]);
 
       // Filter by status=unread in 3d vs all
       const unread3d = yield* store.queryThreadSessions({

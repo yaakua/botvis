@@ -496,7 +496,7 @@ describe("buildAllBotSessionsModel", () => {
     expect(model.items.map((item) => item.conversationId)).toEqual(["conv-live"]);
   });
 
-  it("unifies Bot conversations, Project threads, and Scheduled task runs with deduplication and pinned tile status", () => {
+  it("unifies Bot conversations and Project threads while excluding scheduled task runs from daily recent sessions and unread counts", () => {
     const bot = makeBot("bot-a", "Alpha Bot");
     const project = {
       id: "proj-web" as ProjectId,
@@ -506,7 +506,21 @@ describe("buildAllBotSessionsModel", () => {
       archivedAt: null,
     } as unknown as EnvironmentProject;
 
-    const botConv = makeConversation("conv-sched-1", "bot-a", "Daily digest", {
+    const regularBotConv = makeConversation("conv-regular-1", "bot-a", "Architecture Q&A", {
+      createdAt: "2026-12-17T09:10:00.000Z",
+      updatedAt: "2026-12-17T11:00:00.000Z",
+    });
+    const regularBotThread = makeThread("conv-regular-1", {
+      title: "Architecture Q&A",
+      lastVisitedAt: "2026-12-17T10:00:00.000Z",
+      latestRun: {
+        runId: "r-bot" as NonNullable<EnvironmentThreadShell["latestRun"]>["runId"],
+        status: "completed",
+        completedAt: "2026-12-17T11:00:00.000Z",
+      } as NonNullable<EnvironmentThreadShell["latestRun"]>,
+      updatedAt: "2026-12-17T11:00:00.000Z",
+    });
+    const schedBotConv = makeConversation("conv-sched-1", "bot-a", "Daily digest", {
       createdAt: "2026-12-17T09:00:00.000Z",
       updatedAt: "2026-12-17T10:00:00.000Z",
     });
@@ -588,30 +602,30 @@ describe("buildAllBotSessionsModel", () => {
 
     const model = buildAllBotSessionsModel({
       bots: [bot],
-      conversations: [botConv],
-      threads: [projectThread],
+      conversations: [regularBotConv, schedBotConv],
+      threads: [regularBotThread, projectThread],
       projects: [project],
       taskRuns,
       nowMs: NOW_MS,
     });
 
-    expect(model.items).toHaveLength(3);
+    expect(model.items).toHaveLength(2);
     expect(model.unreadItems.map((item) => item.id)).toEqual([
       "project:env-1:thread-proj-1",
-      "bot:conv-sched-1",
+      "bot:conv-regular-1",
     ]);
-    expect(model.processingItems.map((item) => item.id)).toEqual(["schedule:run-standalone"]);
-    expect(model.sourceCounts).toEqual({ bot: 0, project: 1, schedule: 2 });
+    expect(model.processingItems).toEqual([]);
+    expect(model.sourceCounts).toEqual({ bot: 1, project: 1, schedule: 0 });
 
     const t = (_en: string, zh: string) => zh;
     const pinnedStatus = resolveAllSessionsPinnedStatus(model, t);
     expect(pinnedStatus.kind).toBe("unread");
     expect(pinnedStatus.count).toBe(2);
     expect(pinnedStatus.compactLabel).toBe("2 未读");
-    expect(pinnedStatus.fullLabel).toBe("2 条未读 · 1 个处理中");
+    expect(pinnedStatus.fullLabel).toBe("2 条未读");
   });
 
-  it("surfaces silent running scheduled runs while processing and hides silent completed runs", () => {
+  it("excludes all scheduled task child conversations (both running and completed) from daily recent sessions", () => {
     const bot = makeBot("bot-ops", "服务器监控");
     const silentRunningConv = makeConversation(
       "conv_sched_task-silent-run",
@@ -695,12 +709,8 @@ describe("buildAllBotSessionsModel", () => {
     });
 
     expect(model.unreadItems).toEqual([]);
-    expect(model.processingItems.map((item) => item.id)).toEqual([
-      "bot:conv_sched_task-silent-run",
-    ]);
-    expect(model.processingItems[0]?.sourceKind).toBe("schedule");
-    expect(model.processingItems[0]?.status).toBe("running");
-    expect(model.items.map((item) => item.id)).toEqual(["bot:conv_sched_task-silent-run"]);
+    expect(model.processingItems).toEqual([]);
+    expect(model.items).toEqual([]);
   });
 
   it("surfaces conversations with pending confirmations as attention/needsConfirmation instead of unread", () => {

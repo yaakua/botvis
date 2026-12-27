@@ -5,6 +5,8 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as JsonSchema from "effect/JsonSchema";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -12,18 +14,26 @@ import {
   hiddenFromOutsideClients,
   McpInvocationContext,
   McpToolAccess,
+  registerToolSearchFilter,
   resultToolkitRegistration,
+  ServerSettingsService,
   ThreadManagementService,
+  toolListVisibility,
 } from "../../../../apps/server/src/extensionApi.ts";
+import { resolveCodexCallerContext } from "../computerUse/CodexNativeComputerUse.ts";
 import type { ComputerUseInteractionMode } from "../computerUse/ComputerUsePolicy.ts";
 import {
   ComputerUseService,
+  type ComputerUseServiceShape,
   type ComputerUseToolResult,
 } from "../computerUse/ComputerUseService.ts";
 import {
+  COMPUTER_USE_TOOL_NAMES,
   COMPUTER_USE_TOOLS,
   type ComputerUseToolDefinition,
 } from "../computerUse/ComputerUseToolDefinitions.ts";
+
+const COMPUTER_USE_TOOL_NAME_SET = new Set<string>(COMPUTER_USE_TOOL_NAMES);
 
 /** The calling thread's modes, read on every call. */
 export interface ComputerUseSession {
@@ -178,11 +188,68 @@ const ComputerUseToolkitHandlersLive = McpToolAccess.toLayer(
   }),
 );
 
+export const shouldExposeComputerUseForCurrentCaller = Effect.fn(
+  "ComputerUseMcpTools.shouldExpose",
+)(function* (
+  computerUse: ComputerUseServiceShape,
+  serverSettings: Option.Option<ServerSettingsService["Service"]>,
+) {
+  const scope = yield* Effect.serviceOption(McpInvocationContext);
+  const providerInstanceId = Option.getOrUndefined(scope)?.thread?.providerInstanceId;
+  if (!providerInstanceId) return true;
+  const providerInstances = Option.isSome(serverSettings)
+    ? yield* serverSettings.value.getSettings.pipe(
+        Effect.map((s) => s.providerInstances as Record<string, unknown> | undefined),
+        Effect.orElseSucceed(() => undefined),
+      )
+    : undefined;
+  const codex = resolveCodexCallerContext(providerInstanceId, providerInstances);
+  if (!codex.isCodex) return true;
+  const defer = yield* Effect.tryPromise({
+    try: () =>
+      computerUse.shouldDeferToCodexNative(
+        codex.codexHome ? { codexHome: codex.codexHome } : undefined,
+      ),
+    catch: () => false,
+  }).pipe(Effect.orElseSucceed(() => false));
+  return !defer;
+});
+
+/**
+ * Hides Botvis's duplicate `computer_*` tools from Codex `tools/list` when
+ * `preferCodexNative` is enabled and Codex's own native computer-use MCP is healthy.
+ */
+const layerCodexNativeToolVisibility = toolListVisibility(
+  Effect.gen(function* () {
+    const computerUse = yield* ComputerUseService;
+    const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
+    return (toolName: string) =>
+      COMPUTER_USE_TOOL_NAME_SET.has(toolName)
+        ? shouldExposeComputerUseForCurrentCaller(computerUse, serverSettings)
+        : Effect.succeed(true);
+  }),
+);
+
+/** Also hides duplicate `computer_*` tools from `tool_search` during Codex sessions. */
+const layerCodexNativeSearchFilter = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const computerUse = yield* ComputerUseService;
+    const serverSettings = yield* Effect.serviceOption(ServerSettingsService);
+    yield* registerToolSearchFilter((toolName) =>
+      COMPUTER_USE_TOOL_NAME_SET.has(toolName)
+        ? shouldExposeComputerUseForCurrentCaller(computerUse, serverSettings)
+        : Effect.succeed(true),
+    );
+  }),
+);
+
 /**
  * The computer_* tools on the core MCP server every provider session receives.
- * Each call reads the calling thread's current modes.
+ * Each call reads the calling thread's current modes, and Codex sessions
+ * automatically hide duplicates when Codex's own native computer-use is healthy.
  */
-export const ComputerUseMcpToolsLive = resultToolkitRegistration(
-  ComputerUseToolkit,
-  ComputerUseToolkitHandlersLive,
+export const ComputerUseMcpToolsLive = Layer.mergeAll(
+  resultToolkitRegistration(ComputerUseToolkit, ComputerUseToolkitHandlersLive),
+  layerCodexNativeToolVisibility,
+  layerCodexNativeSearchFilter,
 );

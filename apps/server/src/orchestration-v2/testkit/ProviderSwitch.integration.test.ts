@@ -4029,8 +4029,12 @@ describe("orchestration v2 provider switching", () => {
       { background: false, queued: false, sharedHistory: false },
     ],
     [
-      "refuses the hand-off while the previous instance still runs background work",
+      "keeps a busy previous session running when an immediate hand-off starts",
       { background: true, queued: false, sharedHistory: false },
+    ],
+    [
+      "falls back to a context hand-off when an immediate account switch sees background work on shared history",
+      { background: true, queued: false, sharedHistory: true },
     ],
     [
       "keeps a busy previous session running when a queued hand-off starts",
@@ -4205,17 +4209,32 @@ describe("orchestration v2 provider switching", () => {
           // Native subagents live only in the adapter's roster, so the projection's
           // pendingBackgroundTasks stays empty while the probe still reports work.
           assert.deepEqual(afterFirst.providerThreads[0]?.pendingBackgroundTasks ?? [], []);
-          const refused = yield* send(2, secondSelection, ":refused").pipe(Effect.flip);
-          assert.include(String(refused.cause), "still running background agents or commands");
-          const unchanged = yield* orchestrator.getThreadProjection(handoffThreadId);
-          assert.lengthOf(unchanged.runs, 1);
-          assert.deepEqual(yield* Ref.get(closedSessions), []);
-          assert.equal(unchanged.thread.providerInstanceId, CLAUDE_MODEL_SELECTION.instanceId);
+          yield* send(2, secondSelection);
+          yield* worker.drain();
+          const afterSecond = yield* waitForIdle(handoffThreadId);
+          yield* worker.drain();
+          const projection = yield* orchestrator.getThreadProjection(handoffThreadId);
+
           assert.deepEqual(
-            unchanged.providerSessions.map((session) => [session.id, session.status]),
-            [[firstSession!.id, "ready"]],
+            projection.runs.map((run) => [run.providerInstanceId, run.status]),
+            [
+              [CLAUDE_MODEL_SELECTION.instanceId, "completed"],
+              [secondSelection.instanceId, "completed"],
+            ],
           );
-          yield* Ref.set(backgroundWork, false);
+          assert.lengthOf(afterSecond.contextHandoffs, 1);
+          // Detaching would end the background work, so the busy first session stays up while the
+          // target instance runs in its own session with a context handoff.
+          assert.deepEqual(yield* Ref.get(closedSessions), []);
+          assert.include(
+            projection.providerSessions.map((session) => session.id),
+            firstSession!.id,
+          );
+          assert.include(
+            projection.providerSessions.map((session) => session.providerInstanceId),
+            secondSelection.instanceId,
+          );
+          return;
         }
 
         yield* send(2, secondSelection);

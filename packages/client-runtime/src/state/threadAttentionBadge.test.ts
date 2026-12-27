@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   resolveThreadAttentionCategory,
+  sortThreadsByAttentionPriority,
   summarizeThreadAttentionBadge,
   type ThreadAttentionInput,
 } from "./threadAttentionBadge.ts";
@@ -131,5 +132,131 @@ describe("threadAttentionBadge", () => {
       now: NOW,
     });
     expect(summary.totalBadgeCount).toBe(0);
+  });
+
+  it("sorts attention, running, and unread threads ahead of read idle threads while preserving bucket order", () => {
+    const readNewest = { id: "read-new", ...makeThread() };
+    const readOlder = { id: "read-old", ...makeThread() };
+    const unread = {
+      id: "unread",
+      ...makeThread({
+        latestRun: {
+          runId: "run-done",
+          status: "completed",
+          requestedAt: "2026-12-10T11:10:00.000Z",
+          startedAt: "2026-12-10T11:10:01.000Z",
+          completedAt: "2026-12-10T11:20:00.000Z",
+        } as ThreadAttentionInput["latestRun"],
+        lastVisitedAt: "2026-12-10T11:00:00.000Z",
+      }),
+    };
+    const running = {
+      id: "running",
+      ...makeThread({
+        runtime: {
+          status: "running",
+          activeRunId: "run-1",
+          providerInstanceId: "codex",
+          providerName: "codex",
+          lastError: null,
+          updatedAt: NOW,
+        } as ThreadAttentionInput["runtime"],
+      }),
+    };
+    const limited = {
+      id: "limited",
+      ...makeThread({
+        runtime: {
+          status: "failed",
+          activeRunId: null,
+          providerInstanceId: "codex",
+          providerName: "codex",
+          lastError: "Usage limit",
+          lastErrorClass: "usage_limit",
+          updatedAt: NOW,
+        } as ThreadAttentionInput["runtime"],
+      }),
+    };
+
+    const sorted = sortThreadsByAttentionPriority(
+      [readNewest, unread, readOlder, running, limited],
+      { now: NOW },
+    );
+
+    expect(sorted.map((thread) => thread.id)).toEqual([
+      "limited",
+      "running",
+      "unread",
+      "read-new",
+      "read-old",
+    ]);
+
+    const mobileSorted = sortThreadsByAttentionPriority(
+      [readNewest, running, readOlder, unread, limited],
+      { now: NOW, priorityOrder: "attention_unread_running" },
+    );
+
+    expect(mobileSorted.map((thread) => thread.id)).toEqual([
+      "limited",
+      "unread",
+      "running",
+      "read-new",
+      "read-old",
+    ]);
+  });
+
+  it("clears usage_limit attention once visited, snoozed, or scheduled to auto-resume", () => {
+    const unseenLimit = makeThread({
+      runtime: {
+        status: "failed",
+        lastErrorClass: "usage_limit",
+        usageLimitResetAt: "2026-12-10T16:00:00.000Z",
+        activeRunId: null,
+        providerInstanceId: "codex",
+        providerName: "codex",
+        lastError: "limit reached",
+        updatedAt: "2026-12-10T11:20:00.000Z",
+      } as ThreadAttentionInput["runtime"],
+      latestRun: {
+        runId: "run-limit",
+        status: "failed",
+        requestedAt: "2026-12-10T11:10:00.000Z",
+        startedAt: "2026-12-10T11:10:01.000Z",
+        completedAt: "2026-12-10T11:20:00.000Z",
+      } as ThreadAttentionInput["latestRun"],
+      lastVisitedAt: "2026-12-10T11:00:00.000Z",
+    });
+
+    expect(resolveThreadAttentionCategory(unseenLimit, { now: NOW })).toBe("attention");
+    expect(
+      resolveThreadAttentionCategory(
+        { ...unseenLimit, lastVisitedAt: "2026-12-10T11:25:00.000Z" },
+        { now: NOW },
+      ),
+    ).toBe("idle");
+    expect(
+      resolveThreadAttentionCategory(
+        {
+          ...unseenLimit,
+          snoozedAt: "2026-12-10T11:25:00.000Z",
+          snoozedUntil: "2026-12-10T16:00:00.000Z",
+        },
+        { now: NOW },
+      ),
+    ).toBe("idle");
+    expect(
+      resolveThreadAttentionCategory(
+        {
+          ...unseenLimit,
+          limitRecovery: {
+            runId: "run-limit" as never,
+            resetAt: "2026-12-10T16:00:00.000Z",
+            autoResume: true,
+            snooze: false,
+          },
+        },
+        { now: NOW },
+      ),
+    ).toBe("idle");
   });
 });

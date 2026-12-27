@@ -7,6 +7,7 @@ import {
   buildProjectLookup,
   isBotvisInternalThread,
   isListedThread,
+  isScheduledTaskExecutionThread,
   isThreadClaimed,
   isThreadPendingApprovalOrInput,
   resolveProjectThreadBadge,
@@ -840,8 +841,26 @@ export function buildAllBotSessionsModel(
     }
   }
 
+  // Collect all scheduled task thread keys and conversation IDs so scheduled task
+  // execution records are excluded from daily recent sessions & unread counts.
+  const scheduledTaskThreadKeys = new Set<string>();
+  const scheduledConvIds = new Set<string>();
+  for (const run of taskRuns) {
+    if (run.threadId && run.environmentId) {
+      scheduledTaskThreadKeys.add(`${run.environmentId}:${run.threadId}`);
+    }
+    if (run.conversationId) {
+      scheduledConvIds.add(run.conversationId);
+    }
+  }
+
   const activeConversations = conversations.filter(
-    (conv) => !conv.archivedAt && conv.botId !== null && botById.has(conv.botId),
+    (conv) =>
+      !conv.archivedAt &&
+      conv.botId !== null &&
+      botById.has(conv.botId) &&
+      !isScheduleChildConversationId(conv.id) &&
+      !scheduledConvIds.has(conv.id),
   );
 
   const convCountByBotId = new Map<string, number>();
@@ -1104,7 +1123,7 @@ export function buildAllBotSessionsModel(
     });
   }
 
-  // 2. Project threads (including host scheduled task threads).
+  // 2. Project threads (excluding scheduled task execution records).
   for (const thread of threads) {
     if (
       thread.archivedAt !== null ||
@@ -1122,6 +1141,9 @@ export function buildAllBotSessionsModel(
     if (isBotvisInternalThread(thread)) {
       continue;
     }
+    if (isScheduledTaskExecutionThread(thread, scheduledTaskThreadKeys)) {
+      continue;
+    }
     if (claimedThreadKeys && isThreadClaimed(claimedThreadKeys, thread.environmentId, threadKey)) {
       continue;
     }
@@ -1131,14 +1153,11 @@ export function buildAllBotSessionsModel(
       continue;
     }
 
-    const matchedRun = taskRunByThreadKey.get(threadKey) ?? null;
-    if (matchedRun) {
-      consumedTaskRunKeys.add(matchedRun.key);
-    }
+    const matchedRun: SidebarTaskRunItem | null = null;
 
     const isCurrent = activeThreadKey !== null && activeThreadKey === threadKey;
     const localLastVisitedAt = threadLastVisitedAtById?.[threadKey];
-    let status = resolveProjectThreadStatus({
+    const status = resolveProjectThreadStatus({
       thread,
       isCurrent,
       nowMs,
@@ -1153,20 +1172,10 @@ export function buildAllBotSessionsModel(
     ) {
       continue;
     }
-    if (matchedRun) {
-      const runStatus = resolveScheduleRunStatus({
-        run: matchedRun,
-        isCurrent,
-        localRunReadState,
-        threadLastVisitedAtById,
-      });
-      status = pickHigherPriorityStatus(status, runStatus);
-    }
 
     const hasActivity =
       status !== "idle" ||
       isCurrent ||
-      matchedRun !== null ||
       thread.visibleItemCount > 0 ||
       thread.latestRun !== null ||
       thread.source.latestVisibleMessage !== null;
@@ -1181,12 +1190,9 @@ export function buildAllBotSessionsModel(
       peekedReply: peekedReplyByThreadKey?.[threadKey],
       matchedRun,
     });
-    const isScheduled = matchedRun !== null;
-    const ownerName =
-      project?.title?.trim() || matchedRun?.scheduleName || thread.title.trim() || "Project";
-    const title = matchedRun?.scheduleName || thread.title.trim() || ownerName;
-    const createdAt =
-      thread.createdAt || matchedRun?.startedAt || matchedRun?.scheduledAt || thread.updatedAt;
+    const ownerName = project?.title?.trim() || thread.title.trim() || "Project";
+    const title = thread.title.trim() || ownerName;
+    const createdAt = thread.createdAt || thread.updatedAt;
     const lastActivityAt = resolveProjectThreadActivityAt(
       thread,
       latestReply.at,
@@ -1197,20 +1203,20 @@ export function buildAllBotSessionsModel(
 
     pushItem({
       id: `project:${threadKey}`,
-      sourceKind: isScheduled ? "schedule" : "project",
+      sourceKind: "project",
       conversationId: null,
       conversation: null,
       botId: null,
       bot: null,
       project,
       thread,
-      taskRun: matchedRun,
+      taskRun: null,
       ownerName,
       title,
       status,
       bucket,
       isCurrent,
-      isScheduled,
+      isScheduled: false,
       createdAt,
       lastActivityAt,
       latestReplyText: latestReply.text,
@@ -1219,47 +1225,12 @@ export function buildAllBotSessionsModel(
     });
   }
 
-  // 3. Standalone scheduled task runs (active + latest finished per schedule).
-  for (const run of activeOrLatestTaskRuns) {
-    if (consumedTaskRunKeys.has(run.key)) {
-      continue;
-    }
-    const bot = run.botId ? (botById.get(run.botId) ?? null) : null;
-    const status = resolveScheduleRunStatus({
-      run,
-      isCurrent: false,
-      localRunReadState,
-      threadLastVisitedAtById,
-    });
-    const createdAt = run.startedAt ?? run.scheduledAt;
-    const lastActivityAt = getTaskRunActivityAt(run);
-    const previewText = formatSidebarPreviewText(run.error ?? run.summary);
-    const ownerName = bot?.name ?? run.botName ?? run.scheduleName;
-    const bucket = resolveBucket(status);
-
-    pushItem({
-      id: `schedule:${run.key}`,
-      sourceKind: "schedule",
-      conversationId: run.conversationId,
-      conversation: null,
-      botId: bot?.id ?? run.botId,
-      bot,
-      project: null,
-      thread: null,
-      taskRun: run,
-      ownerName,
-      title: run.scheduleName,
-      status,
-      bucket,
-      isCurrent: false,
-      isScheduled: true,
-      createdAt,
-      lastActivityAt,
-      latestReplyText: previewText,
-      latestReplyRole: previewText ? "assistant" : null,
-      latestReplyAt: previewText ? lastActivityAt : null,
-    });
-  }
+  // Scheduled task execution records live exclusively under Tasks / Execution Records
+  // and are excluded from daily Recent Sessions & unread counts.
+  void activeOrLatestTaskRuns;
+  void consumedTaskRunKeys;
+  void taskRunByConvId;
+  void taskRunByThreadKey;
 
   unreadItems.sort(compareSessionsWithinBucket);
   processingItems.sort(compareSessionsWithinBucket);

@@ -33,8 +33,20 @@ it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", 
 
 it.each([
   [undefined, "Botvis", "botvis", "dev.botvis.mobile", "./assets/ios-splash-icon-prod.png"],
-  ["development", "Botvis Dev", "botvis-dev", "dev.botvis.mobile.dev", "./assets/ios-splash-icon-dev.png"],
-  ["preview", "Botvis Preview", "botvis-preview", "dev.botvis.mobile.preview", "./assets/ios-splash-icon-nightly.png"],
+  [
+    "development",
+    "Botvis Dev",
+    "botvis-dev",
+    "dev.botvis.mobile.dev",
+    "./assets/ios-splash-icon-dev.png",
+  ],
+  [
+    "preview",
+    "Botvis Preview",
+    "botvis-preview",
+    "dev.botvis.mobile.preview",
+    "./assets/ios-splash-icon-nightly.png",
+  ],
   ["production", "Botvis", "botvis", "dev.botvis.mobile", "./assets/ios-splash-icon-prod.png"],
 ])(
   "keeps the Botvis branding and identifiers for APP_VARIANT=%j",
@@ -49,7 +61,9 @@ it.each([
       { scheme: "https", host: "app.botvis.dev", pathPrefix: "/threads/" },
     ]);
     const splashPlugin = config.plugins?.find(
-      (plugin): plugin is [string, { image?: string; imageWidth?: number; dark?: { image?: string } }] =>
+      (
+        plugin,
+      ): plugin is [string, { image?: string; imageWidth?: number; dark?: { image?: string } }] =>
         Array.isArray(plugin) && plugin[0] === "expo-splash-screen",
     );
     expect(splashPlugin?.[1]?.image).toBe(expectedSplashIcon);
@@ -100,4 +114,22 @@ it("declares Simplified Chinese and English iOS InfoPlist localizations for App 
     en: "./locales/en.json",
     "zh-Hans": "./locales/zh-Hans.json",
   });
+});
+
+it("enables China Android compliance config, strips Google push/referrer perms, and sets versionCode when BOTVIS_ANDROID_CN=1", async () => {
+  vi.stubEnv("BOTVIS_ANDROID_CN", "1");
+  const config = await loadConfig("production");
+  expect(config.android?.allowBackup).toBe(false);
+  expect(config.android?.versionCode).toBe(2);
+  expect(config.android?.blockedPermissions).toEqual(
+    expect.arrayContaining([
+      "android.permission.SYSTEM_ALERT_WINDOW",
+      "android.permission.READ_EXTERNAL_STORAGE",
+      "android.permission.WRITE_EXTERNAL_STORAGE",
+      "com.google.android.c2dm.permission.RECEIVE",
+      "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
+    ]),
+  );
+  expect(config.plugins).toContain("./plugins/withChinaRelease.cjs");
+  expect((config.extra as { androidCnBuild?: boolean })?.androidCnBuild).toBe(true);
 });

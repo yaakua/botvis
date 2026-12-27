@@ -10,10 +10,36 @@ import {
   parseMarkdownFileLink,
 } from "@t3tools/shared/markdownLinks";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
+import { mediaKindFromPath } from "@t3tools/shared/mediaPreview";
 import { hasRightToLeftLetter, textDirection } from "@t3tools/shared/textDirection";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
+
+const PARSED_AST_CACHE_LIMIT = 32;
+const parsedAstCache = new Map<string, Root>();
+
+/**
+ * Small LRU cache for read-only remark/GFM ASTs so sibling callers (such as
+ * `markdownImageSources` and `prepareNativeMarkdown*`) share one parse per message.
+ */
+function parseMarkdownAstCached(markdown: string): Root {
+  const cached = parsedAstCache.get(markdown);
+  if (cached !== undefined) {
+    parsedAstCache.delete(markdown);
+    parsedAstCache.set(markdown, cached);
+    return cached;
+  }
+  const ast = parser.parse(markdown);
+  parsedAstCache.set(markdown, ast);
+  if (parsedAstCache.size > PARSED_AST_CACHE_LIMIT) {
+    const oldestKey = parsedAstCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      parsedAstCache.delete(oldestKey);
+    }
+  }
+  return ast;
+}
 
 interface MarkdownEdit {
   readonly start: number;
@@ -436,16 +462,19 @@ function isInlineCodeFileLink(code: string, fileLink: RegExp): boolean {
 }
 
 export function markdownWithInlineFileLinks(markdown: string, fileLink: RegExp): string {
-  return transformNativeMarkdown(markdown, fileLink, false);
+  return transformNativeMarkdown(markdown, fileLink, false).markdown;
 }
 
 function transformNativeMarkdown(
   markdown: string,
   fileLink: RegExp | undefined,
   tableBreaks: boolean,
-): string {
+  embedLabel?: (href: string, standalone: boolean) => string | null,
+): { readonly markdown: string; readonly fileHrefs: ReadonlySet<string> } {
+  const fileHrefs = new Set<string>();
   const breakTables = tableBreaks && mayHaveTableUnderText(markdown);
   const hasHttpUrl = fileLink !== undefined && /https?:\/\//i.test(markdown);
+  const checkEmbeds = embedLabel !== undefined && markdown.includes("![");
   let linkFiles = false;
   let linkInlineUrls = false;
   if (fileLink) {
@@ -462,14 +491,52 @@ function transformNativeMarkdown(
   }
   const linkProseFiles = fileLink !== undefined && absoluteFilePathMatches(markdown).length > 0;
   const linkProseUrls = hasHttpUrl;
-  if (!linkFiles && !linkInlineUrls && !linkProseFiles && !linkProseUrls && !breakTables) {
-    return markdown;
+  if (
+    !linkFiles &&
+    !linkInlineUrls &&
+    !linkProseFiles &&
+    !linkProseUrls &&
+    !breakTables &&
+    !checkEmbeds
+  ) {
+    return { markdown, fileHrefs };
+  }
+  const root = parseMarkdownAstCached(markdown);
+  const topLevelBlocks = checkEmbeds ? new Set<MarkdownNode>(root.children) : null;
+  const definitions = new Map<string, string>();
+  if (checkEmbeds && markdown.includes("]:")) {
+    const collectDefinitions = (node: MarkdownNode) => {
+      if (node.type === "definition") {
+        const identifier = node.identifier.toUpperCase();
+        if (!definitions.has(identifier)) definitions.set(identifier, node.url);
+      }
+      if ("children" in node) node.children.forEach(collectDefinitions);
+    };
+    collectDefinitions(root);
   }
   const edits: MarkdownEdit[] = [];
   const fileEdits: MarkdownEdit[] = [];
   let rewritesPipe = false;
-  const visit = (node: MarkdownNode) => {
-    if ((linkFiles || linkInlineUrls) && node.type === "inlineCode") {
+  const visit = (node: MarkdownNode, standalone = false, insideLink = false) => {
+    if (checkEmbeds && (node.type === "image" || node.type === "imageReference")) {
+      const href =
+        node.type === "image" ? node.url : definitions.get(node.identifier.toUpperCase());
+      const name = href === undefined ? null : embedLabel(href, standalone);
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (href !== undefined && name !== null && start !== undefined && end !== undefined) {
+        const text = name.replace(/[\\[\]`*_~|&<>]/g, "\\$&");
+        const url = href.replace(/[\\&]/g, "\\$&").replace(/</g, "%3C").replace(/>/g, "%3E");
+        const content = insideLink ? text : `[${text}](<${url}>)`;
+        const edit = { start, end, content };
+        edits.push(edit);
+        fileEdits.push(edit);
+        fileHrefs.add(href);
+        if (content.includes("|")) rewritesPipe = true;
+      }
+      return;
+    }
+    if (!insideLink && (linkFiles || linkInlineUrls) && node.type === "inlineCode") {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       const escaped = node.value.replace(/[\\[\]&]/g, "\\$&");
@@ -496,6 +563,7 @@ function transformNativeMarkdown(
         if (node.value.includes("|")) rewritesPipe = true;
       }
     } else if (
+      !insideLink &&
       (linkProseFiles || linkProseUrls) &&
       node.type === "text" &&
       node.position?.start.offset !== undefined
@@ -536,38 +604,55 @@ function transformNativeMarkdown(
         edits.push(edit);
         fileEdits.push(edit);
       }
-    } else if (
-      linkProseUrls &&
-      node.type === "link" &&
-      node.position?.start.offset !== undefined &&
-      node.position?.end.offset !== undefined
-    ) {
-      // remarkGfm parses bare `http://localhost:...` and CJK-adjacent URLs as autolink literals,
-      // while md4c requires an explicit Markdown link for them to be clickable.
-      const start = node.position.start.offset;
-      const raw = markdown.slice(start, node.position.end.offset);
+    } else if (node.type === "link" || node.type === "linkReference") {
+      let replacedAutolink = false;
       if (
-        /^https?:\/\//i.test(raw) &&
-        !bangBefore(markdown, start) &&
-        !hasUnclosedHtmlTagBefore(markdown, start)
+        !insideLink &&
+        linkProseUrls &&
+        node.type === "link" &&
+        node.position?.start.offset !== undefined &&
+        node.position?.end.offset !== undefined
       ) {
-        const match = proseUrlMatches(raw)[0];
-        if (match && match.index === 0) {
-          const escaped = match.url.replace(/[\\[\]&]/g, "\\$&");
-          const edit = {
-            start,
-            end: start + match.url.length,
-            content: `[${escaped}](${markdownDestination(match.url)})`,
-          };
-          edits.push(edit);
-          fileEdits.push(edit);
+        // remarkGfm parses bare `http://localhost:...` and CJK-adjacent URLs as autolink literals,
+        // while md4c requires an explicit Markdown link for them to be clickable.
+        const start = node.position.start.offset;
+        const raw = markdown.slice(start, node.position.end.offset);
+        if (
+          /^https?:\/\//i.test(raw) &&
+          !bangBefore(markdown, start) &&
+          !hasUnclosedHtmlTagBefore(markdown, start)
+        ) {
+          const match = proseUrlMatches(raw)[0];
+          if (match && match.index === 0) {
+            const escaped = match.url.replace(/[\\[\]&]/g, "\\$&");
+            const edit = {
+              start,
+              end: start + match.url.length,
+              content: `[${escaped}](${markdownDestination(match.url)})`,
+            };
+            edits.push(edit);
+            fileEdits.push(edit);
+            replacedAutolink = true;
+          }
         }
       }
-    } else if (node.type !== "link" && node.type !== "linkReference" && "children" in node)
+      // Still inspect nested image embeds inside links so non-image file embeds become plain text.
+      if (!replacedAutolink && checkEmbeds && "children" in node) {
+        for (const child of node.children) {
+          visit(child, false, true);
+        }
+      }
+    } else if ("children" in node) {
+      const childStandalone =
+        checkEmbeds &&
+        node.type === "paragraph" &&
+        node.children.length === 1 &&
+        topLevelBlocks!.has(node);
       node.children.forEach((child, index) => {
         const previous = node.children[index - 1];
         const start = child.position?.start;
         if (
+          !insideLink &&
           breakTables &&
           child.type === "table" &&
           previous?.type === "paragraph" &&
@@ -585,14 +670,19 @@ function transformNativeMarkdown(
             content: `${markers.trimEnd()}${ending}${markers}`,
           });
         }
-        visit(child);
+        visit(child, childStandalone, insideLink);
       });
+    }
   };
-  visit(parser.parse(markdown));
+  visit(root);
   // Rewritten pipes can change table structure, so preserve the original pass ordering.
-  if (breakTables && rewritesPipe)
-    return markdownWithTableBreaks(applyMarkdownEdits(markdown, fileEdits));
-  return applyMarkdownEdits(markdown, edits);
+  if (breakTables && rewritesPipe) {
+    return {
+      markdown: markdownWithTableBreaks(applyMarkdownEdits(markdown, fileEdits)),
+      fileHrefs,
+    };
+  }
+  return { markdown: applyMarkdownEdits(markdown, edits), fileHrefs };
 }
 
 // A delimiter row such as `|---|:--:|`, possibly inside a blockquote or list item.
@@ -616,7 +706,7 @@ function mayHaveTableUnderText(markdown: string): boolean {
 
 /** md4c starts tables only at paragraph starts; insert breaks to match GFM. */
 export function markdownWithTableBreaks(markdown: string): string {
-  return transformNativeMarkdown(markdown, undefined, true);
+  return transformNativeMarkdown(markdown, undefined, true).markdown;
 }
 
 // `>` covers a destination continued on a blockquote line.
@@ -670,15 +760,26 @@ export function markdownForNativeParsing(markdown: string): string {
 }
 
 export function parseMarkdownDocument(markdown: string): Root {
-  return parser.parse(markdownForNativeParsing(markdown));
+  return parseMarkdownAstCached(markdownForNativeParsing(markdown));
 }
 
 export function markdownForNativeRendering(markdown: string, fileLink: RegExp): string {
-  return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true);
+  return transformNativeMarkdown(markdownForNativeParsing(markdown), fileLink, true).markdown;
 }
 
 const NATIVE_MARKDOWN_CACHE_LIMIT = 128;
 const nativeMarkdownRenderCache = new Map<string, string>();
+const EMPTY_EMBED_FILE_HREFS: ReadonlySet<string> = new Set();
+
+interface CachedNativeMarkdownWithEmbeds {
+  readonly markdown: string;
+  readonly fileHrefs: ReadonlySet<string>;
+  readonly decisions: ReadonlyArray<
+    readonly [href: string, standalone: boolean, label: string | null]
+  >;
+}
+
+const nativeMarkdownEmbedCache = new Map<string, CachedNativeMarkdownWithEmbeds>();
 const COMMONMARK_BACKSLASH_ESCAPE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
 
 /**
@@ -701,6 +802,59 @@ export function prepareNativeMarkdownCached(markdown: string, fileLink: RegExp):
     }
   }
   return rendered;
+}
+
+/**
+ * Single-pass cached preprocessing for messages that may contain image/file embeds (`![`).
+ * Reuses the parsed remark AST across link/table/embed rewrites and validates cached embed
+ * labels in O(embeds) so remounting or recycling image-heavy rows skips all AST parsing.
+ */
+export function prepareNativeMarkdownWithEmbedsCached(
+  markdown: string,
+  fileLink: RegExp,
+  fileEmbedLabel: ((href: string, standalone: boolean) => string | null) | undefined,
+): { readonly markdown: string; readonly fileHrefs: ReadonlySet<string> } {
+  if (!fileEmbedLabel || !markdown.includes("![")) {
+    return {
+      markdown: prepareNativeMarkdownCached(markdown, fileLink),
+      fileHrefs: EMPTY_EMBED_FILE_HREFS,
+    };
+  }
+  const cached = nativeMarkdownEmbedCache.get(markdown);
+  if (
+    cached !== undefined &&
+    cached.decisions.every(
+      ([href, standalone, label]) => fileEmbedLabel(href, standalone) === label,
+    )
+  ) {
+    nativeMarkdownEmbedCache.delete(markdown);
+    nativeMarkdownEmbedCache.set(markdown, cached);
+    return { markdown: cached.markdown, fileHrefs: cached.fileHrefs };
+  }
+  const decisions: Array<readonly [href: string, standalone: boolean, label: string | null]> = [];
+  const recordingLabel = (href: string, standalone: boolean) => {
+    const label = fileEmbedLabel(href, standalone);
+    decisions.push([href, standalone, label]);
+    return label;
+  };
+  const normalized = markdownForNativeParsing(markdown);
+  const transformed = transformNativeMarkdown(normalized, fileLink, true, recordingLabel);
+  const rendered = markdownWithTextDirection(transformed.markdown);
+  const fileHrefs =
+    transformed.fileHrefs.size === 0 ? EMPTY_EMBED_FILE_HREFS : transformed.fileHrefs;
+  const entry: CachedNativeMarkdownWithEmbeds = {
+    markdown: rendered,
+    fileHrefs,
+    decisions,
+  };
+  nativeMarkdownEmbedCache.set(markdown, entry);
+  if (nativeMarkdownEmbedCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = nativeMarkdownEmbedCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      nativeMarkdownEmbedCache.delete(oldestKey);
+    }
+  }
+  return { markdown: rendered, fileHrefs };
 }
 
 /**
@@ -774,6 +928,283 @@ export function markdownWithFileEmbeds(
   }
   parts.push(markdown.slice(offset));
   return { markdown: parts.join(""), fileHrefs };
+}
+
+export type StandaloneMarkdownAudioSegment =
+  | { readonly kind: "markdown"; readonly markdown: string; readonly sourceOffset: number }
+  | {
+      readonly kind: "audio";
+      readonly href: string;
+      readonly alt: string | null;
+      readonly title: string | null;
+      readonly sourceOffset: number;
+    };
+
+const MAY_CONTAIN_AUDIO_MEDIA =
+  /data:audio\/|\.(?:mp3|wav|ogg|oga|flac|aac|m4a|opus|aiff|webm-audio|weba)(?:[^a-z0-9]|$)/i;
+const standaloneAudioSegmentsCache = new Map<
+  string,
+  ReadonlyArray<StandaloneMarkdownAudioSegment> | null
+>();
+
+/**
+ * Splits standalone top-level audio embeds (`![alt](track.mp3)` on their own paragraph) out of
+ * Markdown so mobile renders audio cards in normal flex layout instead of native block slots,
+ * whose estimated y-offset on Android can drift from rendered text segments and overlap prose.
+ */
+export function splitStandaloneMarkdownAudioEmbeds(
+  markdown: string,
+): ReadonlyArray<StandaloneMarkdownAudioSegment> | null {
+  if (!markdown.includes("![") || !MAY_CONTAIN_AUDIO_MEDIA.test(markdown)) return null;
+  const cached = standaloneAudioSegmentsCache.get(markdown);
+  if (cached !== undefined) {
+    standaloneAudioSegmentsCache.delete(markdown);
+    standaloneAudioSegmentsCache.set(markdown, cached);
+    return cached;
+  }
+  const root = parseMarkdownAstCached(markdown);
+  const definitions = new Map<string, { readonly url: string; readonly title: string | null }>();
+  const collectDefinitions = (node: MarkdownNode) => {
+    if (node.type === "definition") {
+      const identifier = node.identifier.toUpperCase();
+      if (!definitions.has(identifier)) {
+        definitions.set(identifier, { url: node.url, title: node.title ?? null });
+      }
+    }
+    if ("children" in node) node.children.forEach(collectDefinitions);
+  };
+  collectDefinitions(root);
+
+  const audioBlocks: Array<{
+    readonly start: number;
+    readonly end: number;
+    readonly href: string;
+    readonly alt: string | null;
+    readonly title: string | null;
+  }> = [];
+
+  for (const block of root.children) {
+    if (block.type !== "paragraph" || block.children.length !== 1) continue;
+    const child = block.children[0]!;
+    if (child.type !== "image" && child.type !== "imageReference") continue;
+    const definition =
+      child.type === "imageReference" ? definitions.get(child.identifier.toUpperCase()) : undefined;
+    const href = child.type === "image" ? child.url : definition?.url;
+    if (!href || mediaKindFromPath(href) !== "audio") continue;
+    const start = block.position?.start.offset;
+    const end = block.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    audioBlocks.push({
+      start,
+      end,
+      href,
+      alt: child.alt || null,
+      title: child.type === "image" ? (child.title ?? null) : (definition?.title ?? null),
+    });
+  }
+
+  if (audioBlocks.length === 0) {
+    standaloneAudioSegmentsCache.set(markdown, null);
+    if (standaloneAudioSegmentsCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
+      const oldestKey = standaloneAudioSegmentsCache.keys().next().value;
+      if (oldestKey !== undefined) standaloneAudioSegmentsCache.delete(oldestKey);
+    }
+    return null;
+  }
+
+  const replyDefinitions = definitions.size > 0 ? markdownReferenceDefinitions(markdown) : [];
+  const hasVisibleMarkdown = (slice: string) => {
+    if (slice.trim().length === 0) return false;
+    if (replyDefinitions.length === 0) return true;
+    return parser.parse(slice).children.some((node) => node.type !== "definition");
+  };
+
+  const segments: StandaloneMarkdownAudioSegment[] = [];
+  let cursor = 0;
+  for (const block of audioBlocks) {
+    const before = markdown.slice(cursor, block.start);
+    if (hasVisibleMarkdown(before)) {
+      segments.push({
+        kind: "markdown",
+        markdown: withReferenceDefinitions(before.trim(), replyDefinitions),
+        sourceOffset: cursor,
+      });
+    }
+    segments.push({
+      kind: "audio",
+      href: block.href,
+      alt: block.alt,
+      title: block.title,
+      sourceOffset: block.start,
+    });
+    cursor = block.end;
+  }
+  const trailing = markdown.slice(cursor);
+  if (hasVisibleMarkdown(trailing)) {
+    segments.push({
+      kind: "markdown",
+      markdown: withReferenceDefinitions(trailing.trim(), replyDefinitions),
+      sourceOffset: cursor,
+    });
+  }
+  standaloneAudioSegmentsCache.set(markdown, segments);
+  if (standaloneAudioSegmentsCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = standaloneAudioSegmentsCache.keys().next().value;
+    if (oldestKey !== undefined) standaloneAudioSegmentsCache.delete(oldestKey);
+  }
+  return segments;
+}
+
+export interface MobileMarkdownChunk {
+  readonly markdown: string;
+  readonly sourceOffset: number;
+}
+
+export const MOBILE_OVERSIZED_MARKDOWN_THRESHOLD = 6_000;
+export const MOBILE_MARKDOWN_CHUNK_TARGET_CHARS = 4_000;
+const MOBILE_MARKDOWN_HEADING_SPLIT_MIN_CHARS = 2_000;
+const oversizedMarkdownChunksCache = new Map<string, ReadonlyArray<MobileMarkdownChunk> | null>();
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
+const HEADING_LINE_RE = /^ {0,3}#{1,6}[ \t]/;
+const LIST_OR_QUOTE_OR_INDENT_RE = /^(?: {4,}|\t| {0,3}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t]))/;
+const TABLE_LINE_RE = /^ {0,3}\|/;
+
+/**
+ * Splits oversized Markdown at top-level blank lines outside code fences, tables,
+ * and list/blockquote continuations so mobile views stay small and isolated.
+ */
+export function splitOversizedMarkdownForMobile(
+  markdown: string,
+  options?: {
+    readonly thresholdChars?: number;
+    readonly targetChars?: number;
+  },
+): ReadonlyArray<MobileMarkdownChunk> | null {
+  const threshold = options?.thresholdChars ?? MOBILE_OVERSIZED_MARKDOWN_THRESHOLD;
+  const target = options?.targetChars ?? MOBILE_MARKDOWN_CHUNK_TARGET_CHARS;
+  if (markdown.length <= threshold) return null;
+
+  const isDefaultOptions =
+    threshold === MOBILE_OVERSIZED_MARKDOWN_THRESHOLD &&
+    target === MOBILE_MARKDOWN_CHUNK_TARGET_CHARS;
+  if (isDefaultOptions) {
+    const cached = oversizedMarkdownChunksCache.get(markdown);
+    if (cached !== undefined) {
+      oversizedMarkdownChunksCache.delete(markdown);
+      oversizedMarkdownChunksCache.set(markdown, cached);
+      return cached;
+    }
+  }
+
+  const lineStarts: number[] = [];
+  const lines: string[] = [];
+  let pos = 0;
+  while (pos <= markdown.length) {
+    const nl = markdown.indexOf("\n", pos);
+    if (nl === -1) {
+      lineStarts.push(pos);
+      lines.push(markdown.slice(pos));
+      break;
+    }
+    lineStarts.push(pos);
+    lines.push(markdown.slice(pos, nl));
+    pos = nl + 1;
+  }
+
+  // Track safe split offsets (character offset of the first non-blank line after a top-level blank line).
+  const safeSplits: Array<{ readonly offset: number; readonly beforeHeading: boolean }> = [];
+  let openFenceChar: string | null = null;
+  let openFenceLen = 0;
+  let sawBlankLine = false;
+  let prevNonBlankWasTable = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]!;
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const trimmed = line.trim();
+
+    if (openFenceChar !== null) {
+      const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1]![0] === openFenceChar &&
+        closeMatch[1]!.length >= openFenceLen
+      ) {
+        openFenceChar = null;
+        openFenceLen = 0;
+      }
+      sawBlankLine = false;
+      prevNonBlankWasTable = false;
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      sawBlankLine = true;
+      continue;
+    }
+
+    const fenceOpen = FENCE_OPEN_RE.exec(line);
+    const isHeading = HEADING_LINE_RE.test(line);
+    const isContinuation = LIST_OR_QUOTE_OR_INDENT_RE.test(line);
+    const isTableLine = TABLE_LINE_RE.test(line);
+
+    if (sawBlankLine && i > 0 && !isContinuation && !(prevNonBlankWasTable && isTableLine)) {
+      safeSplits.push({ offset: lineStarts[i]!, beforeHeading: isHeading });
+    }
+
+    if (fenceOpen) {
+      openFenceChar = fenceOpen[1]![0]!;
+      openFenceLen = fenceOpen[1]!.length;
+    }
+    sawBlankLine = false;
+    prevNonBlankWasTable = isTableLine;
+  }
+
+  if (safeSplits.length === 0) {
+    if (isDefaultOptions) oversizedMarkdownChunksCache.set(markdown, null);
+    return null;
+  }
+
+  const splitPoints: number[] = [];
+  let chunkStart = 0;
+  const headingMin = Math.min(MOBILE_MARKDOWN_HEADING_SPLIT_MIN_CHARS, Math.floor(target * 0.5));
+  for (const candidate of safeSplits) {
+    const chunkLen = candidate.offset - chunkStart;
+    if (chunkLen >= target || (candidate.beforeHeading && chunkLen >= headingMin)) {
+      splitPoints.push(candidate.offset);
+      chunkStart = candidate.offset;
+    }
+  }
+
+  if (splitPoints.length === 0) {
+    if (isDefaultOptions) oversizedMarkdownChunksCache.set(markdown, null);
+    return null;
+  }
+
+  const replyDefinitions = markdown.includes("]:") ? markdownReferenceDefinitions(markdown) : [];
+  const chunks: MobileMarkdownChunk[] = [];
+  let cursor = 0;
+  for (const end of [...splitPoints, markdown.length]) {
+    const slice = markdown.slice(cursor, end).trim();
+    if (slice.length > 0) {
+      chunks.push({
+        markdown: withReferenceDefinitions(slice, replyDefinitions),
+        sourceOffset: cursor,
+      });
+    }
+    cursor = end;
+  }
+
+  const result = chunks.length > 1 ? chunks : null;
+  if (isDefaultOptions) {
+    oversizedMarkdownChunksCache.set(markdown, result);
+    if (oversizedMarkdownChunksCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
+      const oldestKey = oversizedMarkdownChunksCache.keys().next().value;
+      if (oldestKey !== undefined) oversizedMarkdownChunksCache.delete(oldestKey);
+    }
+  }
+  return result;
 }
 
 const DIRECTION_MARK = { ltr: "‎", rtl: "‏" } as const;

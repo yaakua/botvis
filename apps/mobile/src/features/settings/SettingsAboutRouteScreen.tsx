@@ -12,6 +12,15 @@ import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { Progress } from "../../components/ui/Progress";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useBotvisMobileLocale } from "../botvis/i18n";
+import {
+  CN_ICP_FILING_NUMBER,
+  CN_ICP_QUERY_URL,
+  CN_OPERATOR_NAME,
+  CN_PRIVACY_POLICY_URL,
+  CN_TERMS_OF_SERVICE_URL,
+  isChinaAndroidBuild,
+} from "../compliance/cnCompliance";
+import { revokeChinaPrivacyConsent } from "../compliance/ChinaPrivacyConsentGate";
 import { runAppUpdateCheck } from "../updates/app-updates";
 import {
   checkForNativeAppUpdate,
@@ -40,6 +49,7 @@ export function SettingsAboutRouteScreen() {
         <BrandMark compact stageLabel={Application.nativeApplicationVersion ?? gt("Unavailable")} />
         <UpdatesSection />
         <AppSettingsSection />
+        {isChinaAndroidBuild() ? <ChinaComplianceSection /> : null}
       </ScrollView>
     </SettingsScreen>
   );
@@ -208,3 +218,59 @@ function AppSettingsSection() {
     </SettingsSection>
   );
 }
+
+// oxlint-disable t3code/no-untranslated-copy -- China Mainland statutory compliance section (CN-only build)
+function ChinaComplianceSection() {
+  const confirmRevokeConsent = () => {
+    Dialog.alert(
+      "撤回隐私同意",
+      "撤回后将重新显示《用户协议与隐私保护提示》，在您再次同意前不会继续使用本应用。",
+      [
+        { text: "取消", style: "cancel" },
+        {
+          text: "确认撤回",
+          style: "destructive",
+          onPress: () => {
+            void revokeChinaPrivacyConsent();
+          },
+        },
+      ],
+    );
+  };
+
+  return (
+    <SettingsSection title="合规与备案信息">
+      <ListRowLayout icon="info.circle" label="运营主体" description={CN_OPERATOR_NAME} />
+      <SettingsRow
+        icon="checkmark.circle"
+        label="ICP 备案号"
+        value={CN_ICP_FILING_NUMBER}
+        onPress={() => {
+          void Linking.openURL(CN_ICP_QUERY_URL).catch(() => undefined);
+        }}
+      />
+      <SettingsRow
+        icon="doc.text"
+        label="隐私政策"
+        value="botvis.dev/zh/privacy"
+        onPress={() => {
+          void Linking.openURL(CN_PRIVACY_POLICY_URL).catch(() => undefined);
+        }}
+      />
+      <SettingsRow
+        icon="doc.on.doc"
+        label="用户协议"
+        value="botvis.dev/zh/terms"
+        onPress={() => {
+          void Linking.openURL(CN_TERMS_OF_SERVICE_URL).catch(() => undefined);
+        }}
+      />
+      <ListActionRow
+        icon="exclamationmark.shield"
+        label="撤回隐私同意"
+        onPress={confirmRevokeConsent}
+      />
+    </SettingsSection>
+  );
+}
+// oxlint-enable t3code/no-untranslated-copy

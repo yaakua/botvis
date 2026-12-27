@@ -1,3 +1,4 @@
+import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
@@ -16,16 +17,20 @@ import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { THREAD_LIST_ROW_LAYOUT } from "./threadListAnimations";
 import { useAtomValue } from "@effect/atom-react";
 import { useMemo, useRef, useState } from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { FLOATING_TABS } from "../layout/workspace/floating-workspace-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { StatusPill } from "../../components/StatusPill";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { Menu } from "../../components/ui/Menu";
+import { cn } from "../../lib/cn";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useProjects } from "../../state/entities";
+import { useProjects, useServerConfigs } from "../../state/entities";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useThreadSearch } from "../../state/queries";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
@@ -45,6 +50,43 @@ import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
+import { WorkspaceViewToggle } from "../botvis/WorkspaceViewToggle";
+import { botvisMobileApi } from "../botvis/api";
+import { DEFAULT_BOT_ID } from "../botvis/botsList.logic";
+import { useBotvisMobileText } from "../botvis/i18n";
+import { extractBotConversationIdFromThread } from "../botvis/projectIdentity";
+import {
+  SESSION_TIME_RANGE_OPTIONS,
+  applyLocalThreadVisits,
+  buildMarkUnreadThreadsReadPlan,
+  filterThreadsBySessionStatus,
+  filterThreadsBySessionTimeRange,
+  filterUnifiedSessionThreads,
+  resolveSessionTimeRange,
+  resolveThreadMarkReadTimestamp,
+  summarizeSessionStatusCounts,
+  toggleSessionStatusFilter,
+  type SessionStatusFilter,
+  type SessionTimeRange,
+  type SessionsViewMode,
+} from "../botvis/projectSessions.logic";
+import {
+  markBotvisMobileBotReadOptimistic,
+  markMobileThreadVisited,
+  useAllMobileThreadLastVisitedAt,
+  useBotvisThreadBotMap,
+  useBotvisUnifiedSessionsSyncState,
+  useBotvisWorkspaceSnapshotView,
+  useOpenBotConversation,
+  usePrimaryBotvisEnvironment,
+} from "../botvis/state";
+import { useSessionsTimeRange } from "../botvis/use-sessions-time-range";
+import { useSessionsViewMode } from "../botvis/use-sessions-view-mode";
+import {
+  buildGroupedSessionList,
+  groupedSessionListItemsAreEqual,
+  type GroupedSessionListItem,
+} from "../home/groupedSessionList.logic";
 import { useHomeListOptions } from "../home/home-list-options";
 import {
   buildHomeListFilterMenuItems,
@@ -55,12 +97,18 @@ import {
   resolveHomeProjectFilterScope,
   sortHomeProjectScopes,
 } from "../home/homeThreadList";
+import {
+  SessionEmptyProjectsToggleRow,
+  SessionProjectGroupHeader,
+  SessionProjectGroupShowMoreRow,
+} from "../home/SessionProjectGroupHeader";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "../home/thread-swipe-actions";
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useFabScroll } from "../home/FabScrollContext";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColumn";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import {
   ThreadListV2PendingRow,
   ThreadListV2Row,
@@ -84,12 +132,45 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 
 type SidebarListItem =
   | ThreadListV2ListItem
+  | GroupedSessionListItem
   | {
       readonly type: "v2-show-more";
       readonly key: string;
       readonly hiddenCount: number;
       readonly state?: "loading" | "failed";
     };
+
+function sidebarTimeRangeShortLabel(
+  range: SessionTimeRange,
+  t: (en: string, zh: string) => string,
+): string {
+  switch (range) {
+    case "1d":
+      return t("1d", "近1天");
+    case "3d":
+      return t("3d", "近3天");
+    case "7d":
+      return t("7d", "近7天");
+    case "all":
+      return t("All", "全部");
+  }
+}
+
+function sidebarTimeRangeMenuTitle(
+  range: SessionTimeRange,
+  t: (en: string, zh: string) => string,
+): string {
+  switch (range) {
+    case "1d":
+      return t("Last 1 day", "最近 1 天");
+    case "3d":
+      return t("Last 3 days", "最近 3 天");
+    case "7d":
+      return t("Last 7 days", "最近 7 天");
+    case "all":
+      return t("All time", "全部时间");
+  }
+}
 
 interface ThreadNavigationSidebarProps {
   readonly width: number;
@@ -123,6 +204,7 @@ export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
 function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const gt = useGT();
   const messages = useMessages();
+  const t = useBotvisMobileText();
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const { themeVariables: materialTheme } = useAppearancePreferences();
   const drawerColor = materialTheme["--color-drawer"];
@@ -130,6 +212,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const insets = useSafeAreaInsets();
   const { fabClearance, fabSize } = useAndroidControlSizing();
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
@@ -155,6 +238,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const activeNewTask = useActiveNewTask();
   const queuedThreadKeys = useQueuedThreadKeys();
   const selectDetail = useSelectWorkspaceDetail();
+  const selectTab = useSelectWorkspaceTab();
   const { confirmDeletePendingTask } = usePendingTaskListActions((params) =>
     selectDetail({ name: "Thread", params }),
   );
@@ -164,6 +248,94 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const { options, setSelectedEnvironmentId, setSelectedProjectKey } =
     useHomeListOptions(availableEnvironmentIds);
+  const { timeRange, setTimeRange } = useSessionsTimeRange();
+  const { viewMode, setViewMode } = useSessionsViewMode();
+  const isGroupedMode = viewMode === "projects";
+  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>(null);
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
+  const [expandedMoreGroupKeys, setExpandedMoreGroupKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [showEmptyProjects, setShowEmptyProjects] = useState(false);
+
+  const primaryBotEnv = usePrimaryBotvisEnvironment();
+  const botTargetEnvId = options.selectedEnvironmentId ?? primaryBotEnv.environmentId;
+  const botSnapshot = useBotvisWorkspaceSnapshotView(botTargetEnvId, { deferInitialFetch: true });
+  const botOpener = useOpenBotConversation(botTargetEnvId);
+  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
+  const unifiedSync = useBotvisUnifiedSessionsSyncState();
+  const effectiveThreads = useMemo(
+    () =>
+      filterUnifiedSessionThreads(
+        applyLocalThreadVisits(
+          launchingThreads,
+          localVisitedAtByKey,
+          unifiedSync.botReadAtByConversationId,
+        ),
+        {
+          silentConversationIds: unifiedSync.silentConversationIds,
+          disabledConversationIds: unifiedSync.disabledConversationIds,
+          scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
+        },
+      ),
+    [
+      launchingThreads,
+      localVisitedAtByKey,
+      unifiedSync.botReadAtByConversationId,
+      unifiedSync.silentConversationIds,
+      unifiedSync.disabledConversationIds,
+      unifiedSync.scheduledTaskThreadKeys,
+    ],
+  );
+  const handleChangeViewMode = (nextMode: SessionsViewMode) => {
+    if (nextMode === "projects" && options.selectedProjectKey !== null) {
+      setSelectedProjectKey(null);
+    }
+    setViewMode(nextMode);
+  };
+  const handleToggleGroupExpand = (groupKey: string, nextExpanded: boolean) => {
+    setExpandedGroupKeys((prev) => {
+      const next = new Map(prev);
+      next.set(groupKey, nextExpanded);
+      return next;
+    });
+  };
+  const handleExpandGroupMore = (groupKey: string) => {
+    setExpandedMoreGroupKeys((prev) => {
+      if (prev.has(groupKey)) return prev;
+      const next = new Set(prev);
+      next.add(groupKey);
+      return next;
+    });
+  };
+  const handleStartNewBotSession = () => {
+    const defaultBot =
+      botSnapshot.bots.find((bot) => bot.id === DEFAULT_BOT_ID) ?? botSnapshot.bots[0] ?? null;
+    if (defaultBot) {
+      void botOpener.startNewBotConversation(defaultBot).then((opened) => {
+        if (opened) {
+          selectDetail({
+            name: "Thread",
+            params: {
+              environmentId: String(opened.environmentId),
+              threadId: String(opened.threadId),
+            },
+          });
+        }
+      });
+      return;
+    }
+    selectTab("bots");
+  };
+  const scratchRootsByEnv = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    for (const [envId, config] of serverConfigs.entries()) {
+      map.set(String(envId), config.scratchWorkspaceRoot);
+    }
+    return map;
+  }, [serverConfigs]);
   const searchEnvironmentIds =
     options.selectedEnvironmentId === null
       ? workspaceEnvironments
@@ -214,7 +386,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       ),
     [projectScopes],
   );
-  const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, options);
+  const selectedProjectScope = useMemo(
+    () => resolveHomeProjectFilterScope(projectScopes, projects, options),
+    [projectScopes, projects, options],
+  );
   const threadSearch = useThreadSearch(
     searchEnvironmentIds,
     props.searchQuery,
@@ -237,7 +412,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${timeRange}:${statusFilter ?? "all"}:${props.searchQuery.trim()}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -255,7 +430,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggleSnoozedShelf,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
-  const now = useThreadListNow(threads);
+  const now = useThreadListNow(effectiveThreads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
     providersByEnvironmentId,
@@ -271,16 +446,69 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const hasSearchQuery = props.searchQuery.trim().length > 0;
+  const scopedThreads = useMemo(() => {
+    const projectRefKeys =
+      selectedProjectScope === null || isGroupedMode
+        ? null
+        : new Set(
+            selectedProjectScope.projectRefs.map((ref) =>
+              scopedProjectKey(ref.environmentId, ref.projectId),
+            ),
+          );
+    return effectiveThreads.filter((thread) => {
+      if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+      if (
+        options.selectedEnvironmentId !== null &&
+        thread.environmentId !== options.selectedEnvironmentId
+      ) {
+        return false;
+      }
+      if (
+        projectRefKeys !== null &&
+        !projectRefKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [effectiveThreads, isGroupedMode, options.selectedEnvironmentId, selectedProjectScope]);
+  const timeRangeResult = useMemo(
+    () =>
+      filterThreadsBySessionTimeRange(scopedThreads, timeRange, {
+        now,
+        bypass: hasSearchQuery,
+      }),
+    [scopedThreads, timeRange, now, hasSearchQuery],
+  );
+  const statusSummary = useMemo(
+    () =>
+      summarizeSessionStatusCounts(timeRangeResult.threads, {
+        now,
+        settlementEnvironmentIds,
+      }),
+    [timeRangeResult.threads, now, settlementEnvironmentIds],
+  );
+  const statusFilteredThreads = useMemo(
+    () =>
+      filterThreadsBySessionStatus(timeRangeResult.threads, statusFilter, {
+        now,
+        settlementEnvironmentIds,
+      }),
+    [timeRangeResult.threads, statusFilter, now, settlementEnvironmentIds],
+  );
+  const threadBotByKey = useBotvisThreadBotMap(effectiveThreads, projectByKey);
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
-    contentOnlyThreadKeys,
+    contentOnlyThreadKeys: v2ContentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: launchingThreads,
+    threads: statusFilteredThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
-    projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
+    projectRefs:
+      selectedProjectScope === null || isGroupedMode ? null : selectedProjectScope.projectRefs,
     searchQuery: props.searchQuery,
     searchMatches: threadSearchMatchByKey,
     settlementEnvironmentIds,
@@ -297,23 +525,78 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    suppressOlderSettledShelf: statusFilter !== null || timeRange !== "all",
   });
+  const groupedListResult = useMemo(
+    () =>
+      isGroupedMode
+        ? buildGroupedSessionList({
+            threads: statusFilteredThreads,
+            pendingTasks,
+            projectScopes: pickableProjectGroups(projectScopes),
+            projectByKey,
+            scratchRootsByEnv,
+            environmentId: options.selectedEnvironmentId,
+            searchQuery: props.searchQuery,
+            matchedThreadKeys: new Set(threadSearchMatchByKey.keys()),
+            statusFilterActive: statusFilter !== null,
+            now,
+            settlementEnvironmentIds,
+            snoozeEnvironmentIds,
+            queuedThreadKeys,
+            expandedGroupKeys,
+            expandedMoreGroupKeys,
+            showEmptyProjects,
+            selectedThreadKey,
+            botGroupTitle: t("Bot Sessions", "Bot 会话"),
+            resolve: messages,
+          })
+        : null,
+    [
+      isGroupedMode,
+      statusFilteredThreads,
+      pendingTasks,
+      projectScopes,
+      projectByKey,
+      scratchRootsByEnv,
+      options.selectedEnvironmentId,
+      props.searchQuery,
+      threadSearchMatchByKey,
+      statusFilter,
+      now,
+      settlementEnvironmentIds,
+      snoozeEnvironmentIds,
+      queuedThreadKeys,
+      expandedGroupKeys,
+      expandedMoreGroupKeys,
+      showEmptyProjects,
+      selectedThreadKey,
+      t,
+      messages,
+    ],
+  );
+  const contentOnlyThreadKeys =
+    isGroupedMode && groupedListResult !== null
+      ? groupedListResult.contentOnlyThreadKeys
+      : v2ContentOnlyThreadKeys;
   const listItems: readonly SidebarListItem[] =
-    settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
-      ? [
-          ...threadListV2Items,
-          {
-            type: "v2-show-more",
-            key: "v2-show-more",
-            hiddenCount: threadListV2Layout.hiddenSettledCount,
-            ...(olderSettledShelf.loading
-              ? { state: "loading" as const }
-              : olderSettledShelf.failed
-                ? { state: "failed" as const }
-                : {}),
-          },
-        ]
-      : threadListV2Items;
+    isGroupedMode && groupedListResult !== null
+      ? groupedListResult.items
+      : settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
+        ? [
+            ...threadListV2Items,
+            {
+              type: "v2-show-more",
+              key: "v2-show-more",
+              hiddenCount: threadListV2Layout.hiddenSettledCount,
+              ...(olderSettledShelf.loading
+                ? { state: "loading" as const }
+                : olderSettledShelf.failed
+                  ? { state: "failed" as const }
+                  : {}),
+            },
+          ]
+        : threadListV2Items;
 
   const handleSwipeableWillOpen = (methods: SwipeableMethods) => {
     if (openSwipeableRef.current !== methods) {
@@ -338,6 +621,35 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     if (messageId) {
       requestThreadMessageJump(scopedThreadKey(thread.environmentId, thread.id), messageId);
     }
+    const convId = extractBotConversationIdFromThread(thread);
+    if (convId) {
+      const botId = unifiedSync.botIdByConversationId.get(convId);
+      const readAt = resolveThreadMarkReadTimestamp(thread, { now });
+      markMobileThreadVisited(thread.environmentId, String(thread.id), readAt);
+      if (botId) {
+        const hasOtherUnreadForBot = effectiveThreads.some((candidate) => {
+          if (candidate.environmentId !== thread.environmentId || candidate.id === thread.id) {
+            return false;
+          }
+          const otherConvId = extractBotConversationIdFromThread(candidate);
+          if (!otherConvId || unifiedSync.botIdByConversationId.get(otherConvId) !== botId) {
+            return false;
+          }
+          return (
+            buildMarkUnreadThreadsReadPlan([candidate], {
+              now,
+              settlementEnvironmentIds,
+            }).length > 0
+          );
+        });
+        if (!hasOtherUnreadForBot) {
+          markBotvisMobileBotReadOptimistic(thread.environmentId, botId, readAt);
+          void botvisMobileApi
+            .markBotRead(thread.environmentId, botId, { readAt, conversationId: convId })
+            .catch(() => undefined);
+        }
+      }
+    }
     onSelectThread(thread);
     openSwipeableRef.current?.close();
   };
@@ -361,11 +673,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     activeNewTask,
     selectedThreadKey: selectedThreadKey ?? "",
     projectByKey,
+    threadBotByKey,
     projectTitleByProjectKey,
     savedConnectionsById,
     listEnvironments,
     threadSearchMatchByKey,
     workingShelfEnabled,
+    viewMode,
   };
   useThreadJumpShortcuts(listItems, handleSelectThread);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
@@ -375,16 +689,60 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     if (previous.type === "v2-show-more" && item.type === "v2-show-more") {
       return previous.hiddenCount === item.hiddenCount && previous.state === item.state;
     }
+    if (
+      previous.type !== "v2-show-more" &&
+      item.type !== "v2-show-more" &&
+      !isThreadListV2ListItem(previous) &&
+      !isThreadListV2ListItem(item)
+    ) {
+      return groupedSessionListItemsAreEqual(previous, item);
+    }
     return false;
   };
+  const groupedSwipeWidth = Math.max(0, props.width - 30);
   const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
     switch (item.type) {
+      case "group-header": {
+        const group = item.group;
+        const onCreateSession =
+          group.kind === "bots"
+            ? handleStartNewBotSession
+            : group.representative && !group.isScratch
+              ? () => props.onNewThreadInProject(group.representative!)
+              : undefined;
+        return (
+          <SessionProjectGroupHeader
+            group={group}
+            first={item.first}
+            pane="sidebar"
+            onToggleExpand={handleToggleGroupExpand}
+            onCreateSession={onCreateSession}
+          />
+        );
+      }
+      case "group-show-more":
+        return (
+          <SessionProjectGroupShowMoreRow
+            hiddenCount={item.hiddenCount}
+            pane="sidebar"
+            onPress={() => handleExpandGroupMore(item.groupKey)}
+          />
+        );
+      case "empty-projects-toggle":
+        return (
+          <SessionEmptyProjectsToggleRow
+            count={item.count}
+            expanded={item.expanded}
+            pane="sidebar"
+            onToggle={() => setShowEmptyProjects((prev) => !prev)}
+          />
+        );
       case "v2-pending": {
         const pendingScopeKey = scopedProjectKey(
           item.pendingTask.environmentId,
           item.pendingTask.projectId,
         );
-        return (
+        const pendingRow = (
           <ThreadListV2PendingRow
             pendingTask={item.pendingTask}
             selected={
@@ -395,7 +753,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                   item.pendingTask.message.threadId,
                 ) === selectedThreadKey)
             }
-            project={projectByKey.get(pendingScopeKey) ?? null}
+            project={isGroupedMode ? null : (projectByKey.get(pendingScopeKey) ?? null)}
             environmentLabel={
               Object.keys(savedConnectionsById).length > 1
                 ? (savedConnectionsById[item.pendingTask.environmentId]?.environmentLabel ?? null)
@@ -406,17 +764,20 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             showPendingDivider={item.showPendingDivider}
             onSelectPendingTask={props.onOpenPendingTask}
             onDeletePendingTask={confirmDeletePendingTask}
-            fullSwipeWidth={props.width - 20}
+            fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : props.width - 20}
             onSwipeableClose={handleSwipeableClose}
             onSwipeableWillOpen={handleSwipeableWillOpen}
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
+        return isGroupedMode ? <View className="pl-2.5">{pendingRow}</View> : pendingRow;
       }
       case "v2-thread": {
         const thread = item.item.thread;
         const scopeKey = scopedProjectKey(thread.environmentId, thread.projectId);
-        return (
+        const threadBot =
+          threadBotByKey.get(scopedThreadKey(thread.environmentId, thread.id)) ?? null;
+        const threadRow = (
           <ThreadListV2Row
             onNewThreadOnBranch={props.onNewThreadOnBranch}
             thread={thread}
@@ -428,7 +789,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             snoozePresetMinute={item.snoozePresetMinute ?? ""}
             snoozeWakeLabelText={item.snoozeWakeLabelText}
             timeLabel={item.timeLabel}
-            project={projectByKey.get(scopeKey) ?? null}
+            project={isGroupedMode ? null : (projectByKey.get(scopeKey) ?? null)}
+            bot={threadBot}
             providerInstance={resolveProviderInstance(thread)}
             providers={providersByEnvironmentId.get(thread.environmentId)}
             environmentLabel={
@@ -456,7 +818,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               !activeNewTask &&
               scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey
             }
-            fullSwipeWidth={props.width - 20}
+            fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : props.width - 20}
             onSelectThread={handleSelectThread}
             onOpenThreadPullRequests={handleOpenThreadPullRequests}
             onDeleteThread={confirmDeleteThread}
@@ -471,9 +833,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
             autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
             reorderSupported={
-              item.item.pinned
+              !isGroupedMode &&
+              (item.item.pinned
                 ? pinReorderEnvironmentIds.has(thread.environmentId)
-                : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+                : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId))
             }
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}
@@ -489,6 +852,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
+        return isGroupedMode ? <View className="pl-2.5">{threadRow}</View> : threadRow;
       }
       case "v2-working-shelf":
         return (
@@ -607,6 +971,106 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     </View>
   );
 
+  const handleToggleStatusFilter = (target: Exclude<SessionStatusFilter, null>) => {
+    void Haptics.selectionAsync().catch(() => {});
+    setStatusFilter((current) => toggleSessionStatusFilter(current, target));
+  };
+  const sidebarControlsBar = catalogState.hasConnections ? (
+    <View className="gap-1.5 border-b border-border-subtle/70 px-2.5 pt-2 pb-2">
+      <View className="flex-row items-center justify-between gap-2">
+        <WorkspaceViewToggle<SessionsViewMode>
+          value={viewMode}
+          options={[
+            {
+              value: "sessions",
+              label: t("All", "全部"),
+              accessibilityLabel: t("View all sessions", "查看全部会话"),
+            },
+            {
+              value: "projects",
+              label: t("Projects", "按项目"),
+              accessibilityLabel: t("Group sessions by project and Bot", "按项目与 Bot 分组查看"),
+            },
+          ]}
+          onChange={handleChangeViewMode}
+        />
+        <Text textRole="micro" className="tabular-nums text-foreground-tertiary">
+          {statusFilteredThreads.length}
+        </Text>
+      </View>
+      <View className="flex-row flex-wrap items-center gap-1">
+        <Menu
+          title={t("Session time range", "会话显示范围")}
+          actions={SESSION_TIME_RANGE_OPTIONS.map((option) => ({
+            id: option.value,
+            title: sidebarTimeRangeMenuTitle(option.value, t),
+            state: timeRange === option.value ? "on" : "off",
+          }))}
+          onPressAction={({ nativeEvent }) => {
+            void Haptics.selectionAsync().catch(() => {});
+            setTimeRange(resolveSessionTimeRange(nativeEvent.event));
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("Filter sessions by time range", "切换会话显示时间范围")}
+            hitSlop={6}
+            className={cn(
+              "flex-row items-center gap-1 rounded-full border px-2 py-0.5 active:opacity-75",
+              timeRange !== "all" ? "border-border bg-subtle" : "border-border-subtle bg-card",
+            )}
+          >
+            <SymbolView name="clock" size={10} tintColorClassName="accent-icon-muted" />
+            <Text className="font-t3-medium text-2xs text-foreground-secondary">
+              {sidebarTimeRangeShortLabel(timeRange, t)}
+            </Text>
+            <SymbolView name="chevron.down" size={8} tintColorClassName="accent-icon-muted" />
+          </Pressable>
+        </Menu>
+        {statusSummary.abnormalCount > 0 || statusFilter === "abnormal" ? (
+          <StatusPill
+            size="compact"
+            dotClassName="bg-adaptive-amber-700-400"
+            label={t(
+              `Alert ${statusSummary.abnormalCount}`,
+              `待处理 ${statusSummary.abnormalCount}`,
+            )}
+            pillClassName="bg-adaptive-amber-500-a12-a16"
+            textClassName="text-adaptive-amber-700-300"
+            selected={statusFilter === "abnormal"}
+            selectedClassName="border border-adaptive-amber-700-400"
+            onPress={() => handleToggleStatusFilter("abnormal")}
+          />
+        ) : null}
+        {statusSummary.unreadCount > 0 || statusFilter === "unread" ? (
+          <StatusPill
+            size="compact"
+            dotClassName="bg-adaptive-emerald-600-400"
+            label={t(`Unread ${statusSummary.unreadCount}`, `未读 ${statusSummary.unreadCount}`)}
+            pillClassName="bg-adaptive-emerald-500-a12-a16"
+            textClassName="text-adaptive-emerald-700-300"
+            selected={statusFilter === "unread"}
+            selectedClassName="border border-adaptive-emerald-600-400"
+            onPress={() => handleToggleStatusFilter("unread")}
+          />
+        ) : null}
+        {statusSummary.activeCount > 0 || statusFilter === "running" ? (
+          <StatusPill
+            size="compact"
+            dotClassName="bg-adaptive-sky-600-400"
+            breathing={statusSummary.activeCount > 0}
+            label={t(`Running ${statusSummary.activeCount}`, `运行中 ${statusSummary.activeCount}`)}
+            pillClassName="bg-adaptive-sky-500-a12-a16"
+            textClassName="text-adaptive-sky-700-300"
+            selected={statusFilter === "running"}
+            selectedClassName="border border-adaptive-sky-600-400"
+            onPress={() => handleToggleStatusFilter("running")}
+          />
+        ) : null}
+      </View>
+    </View>
+  ) : null;
+
   if (Platform.OS === "ios") {
     return (
       <>
@@ -615,6 +1079,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
               <AnimatedLegendList
+                key={viewMode}
                 renderScrollComponent={NativeScrollView}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
@@ -625,6 +1090,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 itemsAreEqual={sidebarItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
+                ListHeaderComponent={sidebarControlsBar}
                 automaticallyAdjustsScrollIndicatorInsets
                 // The column lays the list under its bar, glass or solid; UIKit insets it past both.
                 contentInsetAdjustmentBehavior="automatic"
@@ -666,6 +1132,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
+        {sidebarControlsBar}
         {listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (
@@ -673,6 +1140,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             <GestureDetector gesture={sidebarScrollGesture}>
               {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The Android sidebar has no native header to register with. */}
               <AnimatedLegendList
+                key={viewMode}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
                 drawDistance={500}

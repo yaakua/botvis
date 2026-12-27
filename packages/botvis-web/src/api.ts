@@ -158,6 +158,7 @@ import {
   McpConnectorsInventoryResponse,
   McpConnectorsOrganizeApplyResult,
   McpConnectorsOrganizePlan,
+  McpConnectorsRepairSettings,
   McpMigrationApplyItemInput,
   McpMigrationApplyResponse,
   McpMigrationPreviewResponse,
@@ -270,11 +271,14 @@ export type {
   BotvisBillingCatalog,
   BotvisCapabilityCatalog,
   BotvisCapabilityConfigMap,
+  McpConfigAutoRepairRecord,
+  McpConfigRepairIssue,
   McpConnectorSourceActionResult,
   McpConnectorSourceTarget,
   McpConnectorsInventoryResponse,
   McpConnectorsOrganizeApplyResult,
   McpConnectorsOrganizePlan,
+  McpConnectorsRepairSettings,
   McpOrganizeOperation,
 } from "@botvis/contracts";
 
@@ -4906,6 +4910,18 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         {
           method: "POST",
           body: { operations },
+        },
+      );
+    },
+
+    async updateMcpConnectorsRepairSettings(
+      settings: McpConnectorsRepairSettings,
+    ): Promise<{ settings: McpConnectorsRepairSettings }> {
+      return request<{ settings: McpConnectorsRepairSettings }>(
+        BOTVIS_HTTP_ROUTES.mcpConnectorsRepairSettings,
+        {
+          method: "PATCH",
+          body: settings,
         },
       );
     },

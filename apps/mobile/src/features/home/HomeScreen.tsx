@@ -12,10 +12,13 @@ import {
   type PendingBatchAction,
   type PendingBatchActionResult,
 } from "../botvis/BatchPendingSessionsSheet";
+import { WorkspaceViewToggle } from "../botvis/WorkspaceViewToggle";
 import { botvisMobileApi } from "../botvis/api";
+import { DEFAULT_BOT_ID } from "../botvis/botsList.logic";
 import { useBotvisMobileText } from "../botvis/i18n";
 import {
   extractBotConversationIdFromThread,
+  isBotConversationThread,
   isInternalBotvisChatProject,
 } from "../botvis/projectIdentity";
 import {
@@ -33,6 +36,7 @@ import {
   type PendingBatchTarget,
   type SessionStatusFilter,
   type SessionTimeRange,
+  type SessionsViewMode,
 } from "../botvis/projectSessions.logic";
 import {
   markBotvisMobileBotReadOptimistic,
@@ -40,8 +44,12 @@ import {
   useAllMobileThreadLastVisitedAt,
   useBotvisThreadBotMap,
   useBotvisUnifiedSessionsSyncState,
+  useBotvisWorkspaceSnapshotView,
+  useOpenBotConversation,
+  usePrimaryBotvisEnvironment,
 } from "../botvis/state";
 import { useSessionsTimeRange } from "../botvis/use-sessions-time-range";
+import { useSessionsViewMode } from "../botvis/use-sessions-view-mode";
 import { useBarOverlap, useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -60,8 +68,8 @@ import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-gro
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import {
   AuthOrchestrationOperateScope,
+  ProjectId,
   type EnvironmentId,
-  type ProjectId,
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
@@ -138,12 +146,18 @@ import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import {
+  isThreadListV2ListItem,
   threadListV2ListItemsAreEqual,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   type ThreadListV2ListItem,
 } from "../threads/threadListV2";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
+import {
+  buildGroupedSessionList,
+  groupedSessionListItemsAreEqual,
+  type GroupedSessionListItem,
+} from "./groupedSessionList.logic";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
   buildHomeProjectScopes,
@@ -151,6 +165,11 @@ import {
   type HomeProjectSortOrder,
   sortHomeProjectScopes,
 } from "./homeThreadList";
+import {
+  SessionEmptyProjectsToggleRow,
+  SessionProjectGroupHeader,
+  SessionProjectGroupShowMoreRow,
+} from "./SessionProjectGroupHeader";
 import { createSwipeRowActivation } from "./swipe-row-activation";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-swipe-actions";
 import { useFabScroll } from "./FabScrollContext";
@@ -159,9 +178,15 @@ import {
   useWorkspaceTabScrollToTop,
   useWorkspaceTabs,
 } from "../layout/workspace/WorkspaceTabsContext";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { ProjectFilterSheet } from "./ProjectFilterSheet";
-import { buildProjectFilterOptions } from "./projectFilterSheet.logic";
+import {
+  BOT_SESSIONS_FILTER_KEY,
+  buildProjectFilterOptions,
+  summarizeBotFilterOption,
+} from "./projectFilterSheet.logic";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import { useDynamicSessionQuery } from "./useDynamicSessionQuery";
 
@@ -213,6 +238,18 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+}
+
+type HomeListItem = ThreadListV2ListItem | GroupedSessionListItem;
+
+function homeListItemsAreEqual(previous: HomeListItem, item: HomeListItem): boolean {
+  if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(item)) {
+    return threadListV2ListItemsAreEqual(previous, item);
+  }
+  if (!isThreadListV2ListItem(previous) && !isThreadListV2ListItem(item)) {
+    return groupedSessionListItemsAreEqual(previous, item);
+  }
+  return false;
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
@@ -407,7 +444,7 @@ export function HomeScreen(props: HomeScreenProps) {
     });
   });
   const swipeRowActivation = createSwipeRowActivation();
-  const activateVisibleRows = (rows: ReadonlyArray<ThreadListV2ListItem>) => {
+  const activateVisibleRows = (rows: ReadonlyArray<HomeListItem>) => {
     const state = listRef.current?.getState();
     if (state === undefined || !(state.end >= 0)) return;
     swipeRowActivation.activate(
@@ -468,11 +505,11 @@ export function HomeScreen(props: HomeScreenProps) {
   const unifiedSync = useBotvisUnifiedSessionsSyncState();
 
   const v2ProjectScopeKey = props.selectedProjectKey;
+  const isBotScopeSelected = v2ProjectScopeKey === BOT_SESSIONS_FILTER_KEY;
   // An archived project's filter reads as all projects, matching the filter menu.
-  const v2ScopedProjectGroup = findHomeProjectScope(
-    pickableProjectGroups(projectScopes),
-    v2ProjectScopeKey,
-  );
+  const v2ScopedProjectGroup = isBotScopeSelected
+    ? null
+    : findHomeProjectScope(pickableProjectGroups(projectScopes), v2ProjectScopeKey);
   const threadSearch = useThreadSearch(
     searchEnvironmentIds,
     props.searchQuery,
@@ -510,6 +547,68 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleDeleteThread = props.onDeleteThread;
   const handleUnsettleThread = props.onUnsettleThread;
   const { timeRange, setTimeRange } = useSessionsTimeRange();
+  const { viewMode, setViewMode } = useSessionsViewMode();
+  const isGroupedMode = viewMode === "projects";
+  const selectDetail = useSelectWorkspaceDetail();
+  const selectTab = useSelectWorkspaceTab();
+  const primaryBotEnv = usePrimaryBotvisEnvironment();
+  const botTargetEnvId = props.selectedEnvironmentId ?? primaryBotEnv.environmentId;
+  const botSnapshot = useBotvisWorkspaceSnapshotView(botTargetEnvId, { deferInitialFetch: true });
+  const botOpener = useOpenBotConversation(botTargetEnvId);
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
+  const [expandedMoreGroupKeys, setExpandedMoreGroupKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [showEmptyProjects, setShowEmptyProjects] = useState(false);
+  const handleChangeViewMode = (nextMode: SessionsViewMode) => {
+    if (nextMode === "projects" && props.selectedProjectKey !== null) {
+      props.onProjectChange(null);
+    }
+    setViewMode(nextMode);
+  };
+  const handleToggleGroupExpand = (groupKey: string, nextExpanded: boolean) => {
+    setExpandedGroupKeys((prev) => {
+      const next = new Map(prev);
+      next.set(groupKey, nextExpanded);
+      return next;
+    });
+  };
+  const handleExpandGroupMore = (groupKey: string) => {
+    setExpandedMoreGroupKeys((prev) => {
+      if (prev.has(groupKey)) return prev;
+      const next = new Set(prev);
+      next.add(groupKey);
+      return next;
+    });
+  };
+  const handleStartNewBotSession = () => {
+    const defaultBot =
+      botSnapshot.bots.find((bot) => bot.id === DEFAULT_BOT_ID) ?? botSnapshot.bots[0] ?? null;
+    if (defaultBot) {
+      void botOpener.startNewBotConversation(defaultBot).then((opened) => {
+        if (opened) {
+          selectDetail({
+            name: "Thread",
+            params: {
+              environmentId: String(opened.environmentId),
+              threadId: String(opened.threadId),
+            },
+          });
+        }
+      });
+      return;
+    }
+    selectTab("bots");
+  };
+  const scratchRootsByEnv = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    for (const [envId, config] of serverConfigs.entries()) {
+      map.set(String(envId), config.scratchWorkspaceRoot);
+    }
+    return map;
+  }, [serverConfigs]);
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
   const effectiveThreads = useMemo(
     () =>
@@ -522,6 +621,7 @@ export function HomeScreen(props: HomeScreenProps) {
         {
           silentConversationIds: unifiedSync.silentConversationIds,
           disabledConversationIds: unifiedSync.disabledConversationIds,
+          scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
         },
       ),
     [
@@ -530,6 +630,7 @@ export function HomeScreen(props: HomeScreenProps) {
       unifiedSync.botReadAtByConversationId,
       unifiedSync.silentConversationIds,
       unifiedSync.disabledConversationIds,
+      unifiedSync.scheduledTaskThreadKeys,
     ],
   );
   const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
@@ -601,6 +702,25 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const projectIdsByEnv = useMemo(() => {
     const map = new Map<EnvironmentId, ReadonlyArray<ProjectId> | undefined>();
+    if (isBotScopeSelected) {
+      const botChatProjectId = ProjectId.make("botvis-chat-project");
+      for (const envId of searchEnvironmentIds) {
+        const extraBotProjectIds = props.projects
+          .filter(
+            (project) =>
+              project.environmentId === envId &&
+              isInternalBotvisChatProject({
+                id: project.id,
+                title: project.title,
+                workspaceRoot: project.workspaceRoot,
+              }),
+          )
+          .map((project) => project.id);
+        const ids = Array.from(new Set([botChatProjectId, ...extraBotProjectIds]));
+        map.set(envId, ids);
+      }
+      return map;
+    }
     if (v2ScopedProjectGroup === null) {
       for (const envId of searchEnvironmentIds) {
         map.set(envId, undefined);
@@ -617,7 +737,7 @@ export function HomeScreen(props: HomeScreenProps) {
       map.set(envId, grouped.get(envId) ?? []);
     }
     return map;
-  }, [searchEnvironmentIds, v2ScopedProjectGroup]);
+  }, [isBotScopeSelected, props.projects, searchEnvironmentIds, v2ScopedProjectGroup]);
 
   const dynamicSessionQuery = useDynamicSessionQuery({
     enabled: props.visible && !hasSearchQuery,
@@ -630,38 +750,116 @@ export function HomeScreen(props: HomeScreenProps) {
     localVisitedAtByKey,
   });
   const useServerSessions = !hasSearchQuery && dynamicSessionQuery.serverBacked;
-  const serverUnifiedThreads = useMemo(
-    () =>
-      filterUnifiedSessionThreads(
-        applyLocalThreadVisits(
-          dynamicSessionQuery.threads,
-          localVisitedAtByKey,
-          unifiedSync.botReadAtByConversationId,
-        ),
-        {
-          silentConversationIds: unifiedSync.silentConversationIds,
-          disabledConversationIds: unifiedSync.disabledConversationIds,
-        },
+  const serverUnifiedThreads = useMemo(() => {
+    const unified = filterUnifiedSessionThreads(
+      applyLocalThreadVisits(
+        dynamicSessionQuery.threads,
+        localVisitedAtByKey,
+        unifiedSync.botReadAtByConversationId,
       ),
-    [
-      dynamicSessionQuery.threads,
-      localVisitedAtByKey,
-      unifiedSync.botReadAtByConversationId,
-      unifiedSync.silentConversationIds,
-      unifiedSync.disabledConversationIds,
-    ],
-  );
+      {
+        silentConversationIds: unifiedSync.silentConversationIds,
+        disabledConversationIds: unifiedSync.disabledConversationIds,
+        scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
+      },
+    );
+    if (!isBotScopeSelected) {
+      return unified;
+    }
+    return unified.filter((thread) =>
+      isBotConversationThread(
+        thread,
+        projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null,
+      ),
+    );
+  }, [
+    dynamicSessionQuery.threads,
+    isBotScopeSelected,
+    localVisitedAtByKey,
+    projectByKey,
+    unifiedSync.botReadAtByConversationId,
+    unifiedSync.silentConversationIds,
+    unifiedSync.disabledConversationIds,
+    unifiedSync.scheduledTaskThreadKeys,
+  ]);
 
-  const liveThreadCountRef = useRef(props.threads.length);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-query server page when threads are added/archived/deleted
+  const scopedThreadsBeforeTimeRange = useMemo(() => {
+    const projectRefKeys =
+      v2ScopedProjectGroup === null
+        ? null
+        : new Set(
+            v2ScopedProjectGroup.projectRefs.map((ref) =>
+              scopedProjectKey(ref.environmentId, ref.projectId),
+            ),
+          );
+    return effectiveThreads.filter((thread) => {
+      if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
+      if (
+        props.selectedEnvironmentId !== null &&
+        thread.environmentId !== props.selectedEnvironmentId
+      ) {
+        return false;
+      }
+      if (isBotScopeSelected) {
+        return isBotConversationThread(
+          thread,
+          projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null,
+        );
+      }
+      if (
+        projectRefKeys !== null &&
+        !projectRefKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    effectiveThreads,
+    isBotScopeSelected,
+    projectByKey,
+    props.selectedEnvironmentId,
+    v2ScopedProjectGroup,
+  ]);
+  const scopedTimeRangeResult = useMemo(
+    () =>
+      filterThreadsBySessionTimeRange(scopedThreadsBeforeTimeRange, timeRange, {
+        now,
+        bypass: hasSearchQuery,
+      }),
+    [scopedThreadsBeforeTimeRange, timeRange, now, hasSearchQuery],
+  );
+  const scopedThreadsForSummary = scopedTimeRangeResult.threads;
+
+  const livePrioritySignature = useMemo(() => {
+    const keys: string[] = [];
+    for (const thread of scopedThreadsForSummary) {
+      const status = thread.runtime?.status ?? "";
+      if (
+        status === "preparing" ||
+        status === "queued" ||
+        status === "starting" ||
+        status === "running" ||
+        status === "waiting" ||
+        status === "failed" ||
+        thread.hasPendingApprovals ||
+        thread.hasPendingUserInput
+      ) {
+        keys.push(`${thread.environmentId}:${thread.id}:${status}`);
+      }
+    }
+    return `${props.threads.length}|${keys.join(",")}`;
+  }, [props.threads.length, scopedThreadsForSummary]);
+  const livePrioritySignatureRef = useRef(livePrioritySignature);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-query server page when threads are added/archived/deleted or active/abnormal membership changes
   useEffect(() => {
-    if (liveThreadCountRef.current !== props.threads.length) {
-      liveThreadCountRef.current = props.threads.length;
+    if (livePrioritySignatureRef.current !== livePrioritySignature) {
+      livePrioritySignatureRef.current = livePrioritySignature;
       if (useServerSessions) {
         dynamicSessionQuery.refresh();
       }
     }
-  }, [dynamicSessionQuery, props.threads.length, useServerSessions]);
+  }, [dynamicSessionQuery, livePrioritySignature, useServerSessions]);
 
   const timeRangeFilteredAll = useMemo(
     () =>
@@ -671,26 +869,41 @@ export function HomeScreen(props: HomeScreenProps) {
       }),
     [effectiveThreads, timeRange, now, hasSearchQuery],
   );
-  const statusFilteredThreads = useMemo(
-    () =>
-      useServerSessions
-        ? filterThreadsBySessionStatus(serverUnifiedThreads, statusFilter, {
-            now,
-            settlementEnvironmentIds,
-          })
-        : filterThreadsBySessionStatus(timeRangeFilteredAll.threads, statusFilter, {
-            now,
-            settlementEnvironmentIds,
-          }),
-    [
-      useServerSessions,
-      serverUnifiedThreads,
-      timeRangeFilteredAll.threads,
-      statusFilter,
+  const statusFilteredThreads = useMemo(() => {
+    if (!useServerSessions) {
+      return filterThreadsBySessionStatus(scopedThreadsForSummary, statusFilter, {
+        now,
+        settlementEnvironmentIds,
+      });
+    }
+    const serverFiltered = filterThreadsBySessionStatus(serverUnifiedThreads, statusFilter, {
       now,
       settlementEnvironmentIds,
-    ],
-  );
+    });
+    const liveMatching = filterThreadsBySessionStatus(scopedThreadsForSummary, statusFilter, {
+      now,
+      settlementEnvironmentIds,
+    });
+    if (liveMatching.length === 0) {
+      return serverFiltered;
+    }
+    const seen = new Set(
+      serverFiltered.map((thread) => scopedThreadKey(thread.environmentId, thread.id)),
+    );
+    const liveExtras: EnvironmentThreadShell[] = [];
+    for (const thread of liveMatching) {
+      if (seen.has(scopedThreadKey(thread.environmentId, thread.id))) continue;
+      liveExtras.push(thread);
+    }
+    return liveExtras.length > 0 ? [...liveExtras, ...serverFiltered] : serverFiltered;
+  }, [
+    useServerSessions,
+    serverUnifiedThreads,
+    scopedThreadsForSummary,
+    statusFilter,
+    now,
+    settlementEnvironmentIds,
+  ]);
   const threadsForBotMap = useMemo(() => {
     if (!useServerSessions || serverUnifiedThreads.length === 0) {
       return effectiveThreads;
@@ -715,7 +928,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
-    contentOnlyThreadKeys,
+    contentOnlyThreadKeys: v2ContentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
     threads: statusFilteredThreads,
@@ -738,7 +951,62 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    suppressOlderSettledShelf: statusFilter !== null || timeRange !== "all" || isBotScopeSelected,
   });
+  const groupedListResult = useMemo(
+    () =>
+      isGroupedMode
+        ? buildGroupedSessionList({
+            threads: statusFilteredThreads,
+            pendingTasks: props.pendingTasks,
+            projectScopes: pickableProjectGroups(projectScopes),
+            projectByKey,
+            scratchRootsByEnv,
+            environmentId: props.selectedEnvironmentId,
+            searchQuery: props.searchQuery,
+            matchedThreadKeys: new Set(threadSearchMatchByKey.keys()),
+            statusFilterActive: statusFilter !== null,
+            now,
+            settlementEnvironmentIds,
+            snoozeEnvironmentIds,
+            queuedThreadKeys,
+            expandedGroupKeys,
+            expandedMoreGroupKeys,
+            showEmptyProjects,
+            selectedThreadKey,
+            botGroupTitle: t("Bot Sessions", "Bot 会话"),
+            resolve: m,
+          })
+        : null,
+    [
+      isGroupedMode,
+      statusFilteredThreads,
+      props.pendingTasks,
+      projectScopes,
+      projectByKey,
+      scratchRootsByEnv,
+      props.selectedEnvironmentId,
+      props.searchQuery,
+      threadSearchMatchByKey,
+      statusFilter,
+      now,
+      settlementEnvironmentIds,
+      snoozeEnvironmentIds,
+      queuedThreadKeys,
+      expandedGroupKeys,
+      expandedMoreGroupKeys,
+      showEmptyProjects,
+      selectedThreadKey,
+      t,
+      m,
+    ],
+  );
+  const activeListItems: ReadonlyArray<HomeListItem> =
+    isGroupedMode && groupedListResult !== null ? groupedListResult.items : threadListV2Items;
+  const contentOnlyThreadKeys =
+    isGroupedMode && groupedListResult !== null
+      ? groupedListResult.contentOnlyThreadKeys
+      : v2ContentOnlyThreadKeys;
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
   const { onSelectThread } = props;
@@ -783,19 +1051,59 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
-  useThreadJumpShortcuts(threadListV2Items, selectThread);
+  useThreadJumpShortcuts(activeListItems, selectThread);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the list's visible range after commit to enable swipe gestures on those rows
   useEffect(() => {
-    if (swipeEnabled) activateVisibleRows(threadListV2Items);
-  }, [activateVisibleRows, swipeEnabled, threadListV2Items]);
+    if (swipeEnabled) activateVisibleRows(activeListItems);
+  }, [activateVisibleRows, swipeEnabled, activeListItems]);
 
-  const renderV2Item = ({ item }: { readonly item: ThreadListV2ListItem }) => {
+  const groupedSwipeWidth =
+    fullSwipeWidth === undefined ? undefined : Math.max(0, fullSwipeWidth - 10);
+
+  const renderV2Item = ({ item }: { readonly item: HomeListItem }) => {
+    if (item.type === "group-header") {
+      const group = item.group;
+      const onCreateSession =
+        group.kind === "bots"
+          ? handleStartNewBotSession
+          : group.representative && !group.isScratch
+            ? () => props.onNewThreadInProject(group.representative!)
+            : undefined;
+      return (
+        <SessionProjectGroupHeader
+          group={group}
+          first={item.first}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          onToggleExpand={handleToggleGroupExpand}
+          onCreateSession={onCreateSession}
+        />
+      );
+    }
+    if (item.type === "group-show-more") {
+      return (
+        <SessionProjectGroupShowMoreRow
+          hiddenCount={item.hiddenCount}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          onPress={() => handleExpandGroupMore(item.groupKey)}
+        />
+      );
+    }
+    if (item.type === "empty-projects-toggle") {
+      return (
+        <SessionEmptyProjectsToggleRow
+          count={item.count}
+          expanded={item.expanded}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          onToggle={() => setShowEmptyProjects((prev) => !prev)}
+        />
+      );
+    }
     if (item.type === "v2-pending") {
       const pendingScopeKey = scopedProjectKey(
         item.pendingTask.environmentId,
         item.pendingTask.projectId,
       );
-      return (
+      const pendingRow = (
         <ThreadListV2PendingRow
           pane={sidebarSurface ? "sidebar" : "screen"}
           pendingTask={item.pendingTask}
@@ -805,7 +1113,7 @@ export function HomeScreen(props: HomeScreenProps) {
               scopedThreadKey(item.pendingTask.environmentId, item.pendingTask.message.threadId) ===
                 selectedThreadKey)
           }
-          project={projectByKey.get(pendingScopeKey) ?? null}
+          project={isGroupedMode ? null : (projectByKey.get(pendingScopeKey) ?? null)}
           environmentLabel={
             Object.keys(props.savedConnectionsById).length > 1
               ? (props.savedConnectionsById[item.pendingTask.environmentId]?.environmentLabel ??
@@ -817,13 +1125,14 @@ export function HomeScreen(props: HomeScreenProps) {
           showTrailingDivider={item.showTrailingDivider}
           onSelectPendingTask={props.onSelectPendingTask}
           onDeletePendingTask={props.onDeletePendingTask}
-          fullSwipeWidth={fullSwipeWidth}
+          fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : fullSwipeWidth}
           onSwipeableClose={handleSwipeableClose}
           onSwipeableWillOpen={handleSwipeableWillOpen}
           simultaneousSwipeGesture={homeScrollGesture}
           activationKey={item.key}
         />
       );
+      return isGroupedMode ? <View className="pl-2.5">{pendingRow}</View> : pendingRow;
     }
     if (item.type === "v2-working-shelf") {
       return (
@@ -856,11 +1165,12 @@ export function HomeScreen(props: HomeScreenProps) {
       );
     }
     const thread = item.item.thread;
-    return (
+    const threadBot = threadBotByKey.get(scopedThreadKey(thread.environmentId, thread.id)) ?? null;
+    const threadRow = (
       <ThreadListV2Row
         pane={sidebarSurface ? "sidebar" : "screen"}
         selected={scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey}
-        fullSwipeWidth={fullSwipeWidth}
+        fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : fullSwipeWidth}
         onNewThreadOnBranch={props.onNewThreadOnBranch}
         thread={thread}
         variant={item.item.variant}
@@ -872,8 +1182,12 @@ export function HomeScreen(props: HomeScreenProps) {
         snoozeWakeLabelText={item.snoozeWakeLabelText}
         timeLabel={item.timeLabel}
         showTrailingDivider={item.showTrailingDivider}
-        project={projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null}
-        bot={threadBotByKey.get(scopedThreadKey(thread.environmentId, thread.id)) ?? null}
+        project={
+          isGroupedMode
+            ? null
+            : (projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null)
+        }
+        bot={threadBot}
         providerInstance={resolveProviderInstance(thread)}
         providers={providersByEnvironmentId.get(thread.environmentId)}
         environmentLabel={
@@ -907,9 +1221,10 @@ export function HomeScreen(props: HomeScreenProps) {
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
         autoSettleOptOutSupported={autoSettleOptOutEnvironmentIds.has(thread.environmentId)}
         reorderSupported={
-          item.item.pinned
+          !isGroupedMode &&
+          (item.item.pinned
             ? pinReorderEnvironmentIds.has(thread.environmentId)
-            : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+            : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId))
         }
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}
@@ -926,8 +1241,9 @@ export function HomeScreen(props: HomeScreenProps) {
         activationKey={item.key}
       />
     );
+    return isGroupedMode ? <View className="pl-2.5">{threadRow}</View> : threadRow;
   };
-  const v2KeyExtractor = (item: ThreadListV2ListItem) => item.key;
+  const v2KeyExtractor = (item: HomeListItem) => item.key;
 
   // extraData changes invalidate every visible row; put the minute clock on items to limit updates.
   const v2ExtraData = {
@@ -941,14 +1257,16 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedThreadKey,
     threadSearchMatchByKey,
     workingShelfEnabled,
+    viewMode,
   };
 
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
-    threadListV2Layout.settledCount > 0;
+    threadListV2Layout.settledCount > 0 ||
+    (isGroupedMode && props.projects.length > 0);
   // A hidden list gets no layout, so it never reports its rows as laid out.
-  const hasRowsToLayOut = props.visible && hasAnyThreads && threadListV2Items.length > 0;
+  const hasRowsToLayOut = props.visible && hasAnyThreads && activeListItems.length > 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the native launch splash, which is outside React, until the rows are gone or this list unmounts; a layout effect runs before the splash hides in this commit
   useLayoutEffect(() => {
     return hasRowsToLayOut ? holdLaunchSplashForHomeRows() : undefined;
@@ -959,41 +1277,6 @@ export function HomeScreen(props: HomeScreenProps) {
       : (props.savedConnectionsById[props.selectedEnvironmentId]?.environmentLabel ??
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
-  const scopedThreadsBeforeTimeRange = useMemo(() => {
-    const projectRefKeys =
-      v2ScopedProjectGroup === null
-        ? null
-        : new Set(
-            v2ScopedProjectGroup.projectRefs.map((ref) =>
-              scopedProjectKey(ref.environmentId, ref.projectId),
-            ),
-          );
-    return effectiveThreads.filter((thread) => {
-      if (thread.archivedAt !== null || thread.deletedAt !== null) return false;
-      if (
-        props.selectedEnvironmentId !== null &&
-        thread.environmentId !== props.selectedEnvironmentId
-      ) {
-        return false;
-      }
-      if (
-        projectRefKeys !== null &&
-        !projectRefKeys.has(scopedProjectKey(thread.environmentId, thread.projectId))
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [effectiveThreads, props.selectedEnvironmentId, v2ScopedProjectGroup]);
-  const scopedTimeRangeResult = useMemo(
-    () =>
-      filterThreadsBySessionTimeRange(scopedThreadsBeforeTimeRange, timeRange, {
-        now,
-        bypass: hasSearchQuery,
-      }),
-    [scopedThreadsBeforeTimeRange, timeRange, now, hasSearchQuery],
-  );
-  const scopedThreadsForSummary = scopedTimeRangeResult.threads;
   const hiddenOlderSessionCount =
     useServerSessions && dynamicSessionQuery.hasLoaded
       ? dynamicSessionQuery.hiddenOlderCount
@@ -1010,10 +1293,12 @@ export function HomeScreen(props: HomeScreenProps) {
     useServerSessions && dynamicSessionQuery.hasLoaded
       ? {
           activeCount: localSessionStatusSummary.activeCount,
-          abnormalCount: Math.max(
-            localSessionStatusSummary.abnormalCount,
-            dynamicSessionQuery.counts.abnormalCount,
-          ),
+          abnormalCount: dynamicSessionQuery.hasMore
+            ? Math.max(
+                localSessionStatusSummary.abnormalCount,
+                dynamicSessionQuery.counts.abnormalCount,
+              )
+            : localSessionStatusSummary.abnormalCount,
           unreadCount: optimisticUnreadCleared
             ? 0
             : dynamicSessionQuery.hasMore
@@ -1021,6 +1306,21 @@ export function HomeScreen(props: HomeScreenProps) {
               : localSessionStatusSummary.unreadCount,
         }
       : localSessionStatusSummary;
+  const droppedByUnifiedFilter = Math.max(
+    0,
+    dynamicSessionQuery.threads.length - serverUnifiedThreads.length,
+  );
+  const headerSessionCount =
+    useServerSessions && dynamicSessionQuery.hasLoaded
+      ? dynamicSessionQuery.hasMore
+        ? Math.max(
+            statusFilteredThreads.length,
+            dynamicSessionQuery.totalCount - droppedByUnifiedFilter,
+          )
+        : statusFilteredThreads.length
+      : statusFilter !== null
+        ? statusFilteredThreads.length
+        : scopedThreadsForSummary.length;
   const pendingBatchTargets = useMemo(() => {
     const sourceThreads =
       useServerSessions && serverPendingThreads !== null
@@ -1263,10 +1563,6 @@ export function HomeScreen(props: HomeScreenProps) {
     return { succeeded, skipped, failed };
   };
   const projectFilterOptions = useMemo(() => {
-    const scratchRootsByEnv = new Map<string, string | undefined>();
-    for (const [envId, config] of serverConfigs.entries()) {
-      scratchRootsByEnv.set(String(envId), config.scratchWorkspaceRoot);
-    }
     const sortedScopes = pickableProjectGroups(
       sortHomeProjectScopes({
         scopes: projectScopes,
@@ -1281,7 +1577,15 @@ export function HomeScreen(props: HomeScreenProps) {
       scratchRootsByEnv,
       now,
     });
-  }, [now, projectScopes, timeRangeFilteredAll.threads, serverConfigs]);
+  }, [now, projectScopes, timeRangeFilteredAll.threads, scratchRootsByEnv]);
+  const botFilterSummary = useMemo(
+    () =>
+      summarizeBotFilterOption({
+        threads: timeRangeFilteredAll.threads,
+        now,
+      }),
+    [now, timeRangeFilteredAll.threads],
+  );
 
   if (!hasAnyThreads) {
     return (
@@ -1377,11 +1681,13 @@ export function HomeScreen(props: HomeScreenProps) {
         </Pressable>
       </Menu>
 
-      {showInlineProjectPill && projectFilterOptions.length > 0 ? (
+      {showInlineProjectPill &&
+      !isGroupedMode &&
+      (projectFilterOptions.length > 0 || botFilterSummary.sessionCount > 0) ? (
         <View className="flex-row items-center gap-1">
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Filter threads by project")}
+            accessibilityLabel={t("Filter sessions by project or Bot", "按项目或 Bot 筛选会话")}
             hitSlop={6}
             onPress={() => {
               void Haptics.selectionAsync().catch(() => {});
@@ -1389,12 +1695,14 @@ export function HomeScreen(props: HomeScreenProps) {
             }}
             className={cn(
               "max-w-[168px] flex-row items-center gap-1 rounded-full border px-2 py-0.5 active:opacity-75",
-              selectedProjectOption
+              isBotScopeSelected || selectedProjectOption
                 ? "border-primary/40 bg-primary/10"
                 : "border-border-subtle bg-card",
             )}
           >
-            {selectedProjectOption?.representative && !selectedProjectOption.isScratch ? (
+            {isBotScopeSelected ? (
+              <SymbolView name="robot" size={11} tintColorClassName="accent-primary" />
+            ) : selectedProjectOption?.representative && !selectedProjectOption.isScratch ? (
               <ProjectFavicon
                 environmentId={selectedProjectOption.representative.environmentId}
                 faviconPath={selectedProjectOption.representative.faviconPath}
@@ -1414,18 +1722,24 @@ export function HomeScreen(props: HomeScreenProps) {
               numberOfLines={1}
               className={cn(
                 "shrink font-t3-medium text-2xs",
-                selectedProjectOption ? "text-primary" : "text-foreground-secondary",
+                isBotScopeSelected || selectedProjectOption
+                  ? "text-primary"
+                  : "text-foreground-secondary",
               )}
             >
-              {selectedProjectOption?.label ?? gt("All projects")}
+              {isBotScopeSelected
+                ? t("Bot Sessions", "Bot 会话")
+                : (selectedProjectOption?.label ?? t("Projects & Bots", "项目 / Bot"))}
             </Text>
             <SymbolView
               name="chevron.down"
               size={9}
-              tintColorClassName={selectedProjectOption ? "accent-primary" : "accent-icon-muted"}
+              tintColorClassName={
+                isBotScopeSelected || selectedProjectOption ? "accent-primary" : "accent-icon-muted"
+              }
             />
           </Pressable>
-          {selectedProjectOption ? (
+          {isBotScopeSelected || selectedProjectOption ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt("Reset thread filters")}
@@ -1458,22 +1772,6 @@ export function HomeScreen(props: HomeScreenProps) {
           onPress={() => handleToggleStatusFilter("abnormal")}
         />
       ) : null}
-      {sessionStatusSummary.activeCount > 0 || statusFilter === "running" ? (
-        <StatusPill
-          size="compact"
-          dotClassName="bg-adaptive-sky-600-400"
-          label={t(
-            `Running ${sessionStatusSummary.activeCount}`,
-            `运行中 ${sessionStatusSummary.activeCount}`,
-          )}
-          pillClassName="bg-adaptive-sky-500-a12-a16"
-          textClassName="text-adaptive-sky-700-300"
-          selected={statusFilter === "running"}
-          selectedClassName="border border-adaptive-sky-600-400"
-          accessibilityHint={t("Filter running sessions", "切换仅看运行中会话")}
-          onPress={() => handleToggleStatusFilter("running")}
-        />
-      ) : null}
       {sessionStatusSummary.unreadCount > 0 || statusFilter === "unread" ? (
         <StatusPill
           size="compact"
@@ -1488,6 +1786,22 @@ export function HomeScreen(props: HomeScreenProps) {
           selectedClassName="border border-adaptive-emerald-600-400"
           accessibilityHint={t("Filter unread sessions", "切换仅看未读会话")}
           onPress={() => handleToggleStatusFilter("unread")}
+        />
+      ) : null}
+      {sessionStatusSummary.activeCount > 0 || statusFilter === "running" ? (
+        <StatusPill
+          size="compact"
+          dotClassName="bg-adaptive-sky-600-400"
+          label={t(
+            `Running ${sessionStatusSummary.activeCount}`,
+            `运行中 ${sessionStatusSummary.activeCount}`,
+          )}
+          pillClassName="bg-adaptive-sky-500-a12-a16"
+          textClassName="text-adaptive-sky-700-300"
+          selected={statusFilter === "running"}
+          selectedClassName="border border-adaptive-sky-600-400"
+          accessibilityHint={t("Filter running sessions", "切换仅看运行中会话")}
+          onPress={() => handleToggleStatusFilter("running")}
         />
       ) : null}
 
@@ -1537,6 +1851,25 @@ export function HomeScreen(props: HomeScreenProps) {
       ) : null}
     </View>
   );
+  const viewModeToggle = (
+    <WorkspaceViewToggle<SessionsViewMode>
+      value={viewMode}
+      options={[
+        {
+          value: "sessions",
+          label: t("All", "全部"),
+          accessibilityLabel: t("View all sessions", "查看全部会话"),
+        },
+        {
+          value: "projects",
+          label: t("Projects", "按项目"),
+          accessibilityLabel: t("Group sessions by project and Bot", "按项目与 Bot 分组查看"),
+        },
+      ]}
+      onChange={handleChangeViewMode}
+    />
+  );
+
   // Fixed filter & status toolbar pinned below the top header; only the session list below scrolls.
   const fixedFilterHeader = hasFixedFilterBar ? (
     <View
@@ -1549,45 +1882,49 @@ export function HomeScreen(props: HomeScreenProps) {
       }}
     >
       {Platform.OS === "ios" && workspace ? (
-        <View className="gap-1.5 pb-1">
-          {statusFilterPills}
-          <View className="flex-row items-center gap-2">
-            <View className="min-w-0 flex-1">
-              <ThreadListFilters
-                gutter={0}
-                environments={props.environments}
-                projects={projectFilterOptions}
-                selectedEnvironmentId={props.selectedEnvironmentId}
-                selectedProjectKey={props.selectedProjectKey}
-                onEnvironmentChange={props.onEnvironmentChange}
-                onProjectChange={props.onProjectChange}
-                onNewThreadInProject={props.onNewThreadInProject}
-              />
+        <View className="gap-1.5 pb-1.5">
+          <View className="flex-row items-center justify-between gap-2 px-3.5">
+            <View className="min-w-0 flex-1 flex-row items-center gap-2">
+              {viewModeToggle}
+              {!isGroupedMode && headerSessionCount > 0 ? (
+                <Text textRole="caption" className="tabular-nums text-foreground-tertiary">
+                  {headerSessionCount}
+                </Text>
+              ) : null}
             </View>
             {props.catalogState.hasConnections ? (
-              <View className="shrink-0 pr-3.5">
-                <ActionPillButton
-                  tone="primary"
-                  size="sm"
-                  icon="plus"
-                  label={gt("New session", { $context: "button to start a new session" })}
-                  onPress={handleNewSession}
-                />
-              </View>
+              <ActionPillButton
+                tone="primary"
+                size="sm"
+                icon="plus"
+                label={gt("New session", { $context: "button to start a new session" })}
+                onPress={handleNewSession}
+              />
             ) : null}
           </View>
+          {statusFilterPills}
+          {!isGroupedMode || props.environments.length > 1 ? (
+            <ThreadListFilters
+              gutter={0}
+              environments={props.environments}
+              projects={projectFilterOptions}
+              botSummary={botFilterSummary}
+              selectedEnvironmentId={props.selectedEnvironmentId}
+              selectedProjectKey={props.selectedProjectKey}
+              hideProjectChip={isGroupedMode}
+              onEnvironmentChange={props.onEnvironmentChange}
+              onProjectChange={props.onProjectChange}
+              onNewThreadInProject={props.onNewThreadInProject}
+            />
+          ) : null}
         </View>
       ) : (
         <View className="pb-2.5">
           <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
-            <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
-              <Text textRole="headline" className="font-t3-bold text-foreground" numberOfLines={1}>
-                {selectedProjectOption?.label ?? t("All Sessions", "全部会话")}
-              </Text>
-              <Text textRole="caption" className="text-foreground-tertiary">
-                {useServerSessions && dynamicSessionQuery.hasLoaded
-                  ? dynamicSessionQuery.totalCount
-                  : scopedThreadsForSummary.length}
+            <View className="min-w-0 flex-1 flex-row items-center gap-2">
+              {viewModeToggle}
+              <Text textRole="caption" className="tabular-nums text-foreground-tertiary">
+                {headerSessionCount}
               </Text>
             </View>
             {props.catalogState.hasConnections ? (
@@ -1712,6 +2049,7 @@ export function HomeScreen(props: HomeScreenProps) {
         <ProjectFilterSheet
           visible={projectFilterSheetOpen}
           projects={projectFilterOptions}
+          botSummary={botFilterSummary}
           selectedProjectKey={props.selectedProjectKey}
           onSelect={props.onProjectChange}
           onNewThreadInProject={props.onNewThreadInProject}
@@ -1724,7 +2062,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const showServerLoadMore = useServerSessions && dynamicSessionQuery.hasMore;
   const listFooter =
     showServerLoadMore ||
-    (settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0) ||
+    (!isGroupedMode && settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0) ||
     (!hasSearchQuery && hiddenOlderSessionCount > 0) ? (
       <View>
         {showServerLoadMore ? (
@@ -1756,7 +2094,7 @@ export function HomeScreen(props: HomeScreenProps) {
             </Pressable>
           </View>
         ) : null}
-        {settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
+        {!isGroupedMode && settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
           <ThreadListV2ShowMoreRow
             hiddenCount={threadListV2Layout.hiddenSettledCount}
             {...(olderSettledShelf.loading
@@ -1794,7 +2132,7 @@ export function HomeScreen(props: HomeScreenProps) {
       </View>
     ) : null;
 
-  if (Platform.OS === "android" && threadListV2Items.length === 0) {
+  if (Platform.OS === "android" && activeListItems.length === 0) {
     return (
       <ScreenContent surface="screen">
         {fixedFilterHeader}
@@ -1817,21 +2155,22 @@ export function HomeScreen(props: HomeScreenProps) {
           <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
+                key={viewMode}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 ref={listRef}
                 onLoad={() => {
                   settleLaunchSplashHomeRows();
-                  activateVisibleRows(threadListV2Items);
+                  activateVisibleRows(activeListItems);
                 }}
                 onTouchStart={(event) => trackListTouches(event, true)}
                 onTouchEnd={(event) => trackListTouches(event, false)}
                 onTouchCancel={(event) => trackListTouches(event, false)}
                 renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
-                data={threadListV2Items}
+                data={activeListItems}
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
                 getItemType={(item) => item.type}
-                itemsAreEqual={threadListV2ListItemsAreEqual}
+                itemsAreEqual={homeListItemsAreEqual}
                 estimatedItemSize={ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT}
                 drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
                 recycleItems

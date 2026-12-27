@@ -431,9 +431,9 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "sidebar-recent-sessions",
-    title: msg("Recent sessions"),
+    title: msg("Session Center"),
     to: "/settings/appearance",
-    searchTerms: [msg("sidebar recent sessions history show hide panel")],
+    searchTerms: [msg("sidebar session center recent sessions reminders status inline hide panel")],
   },
   {
     id: "sidebar-host-switcher",

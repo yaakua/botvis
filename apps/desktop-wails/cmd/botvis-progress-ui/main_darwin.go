@@ -75,16 +75,23 @@ func main() {
 	defer C.free(cBuf)
 
 	now := time.Now()
+	trimmedStatusFile := strings.TrimSpace(*statusFile)
+	initStage, initTargetPct, initDisplayedPct := "preparing", 4.0, 2.0
+	if !*demoMode && trimmedStatusFile != "" {
+		if raw, err := os.ReadFile(trimmedStatusFile); err == nil {
+			initStage, initTargetPct, initDisplayedPct = seedInitialProgress(string(raw))
+		}
+	}
 	app := &darwinInstallerApp{
 		parentPID:    *parentPID,
-		statusFile:   strings.TrimSpace(*statusFile),
+		statusFile:   trimmedStatusFile,
 		demoMode:     *demoMode,
 		metrics:      metrics,
 		copy:         buildInstallerCopy(*version, *isUpdate, loc),
 		icon:         loadScaledAppIcon(metrics.logoSize),
-		stage:        "preparing",
-		targetPct:    4,
-		displayedPct: 2,
+		stage:        initStage,
+		targetPct:    initTargetPct,
+		displayedPct: initDisplayedPct,
 		startedAt:    now,
 		lastStatusAt: now,
 		cBuf:         cBuf,

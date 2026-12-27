@@ -19,7 +19,12 @@ import { m } from "../../i18n/messages";
 import { isAppActive, subscribeAppActive } from "../../lib/appState";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useEnvironmentServerConfig, useProjects, useThreadShells } from "../../state/entities";
+import {
+  useEnvironmentServerConfig,
+  useNavigationThreadShells,
+  useProjects,
+  useThreadShells,
+} from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, startOpeningEnvironmentThread } from "../../state/threads";
@@ -68,6 +73,7 @@ import {
   resolveWorkspaceTabStatusBadge,
   type WorkspaceTabStatusBadge,
 } from "./tabStatus.logic";
+import { useSessionsTimeRange } from "./use-sessions-time-range";
 import {
   DEFAULT_BOT_SIDEBAR_APPEARANCE,
   mergeBotSidebarAppearancePatch,
@@ -976,7 +982,9 @@ export function useBotvisThreadBotMap(
 
 export interface BotvisUnifiedSessionsSyncState {
   readonly silentConversationIds: ReadonlySet<string>;
+  readonly scheduledTaskThreadKeys: ReadonlySet<string>;
   readonly botReadAtByConversationId: ReadonlyMap<string, string>;
+  readonly botUnreadByConversationId: ReadonlySet<string>;
   readonly disabledConversationIds: ReadonlySet<string>;
   readonly botIdByConversationId: ReadonlyMap<string, string>;
   readonly primaryEnvironmentId: EnvironmentId | null;
@@ -991,6 +999,9 @@ export function useBotvisUnifiedSessionsSyncState(): BotvisUnifiedSessionsSyncSt
     occurrences,
   } = useCachedBotvisWorkspaceSnapshot(environmentId);
   const localReadState = useBotvisMobileLocalReadState(environmentId);
+  const hostTasks = useEnvironmentQuery(
+    environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
+  ).data?.tasks;
 
   const silentConversationIds = useMemo(
     () =>
@@ -1002,25 +1013,40 @@ export function useBotvisUnifiedSessionsSyncState(): BotvisUnifiedSessionsSyncSt
     [conversations, occurrences, rawSilentConversationIds],
   );
 
+  const scheduledTaskThreadKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (environmentId && hostTasks) {
+      for (const task of hostTasks) {
+        if (task.threadId) {
+          keys.add(`${environmentId}:${task.threadId}`);
+        }
+      }
+    }
+    return keys;
+  }, [environmentId, hostTasks]);
+
   const syncMaps = useMemo(
     () =>
       buildBotConversationSessionSyncMaps({
         bots,
         conversations,
         localReadState,
+        silentConversationIds,
       }),
-    [bots, conversations, localReadState],
+    [bots, conversations, localReadState, silentConversationIds],
   );
 
   return useMemo(
     () => ({
       silentConversationIds,
+      scheduledTaskThreadKeys,
       botReadAtByConversationId: syncMaps.botReadAtByConversationId,
+      botUnreadByConversationId: syncMaps.botUnreadByConversationId,
       disabledConversationIds: syncMaps.disabledConversationIds,
       botIdByConversationId: syncMaps.botIdByConversationId,
       primaryEnvironmentId: environmentId,
     }),
-    [environmentId, silentConversationIds, syncMaps],
+    [environmentId, scheduledTaskThreadKeys, silentConversationIds, syncMaps],
   );
 }
 
@@ -2089,8 +2115,9 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
     occurrences,
   } = useCachedBotvisWorkspaceSnapshot(environmentId);
   const localReadState = useBotvisMobileLocalReadState(environmentId);
+  const { timeRange } = useSessionsTimeRange();
   const projects = useProjects();
-  const threadShells = useThreadShells();
+  const threadShells = useNavigationThreadShells();
   const threads = useMemo(
     () => threadShells.filter((thread) => thread.environmentId === environmentId),
     [threadShells, environmentId],
@@ -2124,6 +2151,17 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
       }),
     [bots, conversations, threads, localReadState, silentConversationIds],
   );
+  const scheduledTaskThreadKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (environmentId && hostTasks) {
+      for (const task of hostTasks) {
+        if (task.threadId) {
+          keys.add(`${environmentId}:${task.threadId}`);
+        }
+      }
+    }
+    return keys;
+  }, [environmentId, hostTasks]);
   const unifiedSessionCounts = useMemo(
     () =>
       computeUnifiedSessionsTabStatusCounts({
@@ -2135,6 +2173,8 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
         localReadState,
         threadLastVisitedAtById,
         silentConversationIds,
+        scheduledTaskThreadKeys,
+        timeRange,
         nowMs: Date.parse(now),
       }),
     [
@@ -2146,6 +2186,8 @@ export function useWorkspaceTabStatusBadges(): WorkspaceTabStatusBadges {
       localReadState,
       threadLastVisitedAtById,
       silentConversationIds,
+      scheduledTaskThreadKeys,
+      timeRange,
       now,
     ],
   );

@@ -2,12 +2,16 @@ import {
   countAllSessionBadges,
   countBotBadges,
   formatSidebarUnreadCount,
-  getSidebarCategoryBadgeTotal,
+  isScheduleChildConversationId,
   normalizeCategoryCounts,
   resolveSidebarCategoryBadgeTone,
   type SidebarViewBadgeTone,
   type SidebarViewCategoryBadgeCounts,
 } from "@t3tools/client-runtime/state/workspace-badges";
+import {
+  sessionTimeRangeDays,
+  type SessionTimeRange,
+} from "@t3tools/client-runtime/state/session-query";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -41,7 +45,18 @@ export function resolveWorkspaceTabStatusBadge(
 ): WorkspaceTabStatusBadge {
   const counts = normalizeCategoryCounts(input);
   const tone = resolveSidebarCategoryBadgeTone(counts);
-  const count = getSidebarCategoryBadgeTotal(counts);
+  // Mobile bottom tabs render a single tone-colored badge number (amber=pending, blue=running,
+  // green=unread). Showing the count of the displayed tone keeps the badge aligned with the
+  // same-colored status counter inside the tab (e.g. blue "3" matches "Running 3" rather than
+  // summing running + unread into a misleading blue "7").
+  const count =
+    tone === "pending_approval"
+      ? counts.pendingApproval
+      : tone === "running"
+        ? counts.running
+        : tone === "unread"
+          ? counts.unread
+          : 0;
   return {
     status: tone ?? "idle",
     count,
@@ -82,6 +97,21 @@ export interface BotConversationSessionSyncMaps {
   readonly botIdByConversationId: ReadonlyMap<string, string>;
 }
 
+function conversationRecencyMs(
+  conv: Pick<Conversation, "id"> & {
+    readonly lastMessageAt?: string | null | undefined;
+    readonly updatedAt?: string | null | undefined;
+    readonly createdAt?: string | null | undefined;
+  },
+): number {
+  for (const iso of [conv.lastMessageAt, conv.updatedAt, conv.createdAt]) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
 export function buildBotConversationSessionSyncMaps(input: {
   readonly bots: ReadonlyArray<
     Pick<
@@ -95,18 +125,44 @@ export function buildBotConversationSessionSyncMaps(input: {
       | "hasUnreadCompletion"
     >
   >;
-  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
+  readonly conversations: ReadonlyArray<
+    Pick<Conversation, "id" | "botId"> & {
+      readonly archivedAt?: string | null | undefined;
+      readonly silent?: boolean | undefined;
+      readonly lastMessageAt?: string | null | undefined;
+      readonly updatedAt?: string | null | undefined;
+      readonly createdAt?: string | null | undefined;
+    }
+  >;
   readonly localReadState: Readonly<Record<string, BotLocalReadOverride>>;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
 }): BotConversationSessionSyncMaps {
   const botById = new Map(input.bots.map((bot) => [bot.id, bot] as const));
   const botReadAtByConversationId = new Map<string, string>();
   const botUnreadByConversationId = new Set<string>();
   const disabledConversationIds = new Set<string>();
   const botIdByConversationId = new Map<string, string>();
+  const latestConvIdByBotId = new Map<string, { readonly id: string; readonly ms: number }>();
 
   for (const conv of input.conversations) {
     if (!conv.botId) continue;
     botIdByConversationId.set(conv.id, conv.botId);
+    if (conv.archivedAt) continue;
+    if (
+      isScheduleChildConversationId(conv.id) ||
+      conv.silent === true ||
+      input.silentConversationIds?.has(conv.id)
+    )
+      continue;
+    const ms = conversationRecencyMs(conv);
+    const prev = latestConvIdByBotId.get(conv.botId);
+    if (!prev || ms > prev.ms) {
+      latestConvIdByBotId.set(conv.botId, { id: conv.id, ms });
+    }
+  }
+
+  for (const conv of input.conversations) {
+    if (!conv.botId) continue;
     const bot = botById.get(conv.botId);
     if (!bot) continue;
     if (bot.enabled === false) {
@@ -114,8 +170,13 @@ export function buildBotConversationSessionSyncMaps(input: {
       continue;
     }
     const localOverride = input.localReadState[bot.id];
+    const isLatestBotConv = latestConvIdByBotId.get(bot.id)?.id === conv.id;
     if (localOverride?.mode === "unread") {
-      if (bot.lastCompletedAt && localOverride.targetCompletedAt === bot.lastCompletedAt) {
+      if (
+        isLatestBotConv &&
+        bot.lastCompletedAt &&
+        localOverride.targetCompletedAt === bot.lastCompletedAt
+      ) {
         botUnreadByConversationId.add(conv.id);
       }
       continue;
@@ -126,9 +187,9 @@ export function buildBotConversationSessionSyncMaps(input: {
     );
     if (effectiveReadAt) {
       botReadAtByConversationId.set(conv.id, effectiveReadAt);
-    } else if (isBotCompletionUnread(bot, localOverride)) {
-      // A Bot with an unread completion but no prior read watermark still needs its
-      // never-visited completed conversations to surface as unread in the unified Sessions tab.
+    } else if (isLatestBotConv && isBotCompletionUnread(bot, localOverride)) {
+      // Only mark the Bot's latest active conversation as unread when no prior read
+      // watermark exists, so historical conversations do not inflate the unread count.
       botReadAtByConversationId.set(conv.id, "1970-01-01T00:00:00.000Z");
     }
   }
@@ -140,6 +201,8 @@ export function buildBotConversationSessionSyncMaps(input: {
     botIdByConversationId,
   };
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function computeUnifiedSessionsTabStatusCounts(input: {
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -157,17 +220,31 @@ export function computeUnifiedSessionsTabStatusCounts(input: {
       | "hasUnreadCompletion"
     >
   >;
-  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId">>;
+  readonly conversations: ReadonlyArray<
+    Pick<Conversation, "id" | "botId"> & {
+      readonly archivedAt?: string | null | undefined;
+      readonly silent?: boolean | undefined;
+      readonly lastMessageAt?: string | null | undefined;
+      readonly updatedAt?: string | null | undefined;
+      readonly createdAt?: string | null | undefined;
+    }
+  >;
   readonly localReadState: Readonly<Record<string, BotLocalReadOverride>>;
   readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
+  readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
+  readonly timeRange?: SessionTimeRange | undefined;
   readonly nowMs: number;
 }): SidebarViewCategoryBadgeCounts {
   const syncMaps = buildBotConversationSessionSyncMaps({
     bots: input.bots,
     conversations: input.conversations,
     localReadState: input.localReadState,
+    silentConversationIds: input.silentConversationIds,
   });
+  const days = input.timeRange ? sessionTimeRangeDays(input.timeRange) : null;
+  const cutoffMs =
+    days !== null && Number.isFinite(input.nowMs) ? input.nowMs - days * DAY_MS : null;
   return countAllSessionBadges({
     environmentId: input.environmentId,
     projects: input.projects,
@@ -177,6 +254,8 @@ export function computeUnifiedSessionsTabStatusCounts(input: {
     botUnreadByConversationId: syncMaps.botUnreadByConversationId,
     silentConversationIds: input.silentConversationIds,
     disabledConversationIds: syncMaps.disabledConversationIds,
+    scheduledTaskThreadKeys: input.scheduledTaskThreadKeys,
+    cutoffMs,
     nowMs: input.nowMs,
   });
 }

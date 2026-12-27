@@ -114,6 +114,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   disabled?: boolean;
   terminalOpen?: boolean;
   open?: boolean;
+  initialInstanceId?: ProviderInstanceId | undefined;
+  initialPreferredModel?: string | undefined;
+  initialOpenAccountSwitcher?: boolean | undefined;
   popupAlign?: "start" | "end";
   triggerClassName?: string;
   triggerLabel?: string;
@@ -369,6 +372,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       {...(props.keybindings ? { keybindings: props.keybindings } : {})}
       modelOptionsByInstance={props.modelOptionsByInstance}
       terminalOpen={props.terminalOpen ?? false}
+      {...(props.initialInstanceId !== undefined
+        ? { initialInstanceId: props.initialInstanceId }
+        : {})}
+      {...(props.initialPreferredModel !== undefined
+        ? { initialPreferredModel: props.initialPreferredModel }
+        : {})}
+      {...(props.initialOpenAccountSwitcher ? { initialOpenAccountSwitcher: true } : {})}
       onRequestClose={() => setIsMenuOpen(false)}
       {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
       getModelDisabledReason={(instanceId, model) =>

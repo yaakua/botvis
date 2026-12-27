@@ -47,6 +47,7 @@ import {
   selectBotvisConversation,
   setBotvisDraftConversation,
   setBotvisWorkspaceMode,
+  startBotvisNewChatWithPromptDraft,
   useBotvisApi,
   useBotvisEnvironmentId,
   useBotvisRefreshEffect,
@@ -448,6 +449,29 @@ export function TaskDetailDrawer() {
                   {busyAction === "retry" ? t("Retrying...", "重试中...") : t("Retry", "重试")}
                 </Button>
               ) : null}
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  const targetBotId =
+                    detail.task.assignedBotId ??
+                    resolveTaskTargetBotId(detail.task) ??
+                    "bot-default";
+                  const lines = [
+                    t(
+                      `Follow up on task "${detail.task.title}" (status: ${detail.task.status}).`,
+                      `围绕任务「${detail.task.title}」（状态：${detail.task.status}）的执行结果继续讨论：`,
+                    ),
+                    ...(detail.task.description ? [detail.task.description] : []),
+                  ];
+                  startBotvisNewChatWithPromptDraft(targetBotId, `${lines.join("\n")}\n\n`);
+                  closeBotvisTaskDrawer();
+                  void navigate({ to: "/$", params: { _splat: "botvis" } });
+                }}
+              >
+                <MessageSquarePlusIcon className="size-3.5" />
+                {t("New chat from result", "围绕本次结果新建会话")}
+              </Button>
               {canAbandonTask(detail.task) && !pendingProposal ? (
                 <Button
                   size="xs"

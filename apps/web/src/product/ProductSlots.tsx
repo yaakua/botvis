@@ -268,6 +268,12 @@ export function ProductSidebarSections() {
   );
 }
 
+export function ProductSecondarySidebar() {
+  return WEB_PRODUCT.features.flatMap((feature) =>
+    feature.secondarySidebar ? [createElement(feature.secondarySidebar, { key: feature.id })] : [],
+  );
+}
+
 /** Every feature's app-wide coordinator. */
 export function ProductCoordinators() {
   return WEB_PRODUCT.features.flatMap((feature) =>

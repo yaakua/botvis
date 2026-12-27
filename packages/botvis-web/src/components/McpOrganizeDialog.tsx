@@ -7,8 +7,10 @@ import {
   InfoIcon,
   SparklesIcon,
   Trash2Icon,
+  WrenchIcon,
 } from "lucide-react";
 import type {
+  McpConfigRepairIssue,
   McpConnectorsOrganizePlan,
   McpDuplicateEntry,
   McpDuplicateGroup,
@@ -48,11 +50,12 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
   const [error, setError] = useState<string | null>(null);
   const [cleanupMode, setCleanupMode] = useState<CleanupMode>("disable");
   const [selectedEntries, setSelectedEntries] = useState<Set<string>>(new Set());
+  const [selectedRepairs, setSelectedRepairs] = useState<Set<string>>(new Set());
   const [canonicalByGroup, setCanonicalByGroup] = useState<Record<string, string>>({});
   const [enabledDriftGroups, setEnabledDriftGroups] = useState<Set<string>>(new Set());
   const [sharedExpanded, setSharedExpanded] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads latest MCP duplicate/drift organize plan from server when the dialog opens
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads latest MCP duplicate/drift/repair organize plan from server when the dialog opens
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -64,7 +67,13 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
         setPlan(next);
         // Pre-select non-recommended duplicate entries in actionable groups (safe disable by default)
         const defaults = new Set<string>();
+        const repairDefaults = new Set<string>();
         const canonicals: Record<string, string> = {};
+        for (const issue of next.repairIssues ?? []) {
+          if (issue.autoFixable) {
+            repairDefaults.add(issue.id);
+          }
+        }
         for (const group of next.groups) {
           if (group.severity === "actionable") {
             const keepEntry = group.entries.find((e) => e.recommendedKeep) ?? group.entries[0];
@@ -79,6 +88,7 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
           }
         }
         setSelectedEntries(defaults);
+        setSelectedRepairs(repairDefaults);
         setCanonicalByGroup(canonicals);
         setEnabledDriftGroups(new Set());
       })
@@ -93,6 +103,7 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
 
   const loading = open && plan === null && error === null;
 
+  const repairIssues = useMemo(() => plan?.repairIssues ?? [], [plan]);
   const actionableGroups = useMemo(
     () => (plan?.groups ?? []).filter((g) => g.severity === "actionable"),
     [plan],
@@ -105,6 +116,15 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
     () => (plan?.groups ?? []).filter((g) => g.severity === "info"),
     [plan],
   );
+
+  const toggleRepair = (issueId: string) => {
+    setSelectedRepairs((prev) => {
+      const next = new Set(prev);
+      if (next.has(issueId)) next.delete(issueId);
+      else next.add(issueId);
+      return next;
+    });
+  };
 
   const toggleEntry = (entryKey: string) => {
     setSelectedEntries((prev) => {
@@ -128,6 +148,34 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
     if (!plan) return [];
     const ops: McpOrganizeOperation[] = [];
     const seenTargets = new Set<string>();
+
+    for (const issue of plan.repairIssues ?? []) {
+      if (!selectedRepairs.has(issue.id)) continue;
+      if (issue.autoFixable && issue.suggestedCommand) {
+        const envUpdates: Record<string, string> = {};
+        for (const patch of issue.envPatches ?? []) {
+          envUpdates[patch.key] = patch.suggestedValue;
+        }
+        ops.push({
+          op: "repair_path",
+          serverName: issue.serverName,
+          client: issue.client,
+          configPath: issue.configPath,
+          projectPath: issue.projectPath,
+          newCommand: issue.suggestedCommand,
+          ...(issue.suggestedCwd ? { newCwd: issue.suggestedCwd } : {}),
+          ...(Object.keys(envUpdates).length > 0 ? { envUpdates } : {}),
+        });
+      } else {
+        ops.push({
+          op: cleanupMode,
+          serverName: issue.serverName,
+          client: issue.client,
+          configPath: issue.configPath,
+          projectPath: issue.projectPath,
+        });
+      }
+    }
 
     for (const group of plan.groups) {
       if (group.severity === "warning" && enabledDriftGroups.has(group.id)) {
@@ -171,7 +219,7 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
       }
     }
     return ops;
-  }, [plan, selectedEntries, cleanupMode, enabledDriftGroups, canonicalByGroup]);
+  }, [plan, selectedRepairs, selectedEntries, cleanupMode, enabledDriftGroups, canonicalByGroup]);
 
   const handleApply = async () => {
     if (plannedOperations.length === 0) return;
@@ -258,6 +306,65 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
     );
   };
 
+  const renderRepairIssue = (issue: McpConfigRepairIssue) => {
+    const checked = selectedRepairs.has(issue.id);
+    const envCount = issue.envPatches?.length ?? 0;
+    return (
+      <label
+        key={issue.id}
+        data-mcp-repair-issue={`${issue.client}:${issue.serverName}`}
+        className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 text-xs transition-colors ${
+          checked
+            ? issue.autoFixable
+              ? "border-emerald-500/45 bg-emerald-500/8"
+              : "border-amber-500/45 bg-amber-500/8"
+            : "border-border/70 bg-background hover:bg-muted/40"
+        }`}
+      >
+        <input
+          type="checkbox"
+          className="mt-0.5 size-3.5 shrink-0 accent-primary"
+          checked={checked}
+          onChange={() => toggleRepair(issue.id)}
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <code className="font-mono font-medium text-foreground">{issue.serverName}</code>
+            <Badge variant="outline" size="sm">
+              {issue.clientLabel}
+            </Badge>
+            {issue.autoFixable ? (
+              <Badge variant="success" size="sm">
+                {t("Auto-repairable", "可自动修复")}
+              </Badge>
+            ) : (
+              <Badge variant="warning" size="sm">
+                {t("Missing binary", "文件缺失")}
+              </Badge>
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            {locale === "zh" ? issue.summaryZh : issue.summaryEn}
+          </p>
+          <div className="space-y-0.5 font-mono text-[10px]">
+            <div className="truncate text-destructive/90 line-through">{issue.currentCommand}</div>
+            {issue.suggestedCommand ? (
+              <div className="truncate text-emerald-700 dark:text-emerald-400">
+                → {issue.suggestedCommand}
+                {envCount > 0
+                  ? t(` (+${envCount} env path(s))`, `（同步更新 ${envCount} 项环境变量路径）`)
+                  : ""}
+              </div>
+            ) : null}
+          </div>
+          <div className="truncate font-mono text-[10px] text-muted-foreground/80">
+            {issue.configPath}
+          </div>
+        </div>
+      </label>
+    );
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
@@ -267,12 +374,12 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <SparklesIcon className="size-4 text-primary" />
-            <span>{t("Organize & Deduplicate MCPs", "一键整理与去重 MCP")}</span>
+            <span>{t("Organize & Repair MCPs", "一键整理与修复 MCP")}</span>
           </DialogTitle>
           <DialogDescription>
             {t(
-              "Inspect duplicate entries, alias conflicts, and cross-client endpoint drift. Every modified config file is backed up locally (0600) before saving.",
-              "自动检测同一配置内的重复别名、相同入口、旧路径副本以及跨客户端配置不一致；每次修改前都会自动在 Botvis 本地保存 0600 权限备份。",
+              "Inspect broken startup paths, duplicate entries, alias conflicts, and cross-client endpoint drift. Every modified config file is backed up locally (0600) before saving.",
+              "自动检测失效的启动路径（os error 2）、同一配置内的重复别名、相同入口、旧路径副本以及跨客户端配置不一致；每次修改前都会自动在 Botvis 本地保存 0600 权限备份。",
             )}
           </DialogDescription>
         </DialogHeader>
@@ -286,26 +393,48 @@ export function McpOrganizeDialog({ open, onOpenChange, onApplied }: McpOrganize
 
           {loading ? (
             <div className="py-12 text-center text-xs text-muted-foreground">
-              {t("Scanning local MCP configs for duplicates...", "正在扫描本机 MCP 配置重复项...")}
+              {t(
+                "Scanning local MCP configs for broken paths and duplicates...",
+                "正在扫描本机 MCP 配置失效路径与重复项...",
+              )}
             </div>
           ) : !plan ||
-            (actionableGroups.length === 0 &&
+            (repairIssues.length === 0 &&
+              actionableGroups.length === 0 &&
               driftGroups.length === 0 &&
               sharedGroups.length === 0) ? (
             <div className="flex flex-col items-center gap-2 py-12 text-center">
               <CheckCircle2Icon className="size-8 text-emerald-500" />
               <div className="text-sm font-medium text-foreground">
-                {t("Everything looks clean", "未发现重复或冲突的 MCP 配置")}
+                {t("Everything looks clean", "未发现失效路径、重复或冲突的 MCP 配置")}
               </div>
               <p className="max-w-sm text-xs text-muted-foreground">
                 {t(
-                  "No duplicate aliases, legacy paths, or endpoint drift were detected across your local MCP files.",
-                  "本机所有客户端配置文件中未检测到重复别名、旧路径或地址不一致问题。",
+                  "No broken executable paths, duplicate aliases, legacy paths, or endpoint drift were detected across your local MCP files.",
+                  "本机所有客户端配置文件中未检测到启动路径失效、重复别名、旧路径或地址不一致问题。",
                 )}
               </p>
             </div>
           ) : (
             <>
+              {/* 0. Broken executable path diagnostics & auto-repair */}
+              {repairIssues.length > 0 ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                    <WrenchIcon className="size-3.5 text-emerald-500" />
+                    <span>
+                      {t(
+                        `Broken startup paths & missing binaries (${repairIssues.length})`,
+                        `启动错误与失效路径修复 (${repairIssues.length})`,
+                      )}
+                    </span>
+                  </div>
+                  <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/4 p-3">
+                    <div className="space-y-1.5">{repairIssues.map(renderRepairIssue)}</div>
+                  </div>
+                </div>
+              ) : null}
+
               {/* Action mode switcher */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/30 px-3 py-2 text-xs">
                 <span className="font-medium text-foreground">

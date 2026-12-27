@@ -1108,7 +1108,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     />
   ) : (
     <span
-      ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
+      ref={isRegeneratingTitle || titleStyle.pulse ? observeVisibleAnimation : undefined}
+      data-visible-animation={isRegeneratingTitle || titleStyle.pulse ? "" : undefined}
       className={cn(
         "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
         titleStyle.fontWeightClassName,
@@ -1117,7 +1118,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           : cn(
               "truncate",
               titleStyle.colorClassName,
-              titleStyle.pulse && "animate-pulse motion-reduce:animate-none",
+              titleStyle.pulse && "motion-safe:animate-status-breathe",
             ),
       )}
       dir={textDirection(thread.title)}

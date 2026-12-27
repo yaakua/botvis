@@ -1,4 +1,7 @@
-import { isThreadPendingApprovalOrInput } from "@t3tools/client-runtime/state/workspace-badges";
+import {
+  isScheduleChildConversationId,
+  isThreadPendingApprovalOrInput,
+} from "@t3tools/client-runtime/state/workspace-badges";
 import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
@@ -434,6 +437,12 @@ export function mergeBotsWithLiveThreads(
     const runtimeStatus = thread.runtime?.status ?? null;
     const attention = isThreadPendingApprovalOrInput(thread);
     const failed = runtimeStatus === "failed" || thread.latestRun?.status === "failed";
+    if (isScheduleChildConversationId(convId)) {
+      if (attention) {
+        getOrCreate(botId).attentionCount += 1;
+      }
+      continue;
+    }
     if (!attention && !failed && effectiveSilentIds.has(convId)) {
       continue;
     }

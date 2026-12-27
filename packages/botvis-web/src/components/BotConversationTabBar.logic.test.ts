@@ -3,16 +3,20 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import {
+  buildConversationTabContextMenuItems,
   closeConversationShortcutLabel,
   computeConversationMenuBadgeCount,
   computeTabStripOverflow,
   countViewportOverflowTabs,
   matchesCloseConversationShortcut,
   partitionHiddenConversationsForMenu,
+  resolveAfterClosingConversationTabs,
   resolveCloseActiveConversationTabAction,
+  resolveConversationTabBatchClose,
   resolveHorizontalWheelDelta,
   selectAutoHiddenTabIds,
   sortTabsForConversationMenu,
+  type ConversationTabCloseCandidate,
   type MeasuredTabCandidate,
 } from "./BotConversationTabBar.logic.ts";
 
@@ -480,5 +484,226 @@ describe("BotConversationTabBar.logic", () => {
         conversationStatusById: new Map(),
       }),
     ).toEqual({ kind: "none" });
+  });
+
+  it("resolves context menu close-left, close-right, close-others, and close-all plans while protecting active and auto-hidden tabs", () => {
+    const allTabs: ConversationTabCloseCandidate[] = [
+      { id: "c0-hidden", isDraft: false, canClose: true },
+      { id: "c1-running", isDraft: false, canClose: false },
+      { id: "c2-idle", isDraft: false, canClose: true },
+      { id: "c3-unread", isDraft: false, canClose: true },
+      { id: "__draft__", isDraft: true, canClose: true },
+    ];
+    // Suppose c0-hidden was auto-hidden by strip width, so only c1..__draft__ are visible.
+    const visibleTabs = allTabs.slice(1);
+
+    // On c1-running (leftmost visible tab): cannot close self or left, can close right / others / all.
+    const tEn = (en: string) => en;
+    const runningMenu = buildConversationTabContextMenuItems({
+      targetTabId: "c1-running",
+      targetActive: false,
+      allTabs,
+      visibleTabs,
+      closeShortcutHint: "⌘W",
+      t: tEn,
+    });
+    expect(runningMenu.map((item) => [item.id, Boolean(item.disabled)])).toEqual([
+      ["close", true],
+      ["close-others", false],
+      ["close-left", true],
+      ["close-right", false],
+      ["close-all", false],
+    ]);
+
+    // On c2-idle: only c1-running is visibly to the left, so close-left is disabled; close-right closes c3 + draft.
+    expect(
+      resolveConversationTabBatchClose({
+        action: "close-left",
+        targetTabId: "c2-idle",
+        allTabs,
+        visibleTabs,
+      }),
+    ).toEqual({ conversationIds: [], closeDraft: false, preferredFallbackId: null });
+    expect(
+      resolveConversationTabBatchClose({
+        action: "close-right",
+        targetTabId: "c2-idle",
+        allTabs,
+        visibleTabs,
+      }),
+    ).toEqual({
+      conversationIds: ["c3-unread"],
+      closeDraft: true,
+      preferredFallbackId: "c2-idle",
+    });
+
+    // On c3-unread: c2-idle is visibly to the left, so close-left closes BOTH auto-hidden c0 and visible c2 (skipping c1-running).
+    expect(
+      resolveConversationTabBatchClose({
+        action: "close-left",
+        targetTabId: "c3-unread",
+        allTabs,
+        visibleTabs,
+      }),
+    ).toEqual({
+      conversationIds: ["c0-hidden", "c2-idle"],
+      closeDraft: false,
+      preferredFallbackId: "c3-unread",
+    });
+
+    // Close others on c3-unread includes auto-hidden c0, c2, and draft while skipping c1-running.
+    expect(
+      resolveConversationTabBatchClose({
+        action: "close-others",
+        targetTabId: "c3-unread",
+        allTabs,
+        visibleTabs,
+      }),
+    ).toEqual({
+      conversationIds: ["c0-hidden", "c2-idle"],
+      closeDraft: true,
+      preferredFallbackId: "c3-unread",
+    });
+
+    // Close all closes every closable tab including auto-hidden c0 and draft, skipping c1-running.
+    expect(
+      resolveConversationTabBatchClose({
+        action: "close-all",
+        targetTabId: "c2-idle",
+        allTabs,
+        visibleTabs,
+      }),
+    ).toEqual({
+      conversationIds: ["c0-hidden", "c2-idle", "c3-unread"],
+      closeDraft: true,
+      preferredFallbackId: null,
+    });
+
+    // Active tab shows shortcut detail and localized Chinese labels when locale is zh.
+    const tZh = (_en: string, zh: string) => zh;
+    const draftMenu = buildConversationTabContextMenuItems({
+      targetTabId: "__draft__",
+      targetActive: true,
+      allTabs,
+      visibleTabs,
+      closeShortcutHint: "⌘W",
+      t: tZh,
+    });
+    expect(draftMenu[0]).toMatchObject({
+      id: "close",
+      label: "关闭标签页",
+      detail: "⌘W",
+      disabled: false,
+    });
+    expect(draftMenu.find((item) => item.id === "close-left")).toMatchObject({
+      label: "关闭左侧所有标签页",
+      disabled: false,
+    });
+    expect(draftMenu.find((item) => item.id === "close-right")).toMatchObject({
+      label: "关闭右侧所有标签页",
+      disabled: true,
+    });
+    expect(draftMenu.find((item) => item.id === "close-all")).toMatchObject({
+      label: "关闭所有标签页",
+      separatorBefore: true,
+      disabled: false,
+    });
+  });
+
+  it("computes next tab selection cleanly across batch closes, running tabs, and draft state", () => {
+    const convs = [
+      makeConv("c1", "2026-12-20T01:00:00.000Z"),
+      makeConv("c2", "2026-12-20T02:00:00.000Z"),
+      makeConv("c3", "2026-12-20T03:00:00.000Z"),
+    ];
+
+    // Closing tabs to the right of c1 while viewing c3 switches to anchor c1.
+    expect(
+      resolveAfterClosingConversationTabs({
+        activeConversations: convs,
+        conversationStatusById: new Map(),
+        selectedConversationId: "c3",
+        preferredSelectedConversationId: "c3",
+        isDraftConversation: false,
+        closingConversationIds: ["c2", "c3"],
+        preferredFallbackId: "c1",
+      }),
+    ).toEqual({
+      closedConversationIds: ["c2", "c3"],
+      nextSelectedConversationId: "c1",
+      nextIsDraftConversation: false,
+      selectionChanged: true,
+    });
+
+    // Closing all tabs when none are running transitions to empty New Chat draft.
+    expect(
+      resolveAfterClosingConversationTabs({
+        activeConversations: convs,
+        conversationStatusById: new Map(),
+        selectedConversationId: "c2",
+        preferredSelectedConversationId: "c2",
+        isDraftConversation: false,
+        closingConversationIds: ["c1", "c2", "c3"],
+      }),
+    ).toEqual({
+      closedConversationIds: ["c1", "c2", "c3"],
+      nextSelectedConversationId: null,
+      nextIsDraftConversation: true,
+      selectionChanged: true,
+    });
+
+    // Closing all tabs protects a running tab and switches selection to it.
+    expect(
+      resolveAfterClosingConversationTabs({
+        activeConversations: convs,
+        conversationStatusById: new Map([["c1", "running"]]),
+        selectedConversationId: "c2",
+        preferredSelectedConversationId: "c2",
+        isDraftConversation: false,
+        closingConversationIds: ["c1", "c2", "c3"],
+      }),
+    ).toEqual({
+      closedConversationIds: ["c2", "c3"],
+      nextSelectedConversationId: "c1",
+      nextIsDraftConversation: false,
+      selectionChanged: true,
+    });
+
+    // Staying on draft while closing tabs to the left clears the closed background preferred selection.
+    expect(
+      resolveAfterClosingConversationTabs({
+        activeConversations: convs,
+        conversationStatusById: new Map(),
+        selectedConversationId: "c2",
+        preferredSelectedConversationId: "c2",
+        isDraftConversation: true,
+        closingConversationIds: ["c1", "c2", "c3"],
+        closeDraft: false,
+      }),
+    ).toEqual({
+      closedConversationIds: ["c1", "c2", "c3"],
+      nextSelectedConversationId: null,
+      nextIsDraftConversation: true,
+      selectionChanged: true,
+    });
+
+    // Closing right of c1 while viewing draft closes both c2/c3 and the draft, landing on c1.
+    expect(
+      resolveAfterClosingConversationTabs({
+        activeConversations: convs,
+        conversationStatusById: new Map(),
+        selectedConversationId: "c2",
+        preferredSelectedConversationId: "c2",
+        isDraftConversation: true,
+        closingConversationIds: ["c2", "c3"],
+        closeDraft: true,
+        preferredFallbackId: "c1",
+      }),
+    ).toEqual({
+      closedConversationIds: ["c2", "c3"],
+      nextSelectedConversationId: "c1",
+      nextIsDraftConversation: false,
+      selectionChanged: true,
+    });
   });
 });

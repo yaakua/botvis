@@ -1,4 +1,5 @@
 import type { Conversation } from "@botvis/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts";
 import {
   isMacPlatform,
   matchesKeybindingShortcut,
@@ -7,7 +8,7 @@ import {
 } from "@t3tools/shared/keybindings";
 
 import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
-import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
+import type { BotSidebarStatusKind, BotvisTextTranslator } from "./BotvisSidebarSection.logic.ts";
 
 export interface TabStripOverflowState {
   readonly canScrollLeft: boolean;
@@ -410,4 +411,284 @@ export function resolveCloseActiveConversationTabAction(input: {
     return { kind: "blocked-active" };
   }
   return { kind: "close-conversation", conversationId: convId };
+}
+
+export type ConversationTabContextMenuAction =
+  | "close"
+  | "close-others"
+  | "close-left"
+  | "close-right"
+  | "close-all";
+
+export interface ConversationTabCloseCandidate {
+  readonly id: string;
+  readonly isDraft: boolean;
+  readonly canClose: boolean;
+}
+
+export interface ConversationTabBatchClosePlan {
+  readonly conversationIds: ReadonlyArray<string>;
+  readonly closeDraft: boolean;
+  readonly preferredFallbackId: string | null;
+}
+
+function collectClosableFromTabs(
+  tabs: ReadonlyArray<ConversationTabCloseCandidate>,
+  preferredFallbackId: string | null,
+): ConversationTabBatchClosePlan {
+  const conversationIds: string[] = [];
+  let closeDraft = false;
+  for (const tab of tabs) {
+    if (!tab.canClose) continue;
+    if (tab.isDraft) {
+      closeDraft = true;
+    } else {
+      conversationIds.push(tab.id);
+    }
+  }
+  return { conversationIds, closeDraft, preferredFallbackId };
+}
+
+export function isConversationTabBatchCloseActionable(
+  plan: ConversationTabBatchClosePlan,
+): boolean {
+  return plan.conversationIds.length > 0 || plan.closeDraft;
+}
+
+/**
+ * Resolves tabs closed by a tab context-menu action, skipping protected active tabs
+ * (`canClose === false`) and matching left/right availability against visible strip tabs.
+ */
+export function resolveConversationTabBatchClose(input: {
+  readonly action: ConversationTabContextMenuAction;
+  readonly targetTabId: string;
+  readonly allTabs: ReadonlyArray<ConversationTabCloseCandidate>;
+  readonly visibleTabs?: ReadonlyArray<ConversationTabCloseCandidate> | undefined;
+}): ConversationTabBatchClosePlan {
+  const empty: ConversationTabBatchClosePlan = {
+    conversationIds: [],
+    closeDraft: false,
+    preferredFallbackId: null,
+  };
+  const allIndex = input.allTabs.findIndex((tab) => tab.id === input.targetTabId);
+  if (allIndex < 0) return empty;
+
+  const targetTab = input.allTabs[allIndex]!;
+  const visibleTabs = input.visibleTabs ?? input.allTabs;
+  const visibleIndex = visibleTabs.findIndex((tab) => tab.id === input.targetTabId);
+  const anchorFallbackId = targetTab.isDraft ? null : targetTab.id;
+
+  switch (input.action) {
+    case "close":
+      return collectClosableFromTabs([targetTab], null);
+    case "close-others":
+      return collectClosableFromTabs(
+        input.allTabs.filter((tab) => tab.id !== input.targetTabId),
+        anchorFallbackId,
+      );
+    case "close-left": {
+      if (visibleIndex >= 0 && !visibleTabs.slice(0, visibleIndex).some((tab) => tab.canClose)) {
+        return empty;
+      }
+      return collectClosableFromTabs(input.allTabs.slice(0, allIndex), anchorFallbackId);
+    }
+    case "close-right": {
+      if (visibleIndex >= 0 && !visibleTabs.slice(visibleIndex + 1).some((tab) => tab.canClose)) {
+        return empty;
+      }
+      return collectClosableFromTabs(input.allTabs.slice(allIndex + 1), anchorFallbackId);
+    }
+    case "close-all":
+      return collectClosableFromTabs(input.allTabs, null);
+  }
+}
+
+export function buildConversationTabContextMenuItems(input: {
+  readonly targetTabId: string;
+  readonly targetActive: boolean;
+  readonly allTabs: ReadonlyArray<ConversationTabCloseCandidate>;
+  readonly visibleTabs?: ReadonlyArray<ConversationTabCloseCandidate> | undefined;
+  readonly closeShortcutHint?: string | undefined;
+  readonly t: BotvisTextTranslator;
+}): ContextMenuItem<ConversationTabContextMenuAction>[] {
+  const canRun = (action: ConversationTabContextMenuAction) =>
+    isConversationTabBatchCloseActionable(
+      resolveConversationTabBatchClose({
+        action,
+        targetTabId: input.targetTabId,
+        allTabs: input.allTabs,
+        visibleTabs: input.visibleTabs,
+      }),
+    );
+
+  return [
+    {
+      id: "close",
+      label: input.t("Close tab", "关闭标签页"),
+      ...(input.targetActive && input.closeShortcutHint ? { detail: input.closeShortcutHint } : {}),
+      disabled: !canRun("close"),
+    },
+    {
+      id: "close-others",
+      label: input.t("Close other tabs", "关闭其他标签页"),
+      disabled: !canRun("close-others"),
+    },
+    {
+      id: "close-left",
+      label: input.t("Close tabs to the left", "关闭左侧所有标签页"),
+      disabled: !canRun("close-left"),
+    },
+    {
+      id: "close-right",
+      label: input.t("Close tabs to the right", "关闭右侧所有标签页"),
+      disabled: !canRun("close-right"),
+    },
+    {
+      id: "close-all",
+      label: input.t("Close all tabs", "关闭所有标签页"),
+      separatorBefore: true,
+      disabled: !canRun("close-all"),
+    },
+  ];
+}
+
+export interface ResolveAfterCloseTabsInput {
+  readonly activeConversations: ReadonlyArray<{ readonly id: string }>;
+  readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
+  readonly selectedConversationId: string | null;
+  readonly preferredSelectedConversationId: string | null;
+  readonly isDraftConversation: boolean;
+  readonly closingConversationIds: ReadonlyArray<string>;
+  readonly closeDraft?: boolean | undefined;
+  readonly preferredFallbackId?: string | null | undefined;
+}
+
+export interface ResolveAfterCloseTabsResult {
+  readonly closedConversationIds: ReadonlyArray<string>;
+  readonly nextSelectedConversationId: string | null;
+  readonly nextIsDraftConversation: boolean;
+  readonly selectionChanged: boolean;
+}
+
+/**
+ * Computes the sanitized set of closed conversation IDs and the next Bot tab selection
+ * after closing one or more conversation tabs (and optionally the New Chat draft tab).
+ */
+export function resolveAfterClosingConversationTabs(
+  input: ResolveAfterCloseTabsInput,
+): ResolveAfterCloseTabsResult {
+  const activeIdSet = new Set(input.activeConversations.map((conv) => conv.id));
+  const closingSet = new Set<string>();
+  const closedConversationIds: string[] = [];
+
+  for (const convId of input.closingConversationIds) {
+    if (!activeIdSet.has(convId) || closingSet.has(convId)) continue;
+    if (isActiveConversationStatus(input.conversationStatusById.get(convId))) continue;
+    closingSet.add(convId);
+    closedConversationIds.push(convId);
+  }
+
+  const shouldCloseDraft = Boolean(input.closeDraft) && input.isDraftConversation;
+  if (closedConversationIds.length === 0 && !shouldCloseDraft) {
+    return {
+      closedConversationIds: [],
+      nextSelectedConversationId: input.selectedConversationId,
+      nextIsDraftConversation: input.isDraftConversation,
+      selectionChanged: false,
+    };
+  }
+
+  const remaining = input.activeConversations.filter((conv) => !closingSet.has(conv.id));
+  const remainingIdSet = new Set(remaining.map((conv) => conv.id));
+
+  const pickFallback = (anchorId: string | null): string | null => {
+    if (input.preferredFallbackId && remainingIdSet.has(input.preferredFallbackId)) {
+      return input.preferredFallbackId;
+    }
+    if (anchorId) {
+      const anchorIndex = input.activeConversations.findIndex((conv) => conv.id === anchorId);
+      if (anchorIndex >= 0) {
+        for (let index = anchorIndex - 1; index >= 0; index -= 1) {
+          const candidateId = input.activeConversations[index]!.id;
+          if (!closingSet.has(candidateId)) return candidateId;
+        }
+        for (let index = anchorIndex + 1; index < input.activeConversations.length; index += 1) {
+          const candidateId = input.activeConversations[index]!.id;
+          if (!closingSet.has(candidateId)) return candidateId;
+        }
+      }
+    }
+    return remaining[0]?.id ?? null;
+  };
+
+  if (input.isDraftConversation) {
+    if (shouldCloseDraft) {
+      const nextSelected =
+        input.preferredFallbackId && remainingIdSet.has(input.preferredFallbackId)
+          ? input.preferredFallbackId
+          : input.selectedConversationId && remainingIdSet.has(input.selectedConversationId)
+            ? input.selectedConversationId
+            : pickFallback(input.selectedConversationId ?? input.preferredSelectedConversationId);
+      const nextIsDraft = nextSelected === null;
+      return {
+        closedConversationIds,
+        nextSelectedConversationId: nextSelected,
+        nextIsDraftConversation: nextIsDraft,
+        selectionChanged:
+          nextIsDraft !== input.isDraftConversation ||
+          nextSelected !== input.preferredSelectedConversationId,
+      };
+    }
+
+    // Staying on the draft tab: still clear/reassign stored selectedConversationByBot if it was closed
+    // so `effectiveClosedConversationIds` does not reopen the closed tab.
+    if (
+      input.preferredSelectedConversationId !== null &&
+      closingSet.has(input.preferredSelectedConversationId)
+    ) {
+      const nextBackgroundSelected = pickFallback(input.preferredSelectedConversationId);
+      return {
+        closedConversationIds,
+        nextSelectedConversationId: nextBackgroundSelected,
+        nextIsDraftConversation: true,
+        selectionChanged: true,
+      };
+    }
+
+    return {
+      closedConversationIds,
+      nextSelectedConversationId: input.preferredSelectedConversationId,
+      nextIsDraftConversation: true,
+      selectionChanged: false,
+    };
+  }
+
+  if (input.selectedConversationId !== null && closingSet.has(input.selectedConversationId)) {
+    const nextSelected = pickFallback(input.selectedConversationId);
+    return {
+      closedConversationIds,
+      nextSelectedConversationId: nextSelected,
+      nextIsDraftConversation: nextSelected === null,
+      selectionChanged: true,
+    };
+  }
+
+  if (
+    input.preferredSelectedConversationId !== null &&
+    closingSet.has(input.preferredSelectedConversationId)
+  ) {
+    return {
+      closedConversationIds,
+      nextSelectedConversationId: input.selectedConversationId,
+      nextIsDraftConversation: input.selectedConversationId === null,
+      selectionChanged: true,
+    };
+  }
+
+  return {
+    closedConversationIds,
+    nextSelectedConversationId: input.selectedConversationId,
+    nextIsDraftConversation: false,
+    selectionChanged: false,
+  };
 }

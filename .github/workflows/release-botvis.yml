@@ -162,6 +162,8 @@ jobs:
         run: vp run --filter @t3tools/web build
 
       - name: Build upstream server bundle
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
         run: vp run --filter t3 build:bundle
 
       - name: Upload web dist artifact
@@ -708,6 +710,13 @@ jobs:
           name: botvis-web-dist
           path: apps/web/dist
 
+      - name: Download built server dist
+        if: needs.prepare.outputs.desktop_mode != 'none'
+        uses: actions/download-artifact@v4
+        with:
+          name: botvis-server-dist
+          path: apps/server/dist
+
       - name: Setup Vite+ and workspace dependencies for mobile OTA export
         if: needs.prepare.outputs.mobile_mode != 'none'
         uses: voidzero-dev/setup-vp@v1
@@ -716,7 +725,7 @@ jobs:
           cache: true
           run-install: true
 
-      - name: Package Desktop Web OTA archive and manifest
+      - name: Package Desktop Web & Server OTA archives and manifest
         if: needs.prepare.outputs.desktop_mode != 'none'
         shell: bash
         env:
@@ -726,16 +735,23 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ota-stage/desktop
-          ARCHIVE="ota-stage/desktop/web-dist-${VERSION}.tar.gz"
-          tar --exclude='*.map' -czf "$ARCHIVE" -C apps/web/dist .
-          SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          WEB_ARCHIVE="ota-stage/desktop/web-dist-${VERSION}.tar.gz"
+          tar --exclude='*.map' -czf "$WEB_ARCHIVE" -C apps/web/dist .
+          WEB_SHA="$(sha256sum "$WEB_ARCHIVE" | awk '{print $1}')"
+
+          SERVER_ARCHIVE="ota-stage/desktop/server-dist-${VERSION}.tar.gz"
+          tar --exclude='*.map' -czf "$SERVER_ARCHIVE" -C apps/server/dist .
+          SERVER_SHA="$(sha256sum "$SERVER_ARCHIVE" | awk '{print $1}')"
+
           R2_BASE="${R2_PUBLIC_BASE_URL%/}"
           cat > ota-stage/desktop/manifest.json <<EOF
           {
             "version": "${VERSION}",
             "channel": "${CHANNEL}",
             "url": "${R2_BASE}/ota/desktop/${CHANNEL}/web-dist-${VERSION}.tar.gz",
-            "sha256": "${SHA}",
+            "sha256": "${WEB_SHA}",
+            "serverUrl": "${R2_BASE}/ota/desktop/${CHANNEL}/server-dist-${VERSION}.tar.gz",
+            "serverSha256": "${SERVER_SHA}",
             "createdAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           }
           EOF
@@ -826,6 +842,12 @@ jobs:
               "s3://${R2_BUCKET}/ota/desktop/${CHANNEL}/web-dist-${VERSION}.tar.gz" \
               --endpoint-url "${ENDPOINT}" \
               --cache-control "public, max-age=31536000, immutable"
+            if [ -f "ota-stage/desktop/server-dist-${VERSION}.tar.gz" ]; then
+              r2_retry aws s3 cp "ota-stage/desktop/server-dist-${VERSION}.tar.gz" \
+                "s3://${R2_BUCKET}/ota/desktop/${CHANNEL}/server-dist-${VERSION}.tar.gz" \
+                --endpoint-url "${ENDPOINT}" \
+                --cache-control "public, max-age=31536000, immutable"
+            fi
             r2_retry aws s3 cp "ota-stage/desktop/manifest.json" \
               "s3://${R2_BUCKET}/ota/desktop/${CHANNEL}/manifest.json" \
               --endpoint-url "${ENDPOINT}" \

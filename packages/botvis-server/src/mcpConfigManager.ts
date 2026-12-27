@@ -4,12 +4,15 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type {
+  McpConfigAutoRepairRecord,
+  McpConfigRepairIssue,
   McpConnectorSourceActionResult,
   McpConnectorSourceClient,
   McpConnectorSourceTarget,
   McpConnectorTransport,
   McpConnectorsOrganizeApplyResult,
   McpConnectorsOrganizePlan,
+  McpConnectorsRepairSettings,
   McpDuplicateEntry,
   McpDuplicateGroup,
   McpOrganizeOperation,
@@ -17,11 +20,25 @@ import type {
 
 import { ValidationError } from "./errors.ts";
 import {
+  detectMcpConfigRepairIssues,
+  readMcpRepairSettings,
+  repairCodexTomlServerPaths,
+  writeMcpRepairSettings,
+} from "./mcpConfigRepair.ts";
+import {
+  discoverCodexPluginMcpFiles,
   parseCodexMcpServersFromToml,
   sanitizeCommandLine,
   sanitizeEndpointUrl,
   stripJsonCommentsAndTrailingCommas,
 } from "./mcpConnectors.ts";
+
+export {
+  detectMcpConfigRepairIssues,
+  readMcpRepairSettings,
+  repairCodexTomlServerPaths,
+  writeMcpRepairSettings,
+};
 
 const STASH_FILE = "mcp-stashed-servers.json";
 const BACKUP_DIR = "mcp-backups";
@@ -53,6 +70,12 @@ export interface McpConfigScopeOptions {
   readonly projectRoots?: ReadonlyArray<string> | undefined;
   readonly extraClaudeConfigDirs?: ReadonlyArray<string> | undefined;
   readonly extraCodexHomes?: ReadonlyArray<string> | undefined;
+  /** Override macOS /Applications scan roots (used in unit tests). */
+  readonly appSearchDirs?: ReadonlyArray<string> | undefined;
+}
+
+function isTomlConfigPath(filePath: string): boolean {
+  return filePath.toLowerCase().endsWith(".toml");
 }
 
 export interface DiscoveredSourceDetail {
@@ -184,9 +207,15 @@ export function collectAllowedMcpConfigPaths(options: McpConfigScopeOptions): Se
   for (const dir of options.extraClaudeConfigDirs ?? []) {
     if (dir.trim()) add(NodePath.join(dir.trim(), ".claude.json"));
   }
-  add(NodePath.join(homeDir, ".codex", "config.toml"));
+  const addCodexHome = (codexHome: string) => {
+    add(NodePath.join(codexHome, "config.toml"));
+    for (const pluginMcpPath of discoverCodexPluginMcpFiles(codexHome)) {
+      add(pluginMcpPath);
+    }
+  };
+  addCodexHome(NodePath.join(homeDir, ".codex"));
   for (const dir of options.extraCodexHomes ?? []) {
-    if (dir.trim()) add(NodePath.join(dir.trim(), "config.toml"));
+    if (dir.trim()) addCodexHome(dir.trim());
   }
   add(NodePath.join(homeDir, ".cursor", "mcp.json"));
   add(NodePath.join(homeDir, ".gemini", "config", "mcp_config.json"));
@@ -554,7 +583,7 @@ function applyToggleSource(
 ): { changed: boolean; backupFile: string | null } {
   const resolved = assertAllowedConfigPath(target.configPath, allowedPaths);
 
-  if (target.client === "codex") {
+  if (target.client === "codex" && isTomlConfigPath(resolved)) {
     if (!NodeFS.existsSync(resolved)) return { changed: false, backupFile: null };
     const raw = NodeFS.readFileSync(resolved, "utf8");
     const result = setCodexTomlServerEnabled(raw, target.serverName, enabled);
@@ -620,7 +649,8 @@ function applyToggleSource(
     return { changed: true, backupFile };
   }
 
-  // Other JSON/JSONC clients: OpenCode uses `enabled: boolean`; Cursor/Antigravity/Gemini/Kiro use `disabled: boolean`.
+  // Other JSON/JSONC clients: OpenCode and Codex plugin .mcp.json use `enabled: boolean`;
+  // Cursor/Antigravity/Gemini/Kiro use `disabled: boolean`.
   if (!NodeFS.existsSync(resolved)) return { changed: false, backupFile: null };
   const doc = readJsonDoc(resolved);
   const map = getJsonServersMap(doc, target.client, target.projectPath, false);
@@ -631,7 +661,7 @@ function applyToggleSource(
   }
   const rec = entry as Record<string, unknown>;
   let changed = false;
-  if (target.client === "opencode") {
+  if (target.client === "opencode" || target.client === "codex") {
     if (rec.enabled !== enabled) {
       rec.enabled = enabled;
       changed = true;
@@ -676,7 +706,7 @@ function applyDeleteSource(
     changed = true;
   }
 
-  if (target.client === "codex") {
+  if (target.client === "codex" && isTomlConfigPath(resolved)) {
     if (NodeFS.existsSync(resolved)) {
       const raw = NodeFS.readFileSync(resolved, "utf8");
       const result = deleteCodexTomlServer(raw, target.serverName);
@@ -712,7 +742,7 @@ function readRawEndpointForUnify(
   dataDir: string,
 ): { url: string | null; command: string | null; args: string[] | null } | null {
   const resolved = NodePath.resolve(target.configPath);
-  if (target.client === "codex") {
+  if (target.client === "codex" && isTomlConfigPath(resolved)) {
     if (!NodeFS.existsSync(resolved)) return null;
     const raw = NodeFS.readFileSync(resolved, "utf8");
     const url = getCodexTomlServerRawUrl(raw, target.serverName);
@@ -784,7 +814,7 @@ function applyUnifyEndpoint(
     );
   }
 
-  if (op.targetClient === "codex") {
+  if (op.targetClient === "codex" && isTomlConfigPath(targetPath)) {
     if (!canonical.url) {
       throw new ValidationError(
         `Cannot unify non-URL endpoint for Codex server "${op.serverName}" automatically`,
@@ -1066,9 +1096,15 @@ function readAllSourceDetails(options: McpConfigScopeOptions): DiscoveredSourceD
       );
     }
   }
-  scanToml(NodePath.join(homeDir, ".codex", "config.toml"));
+  const scanCodexHome = (codexHome: string) => {
+    scanToml(NodePath.join(codexHome, "config.toml"));
+    for (const pluginMcpPath of discoverCodexPluginMcpFiles(codexHome)) {
+      scanJson(pluginMcpPath, "codex", "user", "mcpServers");
+    }
+  };
+  scanCodexHome(NodePath.join(homeDir, ".codex"));
   for (const dir of options.extraCodexHomes ?? []) {
-    if (dir.trim()) scanToml(NodePath.join(dir.trim(), "config.toml"));
+    if (dir.trim()) scanCodexHome(dir.trim());
   }
   scanJson(NodePath.join(homeDir, ".cursor", "mcp.json"), "cursor", "user", "mcpServers");
   scanJson(
@@ -1347,13 +1383,107 @@ export function buildMcpConnectorsOrganizePlan(
   const order = { actionable: 0, warning: 1, info: 2 } as const;
   groups.sort((a, b) => order[a.severity] - order[b.severity] || a.id.localeCompare(b.id));
 
+  const repairIssues = detectMcpConfigRepairIssues(options);
+  const autoFixableCount = repairIssues.filter((issue) => issue.autoFixable).length;
+
   return {
     scannedAt: new Date().toISOString(),
     actionableCount: groups.filter((g) => g.severity === "actionable").length,
     driftCount: groups.filter((g) => g.severity === "warning").length,
     sharedCount: groups.filter((g) => g.severity === "info").length,
     groups,
+    repairIssueCount: repairIssues.length,
+    autoFixableCount,
+    repairIssues,
   };
+}
+
+function applyRepairPath(
+  op: Extract<McpOrganizeOperation, { op: "repair_path" }>,
+  options: McpConfigScopeOptions,
+  allowedPaths: ReadonlySet<string>,
+  backedUp: Set<string>,
+): { changed: boolean; backupFile: string | null } {
+  const resolved = assertAllowedConfigPath(op.configPath, allowedPaths);
+  const newCommand = op.newCommand.trim();
+  if (!newCommand) {
+    throw new ValidationError(`Missing replacement command for "${op.serverName}"`);
+  }
+  const homeDir = options.homeDir ?? NodeOS.homedir();
+  const expandedCmd = newCommand.startsWith("~/")
+    ? NodePath.join(homeDir, newCommand.slice(2))
+    : newCommand;
+  if (
+    (expandedCmd.startsWith("/") || expandedCmd.includes("/")) &&
+    !NodeFS.existsSync(expandedCmd)
+  ) {
+    throw new ValidationError(
+      `Replacement executable for "${op.serverName}" does not exist: ${newCommand}`,
+    );
+  }
+  if (!NodeFS.existsSync(resolved)) {
+    return { changed: false, backupFile: null };
+  }
+
+  if (op.client === "codex" && isTomlConfigPath(resolved)) {
+    const raw = NodeFS.readFileSync(resolved, "utf8");
+    const result = repairCodexTomlServerPaths(raw, op.serverName, {
+      newCommand,
+      ...(op.newCwd ? { newCwd: op.newCwd } : {}),
+      ...(op.envUpdates ? { envUpdates: op.envUpdates } : {}),
+    });
+    if (!result.changed) return { changed: false, backupFile: null };
+    const backupFile = backupConfigFile(options.dataDir, resolved, backedUp);
+    atomicWriteFile(resolved, result.content);
+    return { changed: true, backupFile };
+  }
+
+  const doc = readJsonDoc(resolved);
+  const map = getJsonServersMap(doc, op.client, op.projectPath, false);
+  const existing = map?.[op.serverName];
+  if (!existing || typeof existing !== "object" || Array.isArray(existing)) {
+    return { changed: false, backupFile: null };
+  }
+  const rec = existing as Record<string, unknown>;
+  let changed = false;
+
+  if (Array.isArray(rec.command) && rec.command.length > 0) {
+    if (rec.command[0] !== newCommand) {
+      rec.command = [newCommand, ...rec.command.slice(1)];
+      changed = true;
+    }
+  } else if (rec.command !== newCommand) {
+    rec.command = newCommand;
+    changed = true;
+  }
+
+  if (op.newCwd && rec.cwd !== op.newCwd) {
+    rec.cwd = op.newCwd;
+    changed = true;
+  }
+
+  if (op.envUpdates && Object.keys(op.envUpdates).length > 0) {
+    const envKey =
+      rec.env && typeof rec.env === "object" && !Array.isArray(rec.env)
+        ? "env"
+        : rec.environment && typeof rec.environment === "object" && !Array.isArray(rec.environment)
+          ? "environment"
+          : null;
+    if (envKey) {
+      const envRec = rec[envKey] as Record<string, unknown>;
+      for (const [k, v] of Object.entries(op.envUpdates)) {
+        if (k in envRec && envRec[k] !== v) {
+          envRec[k] = v;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (!changed) return { changed: false, backupFile: null };
+  const backupFile = backupConfigFile(options.dataDir, resolved, backedUp);
+  atomicWriteFile(resolved, `${JSON.stringify(doc, null, 2)}\n`);
+  return { changed: true, backupFile };
 }
 
 export function applyMcpConnectorsOrganize(
@@ -1401,6 +1531,10 @@ export function applyMcpConnectorsOrganize(
         const res = applyUnifyEndpoint(op, options, allowedPaths, backedUp);
         if (res.changed) appliedCount += 1;
         if (res.backupFile) backupFiles.push(res.backupFile);
+      } else if (op.op === "repair_path") {
+        const res = applyRepairPath(op, options, allowedPaths, backedUp);
+        if (res.changed) appliedCount += 1;
+        if (res.backupFile) backupFiles.push(res.backupFile);
       }
     } catch (err) {
       errors.push({
@@ -1416,4 +1550,82 @@ export function applyMcpConnectorsOrganize(
     backupFiles,
     errors,
   };
+}
+
+export interface AutoRepairMcpConfigsResult {
+  readonly settings: McpConnectorsRepairSettings;
+  readonly repaired: McpConfigAutoRepairRecord[];
+  readonly remainingIssues: McpConfigRepairIssue[];
+}
+
+/**
+ * Auto-repairs high-confidence broken MCP executable paths with 0600 backups when enabled;
+ * unresolvable missing binaries are never auto-deleted or silently disabled.
+ */
+export function autoRepairBrokenMcpConfigs(
+  options: McpConfigScopeOptions,
+): AutoRepairMcpConfigsResult {
+  const settings = readMcpRepairSettings(options.dataDir);
+  const detected = detectMcpConfigRepairIssues(options);
+  if (!settings.autoRepairBrokenPaths) {
+    return { settings, repaired: [], remainingIssues: detected };
+  }
+
+  const fixable = detected.filter(
+    (issue): issue is McpConfigRepairIssue & { suggestedCommand: string } =>
+      issue.autoFixable &&
+      typeof issue.suggestedCommand === "string" &&
+      issue.suggestedCommand.length > 0,
+  );
+  if (fixable.length === 0) {
+    return { settings, repaired: [], remainingIssues: detected };
+  }
+
+  const allowedPaths = collectAllowedMcpConfigPaths(options);
+  const backedUp = new Set<string>();
+  const repaired: McpConfigAutoRepairRecord[] = [];
+  const repairedAt = new Date().toISOString();
+
+  for (const issue of fixable) {
+    const envUpdates: Record<string, string> = {};
+    for (const patch of issue.envPatches ?? []) {
+      envUpdates[patch.key] = patch.suggestedValue;
+    }
+    try {
+      const res = applyRepairPath(
+        {
+          op: "repair_path",
+          serverName: issue.serverName,
+          client: issue.client,
+          configPath: issue.configPath,
+          projectPath: issue.projectPath,
+          newCommand: issue.suggestedCommand,
+          ...(issue.suggestedCwd ? { newCwd: issue.suggestedCwd } : {}),
+          ...(Object.keys(envUpdates).length > 0 ? { envUpdates } : {}),
+        },
+        options,
+        allowedPaths,
+        backedUp,
+      );
+      if (res.changed) {
+        repaired.push({
+          id: issue.id,
+          serverName: issue.serverName,
+          client: issue.client,
+          clientLabel: issue.clientLabel,
+          configPath: issue.configPath,
+          previousCommand: issue.currentCommand,
+          repairedCommand: issue.suggestedCommand,
+          envKeysUpdated: Object.keys(envUpdates),
+          backupFile: res.backupFile,
+          repairedAt,
+        });
+      }
+    } catch {
+      // Leave failed item in remainingIssues on rescan
+    }
+  }
+
+  const remainingIssues = repaired.length > 0 ? detectMcpConfigRepairIssues(options) : detected;
+  return { settings, repaired, remainingIssues };
 }

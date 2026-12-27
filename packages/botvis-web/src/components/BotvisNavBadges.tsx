@@ -104,6 +104,9 @@ function useBotvisSidebarAppearanceSync() {
   const api = useBotvisApi();
   const hydrated = useClientSettingsHydrated();
   const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
+  const sidebarSessionCenterMode = useClientSettings(
+    (settings) => settings.sidebarSessionCenterMode,
+  );
   const sidebarRecentSessionsEnabled = useClientSettings(
     (settings) => settings.sidebarRecentSessionsEnabled,
   );
@@ -119,6 +122,7 @@ function useBotvisSidebarAppearanceSync() {
     () =>
       extractSidebarAppearanceFromClientSettings({
         sidebarBotLayout,
+        sidebarSessionCenterMode,
         sidebarRecentSessionsEnabled,
         sidebarHostSwitcherEnabled,
         sidebarViewSwitcherEnabled,
@@ -126,6 +130,7 @@ function useBotvisSidebarAppearanceSync() {
       }),
     [
       sidebarBotLayout,
+      sidebarSessionCenterMode,
       sidebarRecentSessionsEnabled,
       sidebarHostSwitcherEnabled,
       sidebarViewSwitcherEnabled,

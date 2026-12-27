@@ -274,6 +274,11 @@ const mockApi = {
     backupFiles: ["/tmp/backup"],
     errors: [],
   })),
+  updateMcpConnectorsRepairSettings: vi.fn(
+    async (settings: { autoRepairBrokenPaths: boolean }) => ({
+      settings,
+    }),
+  ),
 };
 
 vi.mock("@botvis/web/context", async (importOriginal) => {
@@ -456,6 +461,125 @@ it("opens the Connectors manager modal with unavailable MCP servers highlighted 
       projectPath: null,
     },
   ]);
+
+  closeBotvisConnectorsModal();
+});
+
+it("displays auto-repaired MCP paths and supports 1-click repair and auto-repair toggle", async () => {
+  closeBotvisConnectorsModal();
+  mockApi.applyMcpConnectorsOrganize.mockClear();
+  mockApi.updateMcpConnectorsRepairSettings.mockClear();
+  mockApi.listMcpConnectors.mockResolvedValueOnce({
+    ...mockInventory,
+    summary: {
+      ...mockInventory.summary,
+      repairIssueCount: 1,
+      autoFixableIssueCount: 1,
+    },
+    repairSettings: { autoRepairBrokenPaths: false },
+    autoRepairs: [
+      {
+        id: "repair:codex:node_repl",
+        serverName: "node_repl",
+        client: "codex",
+        clientLabel: "Codex",
+        configPath: "/Users/test/.codex/config.toml",
+        previousCommand:
+          "/Applications/.gettokenswitch-codex-backups/old/Codex.app/Contents/Resources/cua_node/bin/node_repl",
+        repairedCommand: "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl",
+        envKeysUpdated: ["NODE_REPL_NODE_PATH", "CODEX_CLI_PATH"],
+        backupFile: "/tmp/backup-config.toml",
+        repairedAt: "2026-12-27T07:00:00.000Z",
+      },
+    ],
+    repairIssues: [
+      {
+        id: "repair:codex:computer-use",
+        kind: "relative_command_path",
+        serverName: "computer-use",
+        client: "codex",
+        clientLabel: "Codex",
+        scope: "user",
+        configPath: "/Users/test/.codex/config.toml",
+        projectPath: null,
+        currentCommand: "./Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient",
+        currentCwd: ".",
+        autoFixable: true,
+        suggestedCommand:
+          "/Users/test/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient",
+        suggestedCwd: "/Users/test/.codex/computer-use",
+        titleEn: "Broken relative command path: computer-use",
+        titleZh: "启动命令为失效相对路径：computer-use",
+        summaryEn: "Found verified executable locally.",
+        summaryZh:
+          "相对路径无法启动（os error 2），已定位本机真实可执行文件，可自动替换为绝对路径。",
+      },
+    ],
+  });
+
+  await page.viewport(1280, 860);
+  const screenshotDir =
+    (import.meta.env.VITE_MCP_BANNER_SCREENSHOT_DIR as string | undefined) ||
+    (typeof process !== "undefined" ? process.env.MCP_BANNER_SCREENSHOT_DIR : undefined);
+
+  // Isolated modal verification without route transitions.
+  await using _screen = await render(
+    <GTProvider
+      locale="zh"
+      translations={{
+        zh: zhTranslations as unknown as NonNullable<
+          ComponentProps<typeof GTProvider>["translations"]
+        >[string],
+      }}
+    >
+      <ConnectorsManagerModal />
+    </GTProvider>,
+    { router: false },
+  );
+
+  openBotvisConnectorsModal();
+
+  await expect.element(page.getByTestId("botvis-connectors-manager-modal")).toBeVisible();
+  const modal = document.querySelector('[data-testid="botvis-connectors-manager-modal"]');
+
+  await expect.element(page.getByText("node_repl")).toBeVisible();
+  const autoRepairedBanner = modal?.querySelector("[data-mcp-auto-repaired-banner]") as HTMLElement;
+  await expect.element(autoRepairedBanner).toBeVisible();
+
+  const repairBanner = modal?.querySelector("[data-mcp-repair-issues-banner]") as HTMLElement;
+  await expect.element(repairBanner).toBeVisible();
+  const repairRow = modal?.querySelector('[data-mcp-repair-row="computer-use"]') as HTMLElement;
+  await expect.element(repairRow).toBeVisible();
+
+  if (screenshotDir) {
+    await page.screenshot({
+      path: `${screenshotDir}/mcp-connectors-auto-repair.png`,
+    });
+  }
+
+  const repairAllBtn = modal?.querySelector("[data-mcp-repair-all-button]") as HTMLButtonElement;
+  await expect.element(repairAllBtn).toBeVisible();
+  await userEvent.click(repairAllBtn);
+
+  expect(mockApi.applyMcpConnectorsOrganize).toHaveBeenCalledWith([
+    {
+      op: "repair_path",
+      serverName: "computer-use",
+      client: "codex",
+      configPath: "/Users/test/.codex/config.toml",
+      projectPath: null,
+      newCommand:
+        "/Users/test/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient",
+      newCwd: "/Users/test/.codex/computer-use",
+    },
+  ]);
+
+  const autoRepairToggle = modal?.querySelector("[data-mcp-auto-repair-toggle]") as HTMLElement;
+  await expect.element(autoRepairToggle).toBeVisible();
+  await userEvent.click(autoRepairToggle);
+  expect(mockApi.updateMcpConnectorsRepairSettings).toHaveBeenCalledWith({
+    autoRepairBrokenPaths: false,
+  });
 
   closeBotvisConnectorsModal();
 });

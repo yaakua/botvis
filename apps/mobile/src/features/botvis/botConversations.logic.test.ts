@@ -82,7 +82,7 @@ function makeBotThread(
 }
 
 describe("botConversations.logic", () => {
-  it("sorts Bot conversations by priority (running -> abnormal -> unread -> idle) and computes counts", () => {
+  it("sorts Bot conversations by priority (abnormal -> unread -> running -> idle) and computes counts", () => {
     const convIdleNew = makeConversation("idle-new", { updatedAt: "2026-12-09T11:55:00.000Z" });
     const convRunning = makeConversation("running", { updatedAt: "2026-12-09T10:00:00.000Z" });
     const convApproval = makeConversation("approval", { updatedAt: "2026-12-09T10:05:00.000Z" });
@@ -124,9 +124,9 @@ describe("botConversations.logic", () => {
     });
 
     expect(summary.sortedItems.map((item) => item.conversation.id)).toEqual([
-      "running",
       "approval",
       "unread",
+      "running",
       "no-thread",
       "idle-new",
     ]);

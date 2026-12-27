@@ -29,7 +29,7 @@ export {
   RESULT_TTL_MS,
   type CallerResultScope,
 } from "./mcp/ToolResultStore.ts";
-export { resultToolkitRegistration } from "./mcp/McpHttpServer.ts";
+export { resultToolkitRegistration, toolListVisibility } from "./mcp/McpHttpServer.ts";
 export { PreviewAutomationBroker } from "./mcp/PreviewAutomationBroker.ts";
 export { ServerEnvironment } from "./environment/ServerEnvironment.ts";
 export { ProjectStoreV2 } from "./orchestration-v2/ProjectStore.ts";

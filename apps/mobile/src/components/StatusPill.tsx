@@ -1,5 +1,6 @@
-import { Pressable, View } from "react-native";
+import { Animated, Pressable, View } from "react-native";
 
+import { BreathingStatusDot, useBreathingStatusMotion } from "./BreathingStatusDot";
 import { AppText as Text } from "./ui/AppText";
 import { cn } from "../lib/cn";
 
@@ -9,6 +10,7 @@ export interface StatusTone {
   readonly textClassName: string;
   readonly dotClassName?: string;
   readonly muted?: boolean;
+  readonly breathing?: boolean;
 }
 
 export function StatusPill(
@@ -22,7 +24,9 @@ export function StatusPill(
   },
 ) {
   const size = props.size ?? "default";
-  const content = (
+  const breathing = props.breathing === true;
+  const { animated, pillOpacity } = useBreathingStatusMotion(breathing);
+  const pillBody = (
     <View
       className={cn(
         "flex-row items-center gap-1 rounded-full",
@@ -32,7 +36,11 @@ export function StatusPill(
       )}
     >
       {props.dotClassName ? (
-        <View className={cn("size-1.5 shrink-0 rounded-full", props.dotClassName)} />
+        breathing ? (
+          <BreathingStatusDot size={6} dotClassName={props.dotClassName} />
+        ) : (
+          <View className={cn("size-1.5 shrink-0 rounded-full", props.dotClassName)} />
+        )
       ) : null}
       <Text
         className={cn(
@@ -45,6 +53,13 @@ export function StatusPill(
       </Text>
     </View>
   );
+
+  const content =
+    breathing && animated && !props.selected ? (
+      <Animated.View style={{ opacity: pillOpacity }}>{pillBody}</Animated.View>
+    ) : (
+      pillBody
+    );
 
   if (!props.onPress) {
     return content;

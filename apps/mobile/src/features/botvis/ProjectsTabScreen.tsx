@@ -11,6 +11,7 @@ import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { BreathingStatusDot } from "../../components/BreathingStatusDot";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { StatusPill } from "../../components/StatusPill";
 import { AppBar } from "../../components/ui/AppBar";
@@ -184,14 +185,12 @@ function buildProjectCardEntries(input: {
   }
 
   return entries.sort((left, right) => {
-    if (left.priorityCount > 0 !== right.priorityCount > 0) {
-      return left.priorityCount > 0 ? -1 : 1;
-    }
-    if (left.activeCount !== right.activeCount) {
-      return right.activeCount - left.activeCount;
-    }
-    if (left.priorityCount !== right.priorityCount) {
-      return right.priorityCount - left.priorityCount;
+    const leftRank =
+      left.abnormalCount > 0 ? 0 : left.unreadCount > 0 ? 1 : left.activeCount > 0 ? 2 : 3;
+    const rightRank =
+      right.abnormalCount > 0 ? 0 : right.unreadCount > 0 ? 1 : right.activeCount > 0 ? 2 : 3;
+    if (leftRank !== rightRank) {
+      return leftRank - rightRank;
     }
     if (left.latestUpdatedMs !== right.latestUpdatedMs) {
       return right.latestUpdatedMs - left.latestUpdatedMs;
@@ -513,6 +512,7 @@ export function ProjectsTabScreen(
                   <StatusPill
                     size="compact"
                     dotClassName="bg-adaptive-sky-600-400"
+                    breathing={demoRunningTotal > 0}
                     label={t(`Running ${demoRunningTotal}`, `运行中 ${demoRunningTotal}`)}
                     pillClassName="bg-adaptive-sky-500-a12-a16"
                     textClassName="text-adaptive-sky-700-300"
@@ -614,7 +614,7 @@ export function ProjectsTabScreen(
                         ) : null}
                         {item.activeCount > 0 ? (
                           <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
-                            <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
+                            <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
                             <Text
                               textRole="micro"
                               className="font-t3-semibold text-adaptive-sky-700-300"
@@ -681,7 +681,11 @@ export function ProjectsTabScreen(
                             isLast ? "" : "border-b border-border-subtle"
                           }`}
                         >
-                          <View className={`size-1.5 shrink-0 rounded-full ${dotClassName}`} />
+                          {session.status === "running" ? (
+                            <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+                          ) : (
+                            <View className={`size-1.5 shrink-0 rounded-full ${dotClassName}`} />
+                          )}
                           <View className="min-w-0 flex-1 gap-0.5">
                             <Text
                               textRole="footnote"
@@ -856,6 +860,7 @@ export function ProjectsTabScreen(
                 <StatusPill
                   size="compact"
                   dotClassName="bg-adaptive-sky-600-400"
+                  breathing={totalActiveSessions > 0}
                   label={t(`Running ${totalActiveSessions}`, `运行中 ${totalActiveSessions}`)}
                   pillClassName="bg-adaptive-sky-500-a12-a16"
                   textClassName="text-adaptive-sky-700-300"
@@ -974,7 +979,7 @@ export function ProjectsTabScreen(
                       ) : null}
                       {item.activeCount > 0 ? (
                         <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
-                          <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
+                          <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
                           <Text
                             textRole="micro"
                             className="font-t3-semibold text-adaptive-sky-700-300"

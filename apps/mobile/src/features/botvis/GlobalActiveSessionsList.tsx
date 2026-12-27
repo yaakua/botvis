@@ -3,6 +3,7 @@ import type { QuickSwitchSessionTone } from "@t3tools/client-runtime/state/sessi
 import * as Haptics from "expo-haptics";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { BreathingStatusDot } from "../../components/BreathingStatusDot";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { StatusPill } from "../../components/StatusPill";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -22,6 +23,7 @@ function tonePillProps(
   readonly pillClassName: string;
   readonly textClassName: string;
   readonly dotClassName?: string;
+  readonly breathing?: boolean;
 } {
   switch (tone) {
     case "pending_approval":
@@ -44,6 +46,7 @@ function tonePillProps(
         pillClassName: "bg-adaptive-sky-500-a12-a16",
         textClassName: "text-adaptive-sky-700-300",
         dotClassName: "bg-adaptive-sky-600-400",
+        breathing: true,
       };
     default:
       return {
@@ -101,7 +104,11 @@ function QuickSwitchOwnerAvatar(props: { readonly item: MobileQuickSwitchItem })
           pointerEvents="none"
           className="absolute -top-0.5 -right-0.5 items-center justify-center rounded-full border-2 border-card bg-card"
         >
-          <View className={cn("size-2 rounded-full", dotClass)} />
+          {item.entry.tone === "running" ? (
+            <BreathingStatusDot size={8} dotClassName={dotClass} />
+          ) : (
+            <View className={cn("size-2 rounded-full", dotClass)} />
+          )}
         </View>
       ) : null}
     </View>

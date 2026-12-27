@@ -103,6 +103,10 @@ function useSidebar() {
   return context;
 }
 
+function useOptionalSidebar() {
+  return React.use(SidebarContext);
+}
+
 function useSidebarVisibility() {
   const { isMobile, open, openMobile } = useSidebar();
   return isMobile ? openMobile : open;
@@ -927,6 +931,7 @@ export {
   SidebarTrigger,
   useMobileSidebarSheetMounted,
   isMobileViewport,
+  useOptionalSidebar,
   useSidebar,
   useSidebarVisibility,
 };

@@ -8,6 +8,7 @@ import type {
 } from "@t3tools/contracts";
 
 import { presentThreadShell, type EnvironmentThreadShell } from "./models.ts";
+import { resolveThreadAttentionPriorityRank } from "./threadAttentionBadge.ts";
 
 export type SessionTimeRange = OrchestrationV2SessionTimeRange;
 
@@ -111,10 +112,15 @@ export function combineEnvironmentSessionPages(
   }
 
   if (entries.length > 1) {
+    const rankByThread = new Map(
+      threads.map((thread) => [thread, resolveThreadAttentionPriorityRank(thread)] as const),
+    );
     threads.sort((left, right) => {
       const leftPinned = left.pinnedAt !== null;
       const rightPinned = right.pinnedAt !== null;
       if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
+      const rankDiff = (rankByThread.get(left) ?? 3) - (rankByThread.get(right) ?? 3);
+      if (rankDiff !== 0) return rankDiff;
       const delta = sessionSortMs(right) - sessionSortMs(left);
       if (delta !== 0) return delta;
       return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;

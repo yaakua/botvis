@@ -33,6 +33,7 @@ export const ComputerUseSettings = Schema.Struct({
   requireActionApproval: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   allowCoordinateFallback: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   allowedApps: Schema.Array(TrimmedString).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  preferCodexNative: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type ComputerUseSettings = typeof ComputerUseSettings.Type;
 

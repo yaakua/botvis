@@ -92,15 +92,21 @@ function parseActiveThreadKeyFromPathname(pathname: string): string | null {
 }
 
 const ALL_SESSIONS_TIME_RANGE_STORAGE_KEY = "botvis.allSessions.timeRange";
+const ALL_SESSIONS_HISTORY_TIME_RANGE_STORAGE_KEY = "botvis.allSessionsHistory.timeRange";
 
-function readStoredAllSessionsTimeRange(): SessionTimeRange {
-  if (typeof window === "undefined") return DEFAULT_SESSION_TIME_RANGE;
+function readStoredAllSessionsTimeRange(source: "sidebar" | "dialog"): SessionTimeRange {
+  const storageKey =
+    source === "dialog"
+      ? ALL_SESSIONS_HISTORY_TIME_RANGE_STORAGE_KEY
+      : ALL_SESSIONS_TIME_RANGE_STORAGE_KEY;
+  const fallback: SessionTimeRange = source === "dialog" ? "all" : DEFAULT_SESSION_TIME_RANGE;
+  if (typeof window === "undefined") return fallback;
   try {
-    return resolveSessionTimeRange(
-      window.localStorage.getItem(ALL_SESSIONS_TIME_RANGE_STORAGE_KEY),
-    );
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return fallback;
+    return resolveSessionTimeRange(raw);
   } catch {
-    return DEFAULT_SESSION_TIME_RANGE;
+    return fallback;
   }
 }
 
@@ -139,17 +145,26 @@ export function useAllUnifiedSessions(
     reportFailure: false,
   });
 
-  const [timeRange, setTimeRangeState] = useState<SessionTimeRange>(readStoredAllSessionsTimeRange);
-  const setTimeRange = useCallback((nextRange: SessionTimeRange) => {
-    setTimeRangeState(nextRange);
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(ALL_SESSIONS_TIME_RANGE_STORAGE_KEY, nextRange);
-      } catch {
-        // Ignore storage write failures in private contexts.
+  const [timeRange, setTimeRangeState] = useState<SessionTimeRange>(() =>
+    readStoredAllSessionsTimeRange(source),
+  );
+  const setTimeRange = useCallback(
+    (nextRange: SessionTimeRange) => {
+      setTimeRangeState(nextRange);
+      if (typeof window !== "undefined") {
+        const storageKey =
+          source === "dialog"
+            ? ALL_SESSIONS_HISTORY_TIME_RANGE_STORAGE_KEY
+            : ALL_SESSIONS_TIME_RANGE_STORAGE_KEY;
+        try {
+          window.localStorage.setItem(storageKey, nextRange);
+        } catch {
+          // Ignore storage write failures in private contexts.
+        }
       }
-    }
-  }, []);
+    },
+    [source],
+  );
 
   const dialogOpen = source === "dialog" && options?.dialogOpen !== false;
   const activeEnvServerConfig = activeEnvironmentId
@@ -376,7 +391,12 @@ export function useAllUnifiedSessions(
         localBotReadState,
         activeConversationId,
         activeThreadKey,
-        ...(source === "dialog" ? { recentWindowDays: sessionTimeRangeDays(timeRange) } : {}),
+        ...(source === "dialog"
+          ? {
+              readLimit: Number.MAX_SAFE_INTEGER,
+              recentWindowDays: sessionTimeRangeDays(timeRange),
+            }
+          : {}),
       }),
     [
       activeConversationId,
@@ -617,5 +637,12 @@ export function useAllUnifiedSessions(
     totalSessionCount: activeServerPage?.totalCount ?? model.items.length,
     hiddenOlderSessionCount: activeServerPage?.hiddenOlderCount ?? 0,
     loadMoreSessions,
+    retryLoadSessions: useCallback(() => {
+      setQueryNonce((value) => value + 1);
+    }, []),
+    serverQuerySupported,
+    bots,
+    projects,
+    taskRuns: taskRunsModel.allRuns,
   };
 }

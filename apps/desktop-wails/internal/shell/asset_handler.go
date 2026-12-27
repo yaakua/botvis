@@ -404,6 +404,7 @@ type AssetHandlerOptions struct {
 	WebOTAManager       *updater.WebOTAManager
 	WebOTAInitialDelay  time.Duration
 	WebOTACheckInterval time.Duration
+	ApplyServerOTA      func(ctx context.Context, serverDir string, entryPath string, version string) error
 	DevURL              string
 	GatewayURL          string
 	GatewayHandler      http.Handler
@@ -432,6 +433,9 @@ type AssetHandler struct {
 	webDistDir       string
 	webBundleVersion string
 	webOTA           *updater.WebOTAManager
+	applyServerOTA   func(ctx context.Context, serverDir string, entryPath string, version string) error
+	otaApplyMu       sync.Mutex
+	pendingOTA       *pendingDesktopOTA
 	devURL           string
 	gatewayHTTPURL   string
 	gatewayWSURL     string
@@ -490,6 +494,7 @@ func NewAssetHandler(opts AssetHandlerOptions) (*AssetHandler, error) {
 		webDistDir:       strings.TrimSpace(opts.WebDistDir),
 		webBundleVersion: strings.TrimSpace(opts.WebBundleVersion),
 		webOTA:           opts.WebOTAManager,
+		applyServerOTA:   opts.ApplyServerOTA,
 		devURL:           strings.TrimSpace(opts.DevURL),
 		gatewayHTTPURL:   strings.TrimSpace(opts.GatewayHTTPURL),
 		gatewayWSURL:     strings.TrimSpace(opts.GatewayWSURL),
@@ -689,22 +694,99 @@ func (h *AssetHandler) ApplyWebOTA(dir string, version string) bool {
 	return true
 }
 
-// CheckWebOTA checks the configured WebOTAManager for a newer frontend bundle and, if applied,
-// atomically hot-swaps the active webDistDir and broadcasts the new Web OTA version.
+type pendingDesktopOTA struct {
+	version     string
+	webDir      string
+	serverDir   string
+	serverEntry string
+}
+
+// CheckWebOTA checks the configured WebOTAManager for a newer Desktop OTA (Web UI + optional
+// Node server bundle). Web-only updates hot-swap immediately; bundles with a server update
+// restart the managed Node server immediately when idle or defer cleanly until running tasks finish.
 func (h *AssetHandler) CheckWebOTA(ctx context.Context) (bool, string, error) {
 	if h == nil || h.webOTA == nil || h.devURL != "" {
 		return false, "", nil
 	}
-	applied, ver, err := h.webOTA.CheckAndApply(ctx)
-	if err != nil || !applied {
-		return applied, ver, err
+	res, err := h.webOTA.CheckAndApplyBundle(ctx)
+	if err != nil || (!res.WebApplied && !res.ServerApplied) {
+		return false, res.Version, err
 	}
-	activeDir := updater.ResolveActiveWebOTADir(h.webOTA.BaseDir, h.webOTA.ShellVersion)
-	if activeDir == "" {
-		return false, ver, errors.New("staged web OTA directory missing index.html")
+	activeWebDir := res.WebDir
+	if activeWebDir == "" {
+		activeWebDir = updater.ResolveActiveWebOTADir(h.webOTA.BaseDir, h.webOTA.ShellVersion)
 	}
-	h.ApplyWebOTA(activeDir, ver)
-	return true, ver, nil
+	if activeWebDir == "" {
+		return false, res.Version, errors.New("staged web OTA directory missing index.html")
+	}
+
+	if res.ServerApplied && h.applyServerOTA != nil {
+		pending := &pendingDesktopOTA{
+			version:     res.Version,
+			webDir:      activeWebDir,
+			serverDir:   res.ServerDir,
+			serverEntry: res.ServerEntry,
+		}
+		if h.updater != nil && h.updater.RunningTasksCount() > 0 {
+			h.mu.Lock()
+			h.pendingOTA = pending
+			h.mu.Unlock()
+			return true, res.Version, nil
+		}
+		if err := h.applyDesktopOTABundle(ctx, pending); err != nil {
+			return false, res.Version, err
+		}
+		return true, res.Version, nil
+	}
+
+	h.mu.Lock()
+	h.pendingOTA = nil
+	h.mu.Unlock()
+	h.ApplyWebOTA(activeWebDir, res.Version)
+	return true, res.Version, nil
+}
+
+func (h *AssetHandler) applyDesktopOTABundle(ctx context.Context, pending *pendingDesktopOTA) error {
+	if pending == nil {
+		return nil
+	}
+	h.otaApplyMu.Lock()
+	defer h.otaApplyMu.Unlock()
+
+	if h.applyServerOTA != nil && strings.TrimSpace(pending.serverEntry) != "" {
+		if err := h.applyServerOTA(ctx, pending.serverDir, pending.serverEntry, pending.version); err != nil {
+			return err
+		}
+	}
+	h.mu.Lock()
+	if h.pendingOTA == pending {
+		h.pendingOTA = nil
+	}
+	h.mu.Unlock()
+	h.ApplyWebOTA(pending.webDir, pending.version)
+	return nil
+}
+
+func (h *AssetHandler) hasPendingDesktopOTA() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.pendingOTA != nil
+}
+
+func (h *AssetHandler) tryApplyPendingDesktopOTA() {
+	if h == nil {
+		return
+	}
+	if h.updater != nil && h.updater.RunningTasksCount() > 0 {
+		return
+	}
+	h.mu.RLock()
+	pending := h.pendingOTA
+	h.mu.RUnlock()
+	if pending == nil {
+		return
+	}
+	_ = h.applyDesktopOTABundle(h.updaterCtx, pending)
 }
 
 func (h *AssetHandler) runWebOTALoop(ctx context.Context, initialDelay time.Duration, checkInterval time.Duration) {
@@ -1359,6 +1441,9 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.updater != nil {
 			h.updater.SetRunningTasksCount(len(req.Tasks))
+		}
+		if len(req.Tasks) == 0 && h.hasPendingDesktopOTA() {
+			go h.tryApplyPendingDesktopOTA()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 

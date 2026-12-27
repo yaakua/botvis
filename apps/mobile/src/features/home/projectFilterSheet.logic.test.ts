@@ -12,6 +12,7 @@ import {
   buildProjectFilterOptions,
   filterProjectFilterOptions,
   sortProjectFilterOptions,
+  summarizeBotFilterOption,
 } from "./projectFilterSheet.logic";
 
 const ENV_ID = "env-1" as EnvironmentId;
@@ -137,8 +138,10 @@ describe("projectFilterSheet.logic", () => {
         { key: "idle", label: "Idle", sessionCount: 0, activeCount: 0 },
         { key: "has-sessions", label: "Recent", sessionCount: 2, activeCount: 0 },
         { key: "running", label: "Running", sessionCount: 2, activeCount: 1 },
+        { key: "unread", label: "Unread", sessionCount: 2, unreadCount: 1 },
+        { key: "approval", label: "Approval", sessionCount: 2, abnormalCount: 1 },
       ]).map((item) => item.key),
-    ).toEqual(["running", "has-sessions", "idle"]);
+    ).toEqual(["approval", "unread", "running", "has-sessions", "idle"]);
   });
 
   it("resolves bot icon and name for bot-generated sessions and falls back gracefully", () => {
@@ -191,5 +194,30 @@ describe("projectFilterSheet.logic", () => {
         conversations: [{ id: "conv-123", botId: "bot-seo" }],
       }),
     ).toBeNull();
+  });
+
+  it("summarizes Bot conversation counts for the unified project/Bot filter sheet", () => {
+    const summary = summarizeBotFilterOption({
+      threads: [
+        makeThread("botvis:conv:c-run", "botvis-chat-project", {
+          runtime: { status: "running", activeRunId: "r-1" } as EnvironmentThreadShell["runtime"],
+        }),
+        makeThread("botvis:conv:c-approval", "botvis-chat-project", {
+          hasPendingApprovals: true,
+        }),
+        makeThread("botvis:conv:c-idle", "botvis-chat-project"),
+        makeThread("proj-thread", "p-botvis", {
+          runtime: { status: "running", activeRunId: "r-2" } as EnvironmentThreadShell["runtime"],
+        }),
+      ],
+      now: NOW,
+    });
+
+    expect(summary).toEqual({
+      sessionCount: 3,
+      activeCount: 1,
+      abnormalCount: 1,
+      unreadCount: 0,
+    });
   });
 });

@@ -12,10 +12,12 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { threadAttentionPriorityRank } from "@t3tools/client-runtime/state/thread-attention-badge";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
   extractBotvisConversationId,
   isBotvisInternalThread,
+  isScheduledTaskExecutionThread,
   isThreadPendingApprovalOrInput,
 } from "@t3tools/client-runtime/state/workspace-badges";
 import { isListedThreadLineage, type EnvironmentId } from "@t3tools/contracts";
@@ -110,16 +112,10 @@ export function isProjectSessionPriority(
 }
 
 function categoryRank(category: ProjectSessionCategory): number {
-  switch (category) {
-    case "running":
-      return 0;
-    case "abnormal":
-      return 1;
-    case "unread":
-      return 2;
-    case "idle":
-      return 3;
-  }
+  return threadAttentionPriorityRank(
+    category === "abnormal" ? "attention" : category,
+    "attention_unread_running",
+  );
 }
 
 function parseMs(iso: string | null | undefined): number {
@@ -298,6 +294,7 @@ export function resolveProjectSessionStatusTone(
       pillClassName: "bg-adaptive-sky-500-a12-a16",
       textClassName: "text-adaptive-sky-700-300",
       dotClassName: "bg-adaptive-sky-600-400",
+      breathing: true,
     };
   }
   if (status === "limited") {
@@ -393,13 +390,19 @@ export function filterUnifiedSessionThreads(
   options?: {
     readonly silentConversationIds?: ReadonlySet<string> | undefined;
     readonly disabledConversationIds?: ReadonlySet<string> | undefined;
+    readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
   },
 ): ReadonlyArray<EnvironmentThreadShell> {
   const silentIds = options?.silentConversationIds;
   const disabledIds = options?.disabledConversationIds;
+  const scheduledTaskThreadKeys = options?.scheduledTaskThreadKeys;
   let changed = false;
   const kept: EnvironmentThreadShell[] = [];
   for (const thread of threads) {
+    if (isScheduledTaskExecutionThread(thread, scheduledTaskThreadKeys)) {
+      changed = true;
+      continue;
+    }
     const convId = extractBotvisConversationId(thread);
     if (convId !== null) {
       if (disabledIds?.has(convId)) {

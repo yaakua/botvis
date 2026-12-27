@@ -627,6 +627,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     | undefined;
   /** Applies an account switch inside a docked picker without moving focus away from the picker. */
   onAccountSwitch?: (instanceId: ProviderInstanceId, model: string) => void;
+  /** Opens directly on this provider instance (e.g. usage-limit recovery account chooser). */
+  initialInstanceId?: ProviderInstanceId | undefined;
+  /** Preferred model slug when switching accounts away from another draft provider. */
+  initialPreferredModel?: string | undefined;
+  /** Opens the account switcher menu immediately and closes the picker after selecting an account. */
+  initialOpenAccountSwitcher?: boolean | undefined;
   /** The owning popup moves focus here when it opens (its `initialFocus`). */
   searchInputRef: RefObject<HTMLInputElement | null>;
   /** Sits beside an effort column: fills the shared row, and stacks above it on narrow screens. */
@@ -716,6 +722,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     );
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
+      if (
+        props.initialInstanceId !== undefined &&
+        instanceEntries.some((entry) => entry.instanceId === props.initialInstanceId)
+      ) {
+        return props.initialInstanceId;
+      }
       if (
         props.lockedProvider !== null ||
         activeInstanceHasSelectableUnavailableModel ||
@@ -1022,10 +1034,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const resolveTargetModelForInstance = (nextInstanceId: ProviderInstanceId): string | null => {
     const nextEntry = entryByInstanceId.get(nextInstanceId);
     const nextOptions = modelOptionsByInstance.get(nextInstanceId);
-    if (!nextEntry || !nextOptions || nextOptions.length === 0) return activeModelSlug || null;
+    const preferredModel =
+      selectedGroup !== null &&
+      activeEntry !== undefined &&
+      selectedGroup.entries.some((entry) => entry.instanceId === activeEntry.instanceId)
+        ? activeModelSlug
+        : (props.initialPreferredModel ?? activeModelSlug);
+    if (!nextEntry || !nextOptions || nextOptions.length === 0) return preferredModel || null;
     const targetSlug =
-      (activeModelSlug &&
-        resolveSelectableModel(nextEntry.driverKind, activeModelSlug, nextOptions)) ||
+      (preferredModel &&
+        resolveSelectableModel(nextEntry.driverKind, preferredModel, nextOptions)) ||
       nextOptions.find((option) => option.isDefault && !option.isUnavailable)?.slug ||
       nextOptions.find((option) => !option.isUnavailable)?.slug;
     if (!targetSlug || getModelDisabledReason?.(nextInstanceId, targetSlug)) return null;
@@ -1041,20 +1059,29 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     }
     handleSelectInstance(nextInstanceId);
 
-    // When already using this provider in a single-model docked picker, switching account applies immediately.
+    const applyForAccountChooser = props.initialOpenAccountSwitcher === true;
+    // When already using this provider in a single-model docked picker (or opened from the
+    // usage-limit "Choose account" action), switching account applies immediately.
+    const activeBelongsToGroup =
+      selectedGroup !== null &&
+      activeEntry !== undefined &&
+      selectedGroup.entries.some((entry) => entry.instanceId === activeEntry.instanceId);
     if (
-      !props.docked ||
       hasMultiModelSelection ||
-      nextInstanceId === props.activeInstanceId ||
-      selectedGroup === null ||
-      activeEntry === undefined ||
-      !selectedGroup.entries.some((entry) => entry.instanceId === activeEntry.instanceId)
+      (!applyForAccountChooser &&
+        (!props.docked || nextInstanceId === props.activeInstanceId || !activeBelongsToGroup))
     ) {
       return;
     }
-    const targetSlug = resolveTargetModelForInstance(nextInstanceId);
-    if (!targetSlug) return;
-    (props.onAccountSwitch ?? onInstanceModelChange)(nextInstanceId, targetSlug);
+    if (nextInstanceId !== props.activeInstanceId) {
+      const targetSlug = resolveTargetModelForInstance(nextInstanceId);
+      if (targetSlug) {
+        (props.onAccountSwitch ?? onInstanceModelChange)(nextInstanceId, targetSlug);
+      }
+    }
+    if (applyForAccountChooser) {
+      onRequestClose?.();
+    }
   };
 
   const handleAccountSelectionModeChange = (
@@ -1752,6 +1779,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 group={selectedGroup}
                 model={quotaModelForGroup(selectedGroup)}
                 selectedInstanceId={selectedInstanceId}
+                {...(props.initialOpenAccountSwitcher ? { initialOpen: true } : {})}
                 {...(effectiveSwitcherAccountMode !== undefined
                   ? {
                       accountSelectionMode: effectiveSwitcherAccountMode,

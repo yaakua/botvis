@@ -35,11 +35,11 @@ export interface BotConversationMetaTag {
 
 function categoryRank(category: ProjectSessionCategory): number {
   switch (category) {
-    case "running":
-      return 0;
     case "abnormal":
-      return 1;
+      return 0;
     case "unread":
+      return 1;
+    case "running":
       return 2;
     case "idle":
       return 3;

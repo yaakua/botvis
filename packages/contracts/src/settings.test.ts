@@ -350,6 +350,7 @@ describe("ClientSettings notifications", () => {
     it("defaults Botvis sidebar layout options and decodes custom patches", () => {
       const defaults = decodeClientSettings({});
       expect(defaults.sidebarBotLayout).toBe("hybrid");
+      expect(defaults.sidebarSessionCenterMode).toBe("status_bar");
       expect(defaults.sidebarRecentSessionsEnabled).toBe(true);
       expect(defaults.sidebarHostSwitcherEnabled).toBe(false);
       expect(defaults.sidebarViewSwitcherEnabled).toBe(true);
@@ -357,12 +358,14 @@ describe("ClientSettings notifications", () => {
 
       const custom = decodeClientSettings({
         sidebarBotLayout: "list",
+        sidebarSessionCenterMode: "hidden",
         sidebarRecentSessionsEnabled: false,
         sidebarHostSwitcherEnabled: true,
         sidebarViewSwitcherEnabled: false,
         sidebarHiddenViewModes: ["projects", "tasks"],
       });
       expect(custom.sidebarBotLayout).toBe("list");
+      expect(custom.sidebarSessionCenterMode).toBe("hidden");
       expect(custom.sidebarRecentSessionsEnabled).toBe(false);
       expect(custom.sidebarHostSwitcherEnabled).toBe(true);
       expect(custom.sidebarViewSwitcherEnabled).toBe(false);
@@ -370,9 +373,11 @@ describe("ClientSettings notifications", () => {
 
       const patch = decodeClientSettingsPatch({
         sidebarBotLayout: "cards",
+        sidebarSessionCenterMode: "inline",
         sidebarHiddenViewModes: ["tasks"],
       });
       expect(patch.sidebarBotLayout).toBe("cards");
+      expect(patch.sidebarSessionCenterMode).toBe("inline");
       expect(patch.sidebarHiddenViewModes).toEqual(["tasks"]);
       expect(patch).not.toHaveProperty("sidebarRecentSessionsEnabled");
     });

@@ -44,6 +44,15 @@ func TestComputeTargetPercentMonotonic(t *testing.T) {
 	if stage, _, ok := parseStatusPayload("finalizing"); stage != "finalizing" || ok {
 		t.Fatalf("unexpected parseStatusPayload stage-only: (%q, %v)", stage, ok)
 	}
+
+	initStage, initTarget, initDisp := seedInitialProgress("finalizing|95")
+	if initStage != "finalizing" || initTarget != 97 || initDisp != 94 {
+		t.Fatalf("unexpected seedInitialProgress(finalizing|95): (%q, %v, %v)", initStage, initTarget, initDisp)
+	}
+	emptyStage, emptyTarget, emptyDisp := seedInitialProgress("")
+	if emptyStage != "preparing" || emptyTarget != 4 || emptyDisp != 2 {
+		t.Fatalf("unexpected seedInitialProgress empty: (%q, %v, %v)", emptyStage, emptyTarget, emptyDisp)
+	}
 }
 
 func TestRenderCardBGRACompilesAndRenders(t *testing.T) {

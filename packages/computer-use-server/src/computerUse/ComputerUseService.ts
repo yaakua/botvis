@@ -7,6 +7,7 @@ import {
   type ComputerUseSnapshot,
   type ComputerUseToolSnapshot,
 } from "@t3tools/computer-use-contracts/settings";
+import type { CodexNativeComputerUseStatus } from "@t3tools/computer-use-contracts/rpc";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -17,6 +18,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { ServerConfig } from "../../../../apps/server/src/config.ts";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import { readSettingsSections } from "../settings/ComputerUseSettingsFile.ts";
+import {
+  probeCodexNativeComputerUse,
+  type CodexNativeProbeOptions,
+  type CodexNativeProbeResult,
+} from "./CodexNativeComputerUse.ts";
 import { evaluateComputerUsePolicy, type ComputerUseInteractionMode } from "./ComputerUsePolicy.ts";
 import { normalizeComputerUseBackendArgs } from "./ComputerUseBackendArgs.ts";
 import {
@@ -43,6 +49,7 @@ type ComputerUseContent =
 interface ComputerUseServiceDependencies {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly stopAppAgent?: (executablePath: string) => Promise<unknown>;
+  readonly codexNativeProbe?: (options?: CodexNativeProbeOptions) => CodexNativeProbeResult;
 }
 
 export interface ComputerUseToolResult {
@@ -72,6 +79,10 @@ export interface ComputerUseServiceShape {
     readonly args: Record<string, unknown>;
     readonly interactionMode?: ComputerUseInteractionMode;
   }) => Promise<{ readonly required: boolean; readonly detail: string }>;
+  readonly probeCodexNative: (
+    options?: CodexNativeProbeOptions,
+  ) => Promise<CodexNativeComputerUseStatus>;
+  readonly shouldDeferToCodexNative: (options?: CodexNativeProbeOptions) => Promise<boolean>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -285,6 +296,7 @@ export function createComputerUseService(
   let lastBackendToolNames = new Set<string>();
 
   const readSettings = () => readComputerUseSettings(serverConfig.settingsPath);
+  const probeNative = dependencies.codexNativeProbe ?? probeCodexNativeComputerUse;
   const stopAppAgent =
     dependencies.stopAppAgent ??
     ((executablePath: string) => stopComputerUseAppAgent({ executablePath }));
@@ -385,6 +397,24 @@ export function createComputerUseService(
       const settings = await readSettings();
       const decision = evaluateComputerUsePolicy({ ...input, settings });
       return { required: decision.requiresApproval, detail: decision.detail };
+    },
+    probeCodexNative: async (options) => {
+      const settings = await readSettings();
+      const probed = probeNative(options);
+      return {
+        detected: probed.detected,
+        healthy: probed.healthy,
+        active: settings.preferCodexNative && probed.healthy,
+        ...(probed.serverName ? { serverName: probed.serverName } : {}),
+        ...(probed.configPath ? { configPath: probed.configPath } : {}),
+        ...(probed.command ? { command: probed.command } : {}),
+        ...(probed.reason ? { reason: probed.reason } : {}),
+      };
+    },
+    shouldDeferToCodexNative: async (options) => {
+      const settings = await readSettings();
+      if (!settings.preferCodexNative) return false;
+      return probeNative(options).healthy;
     },
     callTool: async (input) => {
       const settings = await readSettings();

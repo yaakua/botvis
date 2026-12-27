@@ -370,4 +370,19 @@ describe("installNativeAppUpdateChecks", () => {
 
     dispose();
   });
+
+  it("disables external APK self-update checks on China Android builds", async () => {
+    const fetchImpl = vi.fn(async () => makeJsonResponse(200, {}));
+    const state = await checkForNativeAppUpdate({
+      force: true,
+      prompt: "always",
+      dependencies: makeDependencies({
+        platform: "android",
+        isChinaAndroid: true,
+        fetchImpl,
+      }),
+    });
+    expect(state.status).toBe("idle");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });

@@ -263,7 +263,6 @@ type Manager struct {
 	checking                  bool
 	downloading               bool
 	installing                bool
-	installProgressFile       string
 	availableRelease          *LatestReleaseResponse
 	downloadedPath            string
 	runningTasksCount         int
@@ -679,6 +678,13 @@ func (m *Manager) SetRunningTasksCount(count int) {
 	if count == 0 {
 		m.wakeIdleLoop()
 	}
+}
+
+// RunningTasksCount returns the latest active task count reported by the UI.
+func (m *Manager) RunningTasksCount() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.runningTasksCount
 }
 
 // RecordUserActivity records recent user pointer/keyboard interaction to avoid interrupting active work.
@@ -1142,12 +1148,6 @@ func clearInstallProgressDetails(s *State) {
 	s.InstallPhase = nil
 }
 
-func (m *Manager) setInstallProgressFile(path string) {
-	m.mu.Lock()
-	m.installProgressFile = strings.TrimSpace(path)
-	m.mu.Unlock()
-}
-
 func (m *Manager) targetInstallVersion() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1161,17 +1161,6 @@ func (m *Manager) targetInstallVersion() string {
 		return strings.TrimSpace(m.availableRelease.LatestVersion)
 	}
 	return ""
-}
-
-func writeInstallProgressFile(path, phase string, percent float64) {
-	if strings.TrimSpace(path) == "" {
-		return
-	}
-	ph := strings.TrimSpace(phase)
-	if ph == "" {
-		ph = installPhasePreparing
-	}
-	_ = os.WriteFile(path, []byte(fmt.Sprintf("%s|%.1f", ph, percent)), 0o600)
 }
 
 func (m *Manager) updateInstallProgress(phase string, percent float64) {
@@ -1191,12 +1180,8 @@ func (m *Manager) updateInstallProgress(phase string, percent float64) {
 	if ph != "" {
 		m.state.InstallPhase = &ph
 	}
-	progressFile := m.installProgressFile
 	snap := cloneState(m.state)
 	m.mu.Unlock()
-	if progressFile != "" {
-		writeInstallProgressFile(progressFile, ph, p)
-	}
 	m.publish(snap)
 }
 

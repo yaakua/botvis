@@ -352,7 +352,11 @@ export interface ChatComposerHandle {
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
   replyToResponse: (response: ResponseContextRecord) => boolean;
-  openModelPicker: () => void;
+  openModelPicker: (options?: {
+    readonly instanceId?: ProviderInstanceId;
+    readonly preferredModel?: string;
+    readonly openAccountSwitcher?: boolean;
+  }) => void;
   stepReasoningEffort: (direction: 1 | -1) => void;
   toggleModelPicker: () => void;
   openControl: (command: KeybindingCommand) => void;
@@ -1122,6 +1126,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isComposerFooterCompact, setIsComposerFooterCompact] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
+  const [modelPickerInitialTarget, setModelPickerInitialTarget] = useState<{
+    readonly instanceId?: ProviderInstanceId;
+    readonly preferredModel?: string;
+    readonly openAccountSwitcher?: boolean;
+  } | null>(null);
+  const handleModelPickerOpenChange = (open: boolean) => {
+    setIsComposerModelPickerOpen(open);
+    if (!open) {
+      setModelPickerInitialTarget(null);
+    }
+  };
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
   const [isComposerFocused, setIsComposerFocused] = useState(false);
@@ -2757,7 +2772,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     modelOptionsByInstance,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,
-    onModelPickerOpenChange: setIsComposerModelPickerOpen,
+    modelPickerInitialTarget,
+    onModelPickerOpenChange: handleModelPickerOpenChange,
     modelPickerIconClassName: composerProviderState.modelPickerIconClassName,
     getModelDisabledReason,
   } satisfies ComponentProps<typeof ComposerControlsBar>;
@@ -3317,7 +3333,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     };
   }, []);
 
-  const openModelPicker = () => {
+  const openModelPicker = (options?: {
+    readonly instanceId?: ProviderInstanceId;
+    readonly preferredModel?: string;
+    readonly openAccountSwitcher?: boolean;
+  }) => {
     if (composerControlsHidden) {
       if (composerBlurFrameRef.current !== null) {
         window.cancelAnimationFrame(composerBlurFrameRef.current);
@@ -3325,6 +3345,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       setIsComposerFocused(true);
     }
+    setModelPickerInitialTarget(options ?? null);
     setIsComposerModelPickerOpen(true);
   };
   const openModelPickerStable = useStableCallback(openModelPicker);

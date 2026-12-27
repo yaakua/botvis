@@ -18,6 +18,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 
+import { BreathingStatusDot } from "../components/BreathingStatusDot";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { makeWorkspaceFileDropHandlers } from "../components/chat/workspaceFileDrop";
 import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow";
@@ -32,6 +33,7 @@ import {
 import { classifySidebarThreadFilterState } from "../sidebarThreadsFilter/sidebarThreadFilter.logic";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { cn } from "../lib/utils";
+import { observeVisibleAnimation } from "../lib/visibleAnimation";
 import { ProductThreadRowAccessory } from "../product/ProductSlots";
 import {
   SIDEBAR_LIST_ROW_INTRINSIC_SIZE,
@@ -73,7 +75,7 @@ function resolveStatusDotClass(statusKind: ThreadStatusLabelEntry["kind"]): stri
       return "bg-warning";
     case "preparing":
     case "working":
-      return "bg-info motion-safe:animate-status-pulse";
+      return "bg-info";
     case "done":
       return "bg-success";
     case "waiting":
@@ -373,14 +375,24 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
   const rowMainContent = (
     <>
       {statusLabel ? (
-        <i
-          aria-hidden
-          data-testid="sidebar-row-status-dot"
-          className={cn(
-            "block size-1.5 shrink-0 rounded-full",
-            resolveStatusDotClass(statusLabel.kind),
-          )}
-        />
+        statusLabel.kind === "preparing" || statusLabel.kind === "working" ? (
+          <BreathingStatusDot
+            as="i"
+            className="size-1.5"
+            dotClassName="bg-info"
+            haloClassName="bg-info/45"
+            dotTestId="sidebar-row-status-dot"
+          />
+        ) : (
+          <i
+            aria-hidden
+            data-testid="sidebar-row-status-dot"
+            className={cn(
+              "block size-1.5 shrink-0 rounded-full",
+              resolveStatusDotClass(statusLabel.kind),
+            )}
+          />
+        )
       ) : null}
       <ThreadStatusLabel status={statusLabel} className="hidden @[230px]:inline" />
       {isRenaming ? (
@@ -406,12 +418,14 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
         />
       ) : (
         <span
+          ref={titleStyle.pulse ? observeVisibleAnimation : undefined}
+          data-visible-animation={titleStyle.pulse ? "" : undefined}
           aria-hidden
           className={cn(
             "min-w-0 flex-1 truncate text-sm",
             titleStyle.fontWeightClassName,
             titleStyle.colorClassName,
-            titleStyle.pulse && "animate-pulse motion-reduce:animate-none",
+            titleStyle.pulse && "motion-safe:animate-status-breathe",
             inFolder && "text-xs",
           )}
         >

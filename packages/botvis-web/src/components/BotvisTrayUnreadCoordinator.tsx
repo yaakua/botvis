@@ -117,7 +117,11 @@ function BotvisTrayUnreadCoordinatorActive() {
     const threadKeys = new Set<string>();
     const taskIds = new Set<string>();
     const occurrenceIds = new Set<string>();
+    const scheduledTaskThreadKeys = new Set<string>();
     for (const conv of conversations) {
+      if (conv.id.startsWith("conv_sched_") && activeEnvironmentId) {
+        scheduledTaskThreadKeys.add(`${activeEnvironmentId}:botvis:conv:${conv.id}`);
+      }
       if (conv.silent !== true) continue;
       conversationIds.add(conv.id);
       if (activeEnvironmentId) {
@@ -125,6 +129,9 @@ function BotvisTrayUnreadCoordinatorActive() {
       }
     }
     for (const run of taskRunsModel.allRuns) {
+      if (run.threadId && run.environmentId) {
+        scheduledTaskThreadKeys.add(`${run.environmentId}:${run.threadId}`);
+      }
       if (!isTaskRunSilenced(run)) {
         if (run.conversationId) conversationIds.delete(run.conversationId);
         if (run.rootTaskId) conversationIds.delete(`conv_sched_${run.rootTaskId}`);
@@ -149,7 +156,7 @@ function BotvisTrayUnreadCoordinatorActive() {
         threadKeys.add(`${run.environmentId}:${run.threadId}`);
       }
     }
-    return { conversationIds, threadKeys, taskIds, occurrenceIds };
+    return { conversationIds, threadKeys, taskIds, occurrenceIds, scheduledTaskThreadKeys };
   }, [activeEnvironmentId, conversations, taskRunsModel.allRuns]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- shares silent schedule targets with Bot roster and desktop notification suppression
@@ -169,6 +176,7 @@ function BotvisTrayUnreadCoordinatorActive() {
         threadLastVisitedAtById,
         livePreviewByThreadKey,
         silentConversationIds: silentScheduleTargets.conversationIds,
+        scheduledTaskThreadKeys: silentScheduleTargets.scheduledTaskThreadKeys,
         t,
       }),
     [
@@ -181,6 +189,7 @@ function BotvisTrayUnreadCoordinatorActive() {
       threadLastVisitedAtById,
       livePreviewByThreadKey,
       silentScheduleTargets.conversationIds,
+      silentScheduleTargets.scheduledTaskThreadKeys,
       t,
     ],
   );
@@ -223,6 +232,7 @@ function BotvisTrayUnreadCoordinatorActive() {
         threadLastVisitedAtById,
         livePreviewByThreadKey,
         silentConversationIds: silentScheduleTargets.conversationIds,
+        scheduledTaskThreadKeys: silentScheduleTargets.scheduledTaskThreadKeys,
         taskCounts: taskBadgeCounts,
       }),
     [
@@ -233,6 +243,7 @@ function BotvisTrayUnreadCoordinatorActive() {
       localBotReadState,
       projects,
       silentScheduleTargets.conversationIds,
+      silentScheduleTargets.scheduledTaskThreadKeys,
       taskBadgeCounts,
       threadLastVisitedAtById,
       threads,

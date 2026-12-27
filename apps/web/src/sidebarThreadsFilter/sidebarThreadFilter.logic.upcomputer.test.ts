@@ -172,11 +172,11 @@ describe("sidebarThreadFilter.logic", () => {
     });
 
     expect(result.threads.map((t) => t.id)).toEqual([
+      "pinned-late",
+      "approval-late",
+      "running-late",
       "idle-1",
       "idle-2",
-      "running-late",
-      "approval-late",
-      "pinned-late",
     ]);
     expect(result.hiddenCount).toBe(2);
     expect(result.counts).toEqual({
@@ -252,7 +252,7 @@ describe("sidebarThreadFilter.logic", () => {
       selectedThreadKeys: new Set(),
     });
 
-    expect(result.threads.map((t) => t.id)).toEqual(["handled-1", "pending-3"]);
+    expect(result.threads.map((t) => t.id)).toEqual(["pending-3", "handled-1"]);
     expect(result.hiddenCount).toBe(1);
     expect(result.counts).toEqual({
       total: 3,

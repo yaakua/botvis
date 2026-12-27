@@ -1,6 +1,9 @@
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
   buildSessionQuickSwitchQueue,
+  getSkippedQuickSwitchActivityByKey,
+  resolveQuickSwitchMarkVisitedAt,
+  subscribeQuickSwitchSkips,
   type QuickSwitchQueueModel,
   type QuickSwitchSessionEntry,
 } from "@t3tools/client-runtime/state/session-quick-switch";
@@ -12,7 +15,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useMemo, useSyncExternalStore } from "react";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useProjects, useThreadShells } from "../../state/entities";
+import { useNavigationThreadShells, useProjects } from "../../state/entities";
 import {
   useAllMobileThreadLastVisitedAt,
   useBotvisThreadBotMap,
@@ -108,10 +111,15 @@ export function useMobileSessionQuickSwitch(input: {
   readonly currentThreadId: ThreadId | null;
   readonly skippedThreadKeys?: ReadonlySet<string> | undefined;
 }): MobileQuickSwitchModel {
-  const threads = useThreadShells();
+  const threads = useNavigationThreadShells();
   const projects = useProjects();
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
   const unifiedSync = useBotvisUnifiedSessionsSyncState();
+  const skippedThreadActivityByKey = useSyncExternalStore(
+    subscribeQuickSwitchSkips,
+    getSkippedQuickSwitchActivityByKey,
+    getSkippedQuickSwitchActivityByKey,
+  );
   const snapshot = useBotvisWorkspaceSnapshotView(input.environmentId, {
     deferInitialFetch: true,
   });
@@ -155,9 +163,12 @@ export function useMobileSessionQuickSwitch(input: {
         threads,
         threadLastVisitedAtById: localVisitedAtByKey,
         botReadAtByConversationId: unifiedSync.botReadAtByConversationId,
+        botUnreadByConversationId: unifiedSync.botUnreadByConversationId,
         silentConversationIds: unifiedSync.silentConversationIds,
         disabledConversationIds: unifiedSync.disabledConversationIds,
+        scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
         skippedThreadKeys: input.skippedThreadKeys,
+        skippedThreadActivityByKey,
         nowMs,
       }),
     [
@@ -167,9 +178,12 @@ export function useMobileSessionQuickSwitch(input: {
       localVisitedAtByKey,
       nowMs,
       projects,
+      skippedThreadActivityByKey,
       threads,
       unifiedSync.botReadAtByConversationId,
+      unifiedSync.botUnreadByConversationId,
       unifiedSync.disabledConversationIds,
+      unifiedSync.scheduledTaskThreadKeys,
       unifiedSync.silentConversationIds,
     ],
   );
@@ -202,21 +216,5 @@ export function useMobileSessionQuickSwitch(input: {
 }
 
 export function resolveThreadMarkVisitedTimestamp(thread: EnvironmentThreadShell): string {
-  const candidates = [
-    thread.latestRun?.completedAt,
-    thread.latestRun?.startedAt,
-    thread.updatedAt,
-    new Date().toISOString(),
-  ];
-  let latestMs = 0;
-  let latestIso = new Date().toISOString();
-  for (const iso of candidates) {
-    if (!iso) continue;
-    const ms = Date.parse(iso);
-    if (Number.isFinite(ms) && ms >= latestMs) {
-      latestMs = ms;
-      latestIso = iso;
-    }
-  }
-  return latestIso;
+  return resolveQuickSwitchMarkVisitedAt(thread);
 }

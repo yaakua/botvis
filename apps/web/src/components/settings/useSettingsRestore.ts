@@ -61,9 +61,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarBotLayout !== DEFAULT_UNIFIED_SETTINGS.sidebarBotLayout
       ? [gt("Bot list layout")]
       : []),
-    ...(settings.sidebarRecentSessionsEnabled !==
-    DEFAULT_UNIFIED_SETTINGS.sidebarRecentSessionsEnabled
-      ? [gt("Recent sessions")]
+    ...(settings.sidebarSessionCenterMode !== DEFAULT_UNIFIED_SETTINGS.sidebarSessionCenterMode ||
+    settings.sidebarRecentSessionsEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarRecentSessionsEnabled
+      ? [gt("Session Center")]
       : []),
     ...(settings.sidebarHostSwitcherEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarHostSwitcherEnabled
       ? [gt("Host switcher")]
@@ -286,6 +286,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
       sidebarThreadList: DEFAULT_UNIFIED_SETTINGS.sidebarThreadList,
       sidebarBotLayout: DEFAULT_UNIFIED_SETTINGS.sidebarBotLayout,
+      sidebarSessionCenterMode: DEFAULT_UNIFIED_SETTINGS.sidebarSessionCenterMode,
       sidebarRecentSessionsEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarRecentSessionsEnabled,
       sidebarHostSwitcherEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarHostSwitcherEnabled,
       sidebarViewSwitcherEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarViewSwitcherEnabled,

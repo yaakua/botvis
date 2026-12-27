@@ -61,6 +61,7 @@ import type { BotRosterItem } from "../api.ts";
 import { BotConversationTabBar } from "../components/BotConversationTabBar.tsx";
 import {
   matchesCloseConversationShortcut,
+  resolveAfterClosingConversationTabs,
   resolveCloseActiveConversationTabAction,
 } from "../components/BotConversationTabBar.logic.ts";
 import { BotvisBotChatView } from "../components/BotvisBotChatView.tsx";
@@ -130,10 +131,7 @@ import {
   resolveBotSidebarStatus,
   resolveMarkReadTimestamp,
 } from "../components/BotvisSidebarSection.logic.ts";
-import {
-  isActiveConversationStatus,
-  resolveConversationTabStatusMap,
-} from "../components/botLiveStatus.logic.ts";
+import { resolveConversationTabStatusMap } from "../components/botLiveStatus.logic.ts";
 import { useLiveBotRoster } from "../components/useLiveBotRoster.ts";
 import {
   bumpBotvisEventVersion,
@@ -621,32 +619,58 @@ function BotvisHubViewContent() {
     });
   }, []);
 
-  const closeConversationTab = useCallback(
-    (botId: string, convId: string) => {
-      if (isActiveConversationStatus(baseConversationStatusById.get(convId))) {
-        return;
-      }
-      const currentIndex = activeBotConversations.findIndex((c) => c.id === convId);
-      if (currentIndex < 0) return;
-
-      setClosedConversationIds((prev) => {
-        const next = new Set(prev);
-        next.add(convId);
-        saveClosedConversationIds(next);
-        return next;
+  const closeConversationTabs = useCallback(
+    (
+      botId: string,
+      input: {
+        readonly conversationIds: ReadonlyArray<string>;
+        readonly closeDraft?: boolean | undefined;
+        readonly preferredFallbackId?: string | null | undefined;
+      },
+    ) => {
+      const result = resolveAfterClosingConversationTabs({
+        activeConversations: activeBotConversations,
+        conversationStatusById: baseConversationStatusById,
+        selectedConversationId,
+        preferredSelectedConversationId: selectedConversationByBot[botId] ?? null,
+        isDraftConversation,
+        closingConversationIds: input.conversationIds,
+        closeDraft: input.closeDraft,
+        preferredFallbackId: input.preferredFallbackId,
       });
 
-      if (selectedConversationId === convId) {
-        const fallback =
-          activeBotConversations[currentIndex - 1]?.id ??
-          activeBotConversations.find((c) => c.id !== convId)?.id ??
-          null;
-        setBotvisDraftConversation(botId, fallback === null);
-        selectBotvisConversation(botId, fallback);
+      if (result.closedConversationIds.length > 0) {
+        const closedSet = new Set(result.closedConversationIds);
+        setClosedConversationIds((prev) => {
+          const next = new Set(prev);
+          for (const convId of closedSet) {
+            next.add(convId);
+          }
+          saveClosedConversationIds(next);
+          return next;
+        });
+        setInspectedArchivedConversation((prev) => (prev && closedSet.has(prev.id) ? null : prev));
       }
-      setInspectedArchivedConversation((prev) => (prev?.id === convId ? null : prev));
+
+      if (result.selectionChanged) {
+        setBotvisDraftConversation(botId, result.nextIsDraftConversation);
+        selectBotvisConversation(botId, result.nextSelectedConversationId);
+      }
     },
-    [activeBotConversations, baseConversationStatusById, selectedConversationId],
+    [
+      activeBotConversations,
+      baseConversationStatusById,
+      isDraftConversation,
+      selectedConversationByBot,
+      selectedConversationId,
+    ],
+  );
+
+  const closeConversationTab = useCallback(
+    (botId: string, convId: string) => {
+      closeConversationTabs(botId, { conversationIds: [convId] });
+    },
+    [closeConversationTabs],
   );
 
   const handleArchiveConversation = useCallback(
@@ -1182,6 +1206,9 @@ function BotvisHubViewContent() {
             onSelectConversation={handleSelectConversation}
             onCloseConversation={(conversationId) => {
               closeConversationTab(activeBot.id, conversationId);
+            }}
+            onCloseConversations={(input) => {
+              closeConversationTabs(activeBot.id, input);
             }}
             onArchiveConversation={(conversationId) => {
               void handleArchiveConversation(conversationId);

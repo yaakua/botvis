@@ -1,12 +1,20 @@
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
   buildSessionQuickSwitchQueue,
+  getSkippedQuickSwitchActivityByKey,
+  markQuickSwitchThreadSkipped,
+  resolveQuickSwitchActivityAtMs,
+  resolveQuickSwitchMarkVisitedAt,
+  shouldSkipThreadOnQuickSwitch,
+  subscribeQuickSwitchSkips,
   type QuickSwitchSessionEntry,
 } from "@t3tools/client-runtime/state/session-quick-switch";
 import {
+  getScheduledTaskThreadKeys,
   getSilentScheduleConversationIds,
   subscribeSilentScheduleTargets,
 } from "@t3tools/client-runtime/state/task-run-badges";
+import { isScheduleChildConversationId } from "@t3tools/client-runtime/state/workspace-badges";
 import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeftIcon, BotIcon, ChevronRightIcon, FolderGit2Icon } from "lucide-react";
@@ -92,14 +100,21 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
     getSilentScheduleConversationIds,
     getSilentScheduleConversationIds,
   );
+  const scheduledTaskThreadKeys = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getScheduledTaskThreadKeys,
+    getScheduledTaskThreadKeys,
+  );
   const minuteKey = useSyncExternalStore(
     minuteTick.subscribe,
     minuteTick.getSnapshot,
     minuteTick.getSnapshot,
   );
   const nowMs = Date.parse(`${minuteKey}Z`);
-  const [skippedQuickSwitchKeys, setSkippedQuickSwitchKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const skippedThreadActivityByKey = useSyncExternalStore(
+    subscribeQuickSwitchSkips,
+    getSkippedQuickSwitchActivityByKey,
+    getSkippedQuickSwitchActivityByKey,
   );
   const navStack = useSessionNavStack();
 
@@ -329,6 +344,24 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
     const conversationById = new Map(
       botvisStore.conversations.map((conv) => [conv.id, conv] as const),
     );
+    const latestConvIdByBotId = new Map<string, { readonly id: string; readonly ms: number }>();
+    for (const conv of botvisStore.conversations) {
+      if (!conv.botId || conv.archivedAt) continue;
+      if (isScheduleChildConversationId(conv.id) || silentConversationIds.has(conv.id)) continue;
+      let ms = 0;
+      for (const iso of [conv.lastMessageAt, conv.updatedAt, conv.createdAt]) {
+        if (!iso) continue;
+        const parsed = Date.parse(iso);
+        if (Number.isFinite(parsed)) {
+          ms = parsed;
+          break;
+        }
+      }
+      const prev = latestConvIdByBotId.get(conv.botId);
+      if (!prev || ms > prev.ms) {
+        latestConvIdByBotId.set(conv.botId, { id: conv.id, ms });
+      }
+    }
     for (const conv of botvisStore.conversations) {
       if (!conv.botId) continue;
       const bot = botById.get(conv.botId);
@@ -338,8 +371,13 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
         continue;
       }
       const localOverride = botvisStore.localBotReadState[bot.id];
+      const isLatestBotConv = latestConvIdByBotId.get(bot.id)?.id === conv.id;
       if (localOverride?.mode === "unread") {
-        if (bot.lastCompletedAt && localOverride.targetCompletedAt === bot.lastCompletedAt) {
+        if (
+          isLatestBotConv &&
+          bot.lastCompletedAt &&
+          localOverride.targetCompletedAt === bot.lastCompletedAt
+        ) {
           botUnreadByConversationId.add(conv.id);
         }
         continue;
@@ -359,7 +397,12 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
       botUnreadByConversationId,
       disabledConversationIds,
     };
-  }, [botvisStore.conversations, botvisStore.localBotReadState, snapshot.bots]);
+  }, [
+    botvisStore.conversations,
+    botvisStore.localBotReadState,
+    silentConversationIds,
+    snapshot.bots,
+  ]);
 
   const currentScopedThreadKey = rawThreadId ? `${props.environmentId}:${rawThreadId}` : null;
 
@@ -376,7 +419,8 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
         botUnreadByConversationId: botSyncMaps.botUnreadByConversationId,
         silentConversationIds,
         disabledConversationIds: botSyncMaps.disabledConversationIds,
-        skippedThreadKeys: skippedQuickSwitchKeys,
+        scheduledTaskThreadKeys,
+        skippedThreadActivityByKey,
         nowMs,
       }),
     [
@@ -389,8 +433,9 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
       nowMs,
       projects,
       props.environmentId,
+      scheduledTaskThreadKeys,
       silentConversationIds,
-      skippedQuickSwitchKeys,
+      skippedThreadActivityByKey,
       threadLastVisitedAtById,
     ],
   );
@@ -424,28 +469,35 @@ export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
     const target = quickSwitch.nextAttention;
     if (!target) return;
 
-    const visitedAt = new Date().toISOString();
+    const nowIso = new Date().toISOString();
     if (currentScopedThreadKey) {
-      markThreadVisitedStore(currentScopedThreadKey, visitedAt);
       const currentThread = allThreads.find(
         (item) => `${item.environmentId}:${item.id}` === currentScopedThreadKey,
       );
-      if (currentThread?.hasPendingApprovals || currentThread?.hasPendingUserInput) {
-        setSkippedQuickSwitchKeys((prev) => {
-          if (prev.has(currentScopedThreadKey)) return prev;
-          const next = new Set(prev);
-          next.add(currentScopedThreadKey);
-          return next;
-        });
+      const currentVisitedAt = currentThread
+        ? resolveQuickSwitchMarkVisitedAt(currentThread, nowIso)
+        : nowIso;
+      markThreadVisitedStore(currentScopedThreadKey, currentVisitedAt);
+      if (currentThread && shouldSkipThreadOnQuickSwitch(currentThread)) {
+        markQuickSwitchThreadSkipped(
+          currentScopedThreadKey,
+          resolveQuickSwitchActivityAtMs(currentThread),
+        );
       }
+      if (props.isBotMode && props.botId) {
+        markBotvisBotReadOptimistic(props.botId, currentVisitedAt);
+      }
+    } else if (props.isBotMode && props.botId) {
+      markBotvisBotReadOptimistic(props.botId, nowIso);
     }
-    if (props.isBotMode && props.botId) {
-      markBotvisBotReadOptimistic(props.botId, visitedAt);
-    }
+
+    const targetVisitedAt = resolveQuickSwitchMarkVisitedAt(target.thread, nowIso);
+    markThreadVisitedStore(target.key, targetVisitedAt);
 
     if (target.sourceKind === "bot" && target.conversationId !== null) {
       const conv = botSyncMaps.conversationById.get(target.conversationId);
       if (conv?.botId) {
+        markBotvisBotReadOptimistic(conv.botId, targetVisitedAt);
         selectBotvisBot(conv.botId);
         selectBotvisConversation(conv.botId, conv.id);
         setBotvisWorkspaceMode("bot");

@@ -43,6 +43,7 @@ test("a crashed sidecar is started again on the next call, without retrying the 
     requireActionApproval: true,
     allowCoordinateFallback: false,
     allowedApps: [],
+    preferCodexNative: true,
   } satisfies ComputerUseSettings;
   const client = new McpComputerUseClient();
   onTestFinished(() => client.stop());

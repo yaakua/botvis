@@ -1489,6 +1489,133 @@ func TestWebOTAHotSwapsServedDistAndBroadcastsVersion(t *testing.T) {
 	}
 }
 
+func TestDesktopServerOTADefersRestartWhileTasksRunAndAppliesWhenIdle(t *testing.T) {
+	baseDir := t.TempDir()
+	initialWebDir := setupTestWebDist(t, "<!doctype html><html><head><title>Initial</title></head><body>v26.1227.1</body></html>")
+
+	buildTar := func(files map[string]string) ([]byte, string) {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		for name, content := range files {
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write([]byte(content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		data := buf.Bytes()
+		sum := sha256.Sum256(data)
+		return data, hex.EncodeToString(sum[:])
+	}
+
+	webBytes, webSHA := buildTar(map[string]string{
+		"index.html": "<!doctype html><html><head><title>OTA</title></head><body>v26.1227.5-ota</body></html>",
+	})
+	serverBytes, serverSHA := buildTar(map[string]string{
+		"bin.mjs": "console.log('ota-server');\n",
+	})
+
+	var otaServer *httptest.Server
+	otaServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_ = json.NewEncoder(w).Encode(updater.WebOTAManifest{
+				Version:         "26.1227.5",
+				Channel:         "latest",
+				MinShellVersion: "26.1227.1",
+				URL:             otaServer.URL + "/web-dist.tar.gz",
+				SHA256:          webSHA,
+				ServerURL:       otaServer.URL + "/server-dist.tar.gz",
+				ServerSHA256:    serverSHA,
+			})
+		case "/web-dist.tar.gz":
+			_, _ = w.Write(webBytes)
+		case "/server-dist.tar.gz":
+			_, _ = w.Write(serverBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer otaServer.Close()
+
+	serverAppliedCh := make(chan string, 1)
+	h, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:            baseDir,
+		DesktopStateDir:    filepath.Join(baseDir, "desktop-state"),
+		WebDistDir:         initialWebDir,
+		AppVersion:         "26.1227.1",
+		BridgeNonce:        "server-ota-nonce",
+		WebOTAInitialDelay: time.Hour,
+		WebOTAManager: &updater.WebOTAManager{
+			BaseDir:      baseDir,
+			ShellVersion: "26.1227.1",
+			Channel:      "latest",
+			ManifestURL:  otaServer.URL + "/manifest.json",
+			HTTPClient:   otaServer.Client(),
+		},
+		ApplyServerOTA: func(_ context.Context, _ string, entryPath string, version string) error {
+			serverAppliedCh <- version + ":" + entryPath
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler: %v", err)
+	}
+	defer h.Close()
+
+	// Simulate an active running agent task so OTA must NOT restart the Node server yet.
+	h.Updater().SetRunningTasksCount(1)
+
+	subCh, unsub := h.Updater().Subscribe()
+	defer unsub()
+
+	applied, ver, err := h.CheckWebOTA(context.Background())
+	if err != nil || !applied || ver != "26.1227.5" {
+		t.Fatalf("expected CheckWebOTA to stage while busy, got applied=%v ver=%q err=%v", applied, ver, err)
+	}
+	select {
+	case got := <-serverAppliedCh:
+		t.Fatalf("expected server OTA restart to defer while tasks are running, got %q", got)
+	default:
+	}
+
+	// Report 0 running tasks via IPC -> deferred server + web OTA applies immediately.
+	req := httptest.NewRequest(http.MethodPost, IPCPrefix+"setRunningTasksState", strings.NewReader(`{"tasks":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(BridgeNonceHeader, "server-ota-nonce")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setRunningTasksState expected 200, got %d", rec.Code)
+	}
+
+	select {
+	case got := <-serverAppliedCh:
+		if !strings.HasPrefix(got, "26.1227.5:") || !strings.HasSuffix(got, filepath.Join("dist", "bin.mjs")) {
+			t.Fatalf("unexpected ApplyServerOTA callback payload: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deferred ApplyServerOTA after tasks finished")
+	}
+
+	select {
+	case snap := <-subCh:
+		if snap.WebOTAVersion == nil || *snap.WebOTAVersion != "26.1227.5" {
+			t.Fatalf("expected WebOTAVersion=26.1227.5 after server OTA applied, got %+v", snap.WebOTAVersion)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for WebOTAVersion broadcast after idle server OTA apply")
+	}
+}
+
 func TestAssetHandlerGatewayProxyLocalSecretAuthForEmbeddedApps(t *testing.T) {
 	authSvc := auth.NewService(nil, "test-desktop-local-secret")
 	protectedGateway := httptest.NewServer(authSvc.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1114,6 +1114,7 @@ export function resolveMobileTaskRunRowPresentation(input: {
         pillClassName: "bg-adaptive-sky-500-a12-a16",
         textClassName: "text-adaptive-sky-700-300",
         dotClassName: "bg-adaptive-sky-600-400",
+        breathing: true,
       },
       titleColorClassName: "text-foreground",
       titleBold: true,

@@ -3,6 +3,7 @@ import type {
   EnvironmentThreadShell,
   ThreadStructureTurnItem,
 } from "@t3tools/client-runtime/state/models";
+import { isScheduleChildConversationId } from "@t3tools/client-runtime/state/workspace-badges";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 import type { BotRosterItem } from "../api.ts";
@@ -242,6 +243,13 @@ export function mergeBotsWithLiveThreads(
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
       thread.pendingSubagentRequest != null;
+    if (isScheduleChildConversationId(convId)) {
+      const agg = getOrCreate(botId);
+      if (attention) {
+        agg.attentionCount += 1;
+      }
+      continue;
+    }
     if (!attention && silentConversationIds?.has(convId)) {
       continue;
     }

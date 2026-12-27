@@ -7,9 +7,14 @@ import * as NodeURL from "node:url";
 
 const DESKTOP_SHELL_PATTERNS = [
   /^apps\/desktop-wails\//,
-  // Desktop OTA ships only apps/web/dist. The Node runtime is bundled with the installer.
-  /^(?:apps\/server|packages\/botvis-server)\/src\/(?!.*\.test\.)/,
+  // Desktop OTA ships apps/web/dist and apps/server/dist, while native binaries and
+  // external Node runtime dependencies (node_modules) are bundled with the installer.
   /^scripts\/build-wails-desktop\.mjs$/,
+  /^scripts\/lib\/cli-external-packages\.ts$/,
+  /^apps\/server\/vite\.config\.ts$/,
+  /^pnpm-lock\.yaml$/,
+  /^pnpm-workspace\.yaml$/,
+  /^patches\//,
 ];
 
 const DESKTOP_OTA_PATTERNS = [/^apps\/web\//, /^apps\/server\//, /^packages\//];

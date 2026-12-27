@@ -5,6 +5,8 @@ import * as Device from "expo-device";
 import * as SecureStore from "expo-secure-store";
 import { AppState, Platform } from "react-native";
 
+import { isChinaAndroidBuild } from "../compliance/cnCompliance";
+
 export const DEFAULT_BOTVIS_BACKEND_URL = "https://botvis.dev";
 export const DEFAULT_MOBILE_TELEMETRY_PING_INTERVAL_MS = 86_400_000;
 const PING_TIMEOUT_MS = 5_000;
@@ -47,6 +49,7 @@ export interface MobileTelemetryDependencies {
   readonly fetchImpl: typeof fetch;
   readonly now: () => number;
   readonly isDev: boolean;
+  readonly isChinaAndroid?: boolean;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly appVersion: string;
   readonly appVariant: string;
@@ -176,6 +179,7 @@ function createDefaultDependencies(): MobileTelemetryDependencies {
     fetchImpl: fetch,
     now: () => Date.now(),
     isDev: typeof __DEV__ !== "undefined" ? __DEV__ : false,
+    isChinaAndroid: isChinaAndroidBuild(),
     env: {
       EXPO_PUBLIC_BOTVIS_BACKEND_URL: process.env.EXPO_PUBLIC_BOTVIS_BACKEND_URL,
       EXPO_PUBLIC_BOTVIS_TELEMETRY_ENABLED: process.env.EXPO_PUBLIC_BOTVIS_TELEMETRY_ENABLED,
@@ -227,6 +231,12 @@ export function createMobileTelemetryClient(
 
   async function runPingIfDue(): Promise<boolean> {
     if (isDisabledEnvFlag(deps.env.EXPO_PUBLIC_BOTVIS_TELEMETRY_ENABLED)) {
+      return false;
+    }
+    if (
+      deps.isChinaAndroid &&
+      deps.env.EXPO_PUBLIC_BOTVIS_TELEMETRY_ENABLED?.trim().toLowerCase() !== "true"
+    ) {
       return false;
     }
     const backendUrl = resolveBackendUrl(deps.isDev, deps.env);

@@ -6,6 +6,7 @@ import { msg } from "gt-react-native";
 import { AppState, Linking, Platform } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { isChinaAndroidBuild } from "../compliance/cnCompliance";
 import { m } from "../../i18n/messages";
 import { whenProtectedDataAvailable } from "../../lib/protectedData";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -72,6 +73,7 @@ export interface NativeAppUpdateDependencies {
   readonly appVariant: string | null;
   readonly isDev: boolean;
   readonly isShowcase: boolean;
+  readonly isChinaAndroid?: boolean;
   readonly fetchImpl: typeof fetch;
   readonly openUrl: (url: string) => Promise<unknown>;
   readonly getDismissedVersion: () => Promise<string | null>;
@@ -382,6 +384,7 @@ function getDefaultDependencies(): NativeAppUpdateDependencies {
     appVariant,
     isDev: typeof __DEV__ !== "undefined" && __DEV__,
     isShowcase: process.env.EXPO_PUBLIC_SHOWCASE === "1",
+    isChinaAndroid: isChinaAndroidBuild(),
     fetchImpl: fetch,
     openUrl: (url) => Linking.openURL(url),
     getDismissedVersion: async () => {
@@ -442,11 +445,13 @@ function getDefaultDependencies(): NativeAppUpdateDependencies {
 export function isNativeAppUpdateCheckSupported(
   deps: Pick<
     NativeAppUpdateDependencies,
-    "platform" | "installedVersion" | "appVariant" | "isDev" | "isShowcase"
+    "platform" | "installedVersion" | "appVariant" | "isDev" | "isShowcase" | "isChinaAndroid"
   > = getDefaultDependencies(),
 ): boolean {
   if (deps.platform !== "android" && deps.platform !== "ios") return false;
   if (deps.isDev || deps.isShowcase) return false;
+  // Domestic Chinese Android stores reject external APK self-update download prompts.
+  if (deps.platform === "android" && deps.isChinaAndroid) return false;
   if (deps.appVariant && deps.appVariant !== "production") return false;
   return parseVersion(deps.installedVersion) !== null;
 }

@@ -605,6 +605,26 @@ function QuickSettingsDrawerContent(props: {
                   </View>
                 ) : null}
 
+                {/* Session Center Quick Entry */}
+                <View className="overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+                  <DrawerRow
+                    item={{
+                      id: "session-center",
+                      icon: "bubble.left.and.bubble.right",
+                      label: t("Session Center", "会话中心"),
+                      subtitle: t(
+                        "Recent, by project, by Bot & All Sessions",
+                        "查看最近、按项目、按 Bot 与所有历史会话",
+                      ),
+                      onPress: () => {
+                        void Haptics.selectionAsync();
+                        onDismissForNavigation(() => (navigation as any).navigate("SessionCenter"));
+                      },
+                    }}
+                    isLast
+                  />
+                </View>
+
                 {/* Preferences */}
                 <View className="gap-1.5">
                   <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">

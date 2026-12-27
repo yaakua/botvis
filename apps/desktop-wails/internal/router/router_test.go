@@ -847,6 +847,7 @@ func TestBotSidebarPreferencesPersistAndNormalize(t *testing.T) {
 	}
 	if withAppearance.Appearance == nil ||
 		withAppearance.Appearance.BotLayout != "cards" ||
+		withAppearance.Appearance.SessionCenterMode != "hidden" ||
 		withAppearance.Appearance.RecentSessionsEnabled != false ||
 		withAppearance.Appearance.HostSwitcherEnabled != false ||
 		withAppearance.Appearance.ViewSwitcherEnabled != true ||
@@ -856,8 +857,10 @@ func TestBotSidebarPreferencesPersistAndNormalize(t *testing.T) {
 	}
 
 	showHost := true
+	inlineMode := "inline"
 	merged, err := env.svc.UpdateBotSidebarPreferences(ctx, domain.UpdateBotSidebarPreferencesInput{
 		Appearance: &domain.BotSidebarAppearancePatch{
+			SessionCenterMode:   &inlineMode,
 			HostSwitcherEnabled: &showHost,
 		},
 	})
@@ -866,7 +869,8 @@ func TestBotSidebarPreferencesPersistAndNormalize(t *testing.T) {
 	}
 	if merged.Appearance == nil ||
 		merged.Appearance.BotLayout != "cards" ||
-		merged.Appearance.RecentSessionsEnabled != false ||
+		merged.Appearance.SessionCenterMode != "inline" ||
+		merged.Appearance.RecentSessionsEnabled != true ||
 		merged.Appearance.HostSwitcherEnabled != true {
 		t.Fatalf("expected partial appearance patch to preserve prior fields, got %+v", merged.Appearance)
 	}

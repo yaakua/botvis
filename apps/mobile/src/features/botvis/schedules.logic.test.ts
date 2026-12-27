@@ -784,6 +784,7 @@ describe("mobile schedule runs helpers", () => {
         label: "运行中",
         pillClassName: "bg-adaptive-sky-500-a12-a16",
         textClassName: "text-adaptive-sky-700-300",
+        breathing: true,
       },
       titleColorClassName: "text-foreground",
       titleBold: true,

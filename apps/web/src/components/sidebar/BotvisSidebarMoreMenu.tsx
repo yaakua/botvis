@@ -46,10 +46,12 @@ export interface BotvisSidebarMoreMenuProps {
   /** Sidebar view tabs hidden from the footer switcher, surfaced here so they remain reachable. */
   readonly moreMenuViewModes?: ReadonlyArray<SidebarViewMode>;
   readonly showRecentSessionsEntry?: boolean;
+  readonly showSessionCenterEntry?: boolean;
   readonly showHostSwitcherEntry?: boolean;
   readonly hostSwitcherSection?: ReactNode;
   readonly onSelectViewMode?: (mode: SidebarViewMode) => void;
   readonly onOpenRecentSessions?: () => void;
+  readonly onOpenSessionCenter?: () => void;
   readonly onNavigateEnvironments?: () => void;
   readonly onNavigateAccount: () => void;
   readonly onSignIn?: () => void;
@@ -74,10 +76,12 @@ export function BotvisSidebarMoreMenu({
   assetHubEnabled: _assetHubEnabled = false,
   moreMenuViewModes = [],
   showRecentSessionsEntry = false,
+  showSessionCenterEntry = false,
   showHostSwitcherEntry = false,
   hostSwitcherSection,
   onSelectViewMode,
   onOpenRecentSessions,
+  onOpenSessionCenter,
   onNavigateEnvironments,
   onNavigateAccount,
   onSignIn,
@@ -328,6 +332,7 @@ export function BotvisSidebarMoreMenu({
                     <SidebarViewStatusBadge
                       category={mode}
                       counts={viewUnreadCounts[mode]}
+                      prominent
                       testIdPrefix="sidebar-more-view-mode"
                     />
                   </button>
@@ -338,6 +343,9 @@ export function BotvisSidebarMoreMenu({
             moreMenuViewModes.map((mode) => {
               const Icon = viewModeIcons[mode];
               const active = currentViewMode === mode;
+              const counts = viewUnreadCounts[mode];
+              const hasAttention = counts.pendingApproval > 0;
+              const hasUnread = counts.unread > 0;
               return (
                 <button
                   key={mode}
@@ -350,20 +358,31 @@ export function BotvisSidebarMoreMenu({
                     "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     active
                       ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
-                      : "font-medium text-foreground hover:bg-muted/70",
+                      : hasAttention
+                        ? "bg-warning/[0.08] font-medium text-foreground hover:bg-warning/[0.14]"
+                        : hasUnread
+                          ? "bg-success/[0.06] font-medium text-foreground hover:bg-success/[0.11]"
+                          : "font-medium text-foreground hover:bg-muted/70",
                   )}
                 >
                   <Icon
                     aria-hidden
                     className={cn(
                       "size-3.5 shrink-0",
-                      active ? "text-primary" : "text-muted-foreground",
+                      active
+                        ? "text-primary"
+                        : hasAttention
+                          ? "text-warning-foreground"
+                          : hasUnread
+                            ? "text-success-foreground"
+                            : "text-muted-foreground",
                     )}
                   />
                   <span className="min-w-0 flex-1 truncate">{viewModeLabels[mode]}</span>
                   <SidebarViewStatusBadge
                     category={mode}
-                    counts={viewUnreadCounts[mode]}
+                    counts={counts}
+                    prominent
                     testIdPrefix="sidebar-more-view-mode"
                   />
                   {active ? (
@@ -496,6 +515,23 @@ export function BotvisSidebarMoreMenu({
 
       {/* 4. Secondary Tools List */}
       <div className="flex flex-col gap-0.5">
+        {showSessionCenterEntry && onOpenSessionCenter ? (
+          <button
+            type="button"
+            data-testid="sidebar-more-session-center"
+            data-track="sidebar.more.session_center"
+            onClick={() => {
+              close();
+              onOpenSessionCenter();
+            }}
+            className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <MessagesSquareIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">
+              <T>Session Center</T>
+            </span>
+          </button>
+        ) : null}
         {showRecentSessionsEntry && onOpenRecentSessions ? (
           <button
             type="button"
@@ -509,7 +545,7 @@ export function BotvisSidebarMoreMenu({
           >
             <MessagesSquareIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">
-              <T>Recent sessions</T>
+              <T>All Sessions</T>
             </span>
           </button>
         ) : null}

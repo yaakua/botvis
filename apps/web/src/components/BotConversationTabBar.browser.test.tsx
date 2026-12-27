@@ -3,6 +3,7 @@ import type { ComponentProps } from "react";
 import { BotConversationTabBar } from "@botvis/web";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { dismissContextMenu } from "../contextMenuFallback";
 import { render } from "../../test/render";
 
 type TabConversation = ComponentProps<typeof BotConversationTabBar>["conversations"][number];
@@ -171,4 +172,67 @@ it("keeps all eligible tabs visible when width permits and auto-hides oldest rea
   );
 
   await expect.element(historyOnlyMenuButton).toHaveTextContent("3");
+});
+
+it("opens a right-click context menu on tabs for closing left, right, other, and all tabs", async () => {
+  using _menuCleanup = { [Symbol.dispose]: () => dismissContextMenu() };
+  const onCloseConversations = vi.fn();
+  const conversations = [
+    makeConversation("conv-1", "First chat", "2026-12-16T08:00:00.000Z"),
+    makeConversation("conv-2", "Second chat", "2026-12-17T08:00:00.000Z"),
+    makeConversation("conv-3", "Third chat", "2026-12-18T08:00:00.000Z"),
+  ];
+
+  await using screen = await render(
+    <div style={{ width: "900px", display: "flex" }}>
+      <BotConversationTabBar
+        conversations={conversations}
+        hiddenConversations={[]}
+        selectedConversationId="conv-2"
+        isDraftConversation={false}
+        conversationStatusById={new Map()}
+        onSelectConversation={vi.fn()}
+        onCloseConversation={vi.fn()}
+        onCloseConversations={onCloseConversations}
+        onOpenNewChat={vi.fn()}
+        onCloseNewChat={vi.fn()}
+      />
+    </div>,
+    // Pure tab strip context menu test without route navigation.
+    { router: false },
+  );
+
+  // Right-click the middle tab and choose "Close tabs to the right".
+  const secondTab = screen.getByRole("tab", { name: "Second chat" });
+  await userEvent.click(secondTab, { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: /^Close tab\b/ })).toBeEnabled();
+  await expect
+    .element(page.getByRole("menuitem", { name: "Close tabs to the left" }))
+    .toBeEnabled();
+  const closeRightItem = page.getByRole("menuitem", { name: "Close tabs to the right" });
+  await expect.element(closeRightItem).toBeEnabled();
+  await userEvent.click(closeRightItem);
+
+  expect(onCloseConversations).toHaveBeenCalledWith({
+    conversationIds: ["conv-3"],
+    closeDraft: false,
+    preferredFallbackId: "conv-2",
+  });
+
+  // Right-click the leftmost tab: "Close tabs to the left" is disabled, "Close all tabs" closes all 3.
+  onCloseConversations.mockClear();
+  const firstTab = screen.getByRole("tab", { name: "First chat" });
+  await userEvent.click(firstTab, { button: "right" });
+  await expect
+    .element(page.getByRole("menuitem", { name: "Close tabs to the left" }))
+    .toBeDisabled();
+  const closeAllItem = page.getByRole("menuitem", { name: "Close all tabs" });
+  await expect.element(closeAllItem).toBeEnabled();
+  await userEvent.click(closeAllItem);
+
+  expect(onCloseConversations).toHaveBeenCalledWith({
+    conversationIds: ["conv-1", "conv-2", "conv-3"],
+    closeDraft: false,
+    preferredFallbackId: null,
+  });
 });

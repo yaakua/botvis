@@ -1,5 +1,6 @@
 import { View } from "react-native";
 
+import { BreathingStatusDot } from "../../components/BreathingStatusDot";
 import { cn } from "../../lib/cn";
 import type { SubagentRowTone } from "./threadAgentsPresentation";
 
@@ -24,6 +25,11 @@ export function SubagentStatusDot({
   readonly tone: SubagentRowTone;
   readonly placement?: "inline" | "sheet";
 }) {
+  if (tone === "working") {
+    return (
+      <BreathingStatusDot size={placement === "sheet" ? 8 : 6} dotClassName={TONE_CLASS.working} />
+    );
+  }
   return (
     <View
       className={cn(

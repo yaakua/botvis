@@ -53,6 +53,7 @@ import {
   setBotvisDraftConversation,
   setBotvisSettingsOpen,
   setBotvisWorkspaceMode,
+  startBotvisNewChatWithPromptDraft,
   upsertBotvisConversation,
   useBotvisApi,
   useBotvisRefreshEffect,
@@ -1309,6 +1310,31 @@ export function ScheduleDetailDrawer() {
                               >
                                 <ExternalLinkIcon className="size-3" />
                                 {t("View Task", "查看任务")}
+                              </Button>
+                            ) : null}
+                            {schedule?.botId ? (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => {
+                                  const summaryLines = [
+                                    t(
+                                      `Follow up on scheduled run "${schedule.name}" (${formatShortTimestamp(occ.scheduledAt)}, status: ${occ.status}).`,
+                                      `围绕定时任务「${schedule.name}」（${formatShortTimestamp(occ.scheduledAt)}，状态：${occ.status}）的执行结果继续讨论：`,
+                                    ),
+                                    ...(occ.contextSummary ? [occ.contextSummary] : []),
+                                    ...(occ.error ? [occ.error] : []),
+                                  ];
+                                  startBotvisNewChatWithPromptDraft(
+                                    schedule.botId,
+                                    `${summaryLines.join("\n")}\n\n`,
+                                  );
+                                  closeBotvisScheduleDrawer();
+                                  void navigate({ to: "/$", params: { _splat: "botvis" } });
+                                }}
+                              >
+                                <MessageSquareIcon className="size-3" />
+                                {t("New chat from result", "围绕本次结果新建会话")}
                               </Button>
                             ) : null}
                           </div>

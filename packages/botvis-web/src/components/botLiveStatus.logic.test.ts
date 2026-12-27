@@ -258,11 +258,11 @@ describe("botLiveStatus.logic", () => {
       }),
     ];
     const conversations = [
-      { id: "conv_sched_task-video", botId: "bot-video", title: "PAH 历史视频全量重做" },
+      { id: "conv-video-main", botId: "bot-video", title: "PAH 历史视频全量重做" },
     ];
     const threads = [
       makeBotThread({
-        id: "botvis:conv:conv_sched_task-video",
+        id: "botvis:conv:conv-video-main",
         title: "PAH 历史视频全量重做",
         latestMessageText: "已更新全局指令 allChats。",
         updatedAt: "2026-12-16T10:00:00.000Z",
@@ -288,6 +288,50 @@ describe("botLiveStatus.logic", () => {
     expect(merged[0]?.waiting).toBe(0);
     expect(merged[0]?.hasUnreadCompletion).toBe(true);
     expect(merged[0]?.lastMessagePreview).toBe("已更新全局指令 allChats。");
+  });
+
+  it("excludes scheduled child conversations (conv_sched_*) from daily Bot unread completion and preview", () => {
+    const bots = [
+      makeBot({
+        id: "bot-monitor",
+        name: "服务器监控",
+        running: 0,
+        waiting: 0,
+        lastCompletedAt: "2026-12-16T08:00:00.000Z",
+        lastReadAt: "2026-12-16T09:00:00.000Z",
+        hasUnreadCompletion: false,
+        lastMessagePreview: "常规对话总结",
+      }),
+    ];
+    const conversations = [
+      { id: "conv_sched_monitor-1", botId: "bot-monitor", title: "服务器巡检" },
+    ];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv_sched_monitor-1",
+        title: "服务器巡检",
+        latestMessageText: "巡检完成，一切正常。",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+        runtime: {
+          status: "idle",
+          activeRunId: null,
+          activityStartedAt: null,
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-16T10:00:00.000Z",
+        },
+        latestRun: {
+          runId: "run-sched-done",
+          status: "completed",
+          completedAt: "2026-12-16T10:00:00.000Z",
+        } as unknown as EnvironmentThreadShell["latestRun"],
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({ bots, conversations, threads });
+    expect(merged[0]?.hasUnreadCompletion).toBe(false);
+    expect(merged[0]?.lastMessagePreview).toBe("常规对话总结");
   });
 
   it("extracts live progress from active turn items and streaming assistant text", () => {

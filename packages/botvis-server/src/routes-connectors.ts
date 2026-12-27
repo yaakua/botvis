@@ -5,6 +5,7 @@ import {
   type ManagedConnectorAction,
   type McpConnectorSourceActionInput,
   type McpConnectorsOrganizeApplyInput,
+  type McpConnectorsRepairSettings,
   type McpMigrationApplyItemInput,
   type UpdateCodexAudioGenSettingsInput,
   type UpdateCustomMcpConnectorInput,
@@ -20,9 +21,11 @@ import { NotFoundError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import { defineBotvisRoute, jsonResponse, parseJsonString, requireParam } from "./httpHelpers.ts";
 import {
   applyMcpConnectorsOrganize,
+  autoRepairBrokenMcpConfigs,
   buildMcpConnectorsOrganizePlan,
   deleteMcpConnectorSources,
   toggleMcpConnectorSources,
+  writeMcpRepairSettings,
 } from "./mcpConfigManager.ts";
 import {
   buildMcpConnectorsInventory,
@@ -96,25 +99,34 @@ const listMcpConnectorsRoute = defineHttpRouteContribution({
       }).pipe(Effect.ignore);
     }
 
+    const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
+    const scopeOptions = {
+      dataDir: cp.dataDirLayout.dataDir,
+      projectRoots,
+      extraClaudeConfigDirs,
+      extraCodexHomes,
+    };
+
+    const repairOutcome = autoRepairBrokenMcpConfigs(scopeOptions);
+
     const inventory = buildMcpConnectorsInventory(cp, {
       extraClaudeConfigDirs,
       extraCodexHomes,
       ...(providerInstances ? { providerInstances } : {}),
     });
-    const projectRoots = cp.store.listProjects().map((p) => p.workspaceRoot || p.realPath);
-    const organizePlan = buildMcpConnectorsOrganizePlan({
-      dataDir: cp.dataDirLayout.dataDir,
-      projectRoots,
-      extraClaudeConfigDirs,
-      extraCodexHomes,
-    });
+    const organizePlan = buildMcpConnectorsOrganizePlan(scopeOptions);
     return jsonResponse(
       {
         ...inventory,
         summary: {
           ...inventory.summary,
           duplicateGroupCount: organizePlan.actionableCount + organizePlan.driftCount,
+          repairIssueCount: repairOutcome.remainingIssues.length,
+          autoFixableIssueCount: repairOutcome.remainingIssues.filter((i) => i.autoFixable).length,
         },
+        repairIssues: repairOutcome.remainingIssues,
+        autoRepairs: repairOutcome.repaired,
+        repairSettings: repairOutcome.settings,
       },
       200,
     );
@@ -474,6 +486,24 @@ export const BOTVIS_CONNECTOR_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const botId = requireParam(ctx.params, "botId");
       const cleared = ctx.cp.store.toolGateway.clearBotAffinity(botId);
       return jsonResponse({ ok: true, botId, cleared });
+    },
+  ),
+
+  defineBotvisRoute(
+    "connectors.mcp.repair.settings.update",
+    "PATCH",
+    BOTVIS_HTTP_ROUTES.mcpConnectorsRepairSettings,
+    (ctx) => {
+      const body = ctx.readBody<
+        Record<string, unknown>
+      >() as unknown as Partial<McpConnectorsRepairSettings>;
+      if (typeof body.autoRepairBrokenPaths !== "boolean") {
+        throw new ValidationError("Field 'autoRepairBrokenPaths' must be a boolean");
+      }
+      const settings = writeMcpRepairSettings(ctx.cp.dataDirLayout.dataDir, {
+        autoRepairBrokenPaths: body.autoRepairBrokenPaths,
+      });
+      return jsonResponse({ settings });
     },
   ),
 

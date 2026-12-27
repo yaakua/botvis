@@ -11,6 +11,17 @@ Object.assign(process.env, repoEnv);
 process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
+const isChinaAndroidBuild = process.env.BOTVIS_ANDROID_CN === "1";
+const parsedAndroidVersionCode = Number.parseInt(
+  process.env.T3CODE_ANDROID_VERSION_CODE?.trim() ?? "",
+  10,
+);
+const androidVersionCode =
+  Number.isSafeInteger(parsedAndroidVersionCode) && parsedAndroidVersionCode > 0
+    ? parsedAndroidVersionCode
+    : isChinaAndroidBuild
+      ? 2
+      : undefined;
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
@@ -366,6 +377,7 @@ const config: ExpoConfig = {
   android: {
     icon: variant.assets.appIcon,
     package: variant.androidPackage,
+    ...(androidVersionCode !== undefined ? { versionCode: androidVersionCode } : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
@@ -382,15 +394,17 @@ const config: ExpoConfig = {
     // expo-sensors declares this for its pedometer, which the app does not use.
     blockedPermissions: [
       "android.permission.ACTIVITY_RECOGNITION",
-      ...(process.env.BOTVIS_ANDROID_CN === "1"
+      ...(isChinaAndroidBuild
         ? [
             "android.permission.SYSTEM_ALERT_WINDOW",
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.WRITE_EXTERNAL_STORAGE",
+            "com.google.android.c2dm.permission.RECEIVE",
+            "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE",
           ]
         : []),
     ],
-    ...(process.env.BOTVIS_ANDROID_CN === "1" ? { allowBackup: false } : {}),
+    ...(isChinaAndroidBuild ? { allowBackup: false } : {}),
     intentFilters: [
       {
         action: "VIEW",
@@ -539,7 +553,8 @@ const config: ExpoConfig = {
     ...(!isIosPersonalTeamBuild ? ["./plugins/withWidgetLogoAsset.cjs", widgetsPlugin] : []),
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
     "./plugins/withAndroidGradleHeap.cjs",
-    ...(process.env.BOTVIS_ANDROID_CN === "1" ? ["./plugins/withChinaRelease.cjs"] : []),
+    "./plugins/withAndroidEnrichedMarkdownMeasureCache.cjs",
+    ...(isChinaAndroidBuild ? ["./plugins/withChinaRelease.cjs"] : []),
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",
@@ -553,6 +568,7 @@ const config: ExpoConfig = {
   ],
   extra: {
     appVariant: APP_VARIANT,
+    ...(isChinaAndroidBuild ? { androidCnBuild: true } : {}),
     secretsFeatureEnabled: ["1", "true"].includes(
       process.env.T3CODE_FEATURE_SECRETS?.trim().toLowerCase() ?? "",
     ),

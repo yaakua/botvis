@@ -237,6 +237,8 @@ type ThreadSettingsSessionProps = {
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
   readonly initialOpenAccountSwitcher?: boolean;
+  readonly initialAgentInstanceId?: ProviderInstanceId;
+  readonly initialPreferredModel?: string;
   readonly onClose: () => void;
 };
 
@@ -246,6 +248,8 @@ export type ExistingThreadSettingsRouteParams = {
   readonly threadId: ThreadId;
   readonly draftKey: string;
   readonly initialOpenAccountSwitcher?: boolean;
+  readonly initialAgentInstanceId?: ProviderInstanceId;
+  readonly initialPreferredModel?: string;
 };
 
 type ThreadSettingsSessionValue = {
@@ -528,9 +532,15 @@ function ThreadSettingsSessionProvider(
     now,
     displayedModelSelection,
   );
+  const initialTargetAgentKey =
+    props.initialAgentInstanceId !== undefined
+      ? (agentGroups.find((agent) =>
+          agent.accounts.some((account) => account.providerKey === props.initialAgentInstanceId),
+        )?.key ?? null)
+      : null;
   const activeAgentKey = resolveActiveAgentKey({
     agentGroups,
-    selectedAgentKey,
+    selectedAgentKey: selectedAgentKey ?? initialTargetAgentKey,
     displayedModelSelection,
     allowFavorites: true,
   });
@@ -541,7 +551,9 @@ function ThreadSettingsSessionProvider(
   const activeAccount = activeAgent
     ? resolveActiveAccountForAgent({
         agent: activeAgent,
-        preferredProviderKey: selectedAccountByAgent.get(activeAgent.key),
+        preferredProviderKey:
+          selectedAccountByAgent.get(activeAgent.key) ??
+          (activeAgent.key === initialTargetAgentKey ? props.initialAgentInstanceId : undefined),
         displayedModelSelection,
       })
     : null;
@@ -770,14 +782,23 @@ function ThreadSettingsSessionProvider(
     setAccountDropdownOpen(false);
     const agent = agentGroups.find((candidate) => candidate.key === agentKey);
     const nextAccount = agent?.accounts.find((account) => account.providerKey === providerKey);
-    if (!agent || !nextAccount || !displayedModelSelection) {
+    if (!agent || !nextAccount) {
       return;
     }
-    const displayedBelongsToAgent = agent.accounts.some(
-      (account) => account.providerKey === displayedModelSelection.instanceId,
-    );
-    if (displayedBelongsToAgent && displayedModelSelection.instanceId !== nextAccount.providerKey) {
-      const target = resolveTargetModelForAccountSwitch(nextAccount, displayedModelSelection);
+    const displayedBelongsToAgent =
+      displayedModelSelection !== null &&
+      agent.accounts.some((account) => account.providerKey === displayedModelSelection.instanceId);
+    const applyForAccountChooser = props.initialOpenAccountSwitcher === true;
+    const referenceSelection: ModelSelection | null = displayedBelongsToAgent
+      ? displayedModelSelection
+      : props.initialAgentInstanceId !== undefined && props.initialPreferredModel !== undefined
+        ? { instanceId: props.initialAgentInstanceId, model: props.initialPreferredModel }
+        : displayedModelSelection;
+    if (
+      (displayedBelongsToAgent || applyForAccountChooser) &&
+      displayedModelSelection?.instanceId !== nextAccount.providerKey
+    ) {
+      const target = resolveTargetModelForAccountSwitch(nextAccount, referenceSelection);
       if (target) {
         const resolved = resolveImmediateModelSelection({
           pressed: target,
@@ -788,6 +809,9 @@ function ThreadSettingsSessionProvider(
           props.onSelectModel(resolved);
         }
       }
+    }
+    if (applyForAccountChooser) {
+      props.onClose();
     }
   };
 
@@ -819,7 +843,11 @@ function ThreadSettingsSessionProvider(
       agent,
       currentAccount,
     });
-    if (bestAccount && bestAccount.providerKey !== currentAccount?.providerKey) {
+    if (
+      bestAccount &&
+      (bestAccount.providerKey !== currentAccount?.providerKey ||
+        props.initialOpenAccountSwitcher === true)
+    ) {
       switchAccountSelection(agentKey, bestAccount.providerKey);
     } else {
       setAccountDropdownOpen(false);
@@ -3241,6 +3269,12 @@ export function ExistingThreadSettingsRouteScreen({
       runtimeMode={draftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
       {...(route.params.initialOpenAccountSwitcher ? { initialOpenAccountSwitcher: true } : {})}
+      {...(route.params.initialAgentInstanceId
+        ? { initialAgentInstanceId: route.params.initialAgentInstanceId }
+        : {})}
+      {...(route.params.initialPreferredModel
+        ? { initialPreferredModel: route.params.initialPreferredModel }
+        : {})}
       onClose={() => navigation.goBack()}
     />
   );

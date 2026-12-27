@@ -24,15 +24,30 @@ describe("classifyChangedFiles", () => {
   it.each([
     "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
     "packages/botvis-server/src/botWebhooks.ts",
-  ])("repackages the embedded server for %s without rebuilding native mobile", (file) => {
+  ])("delivers %s via desktop OTA without rebuilding native shells", (file) => {
     const result = classifyChangedFiles([
       file,
       "apps/mobile/src/features/botvis/QuickSettingsDrawer.tsx",
     ]);
-    expect(result.desktopMode).toBe("shell");
-    expect(result.reasons.desktopShellFiles).toEqual([file]);
+    expect(result.desktopMode).toBe("ota");
+    expect(result.reasons.desktopOtaFiles).toEqual([file]);
     expect(result.mobileMode).toBe("ota");
   });
+
+  it.each([
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "patches/node-pty@1.2.0-beta.15.patch",
+    "scripts/lib/cli-external-packages.ts",
+    "apps/server/vite.config.ts",
+  ])(
+    "triggers a desktop shell build when external/native runtime packaging changes (%s)",
+    (file) => {
+      const result = classifyChangedFiles([file]);
+      expect(result.desktopMode).toBe("shell");
+      expect(result.reasons.desktopShellFiles).toEqual([file]);
+    },
+  );
 
   it("keeps desktop as ota when only mobile native code changed", () => {
     const result = classifyChangedFiles([
@@ -50,7 +65,7 @@ describe("classifyChangedFiles", () => {
       "packages/contracts/package.json",
       "packages/botvis-server/src/chatBridge.ts",
     ]);
-    expect(result.desktopMode).toBe("shell");
+    expect(result.desktopMode).toBe("ota");
     expect(result.mobileMode).toBe("none");
   });
 

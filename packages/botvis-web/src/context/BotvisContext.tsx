@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   ApprovalRequest,
+  BotSidebarLayout,
   BotvisAccountState,
   BotvisFeedbackItem,
   BotvisFeedbackListResult,
@@ -221,6 +222,8 @@ interface BotvisUiStoreState {
   readonly activeFeedbackId: string | null;
   readonly localBotReadState: Readonly<Record<string, BotLocalReadOverride>>;
   readonly selectedBotId: string | null;
+  readonly sidebarPinnedBotIds: ReadonlyArray<string>;
+  readonly sidebarLayout: BotSidebarLayout;
   readonly selectedConversationByBot: Readonly<Record<string, string | null>>;
   readonly draftConversationByBot: Readonly<Record<string, boolean>>;
   readonly botSettingsOpen: boolean;
@@ -345,6 +348,8 @@ let storeState: BotvisUiStoreState = {
   activeFeedbackId: null,
   localBotReadState: {},
   selectedBotId: null,
+  sidebarPinnedBotIds: ["bot-default"],
+  sidebarLayout: { groups: [], botGroupById: {}, botOrder: [] },
   selectedConversationByBot: loadSelectedConversationsFromSession(),
   draftConversationByBot: {},
   botSettingsOpen: false,
@@ -933,6 +938,88 @@ export function startBotvisNewChat(botId: string) {
         ...prev.draftConversationByBot,
         [botId]: true,
       },
+    };
+  });
+}
+
+export function startBotvisNewChatWithProject(
+  botId: string,
+  project: { readonly id: string; readonly name: string },
+) {
+  saveChatReturnTargetToSession(null);
+  const mentionToken = `@${project.name.trim().replace(/\s+/g, "-")} `;
+  setStoreState((prev) => {
+    let nextLocalReadState = prev.localBotReadState;
+    if (prev.localBotReadState[botId]?.mode === "unread") {
+      const { [botId]: _omitted, ...rest } = prev.localBotReadState;
+      nextLocalReadState = rest;
+    }
+    return {
+      ...prev,
+      ...CLOSED_TRANSIENT_OVERLAYS,
+      selectedBotId: botId,
+      localBotReadState: nextLocalReadState,
+      chatReturnTarget: null,
+      workspaceMode: "bot",
+      botSettingsOpen: false,
+      draftConversationByBot: {
+        ...prev.draftConversationByBot,
+        [botId]: true,
+      },
+      pendingAssetComposerDraft: {
+        botId,
+        conversationId: null,
+        assetId: `project-ref:${project.id}`,
+        draftText: mentionToken,
+      },
+    };
+  });
+}
+
+export function startBotvisNewChatWithPromptDraft(botId: string, promptDraft: string) {
+  saveChatReturnTargetToSession(null);
+  setStoreState((prev) => {
+    let nextLocalReadState = prev.localBotReadState;
+    if (prev.localBotReadState[botId]?.mode === "unread") {
+      const { [botId]: _omitted, ...rest } = prev.localBotReadState;
+      nextLocalReadState = rest;
+    }
+    return {
+      ...prev,
+      ...CLOSED_TRANSIENT_OVERLAYS,
+      selectedBotId: botId,
+      localBotReadState: nextLocalReadState,
+      chatReturnTarget: null,
+      workspaceMode: "bot",
+      botSettingsOpen: false,
+      draftConversationByBot: {
+        ...prev.draftConversationByBot,
+        [botId]: true,
+      },
+      pendingAssetComposerDraft: {
+        botId,
+        conversationId: null,
+        assetId: `run-ref:${Date.now()}`,
+        draftText: promptDraft,
+      },
+    };
+  });
+}
+
+export function syncBotvisSidebarLayout(input: {
+  readonly pinnedBotIds?: ReadonlyArray<string> | undefined;
+  readonly layout?: BotSidebarLayout | undefined;
+}) {
+  setStoreState((prev) => {
+    const nextPinned = input.pinnedBotIds ?? prev.sidebarPinnedBotIds;
+    const nextLayout = input.layout ?? prev.sidebarLayout;
+    if (nextPinned === prev.sidebarPinnedBotIds && nextLayout === prev.sidebarLayout) {
+      return prev;
+    }
+    return {
+      ...prev,
+      sidebarPinnedBotIds: nextPinned,
+      sidebarLayout: nextLayout,
     };
   });
 }

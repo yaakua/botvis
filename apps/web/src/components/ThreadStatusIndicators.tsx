@@ -22,6 +22,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { FolderGit2Icon, TerminalIcon } from "lucide-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { useEnvironment, usePrimaryEnvironmentId } from "../state/environments";
+import { BreathingStatusDot } from "./BreathingStatusDot";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject } from "../state/entities";
 import {
@@ -835,22 +836,11 @@ function ThreadStatusLabel({
           }
         >
           {status.pulse ? (
-            <span
-              ref={observeVisibleAnimation}
-              data-visible-animation=""
-              className="relative inline-flex size-[9px] shrink-0 items-center justify-center"
-            >
-              <span
-                aria-hidden="true"
-                data-visible-animation-child=""
-                className={`pointer-events-none absolute inset-0 rounded-full opacity-45 motion-safe:animate-status-breathe-halo ${status.dotClass}`}
-              />
-              <span
-                aria-hidden="true"
-                data-visible-animation-child=""
-                className={`relative inline-flex size-full rounded-full motion-safe:animate-status-breathe-dot ${status.dotClass}`}
-              />
-            </span>
+            <BreathingStatusDot
+              className="size-[9px]"
+              dotClassName={status.dotClass}
+              haloClassName="bg-info/45"
+            />
           ) : (
             <span className={`size-[9px] rounded-full ${status.dotClass}`} />
           )}
@@ -876,18 +866,12 @@ function ThreadStatusLabel({
         }
       >
         {status.pulse ? (
-          <span className="relative inline-flex h-1.5 w-1.5 shrink-0 items-center justify-center">
-            <span
-              aria-hidden="true"
-              data-visible-animation-child=""
-              className={`pointer-events-none absolute inset-0 rounded-full opacity-45 motion-safe:animate-status-breathe-halo ${status.dotClass}`}
-            />
-            <span
-              aria-hidden="true"
-              data-visible-animation-child=""
-              className={`relative inline-flex size-full rounded-full motion-safe:animate-status-breathe-dot ${status.dotClass}`}
-            />
-          </span>
+          <BreathingStatusDot
+            observe={false}
+            className="h-1.5 w-1.5"
+            dotClassName={status.dotClass}
+            haloClassName="bg-info/45"
+          />
         ) : (
           <span className={`h-1.5 w-1.5 rounded-full ${status.dotClass}`} />
         )}

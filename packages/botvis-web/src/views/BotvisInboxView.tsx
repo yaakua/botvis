@@ -63,6 +63,7 @@ import {
   filterVisibleBotTasks,
 } from "../components/BotTaskStatusBar.logic.ts";
 import { resolveTaskTargetBotId } from "../components/BotvisThreadIntegration.logic.ts";
+import { BreathingStatusDot } from "../components/StatusBadges.tsx";
 import type { ResolveMemoryProposalRequest } from "../api.ts";
 import { MemoryProposalDialog } from "../components/MemoryProposalDialog.tsx";
 import {
@@ -1534,18 +1535,24 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                         }
                         className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left"
                       >
-                        <span
-                          aria-hidden="true"
-                          className={`mt-1.5 size-2 shrink-0 rounded-full ${
-                            isActive
-                              ? "bg-sky-500 motion-safe:animate-pulse"
-                              : task.status === "done"
+                        {isActive ? (
+                          <BreathingStatusDot
+                            className="mt-1.5 size-2"
+                            dotClassName="bg-sky-500"
+                            haloClassName="bg-sky-500/45"
+                          />
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className={`mt-1.5 size-2 shrink-0 rounded-full ${
+                              task.status === "done"
                                 ? "bg-emerald-500/80"
                                 : task.status === "failed"
                                   ? "bg-destructive"
                                   : "bg-muted-foreground/45"
-                          }`}
-                        />
+                            }`}
+                          />
+                        )}
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="truncate text-xs font-medium text-foreground">

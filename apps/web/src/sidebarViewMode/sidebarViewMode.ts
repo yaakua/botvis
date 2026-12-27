@@ -64,6 +64,42 @@ function readStoredMode(): SidebarViewMode {
 let currentMode: SidebarViewMode = readStoredMode();
 let pendingProjectLocate: SidebarProjectLocateRequest | null = null;
 let nextProjectLocateNonce = 0;
+let sessionCenterProjectLocateHandler:
+  | ((target: { readonly environmentId: string; readonly projectId: string }) => boolean)
+  | null = null;
+
+export function registerSessionCenterProjectLocateHandler(
+  handler:
+    | ((target: { readonly environmentId: string; readonly projectId: string }) => boolean)
+    | null,
+): () => void {
+  sessionCenterProjectLocateHandler = handler;
+  return () => {
+    if (sessionCenterProjectLocateHandler === handler) {
+      sessionCenterProjectLocateHandler = null;
+    }
+  };
+}
+
+export function getPendingSidebarProjectLocate(): SidebarProjectLocateRequest | null {
+  return pendingProjectLocate;
+}
+
+export function requestSidebarProjectLocate(target: {
+  readonly environmentId: string;
+  readonly projectId: string;
+}): void {
+  if (sessionCenterProjectLocateHandler?.(target) === true) {
+    return;
+  }
+  pendingProjectLocate = {
+    environmentId: target.environmentId,
+    projectId: target.projectId,
+    nonce: ++nextProjectLocateNonce,
+  };
+  setSidebarViewMode("projects");
+  emitLocate();
+}
 let unreadCounts: SidebarViewUnreadCounts = EMPTY_SIDEBAR_VIEW_UNREAD_COUNTS;
 let inboxPendingCount = 0;
 let feedbackUnreadCount = 0;
@@ -170,23 +206,6 @@ export function toggleSidebarViewMode(): void {
   const next: SidebarViewMode =
     currentMode === "bots" ? "projects" : currentMode === "projects" ? "tasks" : "bots";
   setSidebarViewMode(next);
-}
-
-export function getPendingSidebarProjectLocate(): SidebarProjectLocateRequest | null {
-  return pendingProjectLocate;
-}
-
-export function requestSidebarProjectLocate(target: {
-  readonly environmentId: string;
-  readonly projectId: string;
-}): void {
-  pendingProjectLocate = {
-    environmentId: target.environmentId,
-    projectId: target.projectId,
-    nonce: ++nextProjectLocateNonce,
-  };
-  setSidebarViewMode("projects");
-  emitLocate();
 }
 
 export function clearSidebarProjectLocate(nonce?: number): void {

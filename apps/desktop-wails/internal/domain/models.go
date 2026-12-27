@@ -287,6 +287,7 @@ type BotSidebarLayout struct {
 // BotSidebarAppearancePreferences stores UI layout & feature visibility preferences synced between PC and mobile.
 type BotSidebarAppearancePreferences struct {
 	BotLayout             string   `json:"botLayout"`
+	SessionCenterMode     string   `json:"sessionCenterMode,omitempty"`
 	RecentSessionsEnabled bool     `json:"recentSessionsEnabled"`
 	HostSwitcherEnabled   bool     `json:"hostSwitcherEnabled"`
 	ViewSwitcherEnabled   bool     `json:"viewSwitcherEnabled"`
@@ -296,6 +297,7 @@ type BotSidebarAppearancePreferences struct {
 // BotSidebarAppearancePatch partially updates BotSidebarAppearancePreferences.
 type BotSidebarAppearancePatch struct {
 	BotLayout             *string   `json:"botLayout,omitempty"`
+	SessionCenterMode     *string   `json:"sessionCenterMode,omitempty"`
 	RecentSessionsEnabled *bool     `json:"recentSessionsEnabled,omitempty"`
 	HostSwitcherEnabled   *bool     `json:"hostSwitcherEnabled,omitempty"`
 	ViewSwitcherEnabled   *bool     `json:"viewSwitcherEnabled,omitempty"`

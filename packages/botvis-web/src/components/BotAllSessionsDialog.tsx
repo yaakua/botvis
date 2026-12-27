@@ -8,9 +8,14 @@ import {
   ArrowUpRightIcon,
   CalendarClockIcon,
   CheckCheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   ClockIcon,
   FolderGit2Icon,
-  MessagesSquareIcon,
+  HistoryIcon,
+  SearchIcon,
+  WifiOffIcon,
+  XIcon,
 } from "lucide-react";
 
 import { ProjectFavicon } from "~/components/ProjectFavicon";
@@ -24,6 +29,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "~/components/ui/dialog";
+import { useEnvironments } from "~/state/environments";
 
 import {
   closeBotvisAllSessionsDialog,
@@ -34,12 +40,12 @@ import {
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { formatLocalizedRelativeTime } from "../sorting.ts";
 import {
-  ALL_SESSIONS_READ_LIMIT,
   type AllBotSessionItem,
   type AllBotSessionsModel,
   type AllSessionSourceKind,
   type HydratedSessionReply,
 } from "./BotAllSessionsDialog.logic.ts";
+import type { SidebarTaskRunItem } from "./BotvisTasksSidebarSection.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import {
   BreathingStatusDot,
@@ -69,6 +75,9 @@ export interface BotAllSessionsDialogProps {
   readonly totalSessionCount?: number | undefined;
   readonly hiddenOlderSessionCount?: number | undefined;
   readonly onLoadMoreSessions?: (() => void) | undefined;
+  readonly onRetryLoadSessions?: (() => void) | undefined;
+  readonly serverQuerySupported?: boolean | undefined;
+  readonly taskRuns?: ReadonlyArray<SidebarTaskRunItem> | undefined;
 }
 
 function pcTimeRangeLabel(range: SessionTimeRange, t: (en: string, zh: string) => string): string {
@@ -166,14 +175,14 @@ export function SessionOwnerAvatar({
       )}
       {showStatusDot && effectiveStatus === "running" ? (
         <BreathingStatusDot
-          className="absolute -top-0.5 -right-0.5 size-2"
+          className="absolute -top-0.5 -right-0.5 z-10 size-2"
           dotClassName="bg-sky-500 ring-2 ring-sidebar"
           haloClassName="bg-sky-500/45"
         />
       ) : showStatusDot && effectiveStatus !== "idle" ? (
         <span
           aria-hidden="true"
-          className={`absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-sidebar ${SIDEBAR_STATUS_DOT_CLASS[effectiveStatus]}`}
+          className={`absolute -top-0.5 -right-0.5 z-10 size-2 rounded-full ring-2 ring-sidebar ${SIDEBAR_STATUS_DOT_CLASS[effectiveStatus]}`}
         />
       ) : null}
     </div>
@@ -371,19 +380,29 @@ export function BotAllSessionsDialog({
   totalSessionCount,
   hiddenOlderSessionCount,
   onLoadMoreSessions,
+  onRetryLoadSessions,
+  serverQuerySupported,
+  taskRuns = [],
 }: BotAllSessionsDialogProps) {
   const api = useBotvisApi();
   const t = useBotvisText();
   const locale = useBotvisLocale();
+  const { sseStatus } = useBotvisStore();
+  const { environments } = useEnvironments();
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedEnvId, setSelectedEnvId] = useState<string>("all");
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("all");
+  const [selectedBotId, setSelectedBotId] = useState<string>("all");
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [expandedScheduleKeys, setExpandedScheduleKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [fetchedRepliesByConvId, setFetchedRepliesByConvId] = useState<
     Readonly<Record<string, HydratedSessionReply | null>>
   >({});
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && sourceFilter !== "all") {
-      setSourceFilter("all");
-    }
     onOpenChange(nextOpen);
   };
 
@@ -438,99 +457,287 @@ export function BotAllSessionsDialog({
     };
   }, [api, fetchedRepliesByConvId, model.items, open]);
 
+  const projectOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of model.items) {
+      if (item.project) {
+        map.set(item.project.id, item.project.title || item.project.id);
+      } else if (item.thread?.projectId) {
+        map.set(item.thread.projectId, item.ownerName);
+      }
+    }
+    return Array.from(map, ([id, name]) => ({ id, name })).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+  }, [model.items]);
+
+  const botOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of model.items) {
+      if (item.botId && item.bot) {
+        map.set(item.botId, item.bot.name);
+      }
+    }
+    for (const run of taskRuns) {
+      if (run.botId && run.botName) {
+        map.set(run.botId, run.botName);
+      }
+    }
+    return Array.from(map, ([id, name]) => ({ id, name })).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+  }, [model.items, taskRuns]);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const matchesFilters = useMemo(() => {
+    return (item: AllBotSessionItem): boolean => {
+      if (!includeArchived && (item.conversation?.archivedAt || item.thread?.archivedAt)) {
+        return false;
+      }
+      if (sourceFilter !== "all" && item.sourceKind !== sourceFilter) return false;
+      if (selectedEnvId !== "all") {
+        const envId = item.thread?.environmentId ?? item.taskRun?.environmentId ?? null;
+        if (envId !== selectedEnvId) return false;
+      }
+      if (selectedProjectId !== "all") {
+        const projId = item.project?.id ?? item.thread?.projectId ?? item.conversation?.projectId;
+        if (projId !== selectedProjectId) return false;
+      }
+      if (selectedBotId !== "all") {
+        if (item.botId !== selectedBotId) return false;
+      }
+      if (normalizedQuery) {
+        const hay = [
+          item.title,
+          item.ownerName,
+          item.latestReplyText,
+          item.project?.title,
+          item.bot?.name,
+          item.taskRun?.scheduleName,
+        ]
+          .filter((v): v is string => Boolean(v))
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(normalizedQuery)) return false;
+      }
+      return true;
+    };
+  }, [
+    includeArchived,
+    normalizedQuery,
+    selectedBotId,
+    selectedEnvId,
+    selectedProjectId,
+    sourceFilter,
+  ]);
+
   const visibleUnread = useMemo(
-    () =>
-      sourceFilter === "all"
-        ? model.unreadItems
-        : model.unreadItems.filter((item) => item.sourceKind === sourceFilter),
-    [model.unreadItems, sourceFilter],
+    () => model.unreadItems.filter(matchesFilters),
+    [matchesFilters, model.unreadItems],
   );
   const visibleProcessing = useMemo(
-    () =>
-      sourceFilter === "all"
-        ? model.processingItems
-        : model.processingItems.filter((item) => item.sourceKind === sourceFilter),
-    [model.processingItems, sourceFilter],
+    () => model.processingItems.filter(matchesFilters),
+    [matchesFilters, model.processingItems],
   );
   const visibleRead = useMemo(
-    () =>
-      sourceFilter === "all"
-        ? model.readItems
-        : model.recentReadItems
-            .filter((item) => item.sourceKind === sourceFilter)
-            .slice(0, ALL_SESSIONS_READ_LIMIT),
-    [model.readItems, model.recentReadItems, sourceFilter],
+    () => model.readItems.filter(matchesFilters),
+    [matchesFilters, model.readItems],
   );
 
-  const activeSourceTypesCount =
-    (model.sourceCounts.bot > 0 ? 1 : 0) +
-    (model.sourceCounts.project > 0 ? 1 : 0) +
-    (model.sourceCounts.schedule > 0 ? 1 : 0);
+  // Fold recurring completed scheduled execution records by schedule (while leaving active/failed uncollapsed).
+  const foldedHistoryRuns = useMemo(() => {
+    if (sourceFilter !== "all" && sourceFilter !== "schedule") return [];
+    const bySchedule = new Map<string, SidebarTaskRunItem[]>();
+    for (const run of taskRuns) {
+      if (selectedEnvId !== "all" && run.environmentId !== selectedEnvId) continue;
+      if (selectedBotId !== "all" && run.botId !== selectedBotId) continue;
+      if (normalizedQuery) {
+        const hay = [run.scheduleName, run.botName, run.summary, run.error]
+          .filter((v): v is string => Boolean(v))
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(normalizedQuery)) continue;
+      }
+      const key = `${run.environmentId ?? ""}:${run.scheduleId}`;
+      const list = bySchedule.get(key);
+      if (list) list.push(run);
+      else bySchedule.set(key, [run]);
+    }
+    return Array.from(bySchedule.entries()).map(([key, runs]) => {
+      const sorted = [...runs].sort(
+        (a, b) => Date.parse(b.scheduledAt) - Date.parse(a.scheduledAt),
+      );
+      return {
+        key,
+        scheduleId: sorted[0]!.scheduleId,
+        scheduleName: sorted[0]!.scheduleName,
+        botName: sorted[0]!.botName,
+        latest: sorted[0]!,
+        runs: sorted,
+      };
+    });
+  }, [normalizedQuery, selectedBotId, selectedEnvId, sourceFilter, taskRuns]);
 
   const hasAttention = visibleUnread.some((item) => item.status === "attention");
-  const totalVisible = visibleUnread.length + visibleProcessing.length + visibleRead.length;
+  const totalVisible =
+    visibleUnread.length + visibleProcessing.length + visibleRead.length + foldedHistoryRuns.length;
+
+  const hasActiveHistoryFilters =
+    sourceFilter !== "all" ||
+    searchQuery.trim().length > 0 ||
+    selectedEnvId !== "all" ||
+    selectedProjectId !== "all" ||
+    selectedBotId !== "all" ||
+    includeArchived;
+
+  const clearHistoryFilters = () => {
+    setSourceFilter("all");
+    setSearchQuery("");
+    setSelectedEnvId("all");
+    setSelectedProjectId("all");
+    setSelectedBotId("all");
+    setIncludeArchived(false);
+  };
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogPopup className="max-w-4xl xl:max-w-5xl" data-botvis-all-sessions-dialog="">
         <DialogHeader>
           <div className="flex items-center gap-2 pr-6">
-            <MessagesSquareIcon className="size-4 text-muted-foreground" />
-            <DialogTitle>{t("Recent Sessions", "最近会话")}</DialogTitle>
+            <HistoryIcon className="size-4 text-muted-foreground" />
+            <DialogTitle>{t("All Sessions", "所有会话")}</DialogTitle>
+            {sseStatus === "offline" ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                <WifiOffIcon className="size-2.5" />
+                <span>{t("Offline · Showing cached list", "已离线 · 显示上次列表")}</span>
+              </span>
+            ) : null}
           </div>
           <DialogDescription>
             {t(
-              "Unified recent sessions across Bots, projects, and scheduled tasks: unread first, processing next, then up to 7 recently read.",
-              "汇总 Bot、项目与定时任务的待处理、未读和进行中会话，以及最近 7 条已读会话。",
+              "Search and filter conversations, tasks, and scheduled execution records across Bots and projects.",
+              "按关键词、时间、项目、Bot 与来源检索所有历史会话与定时执行记录（仅匹配标题、名称与已加载摘要）。",
             )}
           </DialogDescription>
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-            {activeSourceTypesCount > 1 ? (
-              <div
-                className="flex flex-wrap items-center gap-1.5"
-                data-botvis-all-sessions-filters=""
+
+          {/* Search input */}
+          <div className="relative pt-2">
+            <SearchIcon
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder={t(
+                "Search title, project, Bot, or schedule name",
+                "搜索会话标题、项目、Bot 或定时计划名",
+              )}
+              aria-label={t("Search all sessions", "搜索所有会话")}
+              className="h-8 w-full rounded-lg border border-border bg-background pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            {searchQuery.length > 0 ? (
+              <button
+                type="button"
+                aria-label={t("Clear search", "清空搜索")}
+                onClick={() => setSearchQuery("")}
+                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground"
               >
-                {(
-                  [
-                    { id: "all", label: t("All", "全部"), count: model.items.length },
-                    { id: "bot", label: t("Bots", "Bot"), count: model.sourceCounts.bot },
-                    {
-                      id: "project",
-                      label: t("Projects", "项目"),
-                      count: model.sourceCounts.project,
-                    },
-                    {
-                      id: "schedule",
-                      label: t("Scheduled", "定时任务"),
-                      count: model.sourceCounts.schedule,
-                    },
-                  ] as const
-                )
-                  .filter((tab) => tab.id === "all" || tab.count > 0)
-                  .map((tab) => {
-                    const selected = sourceFilter === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setSourceFilter(tab.id)}
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                          selected
-                            ? "bg-foreground text-background"
-                            : "bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
-                        }`}
-                      >
-                        <span>{tab.label}</span>
-                        <span className="font-mono text-[10px] tabular-nums opacity-75">
-                          {tab.count}
-                        </span>
-                      </button>
-                    );
-                  })}
-              </div>
-            ) : (
-              <div />
-            )}
+                <XIcon className="size-3" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              data-botvis-all-sessions-filters=""
+            >
+              {(
+                [
+                  { id: "all", label: t("All", "全部") },
+                  { id: "bot", label: t("Chats", "对话") },
+                  { id: "project", label: t("Projects", "项目") },
+                  { id: "schedule", label: t("Schedules", "定时任务") },
+                ] as const
+              ).map((tab) => {
+                const selected = sourceFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSourceFilter(tab.id)}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      selected
+                        ? "bg-foreground text-background"
+                        : "bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+
+              {environments.length > 1 ? (
+                <select
+                  aria-label={t("Filter by environment", "按环境筛选")}
+                  value={selectedEnvId}
+                  onChange={(e) => setSelectedEnvId(e.target.value)}
+                  className="h-7 rounded-md border border-border bg-background px-2 text-[11px] text-foreground"
+                >
+                  <option value="all">{t("All environments", "全部环境")}</option>
+                  {environments.map((env) => (
+                    <option key={env.environmentId} value={String(env.environmentId)}>
+                      {env.label || env.environmentId}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+
+              {projectOptions.length > 0 ? (
+                <select
+                  aria-label={t("Filter by project", "按项目筛选")}
+                  value={selectedProjectId}
+                  onChange={(e) => setSelectedProjectId(e.target.value)}
+                  className="h-7 rounded-md border border-border bg-background px-2 text-[11px] text-foreground"
+                >
+                  <option value="all">{t("All projects", "全部项目")}</option>
+                  {projectOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+
+              {botOptions.length > 0 ? (
+                <select
+                  aria-label={t("Filter by Bot", "按 Bot 筛选")}
+                  value={selectedBotId}
+                  onChange={(e) => setSelectedBotId(e.target.value)}
+                  className="h-7 rounded-md border border-border bg-background px-2 text-[11px] text-foreground"
+                >
+                  <option value="all">{t("All Bots", "全部 Bot")}</option>
+                  {botOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border/70 px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground">
+                <input
+                  type="checkbox"
+                  checked={includeArchived}
+                  onChange={(e) => setIncludeArchived(e.target.checked)}
+                  className="size-3"
+                />
+                <span>{t("Include archived", "包含归档")}</span>
+              </label>
+            </div>
 
             {timeRange && onTimeRangeChange ? (
               <div
@@ -566,8 +773,35 @@ export function BotAllSessionsDialog({
               {t("Loading sessions…", "正在加载会话…")}
             </div>
           ) : totalVisible === 0 ? (
-            <div className="py-12 text-center text-xs text-muted-foreground">
-              {t("No recent sessions right now.", "当前暂无正在对话或执行中的会话。")}
+            <div className="space-y-2.5 py-12 text-center text-xs text-muted-foreground">
+              <p>
+                {t(
+                  "No sessions match your current filters.",
+                  "没有找到符合当前条件的会话或执行记录。",
+                )}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {hasActiveHistoryFilters ? (
+                  <Button type="button" size="xs" variant="outline" onClick={clearHistoryFilters}>
+                    {t("Clear filters", "清除筛选")}
+                  </Button>
+                ) : null}
+                {timeRange && timeRange !== "all" && onTimeRangeChange ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onTimeRangeChange("all")}
+                  >
+                    {t("Expand to all time", "扩大到全部时间")}
+                  </Button>
+                ) : null}
+                {sseStatus === "offline" && onRetryLoadSessions ? (
+                  <Button type="button" size="xs" variant="outline" onClick={onRetryLoadSessions}>
+                    {t("Retry", "重试")}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : (
             <>
@@ -598,16 +832,8 @@ export function BotAllSessionsDialog({
               />
 
               <SectionGroup
-                title={t("Recently Read", "最近已读")}
+                title={t("History", "历史会话")}
                 count={visibleRead.length}
-                hint={
-                  sourceFilter === "all" && model.hiddenReadCount > 0
-                    ? t(
-                        `Showing up to ${ALL_SESSIONS_READ_LIMIT} · ${model.hiddenReadCount} older hidden`,
-                        `最多显示 ${ALL_SESSIONS_READ_LIMIT} 条，已隐藏其余 ${model.hiddenReadCount} 条`,
-                      )
-                    : undefined
-                }
                 dotClassName="bg-muted-foreground/50"
                 items={visibleRead}
                 fetchedRepliesByConvId={fetchedRepliesByConvId}
@@ -616,8 +842,123 @@ export function BotAllSessionsDialog({
                 onSelectSession={onSelectSession}
               />
 
+              {foldedHistoryRuns.length > 0 ? (
+                <section className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 px-0.5 text-xs font-semibold text-muted-foreground">
+                    <CalendarClockIcon className="size-3.5" />
+                    <span>{t("Scheduled Execution Records", "定时执行记录（按计划折叠）")}</span>
+                    <span className="font-mono text-[10.5px] tabular-nums opacity-75">
+                      {foldedHistoryRuns.length}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {foldedHistoryRuns.map((group) => {
+                      const isExpanded = expandedScheduleKeys.has(group.key);
+                      const toggle = () =>
+                        setExpandedScheduleKeys((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(group.key)) next.delete(group.key);
+                          else next.add(group.key);
+                          return next;
+                        });
+                      return (
+                        <div
+                          key={group.key}
+                          className="overflow-hidden rounded-xl border border-border/60 bg-card/40"
+                        >
+                          <button
+                            type="button"
+                            onClick={toggle}
+                            className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs hover:bg-accent/40"
+                          >
+                            {isExpanded ? (
+                              <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                            <span className="truncate font-semibold text-foreground">
+                              {group.scheduleName}
+                            </span>
+                            {group.botName ? (
+                              <span className="truncate text-[11px] text-muted-foreground">
+                                {group.botName}
+                              </span>
+                            ) : null}
+                            <span className="ml-auto shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground tabular-nums">
+                              {t(`${group.runs.length} runs`, `${group.runs.length} 次执行`)}
+                            </span>
+                          </button>
+                          {isExpanded ? (
+                            <div className="divide-y divide-border/50 border-t border-border/50">
+                              {group.runs.map((run) => (
+                                <div
+                                  key={run.key}
+                                  className="flex items-center justify-between gap-2 px-4 py-2 text-xs"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2">
+                                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                        {t("Run record", "执行记录")}
+                                      </span>
+                                      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                                        {formatCreatedTimestamp(run.scheduledAt, locale)}
+                                      </span>
+                                      <span className="text-[11px] text-foreground/80">
+                                        {run.status}
+                                      </span>
+                                    </div>
+                                    {run.summary || run.error ? (
+                                      <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                                        {run.error || run.summary}
+                                      </p>
+                                    ) : null}
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() =>
+                                      onSelectSession({
+                                        id: `sched:${run.key}`,
+                                        sourceKind: "schedule",
+                                        conversationId: run.conversationId,
+                                        conversation: null,
+                                        botId: run.botId,
+                                        bot: null,
+                                        project: null,
+                                        thread: null,
+                                        taskRun: run,
+                                        ownerName: run.botName ?? run.scheduleName,
+                                        title: run.scheduleName,
+                                        status: run.status === "failed" ? "attention" : "idle",
+                                        bucket: run.status === "failed" ? "unread" : "read",
+                                        isCurrent: false,
+                                        isScheduled: true,
+                                        createdAt: run.scheduledAt,
+                                        lastActivityAt:
+                                          run.completedAt ?? run.startedAt ?? run.scheduledAt,
+                                        latestReplyText: run.error ?? run.summary ?? null,
+                                        latestReplyRole: "assistant",
+                                        latestReplyAt:
+                                          run.completedAt ?? run.startedAt ?? run.scheduledAt,
+                                      })
+                                    }
+                                  >
+                                    {t("Open", "查看")}
+                                  </Button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+
               {hasMoreSessions && onLoadMoreSessions ? (
-                <div className="flex justify-center pt-1">
+                <div className="flex flex-col items-center gap-1 pt-1">
                   <Button
                     type="button"
                     size="xs"
@@ -634,6 +975,11 @@ export function BotAllSessionsDialog({
                           )
                         : t("Load more", "加载更多")}
                   </Button>
+                  {normalizedQuery ? (
+                    <span className="text-[10.5px] text-muted-foreground">
+                      {t("Searching loaded items only", "仅搜索已加载内容")}
+                    </span>
+                  ) : null}
                 </div>
               ) : null}
             </>
@@ -642,19 +988,19 @@ export function BotAllSessionsDialog({
 
         <DialogFooter className="items-center justify-between sm:justify-between">
           <div className="text-[11px] text-muted-foreground">
-            {(hiddenOlderSessionCount ?? 0) > 0
+            {loadedSessionCount !== undefined && totalSessionCount !== undefined
               ? t(
-                  `${hiddenOlderSessionCount} older sessions outside time range`,
-                  `已隐藏时间范围外 ${hiddenOlderSessionCount} 条较早会话`,
+                  `Loaded ${loadedSessionCount} of ${totalSessionCount}${serverQuerySupported === false ? " (local snapshot)" : ""}`,
+                  `已加载 ${loadedSessionCount} / 共 ${totalSessionCount} 条${serverQuerySupported === false ? "（仅搜索已加载内容）" : ""}`,
                 )
-              : model.hiddenReadCount > 0
+              : (hiddenOlderSessionCount ?? 0) > 0
                 ? t(
-                    `${model.hiddenReadCount} older read sessions hidden by default`,
-                    `其余 ${model.hiddenReadCount} 条较早的已读会话已默认隐藏`,
+                    `${hiddenOlderSessionCount} older sessions outside time range`,
+                    `已隐藏时间范围外 ${hiddenOlderSessionCount} 条较早会话`,
                   )
                 : t(
-                    "Click any session to jump directly into its conversation.",
-                    "点击任意会话即可直接跳转查看。",
+                    "Click any session or record to open it directly.",
+                    "点击任意会话或执行记录即可直接打开。",
                   )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -677,7 +1023,7 @@ export function BotAllSessionsDialog({
               data-botvis-all-sessions-view-more=""
               onClick={onViewMore}
             >
-              <span>{t("View More", "查看更多")}</span>
+              <span>{t("Execution Records", "查看执行记录")}</span>
               <ArrowUpRightIcon className="size-3.5" />
             </Button>
           </div>
@@ -703,6 +1049,9 @@ export function BotAllSessionsDialogHost() {
     totalSessionCount,
     hiddenOlderSessionCount,
     loadMoreSessions,
+    retryLoadSessions,
+    serverQuerySupported,
+    taskRuns,
   } = useAllUnifiedSessions("dialog", { dialogOpen: allSessionsDialogOpen });
 
   return (
@@ -730,6 +1079,9 @@ export function BotAllSessionsDialogHost() {
       totalSessionCount={totalSessionCount}
       hiddenOlderSessionCount={hiddenOlderSessionCount}
       onLoadMoreSessions={loadMoreSessions}
+      onRetryLoadSessions={retryLoadSessions}
+      serverQuerySupported={serverQuerySupported}
+      taskRuns={taskRuns}
     />
   );
 }

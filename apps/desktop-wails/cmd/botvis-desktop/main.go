@@ -80,7 +80,7 @@ func runWithConfig(ctx context.Context, cfg config.Config, opts runDesktopOption
 	effectiveVersion := resolveAppVersion()
 	effectiveBackendURL := resolveBackendURL()
 
-	explicitWebDistDir := strings.TrimSpace(cfg.WebDistDir)
+	hasExplicitWebDist := bootstrap.HasIndexHTML(cfg.WebDistDir)
 	rt, err := bootstrap.Start(ctx, bootstrap.Options{
 		Cfg:            &cfg,
 		Logger:         logger,
@@ -100,7 +100,7 @@ func runWithConfig(ctx context.Context, cfg config.Config, opts runDesktopOption
 
 	var initialWebBundleVersion string
 	var webOTAManager *updater.WebOTAManager
-	if explicitWebDistDir == "" &&
+	if !hasExplicitWebDist &&
 		strings.TrimSpace(effectiveVersion) != "" &&
 		strings.TrimSpace(rt.Cfg.DevURL) == "" &&
 		strings.TrimSpace(os.Getenv("BOTVIS_DESKTOP_OTA_ENABLED")) != "0" {
@@ -120,10 +120,24 @@ func runWithConfig(ctx context.Context, cfg config.Config, opts runDesktopOption
 		WebDistDir:       rt.Cfg.WebDistDir,
 		WebBundleVersion: initialWebBundleVersion,
 		WebOTAManager:    webOTAManager,
-		DevURL:           rt.Cfg.DevURL,
-		AppVersion:       effectiveVersion,
-		BackendURL:       effectiveBackendURL,
-		UpdaterContext:   ctx,
+		ApplyServerOTA: func(otaCtx context.Context, serverDir string, entryPath string, version string) error {
+			if rt.Upstream == nil {
+				return nil
+			}
+			if err := updater.EnsureServerOTANodeModulesLink(serverDir, bootstrap.BundledServerDir()); err != nil {
+				return err
+			}
+			if err := rt.Upstream.RestartWithEntry(otaCtx, entryPath); err != nil {
+				logger.Warn("desktop server OTA hot-swap failed; rolled back to previous server", "version", version, "error", err)
+				return err
+			}
+			logger.Info("desktop server OTA applied", "version", version, "entry", entryPath)
+			return nil
+		},
+		DevURL:         rt.Cfg.DevURL,
+		AppVersion:     effectiveVersion,
+		BackendURL:     effectiveBackendURL,
+		UpdaterContext: ctx,
 		BootstrapToken: func() string {
 			return rt.Auth.CurrentBootstrapToken()
 		},

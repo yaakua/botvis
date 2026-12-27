@@ -265,8 +265,10 @@ import {
   type ThreadLoadingDiagnosticDisplay,
 } from "./threadContentPresentation";
 import {
+  advanceTailHydrationState,
+  EXPAND_CHUNK_INTERVAL_MS,
   isStagedFeedPending,
-  resolveNextStageAfterYield,
+  resolveStateAfterYield,
   sliceStagedThreadFeed,
   stepThreadFeedHydrationState,
 } from "./threadFeedHydration.logic";
@@ -865,7 +867,7 @@ function MessageAttachmentFile(props: {
   const inlineKind = inlineFilePreviewKind(attachment);
   if (inlineKind) {
     return (
-      <PresentationSource identifier={sourceIdentifier}>
+      <PresentationSource identifier={sourceIdentifier} className="w-full max-w-[420px]">
         <ThreadInlineFilePreview
           key={attachment.id}
           source={{
@@ -4015,27 +4017,27 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const unsettledTurnId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const hasJumpTarget = Boolean(props.jumpToMessageId);
-  // Mount large feeds in two deterministic stages (1-frame yield -> newest tail -> full)
-  // instead of useDeferredValue, which can starve under synchronous store updates and
-  // still blocks JS/UI when mounting a full conversation in a single commit.
+  // Mount large or Markdown-heavy feeds in deterministic budget-aware stages
+  // (1-frame yield -> newest viewport tail -> progressive older chunks -> full)
+  // instead of mounting an entire conversation in one synchronous commit.
   const [hydrationState, setHydrationState] = useState(() =>
     stepThreadFeedHydrationState(null, {
       key: feedThreadKey,
-      feedLength: props.feed.length,
+      feed: props.feed,
       hasJumpTarget,
     }),
   );
   const effectiveHydration = stepThreadFeedHydrationState(hydrationState, {
     key: feedThreadKey,
-    feedLength: props.feed.length,
+    feed: props.feed,
     hasJumpTarget,
   });
   if (effectiveHydration !== hydrationState) {
     setHydrationState(effectiveHydration);
   }
   const stagedFeed = useMemo(
-    () => sliceStagedThreadFeed(props.feed, effectiveHydration.stage),
-    [props.feed, effectiveHydration.stage],
+    () => sliceStagedThreadFeed(props.feed, effectiveHydration),
+    [props.feed, effectiveHydration],
   );
   const feedPending = isStagedFeedPending(props.feed.length, effectiveHydration.stage);
   const compactionLabelsByEntryId = useMemo(
@@ -4087,9 +4089,33 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = stagedFeed.length > 0 && landedListKey !== feedThreadKey;
-  const feedLength = props.feed.length;
   const hydrationStage = effectiveHydration.stage;
+  const hydrationMountedCount = effectiveHydration.mountedCount;
   const pauseHydration = props.pauseHydration === true;
+  const advanceAfterYield = useEffectEvent((targetThreadKey: string, jumpTarget: boolean) => {
+    setHydrationState((current) =>
+      current.key === targetThreadKey && current.stage === "yield"
+        ? resolveStateAfterYield({
+            key: targetThreadKey,
+            feed: props.feed,
+            hasJumpTarget: jumpTarget,
+          })
+        : current,
+    );
+  });
+  const advanceNextTailChunk = useEffectEvent(
+    (targetThreadKey: string, expectedMounted: number) => {
+      startTransition(() => {
+        setHydrationState((current) =>
+          current.key === targetThreadKey &&
+          current.stage === "tail" &&
+          current.mountedCount === expectedMounted
+            ? advanceTailHydrationState(current, props.feed)
+            : current,
+        );
+      });
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances staged feed hydration after a 1-frame yield so header interactions stay responsive on thread open
   useEffect(() => {
     if (hydrationStage !== "yield" || pauseHydration) return;
@@ -4102,12 +4128,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
       }
-      const nextStage = resolveNextStageAfterYield({ feedLength, hasJumpTarget });
-      setHydrationState((current) =>
-        current.key === feedThreadKey && current.stage === "yield"
-          ? { key: feedThreadKey, stage: nextStage }
-          : current,
-      );
+      advanceAfterYield(feedThreadKey, hasJumpTarget);
     };
     const frameId = requestAnimationFrame(advance);
     fallbackTimer = setTimeout(advance, 50);
@@ -4116,21 +4137,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       cancelAnimationFrame(frameId);
       if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     };
-  }, [feedLength, feedThreadKey, hasJumpTarget, hydrationStage, pauseHydration]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the tail-mounted feed to the full loaded window once initial viewport layout settles
+  }, [feedThreadKey, hasJumpTarget, hydrationStage, pauseHydration]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the tail-mounted feed in progressive weight-budgeted chunks once initial viewport layout settles
   useEffect(() => {
     if (hydrationStage !== "tail" || settling || pauseHydration) return;
     const timer = setTimeout(() => {
-      startTransition(() => {
-        setHydrationState((current) =>
-          current.key === feedThreadKey && current.stage === "tail"
-            ? { key: feedThreadKey, stage: "full" }
-            : current,
-        );
-      });
-    }, 120);
+      advanceNextTailChunk(feedThreadKey, hydrationMountedCount);
+    }, EXPAND_CHUNK_INTERVAL_MS);
     return () => clearTimeout(timer);
-  }, [feedThreadKey, hydrationStage, pauseHydration, settling]);
+  }, [feedThreadKey, hydrationMountedCount, hydrationStage, pauseHydration, settling]);
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();

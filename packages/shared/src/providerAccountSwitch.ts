@@ -531,6 +531,64 @@ export function selectAutoSwitchSiblingAccount(
   };
 }
 
+export function resolveUsageLimitRecoveryAccountSelection(input: {
+  readonly rateLimitedSelection: ModelSelection;
+  readonly draftSelection?: ModelSelection | null | undefined;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly now: number;
+  readonly settings?:
+    | Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">
+    | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+}): AutoSwitchSiblingAccountMatch | null {
+  const { rateLimitedSelection, draftSelection, providers, now, settings, projectId } = input;
+  const currentProvider = providers.find(
+    (entry) => entry.instanceId === rateLimitedSelection.instanceId,
+  );
+  if (
+    currentProvider &&
+    draftSelection &&
+    draftSelection.instanceId !== rateLimitedSelection.instanceId &&
+    isAutoSwitchableProviderInstance(currentProvider, settings)
+  ) {
+    const draftProvider = providers.find((entry) => entry.instanceId === draftSelection.instanceId);
+    if (
+      draftProvider &&
+      draftProvider.driver === currentProvider.driver &&
+      isAutoSwitchableProviderInstance(draftProvider, settings) &&
+      draftProvider.enabled &&
+      draftProvider.installed &&
+      isProviderAvailable(draftProvider) &&
+      draftProvider.auth.status !== "unauthenticated" &&
+      draftProvider.status !== "error" &&
+      !isProviderVerificationRequired(draftProvider) &&
+      (!settings ||
+        resolveProjectProviderInstanceEnabled(
+          settings,
+          projectId ?? null,
+          draftProvider.instanceId,
+        )) &&
+      !isProviderRateLimited(draftProvider, now, draftSelection.model) &&
+      exhaustedUsageWindow(draftProvider, now, draftSelection.model) === undefined &&
+      !isModelUnavailableOnProvider(draftProvider, draftSelection.model)
+    ) {
+      return {
+        provider: draftProvider,
+        instanceId: draftProvider.instanceId,
+        model: draftSelection.model,
+      };
+    }
+  }
+  return selectAutoSwitchSiblingAccount({
+    currentInstanceId: rateLimitedSelection.instanceId,
+    model: rateLimitedSelection.model,
+    providers,
+    now,
+    settings,
+    projectId,
+  });
+}
+
 export function resolveNewThreadModelSelectionWithAutoSwitch(input: {
   readonly defaultSelection: ModelSelection | null;
   readonly explicitSelection?: ModelSelection | null;

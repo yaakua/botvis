@@ -27,6 +27,7 @@ import {
   useHomeRouteVisible,
 } from "./home-route-visibility";
 import { buildHomeProjectScopes, resolveHomeProjectFilterScope } from "./homeThreadList";
+import { BOT_SESSIONS_FILTER_KEY } from "./projectFilterSheet.logic";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
 import { useThreadListActions } from "./useThreadListActions";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
@@ -134,7 +135,9 @@ export function HomeRouteScreen() {
     [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
   );
   const selectedProjectKey =
-    resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
+    listOptions.selectedProjectKey === BOT_SESSIONS_FILTER_KEY
+      ? BOT_SESSIONS_FILTER_KEY
+      : (resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null);
 
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (

@@ -45,7 +45,9 @@ import {
 import { lazy, memo, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
+import { BreathingStatusDot } from "~/components/BreathingStatusDot";
 import { cn } from "~/lib/utils";
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import {
   useQuietThreadProjection,
   useQuietThreadShell,
@@ -225,10 +227,17 @@ function HeaderStatusPill({ state }: { readonly state: ParallelRunHeaderState })
     case "working":
       return (
         <span
+          ref={observeVisibleAnimation}
+          data-visible-animation=""
           role="status"
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info/10 px-2.5 py-0.5 text-2xs font-medium text-info tabular-nums"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-info/30 bg-info/10 px-2.5 py-0.5 text-2xs font-medium text-info tabular-nums motion-safe:animate-status-breathe"
         >
-          <span className="size-1.5 rounded-full bg-info animate-status-pulse motion-reduce:animate-none" />
+          <BreathingStatusDot
+            observe={false}
+            className="size-1.5"
+            dotClassName="bg-info"
+            haloClassName="bg-info/45"
+          />
           {gt("{count} working", { count: state.count })}
         </span>
       );

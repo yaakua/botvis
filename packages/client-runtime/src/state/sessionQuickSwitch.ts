@@ -6,6 +6,7 @@ import {
   extractBotvisConversationId,
   isBotvisInternalThread,
   isListedThread,
+  isScheduledTaskExecutionThread,
   isThreadClaimed,
   isThreadPendingApprovalOrInput,
   resolveProjectThreadBadge,
@@ -49,12 +50,108 @@ export interface BuildSessionQuickSwitchQueueInput {
   readonly botUnreadByConversationId?: ReadonlySet<string> | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
   readonly disabledConversationIds?: ReadonlySet<string> | undefined;
+  readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
   readonly skippedThreadKeys?: ReadonlySet<string> | undefined;
+  /**
+   * Skipped thread keys paired with the activity timestamp (`activityAtMs`) at the time the user
+   * skipped them. Newer activity on the same thread automatically un-skips it.
+   */
+  readonly skippedThreadActivityByKey?: ReadonlyMap<string, number> | undefined;
   readonly recentReadLimit?: number | undefined;
   readonly nowMs: number;
 }
 
 const DEFAULT_QUICK_SWITCH_RECENT_READ_LIMIT = 10;
+
+let skippedThreadActivitySnapshot: ReadonlyMap<string, number> = new Map();
+const quickSwitchSkipListeners = new Set<() => void>();
+
+export function subscribeQuickSwitchSkips(listener: () => void): () => void {
+  quickSwitchSkipListeners.add(listener);
+  return () => {
+    quickSwitchSkipListeners.delete(listener);
+  };
+}
+
+export function getSkippedQuickSwitchActivityByKey(): ReadonlyMap<string, number> {
+  return skippedThreadActivitySnapshot;
+}
+
+export function markQuickSwitchThreadSkipped(threadKey: string, activityAtMs: number): void {
+  const normalizedActivityMs = Number.isFinite(activityAtMs) ? activityAtMs : 0;
+  const previous = skippedThreadActivitySnapshot.get(threadKey);
+  if (previous !== undefined && previous >= normalizedActivityMs) return;
+  const next = new Map(skippedThreadActivitySnapshot);
+  next.set(threadKey, normalizedActivityMs);
+  skippedThreadActivitySnapshot = next;
+  for (const listener of quickSwitchSkipListeners) listener();
+}
+
+export function resetQuickSwitchSkippedThreads(): void {
+  if (skippedThreadActivitySnapshot.size === 0) return;
+  skippedThreadActivitySnapshot = new Map();
+  for (const listener of quickSwitchSkipListeners) listener();
+}
+
+export function shouldSkipThreadOnQuickSwitch(
+  thread: Pick<
+    EnvironmentThreadShell,
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "pendingGuestMessageCount"
+  >,
+): boolean {
+  return isThreadPendingApprovalOrInput(thread) || (thread.pendingGuestMessageCount ?? 0) > 0;
+}
+
+export function resolveQuickSwitchActivityAtMs(thread: EnvironmentThreadShell): number {
+  const candidates = [
+    thread.latestRun?.completedAt,
+    thread.latestRun?.startedAt,
+    thread.latestRun?.requestedAt,
+    thread.latestUserMessageAt,
+    thread.runtime?.updatedAt,
+    thread.updatedAt,
+    thread.createdAt,
+  ];
+  let best = 0;
+  for (const iso of candidates) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > best) {
+      best = ms;
+    }
+  }
+  return best;
+}
+
+export function resolveQuickSwitchMarkVisitedAt(
+  thread: EnvironmentThreadShell,
+  nowIso?: string,
+): string {
+  // @effect-diagnostics-next-line globalDate:off - Default visit watermark uses current client wall clock.
+  const fallbackNowIso = nowIso ?? new Date().toISOString();
+  const candidates = [
+    thread.latestRun?.completedAt,
+    thread.latestRun?.startedAt,
+    thread.latestRun?.requestedAt,
+    thread.runtime?.updatedAt,
+    thread.updatedAt,
+    fallbackNowIso,
+  ];
+  let latestMs = 0;
+  let latestIso = fallbackNowIso;
+  for (const iso of candidates) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms >= latestMs) {
+      latestMs = ms;
+      latestIso = iso;
+    }
+  }
+  return latestIso;
+}
 
 function pickLaterIso(
   a: string | null | undefined,
@@ -70,22 +167,14 @@ function pickLaterIso(
   return undefined;
 }
 
-function resolveThreadActivityAtMs(thread: EnvironmentThreadShell): number {
-  const candidates = [
-    thread.latestRun?.completedAt,
-    thread.latestRun?.startedAt,
-    thread.updatedAt,
-    thread.createdAt,
-  ];
-  let best = 0;
-  for (const iso of candidates) {
-    if (!iso) continue;
-    const ms = Date.parse(iso);
-    if (Number.isFinite(ms) && ms > best) {
-      best = ms;
-    }
-  }
-  return best;
+function isEntrySkipped(
+  entry: QuickSwitchSessionEntry,
+  skippedThreadKeys: ReadonlySet<string> | undefined,
+  skippedThreadActivityByKey: ReadonlyMap<string, number> | undefined,
+): boolean {
+  if (skippedThreadKeys?.has(entry.key)) return true;
+  const skippedAtMs = skippedThreadActivityByKey?.get(entry.key);
+  return skippedAtMs !== undefined && entry.activityAtMs <= skippedAtMs;
 }
 
 function sortByActivityDesc(a: QuickSwitchSessionEntry, b: QuickSwitchSessionEntry): number {
@@ -117,7 +206,8 @@ export function buildSessionQuickSwitchQueue(
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
       thread.sidebarHidden ||
-      !isListedThread(thread)
+      !isListedThread(thread) ||
+      isScheduledTaskExecutionThread(thread, input.scheduledTaskThreadKeys)
     ) {
       continue;
     }
@@ -187,7 +277,7 @@ export function buildSessionQuickSwitchQueue(
       conversationId: convId,
       sourceKind,
       tone,
-      activityAtMs: resolveThreadActivityAtMs(thread),
+      activityAtMs: resolveQuickSwitchActivityAtMs(thread),
     };
 
     if (tone === "pending_approval") {
@@ -209,10 +299,14 @@ export function buildSessionQuickSwitchQueue(
   const recentReadItems = allReadItems.slice(0, Math.max(0, recentReadLimit));
   const attentionItems = [...pendingApprovalItems, ...unreadItems];
   const otherAttention = attentionItems.filter((item) => item.key !== input.currentThreadKey);
-  const nextUnvisited =
-    input.skippedThreadKeys && input.skippedThreadKeys.size > 0
-      ? otherAttention.find((item) => !input.skippedThreadKeys?.has(item.key))
-      : undefined;
+  const hasSkips =
+    (input.skippedThreadKeys && input.skippedThreadKeys.size > 0) ||
+    (input.skippedThreadActivityByKey && input.skippedThreadActivityByKey.size > 0);
+  const nextUnvisited = hasSkips
+    ? otherAttention.find(
+        (item) => !isEntrySkipped(item, input.skippedThreadKeys, input.skippedThreadActivityByKey),
+      )
+    : undefined;
   const nextAttention = nextUnvisited ?? otherAttention[0] ?? null;
 
   const activeOtherCount =

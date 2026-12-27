@@ -11,6 +11,7 @@ import type {
   TaskStatus,
 } from "@botvis/contracts";
 
+import { BreathingStatusDot } from "~/components/BreathingStatusDot";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 
@@ -18,47 +19,7 @@ import { isPendingInboxProposal, readInboxProposal } from "../contracts.ts";
 import { useBotvisLocale } from "../i18n.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 
-export function BreathingStatusDot({
-  className = "size-1.5",
-  dotClassName = "bg-sky-500",
-  haloClassName = "bg-sky-500/45",
-  observe = true,
-  label,
-}: {
-  readonly className?: string | undefined;
-  readonly dotClassName?: string | undefined;
-  readonly haloClassName?: string | undefined;
-  /** Set false when an ancestor already registers observeVisibleAnimation + data-visible-animation. */
-  readonly observe?: boolean | undefined;
-  readonly label?: string | null | undefined;
-}) {
-  return (
-    <span
-      ref={observe ? observeVisibleAnimation : undefined}
-      data-visible-animation={observe ? "" : undefined}
-      aria-label={label ?? undefined}
-      aria-hidden={label ? undefined : true}
-      className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
-    >
-      <span
-        aria-hidden="true"
-        data-visible-animation-child=""
-        className={cn(
-          "pointer-events-none absolute inset-0 rounded-full motion-safe:animate-status-breathe-halo",
-          haloClassName,
-        )}
-      />
-      <span
-        aria-hidden="true"
-        data-visible-animation-child=""
-        className={cn(
-          "relative inline-flex size-full rounded-full motion-safe:animate-status-breathe-dot",
-          dotClassName,
-        )}
-      />
-    </span>
-  );
-}
+export { BreathingStatusDot };
 
 export const SIDEBAR_STATUS_DOT_CLASS: Readonly<Record<BotSidebarStatusKind, string>> = {
   running: "bg-sky-500",

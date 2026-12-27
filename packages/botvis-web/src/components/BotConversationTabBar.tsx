@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useGT } from "gt-react";
 import {
   ArchiveIcon,
@@ -17,6 +23,7 @@ import { Button } from "~/components/ui/button";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { observeResize } from "~/lib/observeResize";
+import { readLocalApi } from "~/localApi";
 
 import {
   isScheduleChildConversationId,
@@ -28,15 +35,19 @@ import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
 import { BreathingStatusDot } from "./StatusBadges.tsx";
 import {
+  buildConversationTabContextMenuItems,
   closeConversationShortcutLabel,
   computeConversationMenuBadgeCount,
   computeTabStripOverflow,
   countViewportOverflowTabs,
+  isConversationTabBatchCloseActionable,
   MAX_MEASURED_IDLE_TABS,
   partitionHiddenConversationsForMenu,
+  resolveConversationTabBatchClose,
   resolveHorizontalWheelDelta,
   selectAutoHiddenTabIds,
   sortTabsForConversationMenu,
+  type ConversationTabCloseCandidate,
   type MeasuredTabCandidate,
   type TabStripOverflowState,
 } from "./BotConversationTabBar.logic.ts";
@@ -116,6 +127,13 @@ interface BotConversationTabBarProps {
   readonly conversationStatusById: ReadonlyMap<string, BotSidebarStatusKind>;
   readonly onSelectConversation: (conversationId: string) => void;
   readonly onCloseConversation: (conversationId: string) => void;
+  readonly onCloseConversations?:
+    | ((input: {
+        readonly conversationIds: ReadonlyArray<string>;
+        readonly closeDraft?: boolean | undefined;
+        readonly preferredFallbackId?: string | null | undefined;
+      }) => void)
+    | undefined;
   readonly onArchiveConversation?: ((conversationId: string) => void) | undefined;
   readonly onClearReadConversations?:
     | ((conversationIds: ReadonlyArray<string>) => void)
@@ -135,6 +153,7 @@ export function BotConversationTabBar({
   conversationStatusById,
   onSelectConversation,
   onCloseConversation,
+  onCloseConversations,
   onArchiveConversation,
   onClearReadConversations,
   onOpenHistory,
@@ -462,6 +481,67 @@ export function BotConversationTabBar({
     typeof navigator === "undefined" ? "" : navigator.platform,
   );
 
+  const toCloseCandidate = (tab: (typeof allTabs)[number]): ConversationTabCloseCandidate => ({
+    id: tab.id,
+    isDraft: tab.isDraft,
+    canClose: Boolean(tab.close),
+  });
+
+  const handleTabContextMenu = async (
+    event: ReactMouseEvent<HTMLElement>,
+    tab: (typeof tabs)[number],
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const localApi = readLocalApi();
+    if (!localApi) return;
+
+    const allCloseCandidates = allTabs.map(toCloseCandidate);
+    const visibleCloseCandidates = tabs.map(toCloseCandidate);
+    const items = buildConversationTabContextMenuItems({
+      targetTabId: tab.id,
+      targetActive: tab.active,
+      allTabs: allCloseCandidates,
+      visibleTabs: visibleCloseCandidates,
+      closeShortcutHint,
+      t,
+    });
+
+    const action = await localApi.contextMenu.show(
+      items,
+      { x: event.clientX, y: event.clientY },
+      "mouse",
+    );
+    if (!action) return;
+
+    const plan = resolveConversationTabBatchClose({
+      action,
+      targetTabId: tab.id,
+      allTabs: allCloseCandidates,
+      visibleTabs: visibleCloseCandidates,
+    });
+    if (!isConversationTabBatchCloseActionable(plan)) return;
+
+    if (onCloseConversations) {
+      onCloseConversations(plan);
+      return;
+    }
+
+    for (const convId of plan.conversationIds) {
+      onCloseConversation(convId);
+    }
+    if (plan.closeDraft) {
+      onCloseNewChat();
+    }
+  };
+
+  const handleTabAuxClick = (event: ReactMouseEvent<HTMLElement>, tab: (typeof tabs)[number]) => {
+    if (event.button !== 1 || !tab.close) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tab.close();
+  };
+
   return (
     <div ref={rootRef} className="relative flex min-w-0 flex-1 items-center gap-1">
       <div
@@ -529,6 +609,8 @@ export function BotConversationTabBar({
                   data-conv-tab-item=""
                   data-conversation-status={tab.status}
                   data-conv-tab={tab.active ? "active" : undefined}
+                  onContextMenu={(event) => void handleTabContextMenu(event, tab)}
+                  onAuxClick={(event) => handleTabAuxClick(event, tab)}
                   className={`relative inline-flex h-7 max-w-[12.5rem] shrink-0 items-center rounded-md border text-xs transition-colors pointer-coarse:min-h-9 ${
                     tab.active
                       ? "border-border/80 bg-accent font-medium text-foreground after:pointer-events-none after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary"

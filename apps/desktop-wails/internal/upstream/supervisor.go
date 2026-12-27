@@ -106,6 +106,8 @@ type Supervisor struct {
 	opts       Options
 	httpClient *http.Client
 
+	restartMu sync.Mutex
+
 	mu          sync.RWMutex
 	status      UpstreamStatus
 	baseURL     *url.URL
@@ -291,7 +293,9 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	args = append(args, s.opts.EntryPath, "--bootstrap-fd", fmt.Sprintf("%d", bootstrapFd))
 	cmd := exec.Command(s.opts.NodeBinary, args...)
 	configureChildProcess(cmd)
-	if s.opts.RepoRoot != "" && fileExists(filepath.Join(s.opts.RepoRoot, "apps", "server", "dist", "bin.mjs")) {
+	if s.opts.RepoRoot != "" &&
+		filepath.Clean(s.opts.EntryPath) == filepath.Clean(filepath.Join(s.opts.RepoRoot, "apps", "server", "dist", "bin.mjs")) &&
+		fileExists(s.opts.EntryPath) {
 		cmd.Dir = s.opts.RepoRoot
 	} else if entryDir := filepath.Dir(s.opts.EntryPath); entryDir != "" {
 		serverRoot := filepath.Dir(entryDir)
@@ -387,13 +391,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 
 	bootToken := s.currentBootstrapToken()
 	bootstrapPayload := DesktopBackendBootstrap{
-		Mode:                     "desktop",
-		NoBrowser:                true,
-		Port:                     port,
-		T3Home:                   s.opts.BaseDir,
-		Host:                     s.opts.Host,
-		DesktopBootstrapToken:    bootToken,
-		DesktopBootstrapSecret:   s.opts.BootstrapSecret,
+		Mode:                   "desktop",
+		NoBrowser:              true,
+		Port:                   port,
+		T3Home:                 s.opts.BaseDir,
+		Host:                   s.opts.Host,
+		DesktopBootstrapToken:  bootToken,
+		DesktopBootstrapSecret: s.opts.BootstrapSecret,
 		// Wails GUI launches inherit a minimal OS PATH (e.g. /usr/bin:/bin on macOS Finder)
 		// without pre-hydrating the user's login shell environment, so let the upstream
 		// server run fixPath() to discover user-installed provider CLIs.
@@ -561,6 +565,62 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 		return nil
 	}
 	return normalizeWaitErr(err)
+}
+
+// RestartWithEntry gracefully restarts a managed upstream Node server onto entryPath
+// (used for Desktop Server OTA hot-swaps and startup fallbacks). If starting the new
+// entrypoint fails, it automatically rolls back to the previous entrypoint when available.
+func (s *Supervisor) RestartWithEntry(ctx context.Context, entryPath string) error {
+	s.restartMu.Lock()
+	defer s.restartMu.Unlock()
+
+	trimmed := strings.TrimSpace(entryPath)
+	if trimmed == "" {
+		return errors.New("upstream entry path is empty")
+	}
+
+	s.mu.RLock()
+	standalone := s.opts.Standalone
+	externalURL := strings.TrimSpace(s.opts.ExternalURL)
+	prevEntry := s.opts.EntryPath
+	ready := s.status.Ready
+	s.mu.RUnlock()
+
+	if standalone || externalURL != "" {
+		return nil
+	}
+	if !fileExists(trimmed) {
+		return fmt.Errorf("upstream entry not found at %s", trimmed)
+	}
+	if ready && filepath.Clean(prevEntry) == filepath.Clean(trimmed) {
+		return nil
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	stopCtx, cancelStop := context.WithTimeout(ctx, 8*time.Second)
+	_ = s.Stop(stopCtx)
+	cancelStop()
+
+	s.mu.Lock()
+	s.startedOnce = false
+	s.opts.EntryPath = trimmed
+	s.mu.Unlock()
+
+	if err := s.Start(ctx); err != nil {
+		if prevEntry != "" && filepath.Clean(prevEntry) != filepath.Clean(trimmed) && fileExists(prevEntry) {
+			s.mu.Lock()
+			s.startedOnce = false
+			s.opts.EntryPath = prevEntry
+			s.mu.Unlock()
+			rollbackCtx, cancelRollback := context.WithTimeout(context.Background(), s.opts.ReadinessTimeout)
+			_ = s.Start(rollbackCtx)
+			cancelRollback()
+		}
+		return err
+	}
+	return nil
 }
 
 // Status returns a snapshot of the upstream server status.

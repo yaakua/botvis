@@ -5,6 +5,7 @@ import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Animated as RNAnimated,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -18,6 +19,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated from "react-native-reanimated";
 
+import { BreathingStatusDot, useBreathingStatusMotion } from "../../components/BreathingStatusDot";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -79,6 +81,8 @@ import { DemoConversationModal } from "./DemoConversationModal";
 import { DemoFirstUseHero } from "./DemoFirstUseHero";
 import { DemoModeBanner } from "./DemoModeBanner";
 import { HostConnectionState } from "./HostConnectionState";
+import { useMobileSessionCenter } from "./useMobileSessionCenter";
+import { resolveSessionCenterDisplayMode } from "@t3tools/client-runtime/state/session-center";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
   createDemoConversation,
@@ -157,12 +161,11 @@ function BotAvatarCornerBadge(props: {
           props.variant === "pinned" ? "top-0.5 right-0.5" : "-top-0.5 -right-0.5",
         )}
       >
-        <View
-          className={cn(
-            "size-2 rounded-full",
-            kind === "running" ? "bg-adaptive-sky-600-400" : "bg-foreground-tertiary",
-          )}
-        />
+        {kind === "running" ? (
+          <BreathingStatusDot size={8} dotClassName="bg-adaptive-sky-600-400" />
+        ) : (
+          <View className="size-2 rounded-full bg-foreground-tertiary" />
+        )}
       </View>
     );
   }
@@ -208,6 +211,7 @@ function BotAvatarCornerBadge(props: {
 function BotStatusPill(props: { readonly status: BotRowStatus }) {
   const t = useBotvisMobileText();
   const { kind, count } = props.status;
+  const { animated, pillOpacity } = useBreathingStatusMotion(kind === "running");
 
   if (kind === "idle") {
     return null;
@@ -215,14 +219,16 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 
   if (kind === "running") {
     return (
-      <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
-        <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
-        <Text textRole="micro" className="font-t3-medium text-adaptive-sky-700-300">
-          {count > 1
-            ? t("{count} Running", "{count} 处理中").replace("{count}", String(count))
-            : t("Running", "处理中")}
-        </Text>
-      </View>
+      <RNAnimated.View style={animated ? { opacity: pillOpacity } : undefined}>
+        <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+          <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+          <Text textRole="micro" className="font-t3-medium text-adaptive-sky-700-300">
+            {count > 1
+              ? t("{count} Running", "{count} 处理中").replace("{count}", String(count))
+              : t("Running", "处理中")}
+          </Text>
+        </View>
+      </RNAnimated.View>
     );
   }
 
@@ -265,6 +271,7 @@ function BotStatusPill(props: { readonly status: BotRowStatus }) {
 function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
   const t = useBotvisMobileText();
   const { kind, count } = props.status;
+  const { animated, pillOpacity } = useBreathingStatusMotion(kind === "running");
   if (kind === "idle") {
     return (
       <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
@@ -275,18 +282,20 @@ function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
 
   if (kind === "running") {
     return (
-      <View className="flex-row items-center justify-center gap-1">
-        <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
-        <Text
-          textRole="micro"
-          numberOfLines={1}
-          className="shrink font-t3-medium text-adaptive-sky-700-300"
-        >
-          {count > 1
-            ? t("{count} running", "{count} 处理中").replace("{count}", String(count))
-            : t("Running", "处理中")}
-        </Text>
-      </View>
+      <RNAnimated.View style={animated ? { opacity: pillOpacity } : undefined}>
+        <View className="flex-row items-center justify-center gap-1">
+          <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+          <Text
+            textRole="micro"
+            numberOfLines={1}
+            className="shrink font-t3-medium text-adaptive-sky-700-300"
+          >
+            {count > 1
+              ? t("{count} running", "{count} 处理中").replace("{count}", String(count))
+              : t("Running", "处理中")}
+          </Text>
+        </View>
+      </RNAnimated.View>
     );
   }
 
@@ -1176,6 +1185,12 @@ export function BotsTabScreen(
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
+  const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
+  const sessionCenterModel = useMobileSessionCenter();
+  const effectiveSessionCenterMode = resolveSessionCenterDisplayMode({
+    sessionCenterMode: syncedAppearance.sessionCenterMode,
+    recentSessionsEnabled: syncedAppearance.recentSessionsEnabled,
+  });
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
   const homeVisible = useHomeRouteVisible();
   const threadShells = useAtomValueWhileVisible(
@@ -1212,7 +1227,6 @@ export function BotsTabScreen(
   const [handledCreateBotRequestVersion, setHandledCreateBotRequestVersion] =
     useState(createBotRequestVersion);
   const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
-  const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
   const botLayoutMode = syncedAppearance.botLayout;
   const inlineSearchRef = useRef<TextInputInstance>(null);
 
@@ -1872,6 +1886,12 @@ export function BotsTabScreen(
                     </View>
                     <View className="flex-row items-center gap-1.5">
                       <ActionPillButton
+                        icon="bubble.left.and.bubble.right"
+                        accessibilityLabel={t("Session Center", "会话中心")}
+                        label={t("Sessions", "会话中心")}
+                        onPress={() => (navigation as any).navigate("SessionCenter")}
+                      />
+                      <ActionPillButton
                         icon="folder.badge.plus"
                         accessibilityLabel={t("New Group", "新建分组")}
                         label={t("Group", "分组")}
@@ -1888,6 +1908,121 @@ export function BotsTabScreen(
                       />
                     </View>
                   </View>
+
+                  {/* Dynamic reminder strip (status_bar mode) or inline card (inline mode); hidden mode hides only this row */}
+                  {effectiveSessionCenterMode === "status_bar" &&
+                  (sessionCenterModel.counts.attentionCount > 0 ||
+                    sessionCenterModel.counts.runningCount > 0 ||
+                    sessionCenterModel.counts.unreadCount > 0) ? (
+                    <View className="flex-row flex-wrap items-center gap-1.5 px-4 pb-2.5">
+                      {sessionCenterModel.counts.attentionCount > 0 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            (navigation as any).navigate("SessionCenter", {
+                              initialStatusFilter: "attention",
+                              initialGroupingMode: "recent",
+                            })
+                          }
+                          style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
+                          className="flex-row items-center gap-1.5 rounded-full bg-adaptive-amber-500-a12-a16 px-3 active:opacity-75"
+                        >
+                          <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                          <Text
+                            textRole="caption"
+                            className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
+                          >
+                            {t(
+                              `Needs action ${sessionCenterModel.counts.attentionCount}`,
+                              `待我处理 ${sessionCenterModel.counts.attentionCount}`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {sessionCenterModel.counts.runningCount > 0 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            (navigation as any).navigate("SessionCenter", {
+                              initialStatusFilter: "running",
+                              initialGroupingMode: "recent",
+                            })
+                          }
+                          style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
+                          className="flex-row items-center gap-1.5 rounded-full bg-adaptive-sky-500-a12-a16 px-3 active:opacity-75"
+                        >
+                          <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+                          <Text
+                            textRole="caption"
+                            className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
+                          >
+                            {t(
+                              `Running ${sessionCenterModel.counts.runningCount}`,
+                              `处理中 ${sessionCenterModel.counts.runningCount}`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {sessionCenterModel.counts.unreadCount > 0 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            (navigation as any).navigate("SessionCenter", {
+                              initialStatusFilter: "unread",
+                              initialGroupingMode: "recent",
+                            })
+                          }
+                          style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
+                          className="flex-row items-center gap-1.5 rounded-full bg-adaptive-emerald-500-a12-a16 px-3 active:opacity-75"
+                        >
+                          <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
+                          <Text
+                            textRole="caption"
+                            className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
+                          >
+                            {t(
+                              `Unread ${sessionCenterModel.counts.unreadCount}`,
+                              `未读 ${sessionCenterModel.counts.unreadCount}`,
+                            )}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : effectiveSessionCenterMode === "inline" ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() =>
+                        (navigation as any).navigate("SessionCenter", {
+                          initialGroupingMode: "recent",
+                        })
+                      }
+                      style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
+                      className="mx-3.5 mb-2 flex-row items-center justify-between rounded-2xl border border-border-subtle bg-card px-3.5 active:opacity-75"
+                    >
+                      <View className="flex-row items-center gap-2">
+                        <SymbolView
+                          name="bubble.left.and.bubble.right"
+                          size={15}
+                          tintColorClassName="accent-icon"
+                        />
+                        <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                          {t("Recent Sessions", "最近会话")}
+                        </Text>
+                      </View>
+                      <View className="flex-row items-center gap-2">
+                        <Text textRole="micro" className="tabular-nums text-foreground-muted">
+                          {sessionCenterModel.counts.attentionCount +
+                            sessionCenterModel.counts.runningCount +
+                            sessionCenterModel.counts.unreadCount}
+                        </Text>
+                        <SymbolView
+                          name="chevron.right"
+                          size={12}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                      </View>
+                    </Pressable>
+                  ) : null}
 
                   {/* Pinned Bots: follows synced PC sidebarBotLayout (hybrid / list / cards) */}
                   {partitioned.pinnedEntries.length > 0 ? (

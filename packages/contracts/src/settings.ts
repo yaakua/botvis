@@ -97,6 +97,10 @@ export const SidebarBotLayout = Schema.Literals(["hybrid", "list", "cards"]);
 export type SidebarBotLayout = typeof SidebarBotLayout.Type;
 export const DEFAULT_SIDEBAR_BOT_LAYOUT: SidebarBotLayout = "hybrid";
 
+export const SidebarSessionCenterMode = Schema.Literals(["status_bar", "inline", "hidden"]);
+export type SidebarSessionCenterMode = typeof SidebarSessionCenterMode.Type;
+export const DEFAULT_SIDEBAR_SESSION_CENTER_MODE: SidebarSessionCenterMode = "status_bar";
+
 export const SidebarViewTab = Schema.Literals(["bots", "projects", "tasks"]);
 export type SidebarViewTab = typeof SidebarViewTab.Type;
 
@@ -592,6 +596,9 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   sidebarBotLayout: SidebarBotLayout.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_BOT_LAYOUT)),
+  ),
+  sidebarSessionCenterMode: SidebarSessionCenterMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_SESSION_CENTER_MODE)),
   ),
   sidebarRecentSessionsEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -2304,6 +2311,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarThreadList: Schema.optionalKey(SidebarThreadList),
   sidebarBotLayout: Schema.optionalKey(SidebarBotLayout),
+  sidebarSessionCenterMode: Schema.optionalKey(SidebarSessionCenterMode),
   sidebarRecentSessionsEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarHostSwitcherEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarViewSwitcherEnabled: Schema.optionalKey(Schema.Boolean),

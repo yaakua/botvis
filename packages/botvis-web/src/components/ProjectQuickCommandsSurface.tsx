@@ -170,7 +170,6 @@ function CategoryGlyph({
 }
 
 function statusDotClass(status: QuickCommandRunStatus | null): string {
-  if (status === "running") return "bg-primary animate-pulse";
   if (status === "succeeded") return "bg-emerald-600 dark:bg-emerald-500";
   if (status === "failed") return "bg-destructive";
   if (status === "stopped") return "bg-amber-500";
@@ -900,8 +899,8 @@ export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurf
                 {runningCount > 0 ? (
                   <BreathingStatusDot
                     className="size-1.5"
-                    dotClassName="bg-primary"
-                    haloClassName="bg-primary/45"
+                    dotClassName="bg-sky-500"
+                    haloClassName="bg-sky-500/45"
                   />
                 ) : null}
                 <span>{t("Running", "处理中")}</span>
@@ -1060,10 +1059,18 @@ export function ProjectQuickCommandsSurface(props: ExperimentalWebRightPanelSurf
                         className="flex min-w-0 flex-1 flex-col gap-1 text-left"
                       >
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <span
-                            className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
-                            aria-hidden="true"
-                          />
+                          {displayStatus === "running" ? (
+                            <BreathingStatusDot
+                              className="size-1.5"
+                              dotClassName="bg-sky-500"
+                              haloClassName="bg-sky-500/45"
+                            />
+                          ) : (
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
+                              aria-hidden="true"
+                            />
+                          )}
                           <CategoryGlyph category={cmd.category} />
                           {cmd.pinned ? (
                             <PinIcon className="size-3 shrink-0 text-primary" aria-hidden />
@@ -1358,8 +1365,12 @@ export function ProjectQuickCommandsHeaderAccessory(props: ExperimentalWebThread
       >
         <TerminalIcon className="size-3.5" aria-hidden />
         {runningCount > 0 ? (
-          <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-primary">
-            <span className="size-1.5 rounded-full bg-primary animate-pulse" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-sky-700 dark:text-sky-300">
+            <BreathingStatusDot
+              className="size-1.5"
+              dotClassName="bg-sky-500"
+              haloClassName="bg-sky-500/45"
+            />
             {runningCount}
           </span>
         ) : totalCount > 0 ? (
@@ -1541,9 +1552,10 @@ export function ProjectQuickCommandsDetailsAccessory(props: ExperimentalWebRight
                         part="row"
                         onClick={() => openQuickCommandsBackgroundPanel(task)}
                       >
-                        <span
-                          className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary"
-                          aria-hidden="true"
+                        <BreathingStatusDot
+                          className="size-1.5"
+                          dotClassName="bg-sky-500"
+                          haloClassName="bg-sky-500/45"
                         />
                         <span
                           className={`min-w-0 flex-1 truncate pe-14 ${THREAD_DETAILS_PANEL_LABEL_CLASS}`}
@@ -1639,10 +1651,18 @@ export function ProjectQuickCommandsDetailsAccessory(props: ExperimentalWebRight
                         openQuickCommandsPanel(cmd.id, activeRun?.id ?? cmd.lastRunId ?? null)
                       }
                     >
-                      <span
-                        className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
-                        aria-hidden="true"
-                      />
+                      {displayStatus === "running" ? (
+                        <BreathingStatusDot
+                          className="size-1.5"
+                          dotClassName="bg-sky-500"
+                          haloClassName="bg-sky-500/45"
+                        />
+                      ) : (
+                        <span
+                          className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
+                          aria-hidden="true"
+                        />
+                      )}
                       <span
                         className={`min-w-0 flex-1 truncate pe-12 ${THREAD_DETAILS_PANEL_LABEL_CLASS}`}
                       >

@@ -24,6 +24,7 @@ import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConn
 import { WorkspaceRootScreen } from "./features/layout/workspace/WorkspaceRootScreen";
 import { DemoConversationRouteScreen } from "./features/botvis/DemoConversationModal";
 import { ScheduleDetailRouteScreen } from "./features/botvis/ScheduleDetailRouteScreen";
+import { SessionCenterRouteScreen } from "./features/botvis/SessionCenterRouteScreen";
 import { IncomingShareTargetScreen } from "./features/sharing/IncomingShareTargetScreen";
 import {
   recordHomeFocus,
@@ -213,6 +214,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   AddProject: msg("Add project"),
   ThreadFiles: msg("Files"),
   ScheduleDetail: msg("Schedule details"),
+  SessionCenter: msg("Session Center"),
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg("Set up {product}", { product: "Botvis Connect" }),
   Connections: msg("Environments"),
@@ -687,6 +689,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ScheduleDetail: createNativeStackScreen({
       screen: lazyScreen(() => ScheduleDetailRouteScreen),
       linking: "schedules/:environmentId/:kind/:scheduleId",
+      options: pageRoute({ itemStyle: "standard" }),
+    }),
+    SessionCenter: createNativeStackScreen({
+      screen: lazyScreen(() => SessionCenterRouteScreen),
+      linking: "session-center",
       options: pageRoute({ itemStyle: "standard" }),
     }),
     IncomingShareTarget: createNativeStackScreen({

@@ -96,31 +96,17 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 	}
 
 	pid := os.Getpid()
-	var progressStatusFile, copiedProgressHelper string
-	if statusPath, helperCopy, started := m.launchDarwinProgressUI(execPath, updatesDir, pid); started {
-		progressStatusFile = statusPath
-		copiedProgressHelper = helperCopy
-		m.setInstallProgressFile(progressStatusFile)
-	}
-
 	stageDir, err := os.MkdirTemp(updatesDir, "stage-*")
 	if err != nil {
-		if progressStatusFile != "" {
-			writeInstallProgressFile(progressStatusFile, "abort", 0)
-			m.setInstallProgressFile("")
-		}
-		if copiedProgressHelper != "" {
-			_ = os.Remove(copiedProgressHelper)
-		}
 		return fmt.Errorf("create staging dir: %w", err)
 	}
 	cleanupStage := true
+	var progressStatusFile, copiedProgressHelper, targetVersion string
 	defer func() {
-		m.setInstallProgressFile("")
 		if cleanupStage {
 			_ = os.RemoveAll(stageDir)
 			if progressStatusFile != "" {
-				writeInstallProgressFile(progressStatusFile, "abort", 0)
+				_ = os.Remove(progressStatusFile)
 			}
 			if copiedProgressHelper != "" {
 				_ = os.Remove(copiedProgressHelper)
@@ -174,9 +160,18 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 		return errors.New("staged macOS update bundle is missing Contents/Info.plist or Contents/MacOS")
 	}
 
+	// Stage the native dark progress card helper outside Botvis.app without launching it yet.
+	// While Botvis is still open, the in-app update toast displays extraction progress; the apply
+	// script launches the native card only after the old Botvis process exits (matching Windows).
+	if statusPath, helperCopy, ver, ok := m.stageDarwinProgressUI(execPath, updatesDir, pid); ok {
+		progressStatusFile = statusPath
+		copiedProgressHelper = helperCopy
+		targetVersion = ver
+	}
+
 	scriptPath := filepath.Join(updatesDir, fmt.Sprintf("apply-update-%d.sh", pid))
 	backupApp := fmt.Sprintf("%s.botvis-backup-%d", targetApp, pid)
-	script := buildDarwinApplyScript(pid, stagedApp, targetApp, backupApp, stageDir, scriptPath, progressStatusFile, copiedProgressHelper)
+	script := buildDarwinApplyScript(pid, stagedApp, targetApp, backupApp, stageDir, scriptPath, progressStatusFile, copiedProgressHelper, targetVersion)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		return fmt.Errorf("write apply script: %w", err)
 	}
@@ -191,31 +186,20 @@ func (m *Manager) selfInstallDarwin(ctx context.Context, filePath string) error 
 	return nil
 }
 
-// launchDarwinProgressUI copies the bundled macOS progress UI helper outside Botvis.app
-// (so replacing Botvis.app cannot unlink the running helper) and starts it detached.
-func (m *Manager) launchDarwinProgressUI(execPath, updatesDir string, pid int) (statusPath, helperCopy string, started bool) {
+// stageDarwinProgressUI copies the bundled macOS progress UI helper outside Botvis.app
+// (so replacing Botvis.app cannot unlink the running helper). The apply script starts it
+// once the old Botvis process has exited so it never overlaps the in-app progress toast.
+func (m *Manager) stageDarwinProgressUI(execPath, updatesDir string, pid int) (statusPath, helperCopy, targetVersion string, ok bool) {
 	bundledHelper := filepath.Join(filepath.Dir(execPath), "botvis-progress-ui")
 	if !regularFileExists(bundledHelper) {
-		return "", "", false
+		return "", "", "", false
 	}
 	helperCopy = filepath.Join(updatesDir, fmt.Sprintf("botvis-progress-ui-%d", pid))
 	if err := copyExecutableFile(bundledHelper, helperCopy); err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	statusPath = filepath.Join(updatesDir, fmt.Sprintf("progress-%d.status", pid))
-	writeInstallProgressFile(statusPath, installPhasePreparing, 6)
-
-	args := []string{"--update", "--parent-pid", fmt.Sprintf("%d", pid), "--status-file", statusPath}
-	if ver := m.targetInstallVersion(); ver != "" {
-		args = append(args, "--version", ver)
-	}
-	cmd := exec.Command(helperCopy, args...)
-	if err := m.startDetached(cmd); err != nil {
-		_ = os.Remove(helperCopy)
-		_ = os.Remove(statusPath)
-		return "", "", false
-	}
-	return statusPath, helperCopy, true
+	return statusPath, helperCopy, m.targetInstallVersion(), true
 }
 
 func copyExecutableFile(src, dst string) error {
@@ -236,7 +220,7 @@ func copyExecutableFile(src, dst string) error {
 	return out.Close()
 }
 
-func buildDarwinApplyScript(pid int, stagedApp, targetApp, backupApp, stageDir, scriptPath, progressStatusFile, copiedProgressHelper string) string {
+func buildDarwinApplyScript(pid int, stagedApp, targetApp, backupApp, stageDir, scriptPath, progressStatusFile, copiedProgressHelper, targetVersion string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
 PID=%d
@@ -247,6 +231,7 @@ STAGE_DIR=%s
 SELF_SCRIPT=%s
 STATUS_FILE=%s
 HELPER_BIN=%s
+TARGET_VERSION=%s
 
 write_status() {
   if [ -n "$STATUS_FILE" ]; then
@@ -254,9 +239,8 @@ write_status() {
   fi
 }
 
-write_status "finalizing|95"
-
-# Wait for the running app process to exit (up to 30 seconds).
+# Wait for the running app process to exit (up to 30 seconds) before showing the post-quit
+# native progress card and swapping Botvis.app.
 I=0
 while kill -0 "$PID" 2>/dev/null; do
   I=$((I + 1))
@@ -265,6 +249,15 @@ while kill -0 "$PID" 2>/dev/null; do
   fi
   sleep 0.2
 done
+
+write_status "finalizing|95"
+if [ -n "$HELPER_BIN" ] && [ -x "$HELPER_BIN" ]; then
+  if [ -n "$TARGET_VERSION" ]; then
+    "$HELPER_BIN" --update --status-file "$STATUS_FILE" --version "$TARGET_VERSION" >/dev/null 2>&1 &
+  else
+    "$HELPER_BIN" --update --status-file "$STATUS_FILE" >/dev/null 2>&1 &
+  fi
+fi
 
 write_status "finalizing|97"
 rm -rf "$BACKUP_APP"
@@ -305,6 +298,7 @@ rm -f "$SELF_SCRIPT"
 		shellQuote(scriptPath),
 		shellQuote(progressStatusFile),
 		shellQuote(copiedProgressHelper),
+		shellQuote(targetVersion),
 	)
 }
 

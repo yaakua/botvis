@@ -174,6 +174,8 @@ export interface BotRosterItem extends BotProfile {
   readonly lastCompletedAt?: string | null | undefined;
   readonly lastReadAt?: string | null | undefined;
   readonly hasUnreadCompletion?: boolean | undefined;
+  readonly pendingConfirmations?: number | undefined;
+  readonly pendingConfirmationConversationIds?: ReadonlyArray<string> | undefined;
 }
 
 export interface BotSidebarGroup {
@@ -190,10 +192,12 @@ export interface BotSidebarLayout {
 }
 
 export type BotSidebarBotLayoutMode = "hybrid" | "list" | "cards";
+export type BotSidebarSessionCenterMode = "status_bar" | "inline" | "hidden";
 export type BotSidebarViewTab = "bots" | "projects" | "tasks";
 
 export interface BotSidebarAppearancePreferences {
   readonly botLayout: BotSidebarBotLayoutMode;
+  readonly sessionCenterMode?: BotSidebarSessionCenterMode | undefined;
   readonly recentSessionsEnabled: boolean;
   readonly hostSwitcherEnabled: boolean;
   readonly viewSwitcherEnabled: boolean;
@@ -202,6 +206,7 @@ export interface BotSidebarAppearancePreferences {
 
 export interface BotSidebarAppearancePatch {
   readonly botLayout?: BotSidebarBotLayoutMode | undefined;
+  readonly sessionCenterMode?: BotSidebarSessionCenterMode | undefined;
   readonly recentSessionsEnabled?: boolean | undefined;
   readonly hostSwitcherEnabled?: boolean | undefined;
   readonly viewSwitcherEnabled?: boolean | undefined;
@@ -332,6 +337,14 @@ export interface BotInboxTask {
   readonly createdAt?: string | undefined;
   readonly archivedAt?: string | null | undefined;
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  readonly parentTaskId?: string | null | undefined;
+  readonly sourceConversationId?: string | null | undefined;
+  readonly linkedProjectIds?: ReadonlyArray<string> | undefined;
+  readonly scheduleId?: string | null | undefined;
+  readonly childCount?: number | undefined;
+  readonly activeRunCount?: number | undefined;
+  readonly pendingApprovalCount?: number | undefined;
+  readonly readAt?: string | null | undefined;
 }
 
 export type BotBatchTaskAction = "mark_read" | "retry" | "cancel" | "dismiss_attention";

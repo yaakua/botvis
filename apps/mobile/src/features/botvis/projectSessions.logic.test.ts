@@ -183,12 +183,12 @@ describe("projectSessions.logic", () => {
     expect(summary.priorityCount).toBe(6);
     expect(summary.hasMoreSessions).toBe(true);
     expect(summary.inlineThreads.map((t) => t.id)).toEqual([
-      "running-2",
-      "running-1",
       "abnormal-2",
       "abnormal-1",
       "unread-2",
       "unread-1",
+      "running-2",
+      "running-1",
     ]);
     expect(summary.sortedThreads.at(-1)?.id).toBe("idle-1");
   });
@@ -236,6 +236,7 @@ describe("projectSessions.logic", () => {
       label: "运行中",
       textClassName: "text-adaptive-sky-700-300",
       dotClassName: "bg-adaptive-sky-600-400",
+      breathing: true,
     });
     expect(resolveProjectSessionStatusTone(approval, t, { now: NOW })).toMatchObject({
       label: "待审批",
@@ -632,10 +633,17 @@ describe("projectSessions.logic", () => {
       title: "Fix mobile tabs",
     });
 
+    const schedBotThread = makeThread("botvis:conv:conv_sched_monitor_1", {
+      projectId: "botvis-chat-project" as EnvironmentThreadShell["projectId"],
+    });
+    const hostSchedThread = makeThread("host-sched-1", {
+      projectId: "proj-1" as EnvironmentThreadShell["projectId"],
+    });
     const filtered = filterUnifiedSessionThreads(
-      [botThread, silentThread, internalTaskThread, projectThread],
+      [botThread, silentThread, schedBotThread, hostSchedThread, internalTaskThread, projectThread],
       {
         silentConversationIds: new Set(["conv-silent"]),
+        scheduledTaskThreadKeys: new Set(["env-1:host-sched-1"]),
       },
     );
     expect(filtered.map((item) => item.id)).toEqual(["botvis:conv:conv-1", "proj-thread-1"]);

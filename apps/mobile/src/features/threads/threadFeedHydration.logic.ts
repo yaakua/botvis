@@ -1,11 +1,18 @@
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 
 /**
- * Number of newest feed rows mounted first when opening a large thread on mobile.
- * 8 rows comfortably fills a phone viewport from the bottom while keeping initial
- * markdown parsing and native view creation well under one frame budget.
+ * Maximum number of newest feed rows mounted first when opening a thread on mobile.
+ * Light chats mount up to 8 rows immediately; heavy Bot replies (long Markdown,
+ * tables, images) stop early by render weight so initial paint stays responsive.
  */
 export const INITIAL_TAIL_FEED_LIMIT = 8;
+export const MIN_TAIL_FEED_LIMIT = 2;
+export const INITIAL_TAIL_WEIGHT_BUDGET = 6_000;
+
+export const EXPAND_CHUNK_MIN_ROWS = 2;
+export const EXPAND_CHUNK_MAX_ROWS = 10;
+export const EXPAND_CHUNK_WEIGHT_BUDGET = 12_000;
+export const EXPAND_CHUNK_INTERVAL_MS = 140;
 
 export const EMPTY_STAGED_THREAD_FEED: ReadonlyArray<ThreadFeedEntry> = Object.freeze([]);
 
@@ -14,63 +21,179 @@ export type ThreadFeedHydrationStage = "yield" | "tail" | "full";
 export interface ThreadFeedHydrationState {
   readonly key: string;
   readonly stage: ThreadFeedHydrationStage;
+  readonly mountedCount: number;
 }
 
-export function resolveInitialFeedHydrationStage(input: {
-  readonly feedLength: number;
-  readonly hasJumpTarget: boolean;
-}): ThreadFeedHydrationStage {
-  if (
-    input.feedLength === 0 ||
-    (!input.hasJumpTarget && input.feedLength <= INITIAL_TAIL_FEED_LIMIT)
-  ) {
-    return "full";
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0;
+  let index = haystack.indexOf(needle);
+  while (index !== -1) {
+    count += 1;
+    index = haystack.indexOf(needle, index + needle.length);
   }
-  return "yield";
+  return count;
 }
 
-export function resolveNextStageAfterYield(input: {
-  readonly feedLength: number;
-  readonly hasJumpTarget: boolean;
-}): ThreadFeedHydrationStage {
-  if (input.hasJumpTarget || input.feedLength <= INITIAL_TAIL_FEED_LIMIT) {
-    return "full";
+/**
+ * Estimates relative JS + native layout cost of one feed entry so heavy Markdown/image
+ * replies do not get packed together into the initial frame budget.
+ */
+export function estimateThreadFeedEntryRenderWeight(entry: ThreadFeedEntry): number {
+  switch (entry.type) {
+    case "message": {
+      const text = entry.message.text;
+      let weight = Math.max(250, text.length);
+      if (text.includes("![")) {
+        weight += countOccurrences(text, "![") * 1_500;
+      }
+      const attachmentCount = entry.message.attachments?.length ?? 0;
+      if (attachmentCount > 0) {
+        weight += attachmentCount * 1_200;
+      }
+      if (text.includes("\n|") || text.includes("```")) {
+        weight += 800;
+      }
+      return weight;
+    }
+    case "sent-message": {
+      const text = entry.text;
+      let weight = Math.max(250, text.length);
+      if (text.includes("![")) {
+        weight += countOccurrences(text, "![") * 1_500;
+      }
+      return weight;
+    }
+    case "html-render":
+    case "mcp-app":
+      return 3_000;
+    case "viewed-images":
+      return Math.max(400, entry.paths.length * 1_200);
+    default:
+      return 200;
   }
-  return "tail";
+}
+
+/**
+ * Computes how many newest feed rows fit within the initial viewport render budget.
+ */
+export function computeInitialTailFeedLimit(feed: ReadonlyArray<ThreadFeedEntry>): number {
+  if (feed.length === 0) return 0;
+  const maxRows = Math.min(feed.length, INITIAL_TAIL_FEED_LIMIT);
+  const minRows = Math.min(feed.length, MIN_TAIL_FEED_LIMIT);
+  let count = 0;
+  let weight = 0;
+  for (let index = feed.length - 1; index >= 0 && count < maxRows; index -= 1) {
+    const entryWeight = estimateThreadFeedEntryRenderWeight(feed[index]!);
+    if (count >= minRows && weight + entryWeight > INITIAL_TAIL_WEIGHT_BUDGET) {
+      break;
+    }
+    weight += entryWeight;
+    count += 1;
+  }
+  return Math.max(minRows, count);
+}
+
+/**
+ * Computes how many additional older rows to prepend in the next progressive chunk.
+ */
+export function computeNextExpansionChunkCount(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  mountedCount: number,
+): number {
+  const remaining = Math.max(0, feed.length - mountedCount);
+  if (remaining === 0) return 0;
+  const maxRows = Math.min(remaining, EXPAND_CHUNK_MAX_ROWS);
+  const minRows = Math.min(remaining, EXPAND_CHUNK_MIN_ROWS);
+  let added = 0;
+  let weight = 0;
+  for (let index = remaining - 1; index >= 0 && added < maxRows; index -= 1) {
+    const entryWeight = estimateThreadFeedEntryRenderWeight(feed[index]!);
+    if (added >= minRows && weight + entryWeight > EXPAND_CHUNK_WEIGHT_BUDGET) {
+      break;
+    }
+    weight += entryWeight;
+    added += 1;
+  }
+  return Math.max(minRows, added);
+}
+
+export function resolveInitialFeedHydrationState(input: {
+  readonly key: string;
+  readonly feed: ReadonlyArray<ThreadFeedEntry>;
+  readonly hasJumpTarget: boolean;
+}): ThreadFeedHydrationState {
+  if (input.feed.length === 0) {
+    return { key: input.key, stage: "full", mountedCount: 0 };
+  }
+  const tailLimit = computeInitialTailFeedLimit(input.feed);
+  if (!input.hasJumpTarget && tailLimit >= input.feed.length) {
+    return { key: input.key, stage: "full", mountedCount: input.feed.length };
+  }
+  return { key: input.key, stage: "yield", mountedCount: 0 };
+}
+
+export function resolveStateAfterYield(input: {
+  readonly key: string;
+  readonly feed: ReadonlyArray<ThreadFeedEntry>;
+  readonly hasJumpTarget: boolean;
+}): ThreadFeedHydrationState {
+  if (input.feed.length === 0) {
+    return { key: input.key, stage: "full", mountedCount: 0 };
+  }
+  const tailLimit = computeInitialTailFeedLimit(input.feed);
+  if (input.hasJumpTarget || tailLimit >= input.feed.length) {
+    return { key: input.key, stage: "full", mountedCount: input.feed.length };
+  }
+  return { key: input.key, stage: "tail", mountedCount: tailLimit };
+}
+
+export function advanceTailHydrationState(
+  current: ThreadFeedHydrationState,
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ThreadFeedHydrationState {
+  if (current.stage !== "tail") return current;
+  const chunkSize = computeNextExpansionChunkCount(feed, current.mountedCount);
+  const nextMountedCount = Math.min(feed.length, current.mountedCount + chunkSize);
+  if (nextMountedCount >= feed.length) {
+    return { key: current.key, stage: "full", mountedCount: feed.length };
+  }
+  return { key: current.key, stage: "tail", mountedCount: nextMountedCount };
 }
 
 export function stepThreadFeedHydrationState(
   current: ThreadFeedHydrationState | null,
   input: {
     readonly key: string;
-    readonly feedLength: number;
+    readonly feed: ReadonlyArray<ThreadFeedEntry>;
     readonly hasJumpTarget: boolean;
   },
 ): ThreadFeedHydrationState {
   if (current === null || current.key !== input.key) {
-    return {
-      key: input.key,
-      stage: resolveInitialFeedHydrationStage(input),
-    };
+    return resolveInitialFeedHydrationState(input);
+  }
+  // Cold-opened threads render once with an empty feed before the snapshot arrives;
+  // stage that first populated snapshot instead of mounting all rows synchronously.
+  if (current.stage === "full" && current.mountedCount === 0 && input.feed.length > 0) {
+    return resolveInitialFeedHydrationState(input);
   }
   if (current.stage === "full") {
     return current;
   }
   if (input.hasJumpTarget && current.stage === "tail") {
-    return { key: input.key, stage: "full" };
+    return { key: input.key, stage: "full", mountedCount: input.feed.length };
   }
   return current;
 }
 
 export function sliceStagedThreadFeed(
   feed: ReadonlyArray<ThreadFeedEntry>,
-  stage: ThreadFeedHydrationStage,
+  state: Pick<ThreadFeedHydrationState, "stage" | "mountedCount">,
 ): ReadonlyArray<ThreadFeedEntry> {
-  if (stage === "yield") {
+  if (state.stage === "yield") {
     return EMPTY_STAGED_THREAD_FEED;
   }
-  if (stage === "tail" && feed.length > INITIAL_TAIL_FEED_LIMIT) {
-    return feed.slice(-INITIAL_TAIL_FEED_LIMIT);
+  if (state.stage === "tail" && state.mountedCount < feed.length) {
+    return feed.slice(-Math.max(MIN_TAIL_FEED_LIMIT, state.mountedCount));
   }
   return feed;
 }

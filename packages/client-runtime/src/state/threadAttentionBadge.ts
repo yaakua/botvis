@@ -1,9 +1,16 @@
 // @effect-diagnostics globalDate:off - Badge count helpers run in client atom subscriptions outside an Effect runtime.
 import type { EnvironmentThreadShell } from "./models.ts";
 import { isThreadWorking } from "./threadInbox.ts";
-import { hasUnseenRunFailure, isThreadWokeUnseen, threadWokeAt } from "./threadSettled.ts";
+import {
+  effectiveSnoozed,
+  hasQueuedTurnStart,
+  isThreadWokeUnseen,
+  threadWokeAt,
+} from "./threadSettled.ts";
 
 export type ThreadAttentionCategory = "attention" | "running" | "unread" | "idle";
+
+export type ThreadAttentionPriorityOrder = "attention_running_unread" | "attention_unread_running";
 
 export interface ThreadAttentionBadgeSummary {
   readonly attentionCount: number;
@@ -28,6 +35,8 @@ export type ThreadAttentionInput = Pick<
     Pick<
       EnvironmentThreadShell,
       | "lastVisitedAt"
+      | "latestUserMessageAt"
+      | "limitRecovery"
       | "lineage"
       | "pendingGuestMessageCount"
       | "settledAt"
@@ -49,29 +58,44 @@ function isListedForAttentionBadge(thread: ThreadAttentionInput): boolean {
   return true;
 }
 
-function threadNeedsUserAttention(
+function hasScheduledLimitAutoResume(thread: ThreadAttentionInput, nowMs: number): boolean {
+  if (thread.runtime?.status !== "failed" || thread.runtime.lastErrorClass !== "usage_limit") {
+    return false;
+  }
+  const recovery = thread.limitRecovery;
+  const runId = thread.latestRun?.runId;
+  const resetAt = thread.runtime.usageLimitResetAt;
+  if (
+    recovery?.autoResume !== true ||
+    !runId ||
+    recovery.runId !== runId ||
+    !resetAt ||
+    recovery.resetAt !== resetAt
+  ) {
+    return false;
+  }
+  const resetAtMs = Date.parse(resetAt);
+  return Number.isFinite(resetAtMs) && resetAtMs > nowMs;
+}
+
+function threadHasUnseenFailure(
   thread: ThreadAttentionInput,
-  lastVisitedAt: string | null | undefined = thread.lastVisitedAt,
+  lastVisitedAt: string | null | undefined,
 ): boolean {
-  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
-    return true;
-  }
-  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return true;
-  }
-  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
-    return true;
-  }
-  if (thread.runtime?.status === "failed") {
-    if (thread.runtime.lastErrorClass === "usage_limit") {
-      return true;
-    }
-    if (thread.latestRun?.status !== "failed") {
-      return true;
-    }
-    return hasUnseenRunFailure({ latestRun: thread.latestRun, lastVisitedAt });
-  }
-  return false;
+  if (thread.runtime?.status !== "failed") return false;
+  if (!lastVisitedAt) return true;
+  const visitedAtMs = Date.parse(lastVisitedAt);
+  if (Number.isNaN(visitedAtMs)) return true;
+  const failedAtIso =
+    thread.latestRun?.status === "failed"
+      ? (thread.latestRun.completedAt ??
+        thread.latestRun.startedAt ??
+        thread.latestRun.requestedAt ??
+        thread.runtime.updatedAt)
+      : thread.runtime.updatedAt;
+  const failedAtMs = failedAtIso ? Date.parse(failedAtIso) : Number.NaN;
+  if (Number.isNaN(failedAtMs)) return false;
+  return failedAtMs > visitedAtMs;
 }
 
 function threadHasUnreadCompletion(
@@ -80,8 +104,7 @@ function threadHasUnreadCompletion(
 ): boolean {
   const completedAt = thread.latestRun?.completedAt;
   if (!completedAt) return false;
-  const status = thread.latestRun?.status;
-  if (status === "interrupted" || status === "cancelled") return false;
+  if (thread.latestRun?.status !== "completed") return false;
   const completedAtMs = Date.parse(completedAt);
   if (Number.isNaN(completedAtMs)) return false;
   if (!lastVisitedAt) return false;
@@ -111,16 +134,17 @@ function threadHasUnreadWake(
   });
 }
 
-function isThreadRunningForBadge(thread: ThreadAttentionInput): boolean {
+function isThreadRunningForBadge(thread: ThreadAttentionInput, now: string): boolean {
   if (isThreadWorking(thread)) return true;
   if (thread.runtime !== null && ACTIVE_STATUSES.has(thread.runtime.status)) return true;
   const latestRunStatus = thread.latestRun?.status;
-  return latestRunStatus !== undefined && ACTIVE_STATUSES.has(latestRunStatus);
+  if (latestRunStatus !== undefined && ACTIVE_STATUSES.has(latestRunStatus)) return true;
+  return hasQueuedTurnStart(thread, { now });
 }
 
 /**
  * Classifies a thread for cross-client badge counting.
- * Attention states (approval, input, guest request, usage limit, unseen failure) take precedence
+ * Attention states (approval, input, guest request, unseen usage limit or failure) take precedence
  * over running so a thread blocked on user input is never hidden from the badge.
  */
 export function resolveThreadAttentionCategory(
@@ -130,21 +154,124 @@ export function resolveThreadAttentionCategory(
     readonly lastVisitedAt?: string | null | undefined;
   },
 ): ThreadAttentionCategory {
-  const lastVisitedAt =
-    options && "lastVisitedAt" in options ? options.lastVisitedAt : thread.lastVisitedAt;
-  if (threadNeedsUserAttention(thread, lastVisitedAt)) {
+  const now = options?.now ?? new Date().toISOString();
+  const nowMs = Date.parse(now);
+  const snoozed = effectiveSnoozed(thread, { now });
+  const hasPendingApprovalOrInput =
+    thread.hasPendingApprovals ||
+    thread.pendingSubagentRequest === "approval" ||
+    thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest === "user_input";
+  if (hasPendingApprovalOrInput && !snoozed) {
     return "attention";
   }
-  if (isThreadRunningForBadge(thread)) {
+  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
+    return "attention";
+  }
+  if (isThreadRunningForBadge(thread, now)) {
     return "running";
+  }
+  if (thread.settledOverride === "settled" || snoozed) {
+    return "idle";
+  }
+  if (Number.isFinite(nowMs) && hasScheduledLimitAutoResume(thread, nowMs)) {
+    return "idle";
+  }
+  const lastVisitedAt =
+    options && "lastVisitedAt" in options ? options.lastVisitedAt : thread.lastVisitedAt;
+  if (threadHasUnseenFailure(thread, lastVisitedAt)) {
+    return "attention";
   }
   if (
     threadHasUnreadCompletion(thread, lastVisitedAt) ||
-    threadHasUnreadWake(thread, { now: options?.now, lastVisitedAt })
+    threadHasUnreadWake(thread, { now, lastVisitedAt })
   ) {
     return "unread";
   }
   return "idle";
+}
+
+export function threadAttentionPriorityRank(
+  category: ThreadAttentionCategory,
+  order: ThreadAttentionPriorityOrder = "attention_running_unread",
+): number {
+  if (order === "attention_unread_running") {
+    switch (category) {
+      case "attention":
+        return 0;
+      case "unread":
+        return 1;
+      case "running":
+        return 2;
+      case "idle":
+        return 3;
+    }
+  }
+  switch (category) {
+    case "attention":
+      return 0;
+    case "running":
+      return 1;
+    case "unread":
+      return 2;
+    case "idle":
+      return 3;
+  }
+}
+
+export function resolveThreadAttentionPriorityRank(
+  thread: ThreadAttentionInput,
+  options?: {
+    readonly now?: string | undefined;
+    readonly lastVisitedAt?: string | null | undefined;
+    readonly priorityOrder?: ThreadAttentionPriorityOrder | undefined;
+  },
+): number {
+  return threadAttentionPriorityRank(
+    resolveThreadAttentionCategory(thread, options),
+    options?.priorityOrder,
+  );
+}
+
+/**
+ * Orders threads by attention priority (default `attention` -> `running` -> `unread` -> `idle`,
+ * or `attention` -> `unread` -> `running` -> `idle` when `priorityOrder: "attention_unread_running"`)
+ * so read/idle threads never sit above sessions that need attention, are unread, or are running.
+ */
+export function sortThreadsByAttentionPriority<T extends ThreadAttentionInput>(
+  threads: readonly T[],
+  options?: {
+    readonly now?: string | undefined;
+    readonly resolveLastVisitedAt?: ((thread: T) => string | null | undefined) | undefined;
+    readonly priorityOrder?: ThreadAttentionPriorityOrder | undefined;
+    readonly sortBucket?: ((bucket: readonly T[]) => readonly T[]) | undefined;
+  },
+): T[] {
+  if (threads.length < 2) return [...threads];
+  const buckets: [T[], T[], T[], T[]] = [[], [], [], []];
+  for (const thread of threads) {
+    const rank = resolveThreadAttentionPriorityRank(
+      thread,
+      options?.resolveLastVisitedAt
+        ? {
+            now: options.now,
+            lastVisitedAt: options.resolveLastVisitedAt(thread),
+            priorityOrder: options.priorityOrder,
+          }
+        : { now: options?.now, priorityOrder: options?.priorityOrder },
+    );
+    buckets[rank]!.push(thread);
+  }
+  const sortBucket = options?.sortBucket;
+  if (!sortBucket) {
+    return [...buckets[0], ...buckets[1], ...buckets[2], ...buckets[3]];
+  }
+  return [
+    ...sortBucket(buckets[0]),
+    ...sortBucket(buckets[1]),
+    ...sortBucket(buckets[2]),
+    ...sortBucket(buckets[3]),
+  ];
 }
 
 /**

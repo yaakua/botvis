@@ -71,6 +71,7 @@ import {
   resolveMarkReadTimestamp,
   sortBotsByRecentActivity,
 } from "./BotvisSidebarSection.logic.ts";
+import { openSessionCenter } from "./sessionCenterStore.ts";
 import { invokeClearTaskRunAlerts, subscribeTaskRunReadState } from "./taskRunReadStateStore.ts";
 
 const ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
@@ -348,13 +349,36 @@ export function buildBotvisCommandPaletteItems(
       },
     },
     {
+      id: "botvis:action:session-center",
+      groupId: "botvis:features",
+      groupLabel: t("Botvis", "Botvis 功能"),
+      title: t("Open Session Center", "打开会话中心"),
+      description: t(
+        "View active, pending, project-grouped, and Bot-grouped sessions side by side",
+        "打开二级侧栏会话中心，按最近、项目或 Bot 浏览与新建会话",
+      ),
+      searchTerms: [
+        "session center",
+        "会话中心",
+        "secondary sidebar",
+        "二级侧栏",
+        "active sessions",
+        "运行中",
+        "待我处理",
+      ],
+      icon: <MessagesSquareIcon className={ICON_CLASS} />,
+      run: () => {
+        openSessionCenter();
+      },
+    },
+    {
       id: "botvis:action:all-sessions",
       groupId: "botvis:features",
       groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Recent Sessions", "最近会话"),
+      title: t("All Sessions", "所有会话"),
       description: t(
-        "View unread, processing, and recent sessions across Bots, projects, and scheduled tasks",
-        "弹窗查看所有 Bot、项目与定时任务的未读、处理中与最近会话",
+        "Search and filter full session and scheduled run history across Bots and projects",
+        "按关键词、时间、项目、Bot 与来源检索所有历史会话与执行记录",
       ),
       searchTerms: [
         "recent sessions",

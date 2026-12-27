@@ -308,6 +308,7 @@ export interface ExperimentalWebFeatureContribution {
   /** Renders timeline cards for the declared notification source kinds. */
   readonly notificationCard?: ExperimentalWebNotificationCardContribution;
   readonly sidebarSection?: ComponentType;
+  readonly secondarySidebar?: ComponentType;
   /**
    * Mounted once in the app shell while the primary environment is signed in,
    * next to core's notification coordinators. It shows nothing of its own;

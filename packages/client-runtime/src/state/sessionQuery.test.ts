@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
@@ -97,6 +98,56 @@ describe("sessionQuery", () => {
       "env-1:t-1:Updated live title",
       `env-1:t-3:${appended[2]!.title}`,
     ]);
+  });
+
+  it("ranks attention, running, and unread sessions ahead of newer read sessions across environments", () => {
+    const env1 = EnvironmentId.make("env-1");
+    const env2 = EnvironmentId.make("env-2");
+    const readNewest = {
+      ...v2ThreadShell,
+      id: ThreadId.make("read-new"),
+      updatedAt: DateTime.makeUnsafe("2026-12-09T12:00:00.000Z"),
+      createdAt: DateTime.makeUnsafe("2026-12-09T12:00:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-12-09T12:05:00.000Z"),
+    };
+    const runningOlder = {
+      ...v2ThreadShell,
+      id: ThreadId.make("running-old"),
+      latestRunId: RunId.make("run-live"),
+      activeRunId: RunId.make("run-live"),
+      status: "running" as const,
+      updatedAt: DateTime.makeUnsafe("2026-12-09T10:00:00.000Z"),
+      createdAt: DateTime.makeUnsafe("2026-12-09T10:00:00.000Z"),
+    };
+
+    const combined = combineEnvironmentSessionPages([
+      {
+        environmentId: env1,
+        result: {
+          snapshotSequence: 1,
+          threads: [readNewest],
+          nextCursor: null,
+          hasMore: false,
+          totalCount: 1,
+          hiddenOlderCount: 0,
+          counts: { activeCount: 0, abnormalCount: 0, unreadCount: 0 },
+        },
+      },
+      {
+        environmentId: env2,
+        result: {
+          snapshotSequence: 2,
+          threads: [runningOlder],
+          nextCursor: null,
+          hasMore: false,
+          totalCount: 1,
+          hiddenOlderCount: 0,
+          counts: { activeCount: 1, abnormalCount: 0, unreadCount: 0 },
+        },
+      },
+    ]);
+
+    expect(combined.threads.map((item) => item.id)).toEqual(["running-old", "read-new"]);
   });
 
   it("never truncates alwaysVisible threads in reduced project previews", () => {

@@ -108,7 +108,8 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 
 	cfg.FillDerivedPaths()
 	cfg.WebDistDir = ResolveWebDistDirForHome(cfg.WebDistDir, cfg.BaseDir, opts.DesktopVersion)
-	cfg.UpstreamEntry = ResolveUpstreamEntry(cfg.UpstreamEntry)
+	var fallbackUpstreamEntry string
+	cfg.UpstreamEntry, fallbackUpstreamEntry = ResolveUpstreamEntryForHome(cfg.UpstreamEntry, cfg.BaseDir, opts.DesktopVersion)
 	if err := cfg.EnsureDirs(); err != nil {
 		return nil, fmt.Errorf("ensure runtime directories: %w", err)
 	}
@@ -229,7 +230,16 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 			_ = cp.Close()
 			return nil, err
 		}
-		logger.Warn("upstream startup failed; continuing in standalone/degraded mode", "error", err)
+		if fallbackUpstreamEntry != "" &&
+			filepath.Clean(fallbackUpstreamEntry) != filepath.Clean(cfg.UpstreamEntry) &&
+			isRegularFile(fallbackUpstreamEntry) {
+			logger.Warn("staged server OTA failed to start; falling back to bundled server", "otaEntry", cfg.UpstreamEntry, "fallbackEntry", fallbackUpstreamEntry, "error", err)
+			if fbErr := upstreamSup.RestartWithEntry(ctx, fallbackUpstreamEntry); fbErr != nil {
+				logger.Warn("bundled upstream fallback failed; continuing in standalone/degraded mode", "error", fbErr)
+			}
+		} else {
+			logger.Warn("upstream startup failed; continuing in standalone/degraded mode", "error", err)
+		}
 	}
 
 	schedSvc.Start(runCtx)
@@ -284,10 +294,10 @@ func (r *Runtime) Stop(ctx context.Context) error {
 }
 
 // ResolveWebDistDirForHome prefers a verified Web OTA bundle staged for shellVersion
-// when no explicit WebDistDir override is configured, then falls back to ResolveWebDistDir.
+// when configuredDir does not point to an existing local web dist, then falls back to ResolveWebDistDir.
 func ResolveWebDistDirForHome(configuredDir string, baseDir string, shellVersion string) string {
-	if strings.TrimSpace(configuredDir) == "" {
-		if otaDir := updater.ResolveActiveWebOTADir(baseDir, shellVersion); hasIndexHTML(otaDir) {
+	if !HasIndexHTML(configuredDir) && strings.TrimSpace(os.Getenv("BOTVIS_DESKTOP_OTA_ENABLED")) != "0" {
+		if otaDir := updater.ResolveActiveWebOTADir(baseDir, shellVersion); HasIndexHTML(otaDir) {
 			return otaDir
 		}
 	}
@@ -309,19 +319,52 @@ func ResolveWebDistDir(configuredDir string) string {
 		)
 	}
 	for _, candidate := range candidates {
-		if hasIndexHTML(candidate) {
+		if HasIndexHTML(candidate) {
 			return candidate
 		}
 	}
 	return strings.TrimSpace(configuredDir)
 }
 
-func hasIndexHTML(dir string) bool {
+// HasIndexHTML reports whether dir contains an index.html file.
+func HasIndexHTML(dir string) bool {
 	if strings.TrimSpace(dir) == "" {
 		return false
 	}
 	info, err := os.Stat(filepath.Join(dir, "index.html"))
 	return err == nil && !info.IsDir()
+}
+
+// ResolveUpstreamEntryForHome prefers a verified Desktop Server OTA bundle staged for shellVersion
+// when configuredEntry does not point to an existing local entrypoint, linking node_modules to the
+// packaged shell's server directory and returning the bundled entrypoint as a startup fallback.
+func ResolveUpstreamEntryForHome(configuredEntry string, baseDir string, shellVersion string) (entryPath string, bundledFallback string) {
+	bundledFallback = ResolveUpstreamEntry("")
+	if isRegularFile(configuredEntry) {
+		return strings.TrimSpace(configuredEntry), bundledFallback
+	}
+	if strings.TrimSpace(os.Getenv("BOTVIS_DESKTOP_OTA_ENABLED")) != "0" {
+		if activeOTA := updater.ResolveActiveServerOTA(baseDir, shellVersion); activeOTA != nil {
+			bundledServerDir := ""
+			if bundledFallback != "" {
+				bundledServerDir = filepath.Dir(filepath.Dir(bundledFallback))
+			}
+			if err := updater.EnsureServerOTANodeModulesLink(activeOTA.Dir, bundledServerDir); err == nil {
+				return activeOTA.EntryPath, bundledFallback
+			}
+		}
+	}
+	return ResolveUpstreamEntry(configuredEntry), bundledFallback
+}
+
+// BundledServerDir returns the packaged server root directory containing node_modules and dist/,
+// or "" if the executable is not running beside a packaged server bundle.
+func BundledServerDir() string {
+	bundledEntry := ResolveUpstreamEntry("")
+	if !isRegularFile(bundledEntry) {
+		return ""
+	}
+	return filepath.Dir(filepath.Dir(bundledEntry))
 }
 
 // ResolveUpstreamEntry returns configuredEntry if it exists on disk, otherwise checks

@@ -19,6 +19,7 @@ import {
   ChevronRightIcon,
   FolderIcon,
   FolderOpenIcon,
+  MessageSquareTextIcon,
   PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,
@@ -116,6 +117,7 @@ import {
   setBotvisSettingsOpen,
   startBotvisNewChat,
   syncBotvisBots,
+  syncBotvisSidebarLayout,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
@@ -125,6 +127,8 @@ import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { RecentSessions } from "./RecentSessions.tsx";
+import { SessionCenterStatusStrip } from "./SessionCenterStatusStrip.tsx";
+import { handlePrimaryBotSwitched, openSessionCenter } from "./sessionCenterStore.ts";
 import { BreathingStatusDot, SidebarStatusPill } from "./StatusBadges.tsx";
 import { useAllUnifiedSessions } from "./useAllUnifiedSessions.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
@@ -252,19 +256,31 @@ function BotvisBotsSidebarSection() {
   } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
   const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
+  const sidebarSessionCenterMode = useClientSettings(
+    (settings) => settings.sidebarSessionCenterMode,
+  );
   const sidebarRecentSessionsEnabled = useClientSettings(
     (settings) => settings.sidebarRecentSessionsEnabled,
   );
+  const effectiveSessionCenterMode =
+    sidebarSessionCenterMode === "inline" || sidebarSessionCenterMode === "hidden"
+      ? sidebarSessionCenterMode
+      : sidebarRecentSessionsEnabled === false
+        ? "hidden"
+        : "status_bar";
   const { model, pinnedStatus, markAllRead, selectSession } = useAllUnifiedSessions("sidebar");
-  const recentSessions = sidebarRecentSessionsEnabled ? (
-    <RecentSessions
-      compact={compact}
-      model={model}
-      pinnedStatus={pinnedStatus}
-      onSelect={(item) => void selectSession(item)}
-      onMarkAllRead={() => void markAllRead()}
-    />
-  ) : null;
+  const recentSessions =
+    effectiveSessionCenterMode === "inline" ? (
+      <RecentSessions
+        compact={compact}
+        model={model}
+        pinnedStatus={pinnedStatus}
+        onSelect={(item) => void selectSession(item)}
+        onMarkAllRead={() => void markAllRead()}
+      />
+    ) : effectiveSessionCenterMode === "status_bar" ? (
+      <SessionCenterStatusStrip compact={compact} />
+    ) : null;
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const gt = useGT();
   const t = useBotvisText();
@@ -276,10 +292,11 @@ function BotvisBotsSidebarSection() {
   const layoutRef = useRef(layout);
   const seededServerRef = useRef(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest pinned/layout refs for async server preference sync
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest pinned/layout refs for async server preference sync and shares them with SessionCenterSidebar
   useEffect(() => {
     pinnedIdsRef.current = pinnedIds;
     layoutRef.current = layout;
+    syncBotvisSidebarLayout({ pinnedBotIds: pinnedIds, layout });
   }, [layout, pinnedIds]);
 
   const syncSidebarPreferences = useCallback(async () => {
@@ -462,6 +479,7 @@ function BotvisBotsSidebarSection() {
   };
 
   const openBot = (botId: string) => {
+    handlePrimaryBotSwitched();
     const clickedBot = bots.find((entry) => entry.id === botId);
     const currentConvId = selectedConversationByBot[botId] ?? null;
     const isAlreadyViewingBot =
@@ -1075,7 +1093,19 @@ function BotvisBotsSidebarSection() {
                 <SearchIcon className="size-3.5" />
               </button>
             </SidebarCompactTooltip>
-            {recentSessions}
+            <SidebarCompactTooltip label={t("Session Center", "会话中心")}>
+              <button
+                type="button"
+                aria-label={t("Session Center", "会话中心")}
+                data-testid="botvis-sidebar-compact-session-center"
+                data-track="sidebar.botvis.session_center"
+                onClick={() => openSessionCenter()}
+                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+              >
+                <MessageSquareTextIcon className="size-3.5" />
+              </button>
+            </SidebarCompactTooltip>
+            {effectiveSessionCenterMode === "inline" ? recentSessions : null}
             <SidebarInboxButton variant="compact-tile" />
           </div>
         </div>
@@ -1833,6 +1863,23 @@ function BotvisBotsSidebarSection() {
             )}
           >
             <SidebarInboxButton size="sm" />
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t("Session Center", "会话中心")}
+                    data-testid="botvis-sidebar-session-center-trigger"
+                    data-track="sidebar.botvis.session_center"
+                    onClick={() => openSessionCenter()}
+                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
+                  >
+                    <MessageSquareTextIcon className="size-3.5" />
+                  </button>
+                }
+              />
+              <TooltipPopup side="bottom">{t("Session Center", "会话中心")}</TooltipPopup>
+            </Tooltip>
             <Tooltip>
               <TooltipTrigger
                 render={

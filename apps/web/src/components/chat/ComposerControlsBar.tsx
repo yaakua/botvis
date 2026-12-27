@@ -88,6 +88,11 @@ export const ComposerControlsBar = memo(function ComposerControlsBar(props: {
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<AppModelOption>>;
   terminalOpen: boolean;
   modelPickerOpen: boolean;
+  modelPickerInitialTarget?: {
+    readonly instanceId?: ProviderInstanceId;
+    readonly preferredModel?: string;
+    readonly openAccountSwitcher?: boolean;
+  } | null;
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
@@ -255,6 +260,15 @@ export const ComposerControlsBar = memo(function ComposerControlsBar(props: {
       }
       terminalOpen={terminalOpen}
       open={modelPickerOpen}
+      {...(props.modelPickerInitialTarget?.instanceId !== undefined
+        ? { initialInstanceId: props.modelPickerInitialTarget.instanceId }
+        : {})}
+      {...(props.modelPickerInitialTarget?.preferredModel !== undefined
+        ? { initialPreferredModel: props.modelPickerInitialTarget.preferredModel }
+        : {})}
+      {...(props.modelPickerInitialTarget?.openAccountSwitcher
+        ? { initialOpenAccountSwitcher: true }
+        : {})}
       instanceIndicatorBackground={
         composerControlsCollapsed
           ? "color-mix(in srgb, var(--chat-composer-glass-surface) var(--glass-opacity), transparent)"

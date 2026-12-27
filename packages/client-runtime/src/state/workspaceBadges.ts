@@ -3,6 +3,8 @@ import {
   type EnvironmentThreadShell,
   type EnvironmentProject,
 } from "./models.ts";
+import { isThreadWorking } from "./threadInbox.ts";
+import { effectiveSnoozed, hasQueuedTurnStart } from "./threadSettled.ts";
 
 export type SidebarViewBadgeTone = "pending_approval" | "running" | "unread";
 
@@ -98,15 +100,150 @@ export function resolveSidebarCategoryBadgeDisplay(
   };
 }
 
+export interface MoreMenuBadgeDisplay {
+  readonly tone: SidebarViewBadgeTone;
+  readonly count: number;
+  readonly text: string;
+  readonly pendingApproval: number;
+  readonly running: number;
+  readonly unread: number;
+}
+
+/**
+ * Aggregates badge counts across sidebar/workspace views currently hidden inside
+ * the More menu (plus optional extra unread counts such as unread feedback) so
+ * PC's More actions icon and Mobile's quick-settings drawer icon stay in sync.
+ */
+export function resolveHiddenViewsMoreMenuBadge(input: {
+  readonly hiddenViewCounts: readonly SidebarViewCategoryBadgeCounts[];
+  readonly extraUnreadCount?: number | undefined;
+}): MoreMenuBadgeDisplay | null {
+  let pendingApproval = 0;
+  let running = 0;
+  let unread = normalizeUnreadCount(input.extraUnreadCount ?? 0);
+  for (const raw of input.hiddenViewCounts) {
+    const counts = normalizeCategoryCounts(raw);
+    pendingApproval += counts.pendingApproval;
+    running += counts.running;
+    unread += counts.unread;
+  }
+  const actionable = pendingApproval + unread;
+  if (actionable > 0) {
+    const text = formatSidebarUnreadCount(actionable);
+    if (!text) return null;
+    return {
+      tone: pendingApproval > 0 ? "pending_approval" : "unread",
+      count: actionable,
+      text,
+      pendingApproval,
+      running,
+      unread,
+    };
+  }
+  if (running > 0) {
+    const text = formatSidebarUnreadCount(running);
+    if (!text) return null;
+    return {
+      tone: "running",
+      count: running,
+      text,
+      pendingApproval: 0,
+      running,
+      unread: 0,
+    };
+  }
+  return null;
+}
+
 const BOTVIS_CHAT_PROJECT_ID = "botvis-chat-project";
 const BOTVIS_CONV_THREAD_PREFIX = "botvis:conv:";
+const SCHEDULE_CHILD_CONVERSATION_PREFIX = "conv_sched_";
+const LEGACY_BOT_FORK_UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu;
+
+export function isScheduleChildConversationId(conversationId: string): boolean {
+  return conversationId.startsWith(SCHEDULE_CHILD_CONVERSATION_PREFIX);
+}
+
+/**
+ * Returns true when a thread is a scheduled task execution record (either a Bot
+ * scheduled child conversation `conv_sched_*` or a host scheduled task run).
+ * Daily unread counts and quick-switch queues exclude these records so they live
+ * exclusively under Tasks / Scheduled Runs.
+ */
+export function isScheduledTaskExecutionThread(
+  thread: Pick<EnvironmentThreadShell, "id" | "environmentId"> & {
+    readonly projectId?: string | null | undefined;
+    readonly scheduledTaskId?: string | null | undefined;
+    readonly lineage?:
+      | {
+          readonly relationshipToParent?: string | null | undefined;
+          readonly sideChat?: boolean | null | undefined;
+          readonly parentThreadId?: string | null | undefined;
+          readonly rootThreadId?: string | null | undefined;
+        }
+      | null
+      | undefined;
+    readonly source?: unknown;
+  },
+  scheduledTaskThreadKeys?: ReadonlySet<string> | undefined,
+): boolean {
+  const convId = extractBotvisConversationId(thread);
+  if (convId !== null && isScheduleChildConversationId(convId)) {
+    return true;
+  }
+  if (typeof thread.scheduledTaskId === "string" && thread.scheduledTaskId.trim().length > 0) {
+    return true;
+  }
+  const sourceScheduledTaskId =
+    thread.source && typeof thread.source === "object" && "scheduledTaskId" in thread.source
+      ? (thread.source as { readonly scheduledTaskId?: unknown }).scheduledTaskId
+      : undefined;
+  if (typeof sourceScheduledTaskId === "string" && sourceScheduledTaskId.trim().length > 0) {
+    return true;
+  }
+  if (scheduledTaskThreadKeys && scheduledTaskThreadKeys.size > 0) {
+    return scheduledTaskThreadKeys.has(`${thread.environmentId}:${thread.id}`);
+  }
+  return false;
+}
+
+function isLegacyBotForkThreadId(id: string): boolean {
+  const raw = id.startsWith("mcp:") && id.endsWith(":fork") ? id.slice(4, -5) : id;
+  return LEGACY_BOT_FORK_UUID_RE.test(raw);
+}
 
 export function extractBotvisConversationId(
-  thread: Pick<EnvironmentThreadShell, "id">,
+  thread: Pick<EnvironmentThreadShell, "id"> & {
+    readonly projectId?: string | null | undefined;
+    readonly lineage?:
+      | {
+          readonly relationshipToParent?: string | null | undefined;
+          readonly sideChat?: boolean | null | undefined;
+          readonly parentThreadId?: string | null | undefined;
+          readonly rootThreadId?: string | null | undefined;
+        }
+      | null
+      | undefined;
+  },
 ): string | null {
-  if (!thread.id.startsWith(BOTVIS_CONV_THREAD_PREFIX)) return null;
-  const convId = thread.id.slice(BOTVIS_CONV_THREAD_PREFIX.length).trim();
-  return convId.length > 0 ? convId : null;
+  if (thread.id.startsWith(BOTVIS_CONV_THREAD_PREFIX)) {
+    const rest = thread.id.slice(BOTVIS_CONV_THREAD_PREFIX.length).trim();
+    if (!rest) return null;
+    const colonIdx = rest.indexOf(":");
+    const convId = (colonIdx >= 0 ? rest.slice(0, colonIdx) : rest).trim();
+    return convId.length > 0 ? convId : null;
+  }
+  if (!isLegacyBotForkThreadId(thread.id) || thread.lineage?.sideChat === true) {
+    return null;
+  }
+  const isFork = thread.lineage?.relationshipToParent === "fork";
+  const hasBotRoot =
+    Boolean(thread.lineage?.rootThreadId?.startsWith(BOTVIS_CONV_THREAD_PREFIX)) ||
+    Boolean(thread.lineage?.parentThreadId?.startsWith(BOTVIS_CONV_THREAD_PREFIX));
+  if ((isFork && hasBotRoot) || thread.projectId === BOTVIS_CHAT_PROJECT_ID) {
+    return thread.id;
+  }
+  return null;
 }
 
 export function isBotvisInternalThread(
@@ -130,12 +267,6 @@ export function isThreadClaimed(
   return claimed.has(threadKey) || claimed.has(`${environmentId}\u0000*`);
 }
 
-function isThreadSnoozed(thread: EnvironmentThreadShell, nowMs: number): boolean {
-  if (!thread.snoozedUntil) return false;
-  const untilMs = Date.parse(thread.snoozedUntil);
-  return Number.isFinite(untilMs) && untilMs > nowMs;
-}
-
 function resolveLastVisitedAt(
   serverLastVisitedAt: string | null | undefined,
   localLastVisitedAt: string | undefined,
@@ -144,32 +275,60 @@ function resolveLastVisitedAt(
   return serverLastVisitedAt ?? undefined;
 }
 
-function threadNeedsUserAttention(
+function isThreadActiveForBadge(thread: EnvironmentThreadShell, nowIso: string): boolean {
+  if (threadRuntimeIsActive(thread.runtime)) return true;
+  if (isThreadWorking(thread)) return true;
+  const latestRunStatus = thread.latestRun?.status;
+  if (
+    latestRunStatus === "preparing" ||
+    latestRunStatus === "queued" ||
+    latestRunStatus === "starting" ||
+    latestRunStatus === "running" ||
+    latestRunStatus === "waiting"
+  ) {
+    return true;
+  }
+  return hasQueuedTurnStart(thread, { now: nowIso });
+}
+
+function hasScheduledLimitAutoResume(thread: EnvironmentThreadShell, nowMs: number): boolean {
+  if (thread.runtime?.status !== "failed" || thread.runtime.lastErrorClass !== "usage_limit") {
+    return false;
+  }
+  const recovery = thread.limitRecovery;
+  const runId = thread.latestRun?.runId;
+  const resetAt = thread.runtime.usageLimitResetAt;
+  if (
+    recovery?.autoResume !== true ||
+    !runId ||
+    recovery.runId !== runId ||
+    !resetAt ||
+    recovery.resetAt !== resetAt
+  ) {
+    return false;
+  }
+  const resetAtMs = Date.parse(resetAt);
+  return Number.isFinite(resetAtMs) && resetAtMs > nowMs;
+}
+
+function threadHasUnseenFailure(
   thread: EnvironmentThreadShell,
   lastVisitedAt: string | undefined,
 ): boolean {
-  if ((thread.pendingGuestMessageCount ?? 0) > 0) {
-    return true;
-  }
-  if (thread.runtime?.status === "failed") {
-    if (thread.runtime.lastErrorClass === "usage_limit") {
-      return true;
-    }
-    if (thread.latestRun?.status !== "failed") {
-      return true;
-    }
-    if (!lastVisitedAt) return true;
-    const failedAtMs = Date.parse(
-      thread.latestRun.completedAt ??
+  if (thread.runtime?.status !== "failed") return false;
+  if (!lastVisitedAt) return true;
+  const visitedAtMs = Date.parse(lastVisitedAt);
+  if (Number.isNaN(visitedAtMs)) return true;
+  const failedAtIso =
+    thread.latestRun?.status === "failed"
+      ? (thread.latestRun.completedAt ??
         thread.latestRun.startedAt ??
         thread.latestRun.requestedAt ??
-        "",
-    );
-    const visitedAtMs = Date.parse(lastVisitedAt);
-    if (Number.isNaN(failedAtMs) || Number.isNaN(visitedAtMs)) return true;
-    return failedAtMs > visitedAtMs;
-  }
-  return false;
+        thread.runtime.updatedAt)
+      : thread.runtime.updatedAt;
+  const failedAtMs = failedAtIso ? Date.parse(failedAtIso) : Number.NaN;
+  if (Number.isNaN(failedAtMs)) return false;
+  return failedAtMs > visitedAtMs;
 }
 
 function threadHasUnreadCompletion(
@@ -177,7 +336,7 @@ function threadHasUnreadCompletion(
   lastVisitedAt: string | undefined,
 ): boolean {
   if (!thread.latestRun?.completedAt) return false;
-  if (thread.latestRun.status === "interrupted" || thread.latestRun.status === "cancelled") {
+  if (thread.latestRun.status !== "completed") {
     return false;
   }
   const completedAt = Date.parse(thread.latestRun.completedAt);
@@ -213,7 +372,12 @@ export function buildProjectLookup(
   return map;
 }
 
-export function isThreadPendingApprovalOrInput(thread: EnvironmentThreadShell): boolean {
+export function isThreadPendingApprovalOrInput(
+  thread: Pick<
+    EnvironmentThreadShell,
+    "hasPendingApprovals" | "pendingSubagentRequest" | "hasPendingUserInput"
+  >,
+): boolean {
   return Boolean(
     thread.hasPendingApprovals ||
     thread.pendingSubagentRequest === "approval" ||
@@ -227,11 +391,21 @@ export function resolveProjectThreadBadge(
   nowMs: number,
   localLastVisitedAt?: string,
 ): SidebarViewBadgeTone | null {
-  if (isThreadPendingApprovalOrInput(thread)) return "pending_approval";
+  // @effect-diagnostics-next-line globalDate:off - Fallback only when callers pass a non-finite timestamp.
+  const nowIso = Number.isFinite(nowMs) ? new Date(nowMs).toISOString() : new Date().toISOString();
+  const snoozed = effectiveSnoozed(thread, { now: nowIso });
+  if (isThreadPendingApprovalOrInput(thread) && !snoozed) return "pending_approval";
+  if ((thread.pendingGuestMessageCount ?? 0) > 0) return "pending_approval";
+
+  const isActive = isThreadActiveForBadge(thread, nowIso);
+  if (isActive) return "running";
+  if (thread.settledOverride === "settled") return null;
+  if (snoozed) return null;
+  if (hasScheduledLimitAutoResume(thread, nowMs)) return null;
+
   const lastVisitedAt = resolveLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
-  if (threadNeedsUserAttention(thread, lastVisitedAt)) return "unread";
-  if (threadRuntimeIsActive(thread.runtime)) return "running";
-  if (thread.settledOverride === "settled" || isThreadSnoozed(thread, nowMs)) return null;
+  if (threadHasUnseenFailure(thread, lastVisitedAt)) return "pending_approval";
+
   return threadHasUnreadCompletion(thread, lastVisitedAt) ||
     threadHasUnreadWake(thread, { nowMs, lastVisitedAt })
     ? "unread"
@@ -289,6 +463,7 @@ export function countProjectBadges(input: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly claimedThreadKeys?: ReadonlySet<string> | undefined;
   readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
+  readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
   readonly nowMs: number;
 }): SidebarViewCategoryBadgeCounts {
   const projects = buildProjectLookup(input.projects);
@@ -302,7 +477,8 @@ export function countProjectBadges(input: {
       thread.deletedAt !== null ||
       thread.sidebarHidden ||
       !isListedThread(thread) ||
-      isBotvisInternalThread(thread)
+      isBotvisInternalThread(thread) ||
+      isScheduledTaskExecutionThread(thread, input.scheduledTaskThreadKeys)
     )
       continue;
     const key = `${thread.environmentId}:${thread.id}`;
@@ -324,10 +500,32 @@ export function countProjectBadges(input: {
   return { pendingApproval, running, unread };
 }
 
+function resolveThreadBadgeRecencyMs(thread: EnvironmentThreadShell): number {
+  const candidates = [
+    thread.latestRun?.completedAt,
+    thread.latestRun?.requestedAt,
+    thread.latestRun?.startedAt,
+    thread.snoozedUntil,
+    thread.updatedAt,
+  ];
+  let best = 0;
+  for (const iso of candidates) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > best) {
+      best = ms;
+    }
+  }
+  if (best > 0) return best;
+  const createdMs = Date.parse(thread.createdAt);
+  return Number.isFinite(createdMs) ? createdMs : 0;
+}
+
 /**
  * Counts active, pending-approval, and unread badges across the unified session feed
  * (both Bot conversations and project threads), excluding silent non-failed scheduled runs
- * and archived projects.
+ * and archived projects. When `cutoffMs` is provided, non-active/non-pinned older threads
+ * outside the active time window are excluded so badge counts stay aligned with the list.
  */
 export function countAllSessionBadges(input: {
   readonly environmentId?: string | null | undefined;
@@ -339,9 +537,13 @@ export function countAllSessionBadges(input: {
   readonly botUnreadByConversationId?: ReadonlySet<string> | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
   readonly disabledConversationIds?: ReadonlySet<string> | undefined;
+  readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
+  readonly cutoffMs?: number | null | undefined;
   readonly nowMs: number;
 }): SidebarViewCategoryBadgeCounts {
   const projects = buildProjectLookup(input.projects);
+  const cutoffMs =
+    typeof input.cutoffMs === "number" && Number.isFinite(input.cutoffMs) ? input.cutoffMs : null;
   let pendingApproval = 0;
   let running = 0;
   let unread = 0;
@@ -351,7 +553,8 @@ export function countAllSessionBadges(input: {
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
       thread.sidebarHidden ||
-      !isListedThread(thread)
+      !isListedThread(thread) ||
+      isScheduledTaskExecutionThread(thread, input.scheduledTaskThreadKeys)
     ) {
       continue;
     }
@@ -385,6 +588,14 @@ export function countAllSessionBadges(input: {
       if (tone === null && input.botUnreadByConversationId?.has(convId)) {
         tone = "unread";
       }
+      if (
+        tone === "unread" &&
+        cutoffMs !== null &&
+        thread.pinnedAt == null &&
+        resolveThreadBadgeRecencyMs(thread) < cutoffMs
+      ) {
+        continue;
+      }
       if (tone === "pending_approval") pendingApproval++;
       else if (tone === "running") running++;
       else if (tone === "unread") unread++;
@@ -400,6 +611,14 @@ export function countAllSessionBadges(input: {
         ? { ...thread, lastVisitedAt: effectiveLastVisitedAt }
         : thread;
     const tone = resolveProjectThreadBadge(effectiveThread, input.nowMs, localVisitedAt);
+    if (
+      tone === "unread" &&
+      cutoffMs !== null &&
+      thread.pinnedAt == null &&
+      resolveThreadBadgeRecencyMs(thread) < cutoffMs
+    ) {
+      continue;
+    }
     if (tone === "pending_approval") pendingApproval++;
     else if (tone === "running") running++;
     else if (tone === "unread") unread++;

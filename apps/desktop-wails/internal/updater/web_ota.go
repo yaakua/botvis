@@ -28,13 +28,15 @@ const (
 
 var validWebOTAVersionPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
-// WebOTAManifest describes a desktop Web UI OTA release hosted on R2 or a relay server.
+// WebOTAManifest describes a desktop Web UI (+ optional Node server bundle) OTA release hosted on R2 or a relay server.
 type WebOTAManifest struct {
 	Version         string `json:"version"`
 	Channel         string `json:"channel"`
 	MinShellVersion string `json:"minShellVersion,omitempty"`
 	URL             string `json:"url"`
 	SHA256          string `json:"sha256"`
+	ServerURL       string `json:"serverUrl,omitempty"`
+	ServerSHA256    string `json:"serverSha256,omitempty"`
 	CreatedAt       string `json:"createdAt,omitempty"`
 }
 
@@ -46,6 +48,28 @@ type ActiveWebOTA struct {
 	Dir          string `json:"dir"`
 	AppliedAt    string `json:"appliedAt"`
 }
+
+// ActiveServerOTA is persisted to <baseDir>/ota/server/current.json after a verified extraction.
+type ActiveServerOTA struct {
+	Version      string `json:"version"`
+	ShellVersion string `json:"shellVersion"`
+	SHA256       string `json:"sha256"`
+	Dir          string `json:"dir"`
+	EntryPath    string `json:"entryPath"`
+	AppliedAt    string `json:"appliedAt"`
+}
+
+// DesktopOTAResult describes the staged web and/or server bundles applied during a Desktop OTA check.
+type DesktopOTAResult struct {
+	Version       string
+	WebApplied    bool
+	WebDir        string
+	ServerApplied bool
+	ServerDir     string
+	ServerEntry   string
+}
+
+const serverOTARuntimePackageJSON = "{\n  \"name\": \"botvis-server-runtime\",\n  \"private\": true,\n  \"type\": \"module\"\n}\n"
 
 // WebOTAManager checks for and stages desktop Web UI OTA updates under <BaseDir>/ota/web.
 type WebOTAManager struct {
@@ -102,6 +126,92 @@ func ResolveActiveWebOTADir(baseDir string, shellVersion string) string {
 	return active.Dir
 }
 
+// ResolveActiveServerOTA returns the staged ActiveServerOTA metadata if one exists for shellVersion
+// and contains a valid dist/bin.mjs entrypoint; otherwise it returns nil.
+func ResolveActiveServerOTA(baseDir string, shellVersion string) *ActiveServerOTA {
+	baseDir = strings.TrimSpace(baseDir)
+	shellVersion = strings.TrimSpace(shellVersion)
+	if baseDir == "" || shellVersion == "" {
+		return nil
+	}
+	pointerPath := filepath.Join(baseDir, "ota", "server", "current.json")
+	raw, err := os.ReadFile(pointerPath)
+	if err != nil {
+		return nil
+	}
+	var active ActiveServerOTA
+	if err := json.Unmarshal(raw, &active); err != nil {
+		return nil
+	}
+	// Never load a server OTA staged for an older shell binary after the user upgrades the shell.
+	if strings.TrimSpace(active.ShellVersion) != shellVersion {
+		return nil
+	}
+	dir := strings.TrimSpace(active.Dir)
+	entryPath := strings.TrimSpace(active.EntryPath)
+	if entryPath == "" && dir != "" {
+		entryPath = filepath.Join(dir, "dist", "bin.mjs")
+	}
+	if dir == "" || entryPath == "" {
+		return nil
+	}
+	info, err := os.Stat(entryPath)
+	if err != nil || info.IsDir() {
+		return nil
+	}
+	active.Version = strings.TrimSpace(active.Version)
+	active.Dir = dir
+	active.EntryPath = entryPath
+	return &active
+}
+
+// ResolveActiveServerOTAEntry returns the staged server OTA entrypoint (dist/bin.mjs) if one exists
+// for shellVersion; otherwise it returns "".
+func ResolveActiveServerOTAEntry(baseDir string, shellVersion string) string {
+	active := ResolveActiveServerOTA(baseDir, shellVersion)
+	if active == nil {
+		return ""
+	}
+	return active.EntryPath
+}
+
+// EnsureServerOTANodeModulesLink ensures <otaServerDir>/node_modules points to
+// <bundledServerDir>/node_modules so Node ESM/CJS resolves native external dependencies
+// bundled inside the installed desktop shell.
+func EnsureServerOTANodeModulesLink(otaServerDir string, bundledServerDir string) error {
+	otaServerDir = strings.TrimSpace(otaServerDir)
+	bundledServerDir = strings.TrimSpace(bundledServerDir)
+	if otaServerDir == "" || bundledServerDir == "" {
+		return nil
+	}
+	targetNodeModules := filepath.Join(bundledServerDir, "node_modules")
+	info, err := os.Stat(targetNodeModules)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	absTarget, err := filepath.Abs(targetNodeModules)
+	if err != nil {
+		return err
+	}
+	if resolved, evalErr := filepath.EvalSymlinks(absTarget); evalErr == nil {
+		absTarget = resolved
+	}
+
+	linkPath := filepath.Join(otaServerDir, "node_modules")
+	if resolvedLink, evalErr := filepath.EvalSymlinks(linkPath); evalErr == nil {
+		if filepath.Clean(resolvedLink) == filepath.Clean(absTarget) {
+			return nil
+		}
+	}
+	if _, lstatErr := os.Lstat(linkPath); lstatErr == nil {
+		if rmErr := os.Remove(linkPath); rmErr != nil {
+			// If a real directory was somehow left behind, avoid destroying user data; fail safely.
+			return fmt.Errorf("replace stale server OTA node_modules link: %w", rmErr)
+		}
+	}
+	return createDirLink(linkPath, absTarget)
+}
+
 // DefaultWebOTAManifestURL resolves the manifest endpoint from BOTVIS_DESKTOP_OTA_URL or R2 defaults.
 func DefaultWebOTAManifestURL(channel string) string {
 	if override := strings.TrimSpace(os.Getenv("BOTVIS_DESKTOP_OTA_URL")); override != "" {
@@ -111,16 +221,26 @@ func DefaultWebOTAManifestURL(channel string) string {
 	return fmt.Sprintf("%s/%s/manifest.json", defaultDesktopOTABaseURL, ch)
 }
 
-// CheckAndApply checks the remote Web OTA manifest and atomically stages the update if newer.
-// Returns (applied, version, err).
+// CheckAndApply checks the remote Desktop OTA manifest and atomically stages any newer
+// Web UI and/or Node server bundle. Returns (applied, version, err).
 func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error) {
+	res, err := m.CheckAndApplyBundle(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	return res.WebApplied || res.ServerApplied, res.Version, nil
+}
+
+// CheckAndApplyBundle checks the remote Desktop OTA manifest and atomically stages newer
+// Web UI and optional Node server bundles together before flipping their active pointers.
+func (m *WebOTAManager) CheckAndApplyBundle(ctx context.Context) (DesktopOTAResult, error) {
 	m.checkMu.Lock()
 	defer m.checkMu.Unlock()
 
 	baseDir := strings.TrimSpace(m.BaseDir)
 	shellVersion := strings.TrimSpace(m.ShellVersion)
 	if baseDir == "" || shellVersion == "" {
-		return false, "", nil
+		return DesktopOTAResult{}, nil
 	}
 	manifestURL := strings.TrimSpace(m.ManifestURL)
 	if manifestURL == "" {
@@ -138,41 +258,43 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	defer cancelManifest()
 	req, err := http.NewRequestWithContext(manifestCtx, http.MethodGet, manifestURL, nil)
 	if err != nil {
-		return false, "", err
+		return DesktopOTAResult{}, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, "", err
+		return DesktopOTAResult{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNoContent {
-		return false, "", nil
+		return DesktopOTAResult{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return false, "", fmt.Errorf("web OTA manifest returned HTTP %d", resp.StatusCode)
+		return DesktopOTAResult{}, fmt.Errorf("web OTA manifest returned HTTP %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebOTAManifestBytes))
 	if err != nil {
-		return false, "", err
+		return DesktopOTAResult{}, err
 	}
 	var manifest WebOTAManifest
 	if err := json.Unmarshal(body, &manifest); err != nil {
-		return false, "", fmt.Errorf("decode web OTA manifest: %w", err)
+		return DesktopOTAResult{}, fmt.Errorf("decode web OTA manifest: %w", err)
 	}
 
 	manifest.Version = strings.TrimSpace(manifest.Version)
 	manifest.URL = strings.TrimSpace(manifest.URL)
 	manifest.SHA256 = strings.ToLower(strings.TrimSpace(manifest.SHA256))
+	manifest.ServerURL = strings.TrimSpace(manifest.ServerURL)
+	manifest.ServerSHA256 = strings.ToLower(strings.TrimSpace(manifest.ServerSHA256))
 	if !validWebOTAVersionPattern.MatchString(manifest.Version) || manifest.URL == "" || manifest.SHA256 == "" {
-		return false, "", errors.New("invalid web OTA manifest fields")
+		return DesktopOTAResult{}, errors.New("invalid web OTA manifest fields")
 	}
 
 	// Ensure the installed shell meets the minimum required shell version.
 	if minShell := strings.TrimSpace(manifest.MinShellVersion); minShell != "" {
 		if cmp, cmpErr := CompareSemver(shellVersion, minShell); cmpErr == nil && cmp < 0 {
-			return false, "", nil
+			return DesktopOTAResult{}, nil
 		}
 	}
 
@@ -180,42 +302,212 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	if manifestVer, err1 := ParseSemver(manifest.Version); err1 == nil {
 		if shellVer, err2 := ParseSemver(shellVersion); err2 == nil {
 			if compareBaseSemver(manifestVer, shellVer) < 0 {
-				return false, "", nil
-			}
-		}
-	}
-
-	// Skip if this exact OTA version + sha256 is already active for this shell.
-	otaRoot := filepath.Join(baseDir, "ota", "web")
-	pointerPath := filepath.Join(otaRoot, "current.json")
-	if raw, err := os.ReadFile(pointerPath); err == nil {
-		var current ActiveWebOTA
-		if json.Unmarshal(raw, &current) == nil &&
-			current.ShellVersion == shellVersion &&
-			current.Version == manifest.Version &&
-			strings.EqualFold(current.SHA256, manifest.SHA256) {
-			if info, statErr := os.Stat(filepath.Join(current.Dir, "index.html")); statErr == nil && !info.IsDir() {
-				return false, manifest.Version, nil
+				return DesktopOTAResult{}, nil
 			}
 		}
 	}
 
 	// Skip if the manifest matches the shell's own base version and no OTA is needed yet.
 	if manifest.Version == shellVersion {
-		return false, manifest.Version, nil
+		return DesktopOTAResult{Version: manifest.Version}, nil
 	}
 
-	if err := os.MkdirAll(otaRoot, 0o755); err != nil {
-		return false, "", err
+	webRoot := filepath.Join(baseDir, "ota", "web")
+	webPointerPath := filepath.Join(webRoot, "current.json")
+	webAlreadyActive := false
+	existingWebDir := ""
+	if raw, err := os.ReadFile(webPointerPath); err == nil {
+		var current ActiveWebOTA
+		if json.Unmarshal(raw, &current) == nil &&
+			current.ShellVersion == shellVersion &&
+			current.Version == manifest.Version &&
+			strings.EqualFold(current.SHA256, manifest.SHA256) {
+			if info, statErr := os.Stat(filepath.Join(current.Dir, "index.html")); statErr == nil && !info.IsDir() {
+				webAlreadyActive = true
+				existingWebDir = current.Dir
+			}
+		}
 	}
 
-	// Download archive to a temp file while computing SHA-256.
-	tmpFile, err := os.CreateTemp(otaRoot, ".download-*.tar.gz")
+	hasServerBundle := manifest.ServerURL != "" && manifest.ServerSHA256 != ""
+	serverRoot := filepath.Join(baseDir, "ota", "server")
+	serverPointerPath := filepath.Join(serverRoot, "current.json")
+	serverAlreadyActive := false
+	existingServerDir := ""
+	existingServerEntry := ""
+	if hasServerBundle {
+		if raw, err := os.ReadFile(serverPointerPath); err == nil {
+			var current ActiveServerOTA
+			if json.Unmarshal(raw, &current) == nil &&
+				current.ShellVersion == shellVersion &&
+				current.Version == manifest.Version &&
+				strings.EqualFold(current.SHA256, manifest.ServerSHA256) {
+				entryPath := strings.TrimSpace(current.EntryPath)
+				if entryPath == "" && strings.TrimSpace(current.Dir) != "" {
+					entryPath = filepath.Join(current.Dir, "dist", "bin.mjs")
+				}
+				if info, statErr := os.Stat(entryPath); statErr == nil && !info.IsDir() {
+					serverAlreadyActive = true
+					existingServerDir = current.Dir
+					existingServerEntry = entryPath
+				}
+			}
+		}
+	}
+
+	if webAlreadyActive && (!hasServerBundle || serverAlreadyActive) {
+		return DesktopOTAResult{
+			Version:     manifest.Version,
+			WebDir:      existingWebDir,
+			ServerDir:   existingServerDir,
+			ServerEntry: existingServerEntry,
+		}, nil
+	}
+
+	var stagedServer *ActiveServerOTA
+	if hasServerBundle && !serverAlreadyActive {
+		activeSrv, err := stageServerOTABundle(ctx, client, serverRoot, shellVersion, manifest.Version, manifest.ServerURL, manifest.ServerSHA256)
+		if err != nil {
+			return DesktopOTAResult{}, err
+		}
+		stagedServer = activeSrv
+	}
+
+	var stagedWeb *ActiveWebOTA
+	if !webAlreadyActive {
+		activeWeb, err := stageWebOTABundle(ctx, client, webRoot, shellVersion, manifest.Version, manifest.URL, manifest.SHA256)
+		if err != nil {
+			return DesktopOTAResult{}, err
+		}
+		stagedWeb = activeWeb
+	}
+
+	result := DesktopOTAResult{
+		Version:     manifest.Version,
+		WebDir:      existingWebDir,
+		ServerDir:   existingServerDir,
+		ServerEntry: existingServerEntry,
+	}
+
+	// Flip server pointer before web pointer so a restarted app never pairs a newer UI with an older server.
+	if stagedServer != nil {
+		if err := writeJSONAtomically(serverPointerPath, stagedServer); err != nil {
+			return DesktopOTAResult{}, err
+		}
+		result.ServerApplied = true
+		result.ServerDir = stagedServer.Dir
+		result.ServerEntry = stagedServer.EntryPath
+	}
+
+	if stagedWeb != nil {
+		if err := writeJSONAtomically(webPointerPath, stagedWeb); err != nil {
+			return DesktopOTAResult{}, err
+		}
+		result.WebApplied = true
+		result.WebDir = stagedWeb.Dir
+	}
+
+	return result, nil
+}
+
+func stageWebOTABundle(ctx context.Context, client *http.Client, webRoot, shellVersion, version, archiveURL, expectedSHA string) (*ActiveWebOTA, error) {
+	if err := os.MkdirAll(webRoot, 0o755); err != nil {
+		return nil, err
+	}
+	tmpPath, actualSHA, err := downloadVerifiedOTAArchive(ctx, client, webRoot, archiveURL, expectedSHA, "web")
 	if err != nil {
-		return false, "", err
+		return nil, err
+	}
+	defer os.Remove(tmpPath)
+
+	stagingDir := filepath.Join(webRoot, ".staging-"+version)
+	targetDir := filepath.Join(webRoot, version)
+	_ = os.RemoveAll(stagingDir)
+	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := extractTarGzSafely(tmpPath, stagingDir); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+	if info, err := os.Stat(filepath.Join(stagingDir, "index.html")); err != nil || info.IsDir() {
+		_ = os.RemoveAll(stagingDir)
+		return nil, errors.New("web OTA archive missing index.html")
+	}
+
+	_ = os.RemoveAll(targetDir)
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+
+	return &ActiveWebOTA{
+		Version:      version,
+		ShellVersion: shellVersion,
+		SHA256:       actualSHA,
+		Dir:          targetDir,
+		AppliedAt:    time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func stageServerOTABundle(ctx context.Context, client *http.Client, serverRoot, shellVersion, version, archiveURL, expectedSHA string) (*ActiveServerOTA, error) {
+	if err := os.MkdirAll(serverRoot, 0o755); err != nil {
+		return nil, err
+	}
+	tmpPath, actualSHA, err := downloadVerifiedOTAArchive(ctx, client, serverRoot, archiveURL, expectedSHA, "server")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmpPath)
+
+	stagingDir := filepath.Join(serverRoot, ".staging-"+version)
+	stagingDistDir := filepath.Join(stagingDir, "dist")
+	targetDir := filepath.Join(serverRoot, version)
+	_ = os.RemoveAll(stagingDir)
+	if err := os.MkdirAll(stagingDistDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := extractTarGzSafely(tmpPath, stagingDistDir); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+	if info, err := os.Stat(filepath.Join(stagingDistDir, "bin.mjs")); err != nil || info.IsDir() {
+		_ = os.RemoveAll(stagingDir)
+		return nil, errors.New("server OTA archive missing bin.mjs")
+	}
+	if err := os.WriteFile(filepath.Join(stagingDir, "package.json"), []byte(serverOTARuntimePackageJSON), 0o644); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+
+	_ = os.RemoveAll(targetDir)
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		_ = os.RemoveAll(stagingDir)
+		return nil, err
+	}
+
+	return &ActiveServerOTA{
+		Version:      version,
+		ShellVersion: shellVersion,
+		SHA256:       actualSHA,
+		Dir:          targetDir,
+		EntryPath:    filepath.Join(targetDir, "dist", "bin.mjs"),
+		AppliedAt:    time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func downloadVerifiedOTAArchive(ctx context.Context, client *http.Client, dir, archiveURL, expectedSHA, label string) (string, string, error) {
+	tmpFile, err := os.CreateTemp(dir, ".download-*.tar.gz")
+	if err != nil {
+		return "", "", err
 	}
 	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
 	dlCtx, cancelDL := context.WithCancel(ctx)
 	defer cancelDL()
@@ -226,24 +518,24 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 	})
 	defer idleTimer.Stop()
 
-	dlReq, err := http.NewRequestWithContext(dlCtx, http.MethodGet, manifest.URL, nil)
+	dlReq, err := http.NewRequestWithContext(dlCtx, http.MethodGet, archiveURL, nil)
 	if err != nil {
 		_ = tmpFile.Close()
-		return false, "", err
+		return "", "", err
 	}
 	dlResp, err := client.Do(dlReq)
 	if err != nil {
 		_ = tmpFile.Close()
 		if stalled.Load() {
-			return false, "", fmt.Errorf("web OTA download stalled for %s: %w", defaultDownloadIdleTimeout, context.DeadlineExceeded)
+			return "", "", fmt.Errorf("%s OTA download stalled for %s: %w", label, defaultDownloadIdleTimeout, context.DeadlineExceeded)
 		}
-		return false, "", err
+		return "", "", err
 	}
 	defer dlResp.Body.Close()
 	idleTimer.Reset(defaultDownloadIdleTimeout)
 	if dlResp.StatusCode != http.StatusOK {
 		_ = tmpFile.Close()
-		return false, "", fmt.Errorf("web OTA download returned HTTP %d", dlResp.StatusCode)
+		return "", "", fmt.Errorf("%s OTA download returned HTTP %d", label, dlResp.StatusCode)
 	}
 
 	hasher := sha256.New()
@@ -256,7 +548,7 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 			chunk := buf[:n]
 			if _, wErr := tmpFile.Write(chunk); wErr != nil {
 				_ = tmpFile.Close()
-				return false, "", wErr
+				return "", "", wErr
 			}
 			_, _ = hasher.Write(chunk)
 		}
@@ -266,60 +558,33 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 			}
 			_ = tmpFile.Close()
 			if stalled.Load() {
-				return false, "", fmt.Errorf("web OTA download stalled for %s: %w", defaultDownloadIdleTimeout, context.DeadlineExceeded)
+				return "", "", fmt.Errorf("%s OTA download stalled for %s: %w", label, defaultDownloadIdleTimeout, context.DeadlineExceeded)
 			}
-			return false, "", readErr
+			return "", "", readErr
 		}
 	}
 	if err := tmpFile.Close(); err != nil {
-		return false, "", err
+		return "", "", err
 	}
 
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	if !strings.EqualFold(actualSHA, manifest.SHA256) {
-		return false, "", fmt.Errorf("web OTA sha256 mismatch: got %s want %s", actualSHA, manifest.SHA256)
+	if !strings.EqualFold(actualSHA, expectedSHA) {
+		return "", "", fmt.Errorf("%s OTA sha256 mismatch: got %s want %s", label, actualSHA, expectedSHA)
 	}
+	cleanupTmp = false
+	return tmpPath, actualSHA, nil
+}
 
-	stagingDir := filepath.Join(otaRoot, ".staging-"+manifest.Version)
-	targetDir := filepath.Join(otaRoot, manifest.Version)
-	_ = os.RemoveAll(stagingDir)
-	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
-		return false, "", err
-	}
-	if err := extractTarGzSafely(tmpPath, stagingDir); err != nil {
-		_ = os.RemoveAll(stagingDir)
-		return false, "", err
-	}
-	if info, err := os.Stat(filepath.Join(stagingDir, "index.html")); err != nil || info.IsDir() {
-		_ = os.RemoveAll(stagingDir)
-		return false, "", errors.New("web OTA archive missing index.html")
-	}
-
-	_ = os.RemoveAll(targetDir)
-	if err := os.Rename(stagingDir, targetDir); err != nil {
-		_ = os.RemoveAll(stagingDir)
-		return false, "", err
-	}
-
-	active := ActiveWebOTA{
-		Version:      manifest.Version,
-		ShellVersion: shellVersion,
-		SHA256:       actualSHA,
-		Dir:          targetDir,
-		AppliedAt:    time.Now().UTC().Format(time.RFC3339),
-	}
-	pointerBytes, err := json.MarshalIndent(active, "", "  ")
+func writeJSONAtomically(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
-		return false, "", err
+		return err
 	}
-	tmpPointer := pointerPath + ".tmp"
-	if err := os.WriteFile(tmpPointer, pointerBytes, 0o644); err != nil {
-		return false, "", err
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return err
 	}
-	if err := os.Rename(tmpPointer, pointerPath); err != nil {
-		return false, "", err
-	}
-	return true, manifest.Version, nil
+	return os.Rename(tmpPath, path)
 }
 
 func compareBaseSemver(a, b Semver) int {

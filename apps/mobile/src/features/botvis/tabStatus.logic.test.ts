@@ -65,16 +65,17 @@ function makeThread(overrides: Partial<EnvironmentThreadShell> = {}): Environmen
 }
 
 describe("tabStatus.logic", () => {
-  it("sums categories but colors the total by the highest priority status", () => {
+  it("displays the count matching the active badge tone while preserving full breakdown in counts", () => {
     const pending = resolveWorkspaceTabStatusBadge({
       running: 3,
       pendingApproval: 2,
       unread: 5,
     });
     expect(pending.status).toBe("pending_approval");
-    expect(pending.count).toBe(10);
-    expect(pending.badgeText).toBe("10");
+    expect(pending.count).toBe(2);
+    expect(pending.badgeText).toBe("2");
     expect(pending.badgeColor).toBe(TAB_STATUS_BADGE_COLORS.pending_approval);
+    expect(pending.counts).toEqual({ pendingApproval: 2, running: 3, unread: 5 });
 
     const running = resolveWorkspaceTabStatusBadge({
       running: 3,
@@ -82,9 +83,10 @@ describe("tabStatus.logic", () => {
       unread: 5,
     });
     expect(running.status).toBe("running");
-    expect(running.count).toBe(8);
-    expect(running.badgeText).toBe("8");
+    expect(running.count).toBe(3);
+    expect(running.badgeText).toBe("3");
     expect(running.badgeColor).toBe(TAB_STATUS_BADGE_COLORS.running);
+    expect(running.counts).toEqual({ pendingApproval: 0, running: 3, unread: 5 });
 
     const unread = resolveWorkspaceTabStatusBadge({
       running: 0,
@@ -98,7 +100,7 @@ describe("tabStatus.logic", () => {
 
     expect(
       resolveWorkspaceTabStatusBadge({
-        running: 50,
+        running: 120,
         pendingApproval: 0,
         unread: 50,
       }).badgeText,
@@ -238,8 +240,8 @@ describe("tabStatus.logic", () => {
 
     expect(counts).toEqual({
       running: 1,
-      pendingApproval: 2,
-      unread: 2,
+      pendingApproval: 3,
+      unread: 1,
     });
   });
 
@@ -424,18 +426,41 @@ describe("tabStatus.logic", () => {
     });
   });
 
-  it("surfaces never-visited completed Bot conversations as unread in unified Sessions tab when Bot has unread completion", () => {
+  it("marks only the latest conversation of an unread never-read Bot and respects timeRange", () => {
     const counts = computeUnifiedSessionsTabStatusCounts({
       environmentId: "env-1" as EnvironmentId,
       projects: [],
       threads: [
         makeThread({
+          id: "botvis:conv:c-old" as ThreadId,
+          projectId: "botvis-chat-project" as ProjectId,
+          createdAt: "2026-03-20T08:00:00.000Z",
+          updatedAt: "2026-03-20T10:00:00.000Z",
+          lastVisitedAt: null,
+          latestRun: {
+            status: "completed",
+            completedAt: "2026-03-20T10:00:00.000Z",
+          } as EnvironmentThreadShell["latestRun"],
+        }),
+        makeThread({
           id: "botvis:conv:c-new" as ThreadId,
           projectId: "botvis-chat-project" as ProjectId,
+          updatedAt: "2026-04-02T10:00:00.000Z",
           lastVisitedAt: null,
           latestRun: {
             status: "completed",
             completedAt: "2026-04-02T10:00:00.000Z",
+          } as EnvironmentThreadShell["latestRun"],
+        }),
+        makeThread({
+          id: "proj-stale-unread" as ThreadId,
+          projectId: "proj-1" as ProjectId,
+          createdAt: "2026-03-10T08:00:00.000Z",
+          updatedAt: "2026-03-10T10:00:00.000Z",
+          lastVisitedAt: "2026-03-10T09:00:00.000Z",
+          latestRun: {
+            status: "completed",
+            completedAt: "2026-03-10T10:00:00.000Z",
           } as EnvironmentThreadShell["latestRun"],
         }),
       ],
@@ -447,8 +472,12 @@ describe("tabStatus.logic", () => {
           hasUnreadCompletion: true,
         }),
       ],
-      conversations: [{ id: "c-new", botId: "bot-new" }],
+      conversations: [
+        { id: "c-old", botId: "bot-new", updatedAt: "2026-03-20T10:00:00.000Z" },
+        { id: "c-new", botId: "bot-new", updatedAt: "2026-04-02T10:00:00.000Z" },
+      ],
       localReadState: {},
+      timeRange: "3d",
       nowMs: Date.parse("2026-04-02T11:00:00.000Z"),
     });
 

@@ -4361,9 +4361,10 @@ export const OrchestrationV2SessionStatusFilter = Schema.Literals([
 ]);
 export type OrchestrationV2SessionStatusFilter = typeof OrchestrationV2SessionStatusFilter.Type;
 
-/** Keyset cursor for paginated session queries: pinned desc, sortAt desc, threadId asc. */
+/** Keyset cursor for paginated session queries: pinned desc, priorityRank asc, sortAt desc, threadId asc. */
 export const OrchestrationV2ThreadSessionsCursor = Schema.Struct({
   pinned: Schema.Boolean,
+  priorityRank: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 }))),
   sortAt: IsoDateTime,
   threadId: ThreadId,
 });

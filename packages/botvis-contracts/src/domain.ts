@@ -677,10 +677,12 @@ export interface BotSidebarLayout {
 }
 
 export type BotSidebarBotLayoutMode = "hybrid" | "list" | "cards";
+export type BotSidebarSessionCenterMode = "status_bar" | "inline" | "hidden";
 export type BotSidebarViewTab = "bots" | "projects" | "tasks";
 
 export interface BotSidebarAppearancePreferences {
   readonly botLayout: BotSidebarBotLayoutMode;
+  readonly sessionCenterMode?: BotSidebarSessionCenterMode | undefined;
   readonly recentSessionsEnabled: boolean;
   readonly hostSwitcherEnabled: boolean;
   readonly viewSwitcherEnabled: boolean;
@@ -689,6 +691,7 @@ export interface BotSidebarAppearancePreferences {
 
 export interface BotSidebarAppearancePatch {
   readonly botLayout?: BotSidebarBotLayoutMode | undefined;
+  readonly sessionCenterMode?: BotSidebarSessionCenterMode | undefined;
   readonly recentSessionsEnabled?: boolean | undefined;
   readonly hostSwitcherEnabled?: boolean | undefined;
   readonly viewSwitcherEnabled?: boolean | undefined;
@@ -3250,7 +3253,61 @@ export interface McpConnectorsSummary {
   scannedSources: number;
   /** Count of actionable cleanup groups (same-file duplicates, alias duplicates, legacy duplicates, or drifted configs). */
   duplicateGroupCount?: number | undefined;
+  /** Count of broken MCP config issues (missing executable paths, broken relative paths, stale app bundle paths). */
+  repairIssueCount?: number | undefined;
+  /** Count of broken MCP config issues that have a verified local replacement path and can be auto-repaired. */
+  autoFixableIssueCount?: number | undefined;
   byDomain: Record<McpConnectorDomain, number>;
+}
+
+export type McpConfigHealthIssueKind =
+  | "relative_command_path"
+  | "stale_app_bundle_path"
+  | "stale_versioned_path"
+  | "missing_binary";
+
+export interface McpConfigEnvPatch {
+  readonly key: string;
+  readonly currentValue: string;
+  readonly suggestedValue: string;
+}
+
+export interface McpConfigRepairIssue {
+  readonly id: string;
+  readonly kind: McpConfigHealthIssueKind;
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly clientLabel: string;
+  readonly scope: "user" | "project";
+  readonly configPath: string;
+  readonly projectPath: string | null;
+  readonly currentCommand: string;
+  readonly currentCwd?: string | null | undefined;
+  readonly autoFixable: boolean;
+  readonly suggestedCommand?: string | null | undefined;
+  readonly suggestedCwd?: string | null | undefined;
+  readonly envPatches?: ReadonlyArray<McpConfigEnvPatch> | undefined;
+  readonly titleEn: string;
+  readonly titleZh: string;
+  readonly summaryEn: string;
+  readonly summaryZh: string;
+}
+
+export interface McpConfigAutoRepairRecord {
+  readonly id: string;
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly clientLabel: string;
+  readonly configPath: string;
+  readonly previousCommand: string;
+  readonly repairedCommand: string;
+  readonly envKeysUpdated: string[];
+  readonly backupFile: string | null;
+  readonly repairedAt: string;
+}
+
+export interface McpConnectorsRepairSettings {
+  readonly autoRepairBrokenPaths: boolean;
 }
 
 export interface McpConnectorSourceTarget {
@@ -3313,6 +3370,9 @@ export interface McpConnectorsOrganizePlan {
   readonly driftCount: number;
   readonly sharedCount: number;
   readonly groups: McpDuplicateGroup[];
+  readonly repairIssueCount?: number | undefined;
+  readonly autoFixableCount?: number | undefined;
+  readonly repairIssues?: McpConfigRepairIssue[] | undefined;
 }
 
 export type McpOrganizeOperation =
@@ -3339,6 +3399,16 @@ export type McpOrganizeOperation =
       readonly targetClient: McpConnectorSourceClient;
       readonly targetConfigPath: string;
       readonly targetProjectPath: string | null;
+    }
+  | {
+      readonly op: "repair_path";
+      readonly serverName: string;
+      readonly client: McpConnectorSourceClient;
+      readonly configPath: string;
+      readonly projectPath: string | null;
+      readonly newCommand: string;
+      readonly newCwd?: string | null | undefined;
+      readonly envUpdates?: Readonly<Record<string, string>> | undefined;
     };
 
 export interface McpConnectorsOrganizeApplyInput {
@@ -3356,6 +3426,9 @@ export interface McpConnectorsInventoryResponse {
   connectors: McpConnectorItem[];
   summary: McpConnectorsSummary;
   scannedAt: string;
+  repairIssues?: McpConfigRepairIssue[] | undefined;
+  autoRepairs?: McpConfigAutoRepairRecord[] | undefined;
+  repairSettings?: McpConnectorsRepairSettings | undefined;
 }
 
 export interface CreateCustomMcpConnectorInput {

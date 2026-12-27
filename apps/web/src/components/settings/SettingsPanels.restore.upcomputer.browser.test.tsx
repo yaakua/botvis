@@ -113,6 +113,7 @@ describe("restoring V2 settings", () => {
     state.settings = {
       ...DEFAULT_UNIFIED_SETTINGS,
       sidebarBotLayout: "list",
+      sidebarSessionCenterMode: "hidden",
       sidebarRecentSessionsEnabled: false,
       sidebarHostSwitcherEnabled: true,
       sidebarViewSwitcherEnabled: false,
@@ -123,7 +124,7 @@ describe("restoring V2 settings", () => {
 
     expect(restore.changedSettingLabels).toEqual([
       "Bot list layout",
-      "Recent sessions",
+      "Session Center",
       "Host switcher",
       "Bottom view tabs",
     ]);
@@ -131,6 +132,7 @@ describe("restoring V2 settings", () => {
 
     expect(state.update.mock.calls[0]?.[0]).toMatchObject({
       sidebarBotLayout: "hybrid",
+      sidebarSessionCenterMode: "status_bar",
       sidebarRecentSessionsEnabled: true,
       sidebarHostSwitcherEnabled: false,
       sidebarViewSwitcherEnabled: true,

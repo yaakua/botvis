@@ -114,6 +114,11 @@ import { installAppUpdateChecks } from "./features/updates/app-updates";
 import { installNativeAppUpdateChecks } from "./features/updates/native-app-updates";
 import { installRelayUpdateUrlSync } from "./features/updates/relay-update-sync";
 import { installMobileTelemetryPings } from "./features/telemetry/mobileTelemetry";
+import { isChinaAndroidBuild } from "./features/compliance/cnCompliance";
+import {
+  ChinaPrivacyConsentScreen,
+  useChinaPrivacyConsentGate,
+} from "./features/compliance/ChinaPrivacyConsentGate";
 
 import "../global.css";
 
@@ -207,6 +212,8 @@ function handleNavigationReady(): void {
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
+const deferNetworkServicesForCnConsent = isChinaAndroidBuild();
+
 const appServiceDisposers = [
   installUiRuntimeMemoryWarningGc(),
   subscribeComposerDraftModelReconciliation({
@@ -225,10 +232,14 @@ const appServiceDisposers = [
   installAgentNotificationNavigation(linkToAppPath),
   installAppIconBadgeSync(),
   installAppShortcuts(linkToAppPath),
-  installRelayUpdateUrlSync(),
-  installAppUpdateChecks(),
-  installNativeAppUpdateChecks(),
-  installMobileTelemetryPings(),
+  ...(deferNetworkServicesForCnConsent
+    ? []
+    : [
+        installRelayUpdateUrlSync(),
+        installAppUpdateChecks(),
+        installNativeAppUpdateChecks(),
+        installMobileTelemetryPings(),
+      ]),
   installShowcaseCapture(rootPathnameFromState),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
@@ -309,6 +320,21 @@ export default function App() {
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
+  const cnConsent = useChinaPrivacyConsentGate();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- installs deferred background network services only after explicit CN privacy consent
+  useEffect(() => {
+    if (!cnConsent.required || !cnConsent.consented) return;
+    const disposers = [
+      installRelayUpdateUrlSync(),
+      installAppUpdateChecks(),
+      installNativeAppUpdateChecks(),
+      installMobileTelemetryPings(),
+    ];
+    return () => {
+      for (const dispose of disposers) dispose();
+    };
+  }, [cnConsent.required, cnConsent.consented]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- matches the Android navigation bar to the app theme, as StatusBar does for the status bar
   useEffect(() => {
@@ -317,6 +343,23 @@ function AppContent() {
       "T3NativeControls",
     ).setNavigationBarStyle(themeAppearance === "light");
   }, [themeAppearance]);
+
+  if (cnConsent.required && !cnConsent.consented) {
+    return (
+      <GestureHandlerRootView className="flex-1">
+        <SafeAreaProvider>
+          <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
+          {cnConsent.ready ? (
+            <ChinaPrivacyConsentScreen
+              onAccept={() => void cnConsent.accept()}
+              onDeclineAndExit={cnConsent.declineAndExit}
+            />
+          ) : null}
+          <SplashScreenCoordinator />
+        </SafeAreaProvider>
+      </GestureHandlerRootView>
+    );
+  }
 
   return (
     <>

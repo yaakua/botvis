@@ -1,5 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { threadAttentionPriorityRank } from "@t3tools/client-runtime/state/thread-attention-badge";
 
 import {
   hasUnseenCompletion,
@@ -105,10 +106,10 @@ function parseTimestamp(value: string | null | undefined): number {
 }
 
 function statusSortRank(classification: SidebarThreadFilterClassification): number {
-  if (classification.isAwaitingAction) return 0;
-  if (classification.isRunning) return 1;
-  if (classification.isUnread) return 2;
-  return 3;
+  if (classification.isAwaitingAction) return threadAttentionPriorityRank("attention");
+  if (classification.isRunning) return threadAttentionPriorityRank("running");
+  if (classification.isUnread) return threadAttentionPriorityRank("unread");
+  return threadAttentionPriorityRank("idle");
 }
 
 export function sortSidebarProjectThreads<T extends EnvironmentThreadShell>(
@@ -138,7 +139,19 @@ export function sortSidebarThreads<T extends EnvironmentThreadShell>(
   sortMode: SidebarThreadSortMode,
   classifications: ReadonlyMap<string, SidebarThreadFilterClassification>,
 ): ReadonlyArray<T> {
-  if (sortMode === "recent" || threads.length <= 1) return threads;
+  if (threads.length <= 1) return threads;
+  if (sortMode === "recent") {
+    const rankOf = (thread: T): number => {
+      if (thread.pinnedAt != null) return -1;
+      const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+      const classified = classifications.get(key);
+      return classified ? statusSortRank(classified) : 3;
+    };
+    return threads
+      .map((thread, index) => ({ thread, index, rank: rankOf(thread) }))
+      .sort((left, right) => left.rank - right.rank || left.index - right.index)
+      .map(({ thread }) => thread);
+  }
   return [...threads].sort((left, right) => {
     if (sortMode === "status") {
       const leftKey = scopedThreadKey(scopeThreadRef(left.environmentId, left.id));

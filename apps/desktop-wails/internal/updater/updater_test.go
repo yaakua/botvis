@@ -1294,3 +1294,29 @@ func TestSetWebOTAVersionBroadcastsChanges(t *testing.T) {
 		t.Fatal("timed out waiting for WebOTAVersion broadcast")
 	}
 }
+
+func TestBuildDarwinApplyScriptLaunchesProgressUIAfterAppExits(t *testing.T) {
+	script := buildDarwinApplyScript(
+		4242,
+		"/tmp/stage/Botvis.app",
+		"/Applications/Botvis.app",
+		"/Applications/Botvis.app.botvis-backup-4242",
+		"/tmp/stage",
+		"/tmp/apply-update-4242.sh",
+		"/tmp/progress-4242.status",
+		"/tmp/botvis-progress-ui-4242",
+		"26.1227.5",
+	)
+
+	waitIdx := strings.Index(script, `while kill -0 "$PID"`)
+	launchIdx := strings.Index(script, `"$HELPER_BIN" --update --status-file "$STATUS_FILE" --version "$TARGET_VERSION"`)
+	if waitIdx < 0 || launchIdx < 0 {
+		t.Fatalf("expected wait loop and helper launch in darwin apply script:\n%s", script)
+	}
+	if launchIdx <= waitIdx {
+		t.Fatalf("expected progress UI helper to launch only AFTER old app PID exits (waitIdx=%d, launchIdx=%d)", waitIdx, launchIdx)
+	}
+	if !strings.Contains(script, `TARGET_VERSION='26.1227.5'`) {
+		t.Fatalf("expected TARGET_VERSION to be quoted in script:\n%s", script)
+	}
+}

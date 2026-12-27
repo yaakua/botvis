@@ -19,6 +19,7 @@ describe("sidebarAppearanceSync.logic", () => {
     const patch = sidebarAppearanceToClientSettingsPatch(extracted);
     expect(patch).toEqual({
       sidebarBotLayout: "hybrid",
+      sidebarSessionCenterMode: "status_bar",
       sidebarRecentSessionsEnabled: true,
       sidebarHostSwitcherEnabled: false,
       sidebarViewSwitcherEnabled: true,
@@ -36,6 +37,7 @@ describe("sidebarAppearanceSync.logic", () => {
     });
     expect(normalized).toEqual({
       botLayout: "hybrid",
+      sessionCenterMode: "hidden",
       recentSessionsEnabled: false,
       hostSwitcherEnabled: true,
       viewSwitcherEnabled: false,

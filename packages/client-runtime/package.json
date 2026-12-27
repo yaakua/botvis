@@ -427,6 +427,10 @@
       "types": "./src/state/sessionQuickSwitch.ts",
       "default": "./src/state/sessionQuickSwitch.ts"
     },
+    "./state/session-center": {
+      "types": "./src/state/sessionCenter.ts",
+      "default": "./src/state/sessionCenter.ts"
+    },
     "./state/task-run-badges": {
       "types": "./src/state/taskRunBadges.ts",
       "default": "./src/state/taskRunBadges.ts"

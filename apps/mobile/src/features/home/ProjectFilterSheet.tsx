@@ -14,17 +14,28 @@ import { cn } from "../../lib/cn";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { formatWorkspacePathTail } from "../botvis/ProjectSessionsSheet";
 import type { HomeListFilterMenuProject } from "./home-list-filter-menu";
-import { filterProjectFilterOptions, sortProjectFilterOptions } from "./projectFilterSheet.logic";
+import {
+  BOT_SESSIONS_FILTER_KEY,
+  filterProjectFilterOptions,
+  sortProjectFilterOptions,
+  type BotFilterOptionSummary,
+} from "./projectFilterSheet.logic";
 
 type ProjectFilterTab = "all" | "active";
 
 type ProjectFilterRowItem =
   | { readonly kind: "all"; readonly key: "__all__"; readonly totalSessions: number }
+  | {
+      readonly kind: "bots";
+      readonly key: typeof BOT_SESSIONS_FILTER_KEY;
+      readonly summary: BotFilterOptionSummary;
+    }
   | { readonly kind: "project"; readonly key: string; readonly project: HomeListFilterMenuProject };
 
 export interface ProjectFilterSheetProps {
   readonly visible: boolean;
   readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
+  readonly botSummary?: BotFilterOptionSummary | undefined;
   readonly selectedProjectKey: string | null;
   readonly onSelect: (projectKey: string | null) => void;
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
@@ -39,19 +50,29 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
 
   const sortedProjects = useMemo(() => sortProjectFilterOptions(props.projects), [props.projects]);
 
+  const botSummary: BotFilterOptionSummary = props.botSummary ?? {
+    sessionCount: 0,
+    activeCount: 0,
+    abnormalCount: 0,
+    unreadCount: 0,
+  };
+  const botHasActivity =
+    botSummary.abnormalCount + botSummary.activeCount + botSummary.unreadCount > 0;
   const activeProjectsCount = useMemo(
     () =>
       sortedProjects.filter(
         (project) =>
           (project.abnormalCount ?? 0) + (project.activeCount ?? 0) + (project.unreadCount ?? 0) >
           0,
-      ).length,
-    [sortedProjects],
+      ).length + (botHasActivity ? 1 : 0),
+    [botHasActivity, sortedProjects],
   );
 
   const totalSessions = useMemo(
-    () => sortedProjects.reduce((sum, project) => sum + (project.sessionCount ?? 0), 0),
-    [sortedProjects],
+    () =>
+      sortedProjects.reduce((sum, project) => sum + (project.sessionCount ?? 0), 0) +
+      botSummary.sessionCount,
+    [botSummary.sessionCount, sortedProjects],
   );
 
   const scopedProjects = useMemo(
@@ -73,16 +94,48 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
     [scopedProjects, query],
   );
 
+  const botRowMatchesQuery = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) return true;
+    return (
+      "bot".includes(normalized) ||
+      "bot sessions".includes(normalized) ||
+      "bot 会话".includes(normalized) ||
+      "机器人".includes(normalized) ||
+      "ai".includes(normalized)
+    );
+  }, [query]);
+
+  const hasBotRowInAll =
+    botSummary.sessionCount > 0 ||
+    props.selectedProjectKey === BOT_SESSIONS_FILTER_KEY ||
+    props.botSummary !== undefined;
+  const totalFilterItems = sortedProjects.length + (hasBotRowInAll ? 1 : 0);
+
   const rows = useMemo<ReadonlyArray<ProjectFilterRowItem>>(() => {
     const items: ProjectFilterRowItem[] = [];
     if (query.trim().length === 0 && filterTab === "all") {
       items.push({ kind: "all", key: "__all__", totalSessions });
     }
+    const showBotRow =
+      botRowMatchesQuery && (filterTab === "all" || botHasActivity) && hasBotRowInAll;
+    if (showBotRow) {
+      items.push({ kind: "bots", key: BOT_SESSIONS_FILTER_KEY, summary: botSummary });
+    }
     for (const project of filteredProjects) {
       items.push({ kind: "project", key: project.key, project });
     }
     return items;
-  }, [filterTab, filteredProjects, query, totalSessions]);
+  }, [
+    botHasActivity,
+    botRowMatchesQuery,
+    botSummary,
+    filterTab,
+    filteredProjects,
+    hasBotRowInAll,
+    query,
+    totalSessions,
+  ]);
 
   const handleClose = () => {
     setQuery("");
@@ -136,12 +189,12 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                   numberOfLines={1}
                   className="font-t3-bold text-foreground"
                 >
-                  {t("Select project", "选择项目")}
+                  {t("Filter by project or Bot", "选择项目或 Bot")}
                 </Text>
                 <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
                   {t(
-                    `${props.projects.length} projects · Tap to filter or + to start a session`,
-                    `共 ${props.projects.length} 个项目 · 点击筛选会话，点 + 直接新建`,
+                    `Bots + ${props.projects.length} projects · Tap to filter or + to start a session`,
+                    `Bot 会话 + ${props.projects.length} 个项目 · 点击筛选，点 + 直接新建`,
                   )}
                 </Text>
               </View>
@@ -181,7 +234,7 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                 ) : null}
               </View>
 
-              {activeProjectsCount > 0 && activeProjectsCount < sortedProjects.length ? (
+              {activeProjectsCount > 0 && activeProjectsCount < totalFilterItems ? (
                 <View className="flex-row items-center gap-1.5">
                   <Pressable
                     accessibilityRole="button"
@@ -204,7 +257,7 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                         filterTab === "all" ? "text-primary" : "text-foreground-secondary",
                       )}
                     >
-                      {t(`All (${sortedProjects.length})`, `全部 (${sortedProjects.length})`)}
+                      {t(`All (${totalFilterItems})`, `全部 (${totalFilterItems})`)}
                     </Text>
                   </Pressable>
                   <Pressable
@@ -293,7 +346,7 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                             )}
                             numberOfLines={1}
                           >
-                            {gt("All projects")}
+                            {t("All · Bots & Projects", "全部（Bot + 项目）")}
                           </Text>
                         </View>
                         {item.totalSessions > 0 ? (
@@ -311,6 +364,98 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                             tintColorClassName="accent-primary"
                           />
                         ) : null}
+                      </Pressable>
+                    );
+                  }
+
+                  if (item.kind === "bots") {
+                    const selected = props.selectedProjectKey === BOT_SESSIONS_FILTER_KEY;
+                    const { abnormalCount, activeCount, unreadCount, sessionCount } = item.summary;
+                    return (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("Bot Sessions", "Bot 会话")}
+                        accessibilityState={{ selected }}
+                        onPress={() => handlePick(BOT_SESSIONS_FILTER_KEY)}
+                        className={cn(
+                          "mb-1.5 flex-row items-center gap-3 rounded-xl px-3 py-2.5 active:opacity-75",
+                          selected ? "bg-subtle-strong" : "bg-transparent",
+                        )}
+                      >
+                        <View className="size-8 items-center justify-center rounded-lg bg-primary/10">
+                          <SymbolView name="robot" size={16} tintColorClassName="accent-primary" />
+                        </View>
+                        <View className="min-w-0 flex-1 gap-0.5">
+                          <Text
+                            textRole="body"
+                            className={cn(
+                              "text-[15px]",
+                              selected
+                                ? "font-t3-semibold text-foreground"
+                                : "font-t3-medium text-foreground",
+                            )}
+                            numberOfLines={1}
+                          >
+                            {t("Bot Sessions", "Bot 会话")}
+                          </Text>
+                          <Text
+                            textRole="micro"
+                            className="text-foreground-tertiary"
+                            numberOfLines={1}
+                          >
+                            {t("All Bot conversations & tasks", "查看全部 Bot 对话与运行中会话")}
+                          </Text>
+                        </View>
+                        <View className="shrink-0 flex-row items-center gap-1.5">
+                          {abnormalCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
+                              >
+                                {abnormalCount}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {unreadCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
+                              >
+                                {unreadCount}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {activeCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
+                              >
+                                {activeCount}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {sessionCount > 0 ? (
+                            <Text
+                              textRole="caption"
+                              className="min-w-[16px] text-right tabular-nums text-foreground-tertiary"
+                            >
+                              {sessionCount}
+                            </Text>
+                          ) : null}
+                          {selected ? (
+                            <SymbolView
+                              name="checkmark.circle.fill"
+                              size={18}
+                              tintColorClassName="accent-primary"
+                            />
+                          ) : null}
+                        </View>
                       </Pressable>
                     );
                   }
@@ -398,17 +543,6 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                               </Text>
                             </View>
                           ) : null}
-                          {activeCount > 0 ? (
-                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
-                              <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
-                              <Text
-                                textRole="micro"
-                                className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
-                              >
-                                {activeCount}
-                              </Text>
-                            </View>
-                          ) : null}
                           {unreadCount > 0 ? (
                             <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
                               <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
@@ -417,6 +551,17 @@ export function ProjectFilterSheet(props: ProjectFilterSheetProps) {
                                 className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
                               >
                                 {unreadCount}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {activeCount > 0 ? (
+                            <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                              <View className="size-1.5 rounded-full bg-adaptive-sky-600-400" />
+                              <Text
+                                textRole="micro"
+                                className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
+                              >
+                                {activeCount}
                               </Text>
                             </View>
                           ) : null}

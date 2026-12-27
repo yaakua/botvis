@@ -18,6 +18,7 @@ import {
   SparklesIcon,
   TerminalIcon,
   Trash2Icon,
+  WrenchIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -26,6 +27,8 @@ import {
   type BotvisCapabilityConfigMap,
   type ManagedConnectorAction,
   type ManagedConnectorLifecycleState,
+  type McpConfigAutoRepairRecord,
+  type McpConfigRepairIssue,
   type McpConnectorDomain,
   type McpConnectorItem,
   type McpConnectorSourceRef,
@@ -33,6 +36,7 @@ import {
   type McpConnectorsInventoryResponse,
   type McpConnectorStatus,
   type McpConnectorTransport,
+  type McpOrganizeOperation,
 } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -275,6 +279,8 @@ export function BotvisConnectorsContent({
   const [newKeyValues, setNewKeyValues] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
+  const [recentAutoRepairs, setRecentAutoRepairs] = useState<McpConfigAutoRepairRecord[]>([]);
+  const [repairingAll, setRepairingAll] = useState(false);
 
   const loadSeqRef = useRef(0);
 
@@ -294,6 +300,9 @@ export function BotvisConnectorsContent({
         ]);
         if (seq !== loadSeqRef.current) return;
         setInventory(res);
+        if (res.autoRepairs && res.autoRepairs.length > 0) {
+          setRecentAutoRepairs(res.autoRepairs);
+        }
         setSelectedConnector((prev) =>
           prev ? (res.connectors.find((c) => c.id === prev.id) ?? null) : null,
         );
@@ -323,6 +332,22 @@ export function BotvisConnectorsContent({
   useBotvisRefreshEffect(refreshLoader);
 
   const connectors = inventory?.connectors ?? [];
+  const repairIssues = useMemo(() => inventory?.repairIssues ?? [], [inventory?.repairIssues]);
+  const autoFixableIssues = useMemo(
+    () => repairIssues.filter((issue) => issue.autoFixable && Boolean(issue.suggestedCommand)),
+    [repairIssues],
+  );
+  const repairIssuesByServer = useMemo(() => {
+    const map = new Map<string, McpConfigRepairIssue[]>();
+    for (const issue of repairIssues) {
+      const key = issue.serverName.trim().toLowerCase();
+      const list = map.get(key) ?? [];
+      list.push(issue);
+      map.set(key, list);
+    }
+    return map;
+  }, [repairIssues]);
+  const autoRepairEnabled = inventory?.repairSettings?.autoRepairBrokenPaths ?? true;
   const summary = inventory?.summary ?? {
     total: 0,
     officialCount: 0,
@@ -332,6 +357,8 @@ export function BotvisConnectorsContent({
     disabledCount: 0,
     scannedSources: 0,
     duplicateGroupCount: 0,
+    repairIssueCount: 0,
+    autoFixableIssueCount: 0,
   };
 
   const sourceClients = useMemo(() => collectDetectedSourceClients(connectors), [connectors]);
@@ -724,10 +751,140 @@ export function BotvisConnectorsContent({
     }
   };
 
-  const duplicateBadgeCount = summary.duplicateGroupCount ?? 0;
+  const handleToggleAutoRepair = async (enabled: boolean) => {
+    setBusyId("repair-settings");
+    setNotice(null);
+    try {
+      await api.updateMcpConnectorsRepairSettings({ autoRepairBrokenPaths: enabled });
+      setNotice({
+        kind: "ok",
+        text: enabled
+          ? t(
+              "Auto-repair enabled. Botvis will automatically repair broken MCP executable paths with local 0600 backups.",
+              "已开启自动修复：Botvis 扫描连接器时将自动修复失效的 MCP 启动路径（修改前自动本地 0600 备份）。",
+            )
+          : t(
+              "Auto-repair paused. Broken paths will still be detected for manual 1-click repair.",
+              "已暂停自动修复：仍会检测并提示失效路径，由你手动点击一键修复。",
+            ),
+      });
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRepairIssuesNow = async (issuesToFix: ReadonlyArray<McpConfigRepairIssue>) => {
+    const ops: McpOrganizeOperation[] = [];
+    for (const issue of issuesToFix) {
+      if (!issue.autoFixable || !issue.suggestedCommand) continue;
+      const envUpdates: Record<string, string> = {};
+      for (const patch of issue.envPatches ?? []) {
+        envUpdates[patch.key] = patch.suggestedValue;
+      }
+      ops.push({
+        op: "repair_path",
+        serverName: issue.serverName,
+        client: issue.client,
+        configPath: issue.configPath,
+        projectPath: issue.projectPath,
+        newCommand: issue.suggestedCommand,
+        ...(issue.suggestedCwd ? { newCwd: issue.suggestedCwd } : {}),
+        ...(Object.keys(envUpdates).length > 0 ? { envUpdates } : {}),
+      });
+    }
+    if (ops.length === 0) return;
+    setRepairingAll(true);
+    setNotice(null);
+    try {
+      const res = await api.applyMcpConnectorsOrganize(ops);
+      if (!res.ok && res.errors.length > 0) {
+        setNotice({
+          kind: "error",
+          text: res.errors.map((e) => `${e.target}: ${e.message}`).join("; "),
+        });
+      } else {
+        setNotice({
+          kind: "ok",
+          text: t(
+            `Repaired ${res.appliedCount} broken MCP config(s) with local 0600 backup(s).`,
+            `已自动修复 ${res.appliedCount} 项失效的 MCP 路径，并在修改前保存了本地 0600 备份。`,
+          ),
+        });
+      }
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setRepairingAll(false);
+    }
+  };
+
+  const handleDisableBrokenIssue = async (issue: McpConfigRepairIssue) => {
+    setBusyId(issue.id);
+    setNotice(null);
+    try {
+      const res = await api.toggleMcpConnectorSources(
+        [
+          {
+            serverName: issue.serverName,
+            client: issue.client,
+            configPath: issue.configPath,
+            projectPath: issue.projectPath,
+          },
+        ],
+        false,
+      );
+      if (!res.ok && res.errors.length > 0) {
+        setNotice({
+          kind: "error",
+          text: res.errors.map((e) => `${e.target}: ${e.message}`).join("; "),
+        });
+      } else {
+        setNotice({
+          kind: "ok",
+          text: t(
+            `Disabled missing MCP "${issue.serverName}" in ${issue.clientLabel} (reversible).`,
+            `已临时禁用 ${issue.clientLabel} 中缺失启动文件的「${issue.serverName}」（随时可恢复）。`,
+          ),
+        });
+      }
+      await loadInventory({ silent: true });
+    } catch (err) {
+      setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const duplicateBadgeCount = (summary.duplicateGroupCount ?? 0) + (summary.repairIssueCount ?? 0);
 
   const headerActions = (
     <div className="flex flex-wrap items-center gap-1.5">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border/80 bg-background px-2 text-[11px] font-medium text-foreground">
+              <Switch
+                checked={autoRepairEnabled}
+                disabled={loading || busyId === "repair-settings"}
+                data-mcp-auto-repair-toggle=""
+                aria-label={t("Auto-repair broken paths", "发现失效路径时自动修复")}
+                onCheckedChange={(checked) => void handleToggleAutoRepair(checked)}
+              />
+              <span>{t("Auto-repair", "自动修复")}</span>
+            </label>
+          }
+        />
+        <TooltipPopup>
+          {t(
+            "Automatically repair broken local MCP executable paths on scan (0600 backup saved before any edit).",
+            "感知连接器时自动修复失效的本机 MCP 启动路径（任何修改前均自动保存 0600 备份）。",
+          )}
+        </TooltipPopup>
+      </Tooltip>
       <Button
         size="xs"
         variant="outline"
@@ -797,6 +954,165 @@ export function BotvisConnectorsContent({
         </div>
         {embedded ? headerActions : null}
       </div>
+
+      {/* Auto-repaired paths confirmation banner */}
+      {recentAutoRepairs.length > 0 ? (
+        <div
+          data-mcp-auto-repaired-banner=""
+          className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/8 px-3.5 py-3 text-xs"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-emerald-800 dark:text-emerald-300">
+              <WrenchIcon className="size-3.5 shrink-0" />
+              <span>
+                {t(
+                  `Botvis automatically repaired ${recentAutoRepairs.length} broken MCP path(s) (0600 backup saved):`,
+                  `Botvis 已自动修复 ${recentAutoRepairs.length} 个失效的 MCP 启动路径（修改前已自动本地 0600 备份）：`,
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRecentAutoRepairs([])}
+              className="cursor-pointer text-emerald-700/75 hover:text-emerald-900 dark:text-emerald-300"
+              aria-label={t("Dismiss", "关闭提示")}
+            >
+              <XIcon className="size-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1">
+            {recentAutoRepairs.map((rec) => (
+              <div
+                key={`${rec.id}:${rec.repairedAt}`}
+                className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-emerald-500/20 bg-background/80 px-2.5 py-1.5 font-mono text-[11px]"
+              >
+                <span className="font-semibold text-foreground">{rec.serverName}</span>
+                <Badge variant="outline" size="sm">
+                  {rec.clientLabel}
+                </Badge>
+                <span className="truncate text-muted-foreground line-through">
+                  {rec.previousCommand}
+                </span>
+                <span className="text-emerald-700 dark:text-emerald-400">
+                  → {rec.repairedCommand}
+                </span>
+                {rec.envKeysUpdated.length > 0 ? (
+                  <span className="text-[10px] text-muted-foreground">
+                    {t(
+                      `(+${rec.envKeysUpdated.length} env)`,
+                      `（同步修复 ${rec.envKeysUpdated.length} 项环境变量）`,
+                    )}
+                  </span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Broken MCP startup paths & auto-repair diagnostics banner */}
+      {repairIssues.length > 0 ? (
+        <div
+          data-mcp-repair-issues-banner=""
+          className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3.5 py-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-amber-900 dark:text-amber-300">
+              <WrenchIcon className="size-3.5 shrink-0" />
+              <span>
+                {t(
+                  `Detected ${repairIssues.length} broken MCP executable path(s) (os error 2 / ENOENT)`,
+                  `检测到 ${repairIssues.length} 项 MCP 启动路径异常（os error 2 / 文件不存在）`,
+                )}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {autoFixableIssues.length > 0 ? (
+                <Button
+                  size="xs"
+                  data-mcp-repair-all-button=""
+                  disabled={repairingAll}
+                  onClick={() => void handleRepairIssuesNow(autoFixableIssues)}
+                >
+                  <WrenchIcon className="size-3" />
+                  <span>
+                    {repairingAll
+                      ? t("Repairing...", "修复中...")
+                      : t(
+                          `Repair all (${autoFixableIssues.length})`,
+                          `一键修复 (${autoFixableIssues.length})`,
+                        )}
+                  </span>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            {repairIssues.map((issue) => (
+              <div
+                key={issue.id}
+                data-mcp-repair-row={issue.serverName}
+                className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-500/25 bg-background/90 px-2.5 py-2"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <code className="font-mono font-medium text-foreground">
+                      {issue.serverName}
+                    </code>
+                    <Badge variant="outline" size="sm">
+                      {issue.clientLabel}
+                    </Badge>
+                    {issue.autoFixable ? (
+                      <Badge variant="success" size="sm">
+                        {t("Auto-repairable", "可自动修复")}
+                      </Badge>
+                    ) : (
+                      <Badge variant="warning" size="sm">
+                        {t("Missing binary", "未找到替代文件")}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {locale === "zh" ? issue.summaryZh : issue.summaryEn}
+                  </p>
+                  <div className="space-y-0.5 font-mono text-[10px]">
+                    <div className="truncate text-destructive/85 line-through">
+                      {issue.currentCommand}
+                    </div>
+                    {issue.suggestedCommand ? (
+                      <div className="truncate text-emerald-700 dark:text-emerald-400">
+                        → {issue.suggestedCommand}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {issue.autoFixable ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={repairingAll}
+                      onClick={() => void handleRepairIssuesNow([issue])}
+                    >
+                      {t("Repair", "修复")}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={busyId === issue.id}
+                      onClick={() => void handleDisableBrokenIssue(issue)}
+                    >
+                      {t("Disable", "临时禁用")}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {/* Session-unavailable MCP servers banner */}
       {normalizedUnavailableList.length > 0 ? (
@@ -1166,6 +1482,8 @@ export function BotvisConnectorsContent({
                   item,
                   unavailableNameSet,
                 );
+                const itemRepairIssues =
+                  repairIssuesByServer.get(item.name.trim().toLowerCase()) ?? [];
 
                 return (
                   <TableRow
@@ -1179,6 +1497,16 @@ export function BotvisConnectorsContent({
                       <div className="flex flex-col gap-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-foreground">{title}</span>
+                          {itemRepairIssues.length > 0 ? (
+                            <Badge variant="warning" size="sm" className="gap-1">
+                              <WrenchIcon className="size-2.5" />
+                              <span>
+                                {itemRepairIssues.some((i) => i.autoFixable)
+                                  ? t("Broken path (fixable)", "路径失效 · 可修复")
+                                  : t("Missing binary", "启动文件缺失")}
+                              </span>
+                            </Badge>
+                          ) : null}
                           {isSessionUnavailable ? (
                             <Badge variant="warning" size="sm" className="gap-1">
                               <AlertTriangleIcon className="size-2.5" />

@@ -1542,6 +1542,24 @@ const layerToolExposure = Layer.effect(
 );
 
 /**
+ * Registers a global `tools/list` visibility predicate on the MCP server.
+ * Product toolkits use this instead of importing Effect's `McpServer` directly.
+ */
+export const toolListVisibility = <R = never, E = never>(
+  makePredicate: Effect.Effect<(toolName: string) => Effect.Effect<boolean>, E, R>,
+) =>
+  McpServer.visibility(
+    Effect.gen(function* () {
+      const predicate = yield* makePredicate;
+      return Effect.fnUntraced(function* ({ method, target }: McpServer.MiddlewareOptions) {
+        if (method !== "tools/list") return true;
+        return yield* predicate(target);
+      });
+    }),
+    { global: true },
+  );
+
+/**
  * A provider session that sends `MCP_TOOL_EXPOSURE_HEADER: deferred` lists only
  * the direct tools and what its thread's `tool_search` calls loaded; `core` lists all
  * but the search-only groups. Calls are never gated, and every other client lists

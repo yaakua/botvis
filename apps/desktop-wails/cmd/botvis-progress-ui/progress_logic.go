@@ -128,6 +128,31 @@ func parseStatusPayload(raw string) (stage string, explicitPct float64, hasPct b
 	return trimmed, 0, false
 }
 
+// seedInitialProgress computes the starting stage and progress percentages from an optional
+// pre-populated status payload (for example, when macOS launches the post-quit card at 95%).
+func seedInitialProgress(raw string) (stage string, targetPct, displayedPct float64) {
+	stage = "preparing"
+	targetPct = 4
+	displayedPct = 2
+
+	parsedStage, explicitPct, hasPct := parseStatusPayload(raw)
+	if parsedStage == "" || strings.EqualFold(parsedStage, "abort") || strings.EqualFold(parsedStage, "error") {
+		return stage, targetPct, displayedPct
+	}
+	stage = parsedStage
+	if hasPct && explicitPct > targetPct {
+		targetPct = explicitPct
+	}
+	targetPct = computeTargetPercent(stage, 0, 0, targetPct)
+	if targetPct > 10 {
+		displayedPct = targetPct - 3
+		if displayedPct < 2 {
+			displayedPct = 2
+		}
+	}
+	return stage, targetPct, displayedPct
+}
+
 func computeTargetPercent(stage string, nsisPos, nsisRange int, prevTarget float64) float64 {
 	s := strings.ToLower(strings.TrimSpace(stage))
 	switch s {

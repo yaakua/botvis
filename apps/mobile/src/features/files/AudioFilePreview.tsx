@@ -2,8 +2,9 @@ import { Button } from "../../components/ui/Button";
 import { useAudioPlayerStatus } from "expo-audio";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useState } from "react";
-import { AppState, View } from "react-native";
+import { AppState, Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { useFullscreenVideoOpen, useMediaAudioSessionHold } from "../../lib/videoAudioSession";
 import { createAudioPlaybackSession } from "../../lib/audioSession";
 import { usePlaybackAudioPlayer } from "../voice-input/usePlaybackAudioPlayer";
@@ -20,6 +21,7 @@ export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
   const [playbackRequested, setPlaybackRequested] = useState(false);
   const playback = createAudioPlaybackSession(player, false, setPlaybackRequested);
   const [seekError, setSeekError] = useState(false);
+  const [trackWidth, setTrackWidth] = useState(0);
   // Video teardown deactivates the shared iOS session, which would stop this player.
   useMediaAudioSessionHold(status.playing);
   const fullscreenVideoOpen = useFullscreenVideoOpen();
@@ -42,11 +44,51 @@ export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
     setSeekError(false);
     void player.seekTo(seconds).catch(() => setSeekError(true));
   };
+  const progress =
+    status.duration > 0 ? Math.min(1, Math.max(0, status.currentTime / status.duration)) : 0;
+  const canSeek = status.isLoaded && status.duration > 0 && !status.error;
   return (
-    <View className="flex-1 items-center justify-center gap-5 p-6">
-      <Text className="text-foreground-muted">
-        {timestamp(status.currentTime)} / {timestamp(status.duration)}
-      </Text>
+    <View className="flex-1 items-center justify-center gap-6 p-6">
+      <View className="h-20 w-20 items-center justify-center rounded-3xl border border-border bg-card">
+        <SymbolView name="headphones" size={34} tintColorClassName="accent-primary" />
+      </View>
+      <View className="w-full max-w-[320px] gap-1.5">
+        <Pressable
+          accessibilityRole="progressbar"
+          accessibilityValue={{ min: 0, max: status.duration || 0, now: status.currentTime }}
+          disabled={!canSeek}
+          hitSlop={8}
+          onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
+          onPress={(event) => {
+            if (!canSeek || trackWidth <= 0) return;
+            const ratio = Math.min(1, Math.max(0, event.nativeEvent.locationX / trackWidth));
+            seek(ratio * status.duration);
+          }}
+          className="h-5 justify-center"
+        >
+          <View className="h-2 w-full overflow-hidden rounded-full bg-foreground-muted/25">
+            <View
+              className="h-full rounded-full bg-primary"
+              style={{ width: `${progress * 100}%` }}
+            />
+          </View>
+          {status.isLoaded ? (
+            <View
+              pointerEvents="none"
+              className="absolute h-3.5 w-3.5 rounded-full bg-primary"
+              style={{ left: `${progress * 100}%`, marginLeft: -7 }}
+            />
+          ) : null}
+        </Pressable>
+        <View className="flex-row items-center justify-between">
+          <Text className="text-xs text-foreground-muted" style={{ fontVariant: ["tabular-nums"] }}>
+            {timestamp(status.currentTime)}
+          </Text>
+          <Text className="text-xs text-foreground-muted" style={{ fontVariant: ["tabular-nums"] }}>
+            {status.isLoaded && status.duration > 0 ? timestamp(status.duration) : "--:--"}
+          </Text>
+        </View>
+      </View>
       <View className="flex-row items-center gap-4">
         <Button
           label="−15s"

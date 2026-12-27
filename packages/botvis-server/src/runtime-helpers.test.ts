@@ -817,6 +817,7 @@ describe("botSidebarPreferences appearance sync", () => {
     });
     expect(first.appearance).toEqual({
       botLayout: "cards",
+      sessionCenterMode: "hidden",
       recentSessionsEnabled: false,
       hostSwitcherEnabled: false,
       viewSwitcherEnabled: true,
@@ -832,13 +833,15 @@ describe("botSidebarPreferences appearance sync", () => {
     // Partial appearance patch merges onto stored appearance.
     const second = cp.updateBotSidebarPreferences({
       appearance: {
+        sessionCenterMode: "inline",
         hostSwitcherEnabled: true,
         viewSwitcherEnabled: false,
       },
     });
     expect(second.appearance).toEqual({
       botLayout: "cards",
-      recentSessionsEnabled: false,
+      sessionCenterMode: "inline",
+      recentSessionsEnabled: true,
       hostSwitcherEnabled: true,
       viewSwitcherEnabled: false,
       hiddenViewModes: ["tasks"],

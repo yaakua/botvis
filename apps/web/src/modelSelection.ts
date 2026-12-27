@@ -75,6 +75,8 @@ export interface AppModelOption {
   channelLabel?: string;
   channelRouteKey?: string;
   channelBaseModel?: string;
+  channelDescription?: string;
+  isDefaultChannel?: boolean;
   isCustom: boolean;
   isDefault?: boolean;
   isLegacy?: boolean;
@@ -120,6 +122,8 @@ function toAppModelOption(
   if (model.channelLabel) option.channelLabel = model.channelLabel;
   if (model.channelBaseModel) option.channelBaseModel = model.channelBaseModel;
   if (model.channelRouteKey) option.channelRouteKey = model.channelRouteKey;
+  if (model.channelDescription) option.channelDescription = model.channelDescription;
+  if (model.isDefaultChannel !== undefined) option.isDefaultChannel = model.isDefaultChannel;
   if (model.isDefault) option.isDefault = true;
   if (model.isLegacy) option.isLegacy = true;
   return option;

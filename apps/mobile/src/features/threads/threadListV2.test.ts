@@ -412,6 +412,76 @@ describe("buildThreadListV2Items", () => {
     expect(layout.snoozedCount).toBe(1);
   });
 
+  it("places attention, running, and unread threads ahead of newer read threads", () => {
+    const layout = buildThreadListV2Items({
+      threads: [
+        makeThread({
+          id: ThreadId.make("read-newest"),
+          title: "Read newest",
+          createdAt: "2026-06-01T12:00:00.000Z",
+          lastVisitedAt: "2026-06-01T12:10:00.000Z",
+          latestRun: {
+            runId: RunId.make("run-read"),
+            status: "completed",
+            requestedAt: "2026-06-01T12:00:00.000Z",
+            startedAt: "2026-06-01T12:00:01.000Z",
+            completedAt: "2026-06-01T12:05:00.000Z",
+          } as EnvironmentThreadShell["latestRun"],
+        }),
+        makeThread({
+          id: ThreadId.make("unread-older"),
+          title: "Unread older",
+          createdAt: "2026-06-01T09:00:00.000Z",
+          lastVisitedAt: "2026-06-01T09:01:00.000Z",
+          latestRun: {
+            runId: RunId.make("run-unread"),
+            status: "completed",
+            requestedAt: "2026-06-01T09:00:00.000Z",
+            startedAt: "2026-06-01T09:00:01.000Z",
+            completedAt: "2026-06-01T09:05:00.000Z",
+          } as EnvironmentThreadShell["latestRun"],
+        }),
+        makeThread({
+          id: ThreadId.make("running-older"),
+          title: "Running older",
+          createdAt: "2026-06-01T08:00:00.000Z",
+          runtime: {
+            status: "running",
+            activeRunId: RunId.make("run-live"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "codex",
+            lastError: null,
+            updatedAt: "2026-06-01T08:05:00.000Z",
+          } as EnvironmentThreadShell["runtime"],
+        }),
+        makeThread({
+          id: ThreadId.make("limited-oldest"),
+          title: "Limited oldest",
+          createdAt: "2026-06-01T07:00:00.000Z",
+          runtime: {
+            status: "failed",
+            activeRunId: null,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "codex",
+            lastError: "Codex usage limit reached",
+            lastErrorClass: "usage_limit",
+            updatedAt: "2026-06-01T07:05:00.000Z",
+          } as EnvironmentThreadShell["runtime"],
+        }),
+      ],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+
+    expect(layout.items.map((item) => item.thread.id)).toEqual([
+      "limited-oldest",
+      "unread-older",
+      "running-older",
+      "read-newest",
+    ]);
+  });
+
   it("moves a settled pinned thread into the settled shelf — parity with web (#7969)", () => {
     const layout = buildThreadListV2Items({
       threads: [

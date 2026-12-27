@@ -102,6 +102,7 @@ export const BOTVIS_HTTP_ROUTES = {
   mcpConnectorSourcesDelete: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/sources/delete`,
   mcpConnectorsOrganizePlan: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/organize/plan`,
   mcpConnectorsOrganizeApply: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/organize/apply`,
+  mcpConnectorsRepairSettings: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/repair/settings`,
   mcpConnectorsMigratePreview: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/migrate/preview`,
   mcpConnectorsMigrateApply: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/migrate/apply`,
   mcpConnectorRefresh: `${BOTVIS_HTTP_BASE_PATH}/connectors/mcp/:connectorId/refresh`,

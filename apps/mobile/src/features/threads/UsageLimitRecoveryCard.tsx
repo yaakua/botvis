@@ -12,7 +12,7 @@ import {
 import {
   ACCOUNT_SWITCH_CONTINUATION_PROMPT,
   hasOtherSameDriverProviderAccounts,
-  selectAutoSwitchSiblingAccount,
+  resolveUsageLimitRecoveryAccountSelection,
 } from "@t3tools/shared/providerAccountSwitch";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
@@ -36,6 +36,8 @@ export function UsageLimitRecoveryCard({
   thread,
   environmentId,
   serverConfig,
+  rateLimitedModelSelection,
+  draftModelSelection,
   canSwitchAccount = false,
   onChooseAccount,
   onAccountSwitched,
@@ -43,6 +45,10 @@ export function UsageLimitRecoveryCard({
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
   serverConfig?: ServerConfig | null;
+  /** The server thread's rate-limited selection, before local composer draft overrides. */
+  rateLimitedModelSelection?: ModelSelection | null;
+  /** The composer's current draft selection, used to honor an already-picked sibling account. */
+  draftModelSelection?: ModelSelection | null;
   canSwitchAccount?: boolean;
   onChooseAccount?: () => void;
   onAccountSwitched?: (selection: ModelSelection) => void;
@@ -89,13 +95,16 @@ export function UsageLimitRecoveryCard({
   const providers = serverConfig?.providers ?? [];
   const settings = serverConfig?.settings;
   const autoSwitchEnabled = settings?.autoSwitchProviderAccounts ?? true;
+  const effectiveRateLimitedSelection = rateLimitedModelSelection ?? thread.modelSelection;
   const allowAccountSwitch =
-    canSwitchAccount && thread.settledOverride !== "settled" && thread.modelSelection !== undefined;
+    canSwitchAccount &&
+    thread.settledOverride !== "settled" &&
+    effectiveRateLimitedSelection !== undefined;
   const siblingAccount =
     allowAccountSwitch && providers.length > 0
-      ? selectAutoSwitchSiblingAccount({
-          currentInstanceId: thread.modelSelection.instanceId,
-          model: thread.modelSelection.model,
+      ? resolveUsageLimitRecoveryAccountSelection({
+          rateLimitedSelection: effectiveRateLimitedSelection,
+          draftSelection: draftModelSelection,
           providers,
           now,
           settings,
@@ -106,7 +115,7 @@ export function UsageLimitRecoveryCard({
     allowAccountSwitch &&
     providers.length > 0 &&
     hasOtherSameDriverProviderAccounts({
-      currentInstanceId: thread.modelSelection.instanceId,
+      currentInstanceId: effectiveRateLimitedSelection.instanceId,
       providers,
       settings,
       projectId: thread.projectId,
@@ -164,9 +173,9 @@ export function UsageLimitRecoveryCard({
     }
   }
   async function switchAccountAndContinue() {
-    if (!siblingAccount || switchingAccount) return;
+    if (!siblingAccount || switchingAccount || !effectiveRateLimitedSelection) return;
     const nextSelection: ModelSelection = {
-      ...thread.modelSelection,
+      ...effectiveRateLimitedSelection,
       instanceId: siblingAccount.instanceId,
       model: siblingAccount.model,
     };
@@ -307,7 +316,7 @@ export function UsageLimitRecoveryCard({
           </View>
         ) : null}
         {error ? (
-          <Text accessibilityRole="alert" className="text-sm text-destructive">
+          <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
             {error}
           </Text>
         ) : null}

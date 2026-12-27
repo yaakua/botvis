@@ -128,8 +128,8 @@ export function BotvisShell({
                   <BreathingStatusDot
                     observe={false}
                     className="size-1.5"
-                    dotClassName="bg-[var(--botvis-signal,#e54826)]"
-                    haloClassName="bg-[var(--botvis-signal,#e54826)]/45"
+                    dotClassName="bg-sky-500"
+                    haloClassName="bg-sky-500/45"
                   />
                   <span>
                     {badges.runningTasks > 0

@@ -1,6 +1,7 @@
 import { CheckIcon } from "lucide-react";
 import { Fragment, useEffect, useEffectEvent, useState } from "react";
 
+import { BreathingStatusDot } from "~/components/BreathingStatusDot";
 import { cn } from "~/lib/utils";
 import {
   Menu,
@@ -208,6 +209,18 @@ export function ChatComposerToolsMenu(props: ChatComposerToolsMenuProps) {
               >
                 {indicatorCount}
               </span>
+            ) : indicator.tone === "running" ? (
+              <span
+                aria-hidden="true"
+                data-chat-tools-indicator-dot=""
+                className="pointer-events-none absolute top-0.5 right-0.5 inline-flex size-2 items-center justify-center"
+              >
+                <BreathingStatusDot
+                  className="size-2"
+                  dotClassName="bg-info ring-2 ring-background"
+                  haloClassName="bg-info/45"
+                />
+              </span>
             ) : (
               <span
                 aria-hidden="true"
@@ -215,7 +228,6 @@ export function ChatComposerToolsMenu(props: ChatComposerToolsMenuProps) {
                 className={cn(
                   "pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full ring-2 ring-background",
                   triggerIndicatorColorClass(indicator.tone),
-                  indicator.tone === "running" && "motion-safe:animate-pulse",
                 )}
               />
             )

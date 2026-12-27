@@ -160,6 +160,11 @@ import {
 import { BotThreadPendingBanner } from "../botvis/BotThreadPendingBanner";
 import { useBotvisMobileText } from "../botvis/i18n";
 import { ProjectSessionsDrawer } from "../botvis/ProjectSessionsDrawer";
+import {
+  markQuickSwitchThreadSkipped,
+  resolveQuickSwitchActivityAtMs,
+  shouldSkipThreadOnQuickSwitch,
+} from "@t3tools/client-runtime/state/session-quick-switch";
 import { SessionQuickSwitchPill } from "../botvis/SessionQuickSwitchPill";
 import {
   resolveThreadMarkVisitedTimestamp,
@@ -666,9 +671,6 @@ function ThreadRouteContent(
   const [projectDrawerInitialScope, setProjectDrawerInitialScope] = useState<"global" | "current">(
     "current",
   );
-  const [skippedQuickSwitchKeys, setSkippedQuickSwitchKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const botDrawerDismiss = useAfterModalDismiss(300);
   const projectDrawerDismiss = useAfterModalDismiss(300);
   const directBotConversationId = extractBotConversationIdFromThread(
@@ -734,17 +736,19 @@ function ThreadRouteContent(
       if (isBotThread && activeBot) {
         markBotvisMobileBotReadOptimistic(selectedThread.environmentId, activeBot.id, visitedAt);
       }
-      if (selectedThread.hasPendingApprovals || selectedThread.hasPendingUserInput) {
-        const currentKey = scopedThreadKey(selectedThread.environmentId, selectedThread.id);
-        setSkippedQuickSwitchKeys((prev) => {
-          if (prev.has(currentKey)) return prev;
-          const next = new Set(prev);
-          next.add(currentKey);
-          return next;
-        });
+      if (shouldSkipThreadOnQuickSwitch(selectedThread)) {
+        markQuickSwitchThreadSkipped(
+          scopedThreadKey(selectedThread.environmentId, selectedThread.id),
+          resolveQuickSwitchActivityAtMs(selectedThread),
+        );
       }
     }
     const targetThread = item.entry.thread;
+    const targetVisitedAt = resolveThreadMarkVisitedTimestamp(targetThread);
+    markMobileThreadVisited(targetThread.environmentId, targetThread.id, targetVisitedAt);
+    if (item.entry.sourceKind === "bot" && item.bot) {
+      markBotvisMobileBotReadOptimistic(targetThread.environmentId, item.bot.id, targetVisitedAt);
+    }
     startOpeningEnvironmentThread(targetThread.environmentId, targetThread.id);
     const replaceThread = () => {
       if (!navigation.isFocused()) return;
@@ -1958,7 +1962,6 @@ function ThreadRouteContent(
               <SessionQuickSwitchPillHost
                 environmentId={selectedThread.environmentId}
                 currentThreadId={selectedThread.id}
-                skippedThreadKeys={skippedQuickSwitchKeys}
                 onJumpNext={handleQuickSwitchToGlobalSession}
                 onOpenAllSessions={handleOpenGlobalSessionsDrawer}
               />
@@ -1966,6 +1969,7 @@ function ThreadRouteContent(
           }
           canOperateThread={canOperateThread}
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
+          serverModelSelection={selectedThread.modelSelection}
           selectedThreadDetailRef={selectedThreadDetailRef}
           contentPresentation={contentPresentation}
           loadingDiagnostic={loadingDiagnostic}
@@ -2253,14 +2257,12 @@ function ThreadInspectorPreviewWhileVisible(props: Parameters<typeof ThreadInspe
 function SessionQuickSwitchPillHost(props: {
   readonly environmentId: EnvironmentId;
   readonly currentThreadId: ThreadId;
-  readonly skippedThreadKeys: ReadonlySet<string>;
   readonly onJumpNext: (item: MobileQuickSwitchItem) => void;
   readonly onOpenAllSessions: () => void;
 }) {
   const quickSwitch = useMobileSessionQuickSwitch({
     environmentId: props.environmentId,
     currentThreadId: props.currentThreadId,
-    skippedThreadKeys: props.skippedThreadKeys,
   });
   if (quickSwitch.nextAttention === null || quickSwitch.remainingAttentionCount <= 0) {
     return null;

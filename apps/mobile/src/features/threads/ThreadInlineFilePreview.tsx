@@ -6,10 +6,11 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { AppState, Pressable, View } from "react-native";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { filePreviewKey } from "../../lib/filePreviewGallery";
-import { PierreEntryIcon } from "../../components/PierreEntryIcon";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useFullscreenVideoOpen, useMediaAudioSessionHold } from "../../lib/videoAudioSession";
+import { MarkdownBlockSlotLayoutContext } from "../../native/markdownBlockSlotLayoutContext";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { ThreadMediaRetainContext, ThreadMediaVisibleContext } from "./ThreadMarkdownVideo";
 import {
@@ -29,38 +30,54 @@ type PreviewProps = {
   readonly onLongPress?: () => void;
 };
 
-function FileCardHeader(props: PreviewProps) {
-  const gt = useGT();
-  const messages = useMessages();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={gt("Open {name}", { name: props.source.name })}
-      onPress={props.onOpen}
-      onLongPress={props.onLongPress}
-      className="h-[72px] flex-row items-center gap-3 p-3 active:bg-subtle"
-    >
-      <View className="h-12 w-10 shrink-0 items-center justify-center rounded-lg bg-subtle">
-        <PierreEntryIcon path={props.source.name ?? "file"} kind="file" size={26} />
-      </View>
-      <View className="min-w-0 flex-1 gap-1">
-        <Text className="text-sm font-t3-medium text-foreground" numberOfLines={1}>
-          {props.source.name}
-        </Text>
-        <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-          {props.sizeBytes !== undefined
-            ? gt("Audio · {size}", { size: formatAttachmentSize(props.sizeBytes, messages) })
-            : gt("Audio")}
-        </Text>
-      </View>
-      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-foreground-muted" />
-    </Pressable>
-  );
-}
-
 function timestamp(seconds: number) {
   const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
+}
+
+function AudioCardDetailsButton(props: {
+  readonly name: string;
+  readonly subtitle: string;
+  readonly hasError?: boolean;
+  readonly onOpen: () => void;
+  readonly onLongPress?: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt("Open {name}", { name: props.name })}
+      onPress={props.onOpen}
+      onLongPress={props.onLongPress}
+      className="min-w-0 flex-1 flex-row items-center gap-2 rounded-lg py-0.5 active:opacity-70"
+    >
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
+          {props.name}
+        </Text>
+        <View className="flex-row items-center gap-1.5">
+          <SymbolView
+            name={props.hasError ? "exclamationmark.triangle" : "headphones"}
+            size={12}
+            tintColorClassName={
+              props.hasError ? "accent-danger-foreground" : "accent-foreground-muted"
+            }
+          />
+          <Text
+            className={
+              props.hasError
+                ? "min-w-0 flex-1 text-xs text-danger-foreground"
+                : "min-w-0 flex-1 text-xs text-foreground-muted"
+            }
+            numberOfLines={1}
+          >
+            {props.subtitle}
+          </Text>
+        </View>
+      </View>
+      <SymbolView name="chevron.right" size={13} tintColorClassName="accent-foreground-muted" />
+    </Pressable>
+  );
 }
 
 function InlineAudio(
@@ -70,12 +87,14 @@ function InlineAudio(
   },
 ) {
   const gt = useGT();
+  const messages = useMessages();
   const { onPlaybackActivityChange } = props;
   // An empty source keeps native buffering off until the user explicitly plays.
   const player = usePlaybackAudioPlayer(null);
   const status = useAudioPlayerStatus(player);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [trackWidth, setTrackWidth] = useState(0);
   const active = useRef(true);
   const requestGeneration = useRef(0);
   const playRequested = useRef(false);
@@ -192,54 +211,153 @@ function InlineAudio(
         if (isCurrentRequest()) setLoading(false);
       });
   };
+  const hasError = error || Boolean(status.error);
   const progress =
     status.duration > 0 ? Math.min(1, Math.max(0, status.currentTime / status.duration)) : 0;
   const playing = playbackRequested || status.playing;
   const busy = loading || (playbackRequested && status.isBuffering);
+  const canSeek = status.isLoaded && status.duration > 0 && !hasError;
+  const subtitle = hasError
+    ? gt("Unavailable · tap play to retry")
+    : busy
+      ? gt("Loading…")
+      : props.sizeBytes !== undefined
+        ? gt("Audio · {size}", { size: formatAttachmentSize(props.sizeBytes, messages) })
+        : gt("Audio");
+
   return (
     <>
-      <FileCardHeader
-        {...props}
-        onOpen={() => {
-          requestPlayback(false);
-          pauseAudioPlayer(player);
-          props.onOpen();
-        }}
-      />
-      <View className="h-14 flex-row items-center gap-3 px-3 pb-2">
+      <View className="min-h-[60px] flex-row items-center gap-3 px-3 pt-3 pb-1.5">
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={
-            playing
-              ? gt("Pause audio")
-              : error || status.error
-                ? gt("Retry audio")
-                : gt("Play audio")
+            playing ? gt("Pause audio") : hasError ? gt("Retry audio") : gt("Play audio")
           }
           accessibilityState={{ busy }}
           onPress={toggle}
-          className="h-11 w-11 items-center justify-center rounded-lg bg-subtle"
+          className={
+            hasError
+              ? "h-11 w-11 shrink-0 items-center justify-center rounded-full border border-border bg-subtle-strong active:opacity-80"
+              : "h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary active:opacity-85"
+          }
         >
-          <SymbolView
-            name={playing ? "pause" : "play"}
-            size={18}
-            tintColorClassName="accent-foreground"
-          />
+          {busy ? (
+            <AppActivityIndicator size="small" colorClassName="accent-primary-foreground" />
+          ) : hasError ? (
+            <SymbolView name="arrow.clockwise" size={18} tintColorClassName="accent-foreground" />
+          ) : (
+            <SymbolView
+              name={playing ? "pause" : "play"}
+              size={18}
+              tintColorClassName="accent-primary-foreground"
+              style={playing ? undefined : { marginLeft: 2 }}
+            />
+          )}
         </Pressable>
-        <View className="min-w-0 flex-1 gap-2">
-          <View
-            accessibilityRole="progressbar"
-            accessibilityValue={{ min: 0, max: status.duration || 0, now: status.currentTime }}
-            className="h-1 overflow-hidden rounded-full bg-subtle"
-          >
-            <View className="h-1 bg-foreground-muted" style={{ width: `${progress * 100}%` }} />
+        <AudioCardDetailsButton
+          name={props.source.name ?? gt("Audio")}
+          subtitle={subtitle}
+          hasError={hasError}
+          onOpen={() => {
+            requestPlayback(false);
+            pauseAudioPlayer(player);
+            props.onOpen();
+          }}
+          onLongPress={props.onLongPress}
+        />
+      </View>
+      <View className="px-3 pt-0.5 pb-2.5">
+        <Pressable
+          accessibilityRole="progressbar"
+          accessibilityValue={{ min: 0, max: status.duration || 0, now: status.currentTime }}
+          disabled={!canSeek}
+          hitSlop={6}
+          onLayout={(event) => setTrackWidth(event.nativeEvent.layout.width)}
+          onPress={(event) => {
+            if (!canSeek || trackWidth <= 0) return;
+            const ratio = Math.min(1, Math.max(0, event.nativeEvent.locationX / trackWidth));
+            void player.seekTo(ratio * status.duration).catch(() => {});
+          }}
+          className="h-4 justify-center"
+        >
+          <View className="h-1.5 w-full overflow-hidden rounded-full bg-foreground-muted/25">
+            <View
+              className="h-full rounded-full bg-primary"
+              style={{ width: `${progress * 100}%` }}
+            />
           </View>
-          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            {error || status.error
-              ? gt("Unavailable · tap play to retry")
-              : busy
-                ? gt("Loading…")
-                : `${timestamp(status.currentTime)} / ${status.isLoaded ? timestamp(status.duration) : "--:--"}`}
+          {status.isLoaded && (playing || progress > 0) ? (
+            <View
+              pointerEvents="none"
+              className="absolute h-2.5 w-2.5 rounded-full bg-primary"
+              style={{ left: `${progress * 100}%`, marginLeft: -5 }}
+            />
+          ) : null}
+        </Pressable>
+        <View className="mt-0.5 flex-row items-center justify-between">
+          <Text
+            className="text-[11px] text-foreground-muted"
+            style={{ fontVariant: ["tabular-nums"] }}
+            numberOfLines={1}
+          >
+            {timestamp(status.currentTime)}
+          </Text>
+          <Text
+            className="text-[11px] text-foreground-muted"
+            style={{ fontVariant: ["tabular-nums"] }}
+            numberOfLines={1}
+          >
+            {status.isLoaded && status.duration > 0 ? timestamp(status.duration) : "--:--"}
+          </Text>
+        </View>
+      </View>
+    </>
+  );
+}
+
+function AudioCardPlaceholder(props: PreviewProps) {
+  const gt = useGT();
+  const messages = useMessages();
+  const subtitle =
+    props.sizeBytes !== undefined
+      ? gt("Audio · {size}", { size: formatAttachmentSize(props.sizeBytes, messages) })
+      : gt("Audio");
+  return (
+    <>
+      <View className="min-h-[60px] flex-row items-center gap-3 px-3 pt-3 pb-1.5">
+        <View className="h-11 w-11 shrink-0 items-center justify-center rounded-full bg-subtle-strong">
+          <SymbolView
+            name="play"
+            size={18}
+            tintColorClassName="accent-foreground-muted"
+            style={{ marginLeft: 2 }}
+          />
+        </View>
+        <AudioCardDetailsButton
+          name={props.source.name ?? gt("Audio")}
+          subtitle={subtitle}
+          onOpen={props.onOpen}
+          onLongPress={props.onLongPress}
+        />
+      </View>
+      <View className="px-3 pt-0.5 pb-2.5">
+        <View className="h-4 justify-center">
+          <View className="h-1.5 w-full rounded-full bg-foreground-muted/25" />
+        </View>
+        <View className="mt-0.5 flex-row items-center justify-between">
+          <Text
+            className="text-[11px] text-foreground-muted"
+            style={{ fontVariant: ["tabular-nums"] }}
+            numberOfLines={1}
+          >
+            0:00
+          </Text>
+          <Text
+            className="text-[11px] text-foreground-muted"
+            style={{ fontVariant: ["tabular-nums"] }}
+            numberOfLines={1}
+          >
+            --:--
           </Text>
         </View>
       </View>
@@ -264,6 +382,8 @@ export function ThreadInlineFilePreview(props: PreviewProps) {
   const visible = useContext(ThreadMediaVisibleContext);
   const focused = useIsFocused();
   const retainRow = useContext(ThreadMediaRetainContext);
+  const notifySlotSizeChange = useContext(MarkdownBlockSlotLayoutContext);
+  const lastLayoutHeightRef = useRef<number | null>(null);
   // Unmounting disposes the native player, so a started player stays mounted off-screen
   // (and its feed row out of recycling) until it finishes or fails. Leaving the screen
   // disposes it, so the latch resets too; the feed drops its row pin on blur itself.
@@ -275,8 +395,19 @@ export function ThreadInlineFilePreview(props: PreviewProps) {
   };
   return (
     <View
-      className="my-1 overflow-hidden rounded-xl border border-border bg-card"
-      style={{ width: 280, maxWidth: "100%" }}
+      onLayout={(event) => {
+        const { height } = event.nativeEvent.layout;
+        if (
+          lastLayoutHeightRef.current !== null &&
+          Math.abs(height - lastLayoutHeightRef.current) >= 1
+        ) {
+          lastLayoutHeightRef.current = height;
+          notifySlotSizeChange?.();
+          return;
+        }
+        lastLayoutHeightRef.current = height;
+      }}
+      className="my-2 w-full max-w-[420px] overflow-hidden rounded-2xl border border-border bg-card"
     >
       {focused && (visible || playbackActive) ? (
         <VisibleFilePreview
@@ -285,10 +416,7 @@ export function ThreadInlineFilePreview(props: PreviewProps) {
           onPlaybackActivityChange={onPlaybackActivityChange}
         />
       ) : (
-        <>
-          <FileCardHeader {...props} />
-          <View className="h-14" />
-        </>
+        <AudioCardPlaceholder {...props} />
       )}
     </View>
   );

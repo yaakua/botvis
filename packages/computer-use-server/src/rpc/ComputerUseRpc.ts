@@ -45,10 +45,11 @@ function messageFromDoctor(stdout: string, stderr: string): string | undefined {
 }
 
 async function snapshotFor(services: RuntimeServices): Promise<ComputerUseStateSnapshot> {
-  const [browser, browserUse, computerUse] = await Promise.all([
+  const [browser, browserUse, computerUse, codexNative] = await Promise.all([
     services.browser.snapshot(),
     readBrowserUseSettings(services.settingsPath),
     services.computerUse.snapshot(),
+    services.computerUse.probeCodexNative(),
   ]);
   return {
     browser: {
@@ -87,6 +88,7 @@ async function snapshotFor(services: RuntimeServices): Promise<ComputerUseStateS
               : {}),
           }
         : {}),
+      codexNative,
     },
   };
 }
@@ -101,6 +103,7 @@ function normalizeComputerUseSettings(
     binaryPath,
     mcpArgs: settings.mcpArgs.map((arg) => arg.trim()).filter(Boolean),
     allowedApps: [...new Set(settings.allowedApps.map((app) => app.trim()).filter(Boolean))],
+    preferCodexNative: settings.preferCodexNative ?? true,
   };
 }
 

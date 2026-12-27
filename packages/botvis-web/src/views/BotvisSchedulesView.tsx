@@ -5,6 +5,7 @@ import {
   CalendarClockIcon,
   CheckIcon,
   ExternalLinkIcon,
+  HistoryIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -46,6 +47,12 @@ import {
 } from "~/components/settings/ScheduledTasksSettings";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
+import { useOptionalSidebar } from "~/components/ui/sidebar";
+import {
+  resolveSidebarCategoryBadgeDisplay,
+  setSidebarViewMode,
+  useSidebarViewUnreadCounts,
+} from "~/sidebarViewMode/sidebarViewMode";
 import { Empty, EmptyHeader, EmptyDescription, EmptyMedia } from "~/components/ui/empty";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
@@ -169,6 +176,8 @@ export function BotvisSchedulesContent({
   const t = useBotvisText();
   const locale = useBotvisLocale();
   const navigate = useNavigate();
+  const optionalSidebar = useOptionalSidebar();
+  const taskViewBadge = resolveSidebarCategoryBadgeDisplay(useSidebarViewUnreadCounts().tasks);
   const currentEnvironmentId = useBotvisEnvironmentId();
   const activeEnvironmentId = initialEnvironmentId ?? currentEnvironmentId;
   const supportsBotHooks =
@@ -1113,6 +1122,37 @@ export function BotvisSchedulesContent({
 
   const headerActions = (
     <div className="flex flex-wrap items-center gap-1.5">
+      <Button
+        size="xs"
+        variant="outline"
+        data-testid="schedules-open-execution-records"
+        onClick={() => {
+          setSidebarViewMode("tasks");
+          if (optionalSidebar) {
+            if (optionalSidebar.isMobile) {
+              optionalSidebar.setOpenMobile(true);
+            } else {
+              optionalSidebar.setOpen(true);
+            }
+          }
+        }}
+      >
+        <HistoryIcon className="size-3.5" />
+        <span>{t("Execution Records", "执行记录")}</span>
+        {taskViewBadge ? (
+          <span
+            className={
+              taskViewBadge.tone === "pending_approval"
+                ? "inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warning-surface px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-warning-foreground"
+                : taskViewBadge.tone === "running"
+                  ? "inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500/15 px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-sky-700 dark:text-sky-300"
+                  : "inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-success/15 px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-success-foreground"
+            }
+          >
+            {taskViewBadge.text}
+          </span>
+        ) : null}
+      </Button>
       {activeEnvironmentId && supportsBotHooks ? (
         <Button
           size="xs"

@@ -600,6 +600,7 @@ export class InboxStore {
   listBotRosterTaskSummaries(userId = "local-user"): Array<{
     readonly id: string;
     readonly assignedBotId: string;
+    readonly source: string;
     readonly needsAction: boolean;
     readonly isRead: boolean;
   }> {
@@ -608,6 +609,7 @@ export class InboxStore {
         `SELECT
            t.id AS id,
            t.assigned_bot_id AS assigned_bot_id,
+           COALESCE(t.source, '') AS source,
            t.needs_action AS needs_action,
            CASE WHEN rr.task_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
          FROM tasks t
@@ -619,12 +621,14 @@ export class InboxStore {
       .all(userId) as Array<{
       id: string;
       assigned_bot_id: string;
+      source: string;
       needs_action: number;
       is_read: number;
     }>;
     return rows.map((r) => ({
       id: String(r.id),
       assignedBotId: String(r.assigned_bot_id),
+      source: String(r.source ?? ""),
       needsAction: Boolean(r.needs_action),
       isRead: Boolean(r.is_read),
     }));
@@ -1159,10 +1163,12 @@ export class InboxStore {
   listTopActiveConversationsByBot(options?: {
     readonly perBotLimit?: number | undefined;
     readonly excludeIds?: ReadonlySet<string> | undefined;
+    readonly excludeScheduled?: boolean | undefined;
     readonly alwaysIncludeIds?: ReadonlySet<string> | undefined;
   }): Map<string, Conversation[]> {
     const perBotLimit = Math.max(1, options?.perBotLimit ?? 20);
     const excludeIds = options?.excludeIds;
+    const excludeScheduled = options?.excludeScheduled === true;
     const alwaysIncludeIds = options?.alwaysIncludeIds;
     const byBot = new Map<string, Conversation[]>();
     const iter = this.db
@@ -1177,6 +1183,7 @@ export class InboxStore {
       const row = rawRow as Record<string, unknown>;
       const convId = String(row.id);
       if (excludeIds?.has(convId)) continue;
+      if (excludeScheduled && convId.startsWith("conv_sched_")) continue;
       const botId = String(row.bot_id);
       let bucket = byBot.get(botId);
       if (!bucket) {

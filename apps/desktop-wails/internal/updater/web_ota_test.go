@@ -191,3 +191,116 @@ func TestWebOTALegacyShellUpgradesToCalverAndNeverDowngrades(t *testing.T) {
 		t.Fatalf("expected CalVer shell 26.1227.1 to skip legacy OTA 2.0.12, got applied=%v ver=%q err=%v", downgraded, downgradedVer, err)
 	}
 }
+
+func TestDesktopServerOTACheckApplyLinkAndAtomicFailure(t *testing.T) {
+	webBytes, webSHA := buildTestTarGz(t, map[string]string{
+		"index.html": "<!doctype html><html><body>Web 26.1227.5</body></html>",
+	})
+	serverBytes, serverSHA := buildTestTarGz(t, map[string]string{
+		"bin.mjs":       "console.log('server-ota-26.1227.5');\n",
+		"chunk-abc.mjs": "export const version = '26.1227.5';\n",
+	})
+
+	serveBadServerSHA := false
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			sha := serverSHA
+			if serveBadServerSHA {
+				sha = "0000000000000000000000000000000000000000000000000000000000000000"
+			}
+			_ = json.NewEncoder(w).Encode(WebOTAManifest{
+				Version:         "26.1227.5",
+				Channel:         "latest",
+				MinShellVersion: "26.1227.1",
+				URL:             ts.URL + "/web-dist.tar.gz",
+				SHA256:          webSHA,
+				ServerURL:       ts.URL + "/server-dist.tar.gz",
+				ServerSHA256:    sha,
+			})
+		case "/web-dist.tar.gz":
+			_, _ = w.Write(webBytes)
+		case "/server-dist.tar.gz":
+			_, _ = w.Write(serverBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	// 1. Atomic failure: corrupt server SHA leaves neither server nor web pointer flipped.
+	serveBadServerSHA = true
+	badBaseDir := t.TempDir()
+	badMgr := &WebOTAManager{
+		BaseDir:      badBaseDir,
+		ShellVersion: "26.1227.1",
+		Channel:      "latest",
+		ManifestURL:  ts.URL + "/manifest.json",
+		HTTPClient:   ts.Client(),
+	}
+	if _, err := badMgr.CheckAndApplyBundle(context.Background()); err == nil {
+		t.Fatal("expected CheckAndApplyBundle to fail on server sha256 mismatch")
+	}
+	if got := ResolveActiveWebOTA(badBaseDir, "26.1227.1"); got != nil {
+		t.Fatalf("expected no web OTA pointer after server verification failure, got %+v", got)
+	}
+	if got := ResolveActiveServerOTA(badBaseDir, "26.1227.1"); got != nil {
+		t.Fatalf("expected no server OTA pointer after server verification failure, got %+v", got)
+	}
+
+	// 2. Valid combined Web + Server OTA stages both, writes ESM package.json, and links node_modules.
+	serveBadServerSHA = false
+	baseDir := t.TempDir()
+	mgr := &WebOTAManager{
+		BaseDir:      baseDir,
+		ShellVersion: "26.1227.1",
+		Channel:      "latest",
+		ManifestURL:  ts.URL + "/manifest.json",
+		HTTPClient:   ts.Client(),
+	}
+	res, err := mgr.CheckAndApplyBundle(context.Background())
+	if err != nil {
+		t.Fatalf("CheckAndApplyBundle failed: %v", err)
+	}
+	if !res.WebApplied || !res.ServerApplied || res.Version != "26.1227.5" {
+		t.Fatalf("unexpected DesktopOTAResult: %+v", res)
+	}
+
+	activeSrv := ResolveActiveServerOTA(baseDir, "26.1227.1")
+	if activeSrv == nil || activeSrv.Version != "26.1227.5" || activeSrv.EntryPath != res.ServerEntry {
+		t.Fatalf("unexpected ResolveActiveServerOTA: %+v", activeSrv)
+	}
+	pkgBytes, err := os.ReadFile(filepath.Join(activeSrv.Dir, "package.json"))
+	if err != nil || !bytes.Contains(pkgBytes, []byte(`"type": "module"`)) {
+		t.Fatalf("expected ESM package.json in server OTA dir, err=%v body=%q", err, string(pkgBytes))
+	}
+
+	// Linking node_modules exposes bundled dependencies inside the OTA server root.
+	bundledServerDir := filepath.Join(t.TempDir(), "bundled-server")
+	sentinelDep := filepath.Join(bundledServerDir, "node_modules", "fake-native-dep", "index.js")
+	if err := os.MkdirAll(filepath.Dir(sentinelDep), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sentinelDep, []byte("module.exports = 42;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureServerOTANodeModulesLink(activeSrv.Dir, bundledServerDir); err != nil {
+		t.Fatalf("EnsureServerOTANodeModulesLink failed: %v", err)
+	}
+	linkedSentinel := filepath.Join(activeSrv.Dir, "node_modules", "fake-native-dep", "index.js")
+	if gotBytes, err := os.ReadFile(linkedSentinel); err != nil || !bytes.Contains(gotBytes, []byte("42")) {
+		t.Fatalf("expected linked node_modules sentinel to be readable, err=%v body=%q", err, string(gotBytes))
+	}
+
+	// Upgrading the native shell invalidates both Web OTA and Server OTA automatically.
+	if got := ResolveActiveServerOTAEntry(baseDir, "26.1228.1"); got != "" {
+		t.Fatalf("expected empty server OTA entry for upgraded shell, got %q", got)
+	}
+
+	// Re-checking the same manifest is an idempotent no-op.
+	resAgain, err := mgr.CheckAndApplyBundle(context.Background())
+	if err != nil || resAgain.WebApplied || resAgain.ServerApplied {
+		t.Fatalf("expected idempotent no-op on recheck, got res=%+v err=%v", resAgain, err)
+	}
+}

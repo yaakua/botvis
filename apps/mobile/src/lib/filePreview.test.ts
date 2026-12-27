@@ -189,6 +189,10 @@ vi.mock("../state/entities", () => ({
 vi.mock("../state/use-thread-selection", () => ({
   useThreadSelection: () => ({ selectedThread: null }),
 }));
+vi.mock("../state/composer-attachment-uploads", () => ({
+  retryComposerAttachmentUpload: vi.fn(),
+  useComposerAttachmentUploadState: () => undefined,
+}));
 vi.mock("../state/presentation", () => ({
   useEnvironmentPresentation: () => ({ isReady: true, presentation: null }),
 }));

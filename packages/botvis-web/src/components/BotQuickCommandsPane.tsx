@@ -95,7 +95,6 @@ const CATEGORY_LABELS: Readonly<Record<QuickCommandCategory, readonly [string, s
 };
 
 function statusDotClass(status: QuickCommandRunStatus | null): string {
-  if (status === "running") return "bg-primary animate-pulse";
   if (status === "succeeded") return "bg-emerald-600 dark:bg-emerald-500";
   if (status === "failed") return "bg-destructive";
   if (status === "stopped") return "bg-amber-500";
@@ -403,8 +402,8 @@ export function BotQuickCommandsPane({
                   {runningCount > 0 ? (
                     <BreathingStatusDot
                       className="size-1.5"
-                      dotClassName="bg-primary"
-                      haloClassName="bg-primary/45"
+                      dotClassName="bg-sky-500"
+                      haloClassName="bg-sky-500/45"
                     />
                   ) : null}
                   <span>{t("Running", "处理中")}</span>
@@ -537,10 +536,18 @@ export function BotQuickCommandsPane({
                     >
                       <div className="flex items-start justify-between gap-1.5">
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <span
-                            className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
-                            aria-hidden="true"
-                          />
+                          {displayStatus === "running" ? (
+                            <BreathingStatusDot
+                              className="size-1.5"
+                              dotClassName="bg-sky-500"
+                              haloClassName="bg-sky-500/45"
+                            />
+                          ) : (
+                            <span
+                              className={`size-1.5 shrink-0 rounded-full ${statusDotClass(displayStatus)}`}
+                              aria-hidden="true"
+                            />
+                          )}
                           {cmd.pinned ? <PinIcon className="size-3 shrink-0 text-primary" /> : null}
                           <span className="truncate font-medium text-foreground">{cmd.name}</span>
                         </div>

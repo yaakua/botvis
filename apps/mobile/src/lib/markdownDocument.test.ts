@@ -7,6 +7,9 @@ import {
   markdownHtmlTags,
   markdownWithInlineFileLinks,
   prepareNativeMarkdownCached,
+  prepareNativeMarkdownWithEmbedsCached,
+  splitOversizedMarkdownForMobile,
+  splitStandaloneMarkdownAudioEmbeds,
 } from "./markdownDocument";
 import { markdownImageSources } from "./markdownImageSources";
 
@@ -77,5 +80,125 @@ describe("markdownDocument", () => {
     const first = markdownImageSources(withImages);
     expect(first).toEqual(["https://example.com/a.png", "./b.png"]);
     expect(markdownImageSources(withImages)).toBe(first);
+  });
+
+  it("splits standalone top-level audio embeds while keeping inline, nested, and non-audio embeds intact", () => {
+    expect(splitStandaloneMarkdownAudioEmbeds("No audio here\n\n![img](./photo.png)")).toBeNull();
+    expect(splitStandaloneMarkdownAudioEmbeds("Inline ![track](./clip.mp3) in prose")).toBeNull();
+    expect(splitStandaloneMarkdownAudioEmbeds("- ![nested](./clip.mp3)")).toBeNull();
+
+    const markdown = [
+      "- 产物规格：`Focused_Code.wav`",
+      "",
+      "![Focused_Code.mp3](/tmp/Focused_Code.mp3)",
+      "",
+      "直接调用 [docs][ref] 即可。",
+      "",
+      "[ref]: https://example.com/docs",
+    ].join("\n");
+    const segments = splitStandaloneMarkdownAudioEmbeds(markdown);
+    expect(segments).toEqual([
+      {
+        kind: "markdown",
+        markdown: "- 产物规格：`Focused_Code.wav`",
+        sourceOffset: 0,
+      },
+      {
+        kind: "audio",
+        href: "/tmp/Focused_Code.mp3",
+        alt: "Focused_Code.mp3",
+        title: null,
+        sourceOffset: expect.any(Number),
+      },
+      {
+        kind: "markdown",
+        markdown:
+          "[ref]: https://example.com/docs\n\n直接调用 [docs][ref] 即可。\n\n[ref]: https://example.com/docs",
+        sourceOffset: expect.any(Number),
+      },
+    ]);
+
+    const refOnly = splitStandaloneMarkdownAudioEmbeds(
+      '![Track][song]\n\n[song]: https://example.com/song.wav "Demo"',
+    );
+    expect(refOnly).toEqual([
+      {
+        kind: "audio",
+        href: "https://example.com/song.wav",
+        alt: "Track",
+        title: "Demo",
+        sourceOffset: 0,
+      },
+    ]);
+  });
+
+  it("caches single-pass preprocessing for image/file embeds and invalidates when labels change", () => {
+    const raw = [
+      "See https://example.com/demo and ![cover](./cover.png)",
+      "",
+      "![spec](./brief.pdf)",
+      "",
+      "[![nested](./notes.pdf)](https://example.com)",
+    ].join("\n");
+    let calls = 0;
+    const labelPdf = (href: string, standalone: boolean) => {
+      calls += 1;
+      return href.endsWith(".pdf") ? (standalone ? "brief.pdf" : "notes.pdf") : null;
+    };
+
+    const first = prepareNativeMarkdownWithEmbedsCached(
+      raw,
+      ENRICHED_INLINE_FILE_LINK_REGEX,
+      labelPdf,
+    );
+    expect(first.markdown).toContain("[https://example.com/demo](<https://example.com/demo>)");
+    expect(first.markdown).toContain("![cover](./cover.png)");
+    expect(first.markdown).toContain("[brief.pdf](<./brief.pdf>)");
+    expect(first.markdown).toContain("[notes.pdf](https://example.com)");
+    expect([...first.fileHrefs]).toEqual(["./brief.pdf", "./notes.pdf"]);
+
+    const callsAfterFirst = calls;
+    const second = prepareNativeMarkdownWithEmbedsCached(
+      raw,
+      ENRICHED_INLINE_FILE_LINK_REGEX,
+      labelPdf,
+    );
+    expect(second.markdown).toBe(first.markdown);
+    expect(second.fileHrefs).toBe(first.fileHrefs);
+    expect(calls).toBe(callsAfterFirst + 3);
+
+    const third = prepareNativeMarkdownWithEmbedsCached(
+      raw,
+      ENRICHED_INLINE_FILE_LINK_REGEX,
+      () => null,
+    );
+    expect(third.markdown).toContain("![spec](./brief.pdf)");
+    expect(third.fileHrefs.size).toBe(0);
+  });
+
+  it("splits oversized markdown at safe top-level boundaries without breaking code fences or tables", () => {
+    expect(splitOversizedMarkdownForMobile("short message")).toBeNull();
+
+    const sectionA = `## Section A\n\n${"Paragraph A text. ".repeat(140)}`;
+    const codeFence = `\`\`\`ts\n${"const x = 1;\n\nconst y = 2;\n".repeat(120)}\`\`\``;
+    const table = [
+      "| Col A | Col B |",
+      "| --- | --- |",
+      ...Array.from({ length: 60 }, (_, idx) => `| Row ${idx} | Value ${idx} |`),
+    ].join("\n");
+    const sectionB = `## Section B\n\nSee [guide][ref].\n\n${"Paragraph B text. ".repeat(140)}\n\n[ref]: https://example.com/guide`;
+    const big = [sectionA, codeFence, table, sectionB].join("\n\n");
+
+    const chunks = splitOversizedMarkdownForMobile(big, {
+      thresholdChars: 2_000,
+      targetChars: 2_500,
+    });
+    expect(chunks).not.toBeNull();
+    expect(chunks!.length).toBeGreaterThanOrEqual(3);
+    for (const chunk of chunks!) {
+      const fenceLines = chunk.markdown.match(/^```/gm) ?? [];
+      expect(fenceLines.length % 2).toBe(0);
+    }
+    expect(chunks!.at(-1)!.markdown).toContain("[ref]: https://example.com/guide");
   });
 });

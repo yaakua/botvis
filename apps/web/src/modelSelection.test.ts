@@ -1762,4 +1762,60 @@ describe("composer fallback to another instance of the same driver", () => {
     expect(selectedInstanceId).toBe(ProviderInstanceId.make("codex"));
     expect(state.modelOptions?.[selectedInstanceId]).toBeUndefined();
   });
+
+  it("preserves Botvis multi-route channel descriptions and default markers", () => {
+    const botvisId = ProviderInstanceId.make("codex_botvis_official");
+    const liveProvider: ServerProvider = {
+      ...provider({ provider: codex, instanceId: botvisId }),
+      models: [
+        {
+          slug: "gpt-6.2-sol",
+          name: "GPT-6.2-Sol",
+          vendor: "openai",
+          rateMultiplier: 0.0198,
+          channelRouteKey: "default",
+          channelBaseModel: "gpt-6.2-sol",
+          channelLabel: "经济线",
+          channelDescription: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
+          isDefaultChannel: true,
+          isCustom: false,
+          capabilities: null,
+        },
+        {
+          slug: "stable/gpt-6.2-sol",
+          name: "GPT-6.2-Sol",
+          vendor: "openai",
+          rateMultiplier: 0.25,
+          channelRouteKey: "stable",
+          channelBaseModel: "gpt-6.2-sol",
+          channelLabel: "高稳线",
+          channelDescription: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
+          isDefaultChannel: false,
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+    };
+    const [entry] = deriveProviderInstanceEntries([liveProvider]);
+    const options = getAppModelOptionsForInstance(settingsWithProviderInstances(), entry!);
+
+    expect(options).toMatchObject([
+      {
+        slug: "gpt-6.2-sol",
+        channelRouteKey: "default",
+        channelBaseModel: "gpt-6.2-sol",
+        channelLabel: "经济线",
+        channelDescription: "价格更省，适合日常对话与开发；高峰期偶有排队或波动",
+        isDefaultChannel: true,
+      },
+      {
+        slug: "stable/gpt-6.2-sol",
+        channelRouteKey: "stable",
+        channelBaseModel: "gpt-6.2-sol",
+        channelLabel: "高稳线",
+        channelDescription: "企业级高稳上游，成功率与响应更稳；适合长任务与关键交付",
+        isDefaultChannel: false,
+      },
+    ]);
+  });
 });

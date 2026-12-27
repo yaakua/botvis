@@ -159,9 +159,54 @@ function ComputerUseSettingsPage() {
   );
 
   const permissions = parsePermissions(computerUse?.doctorMessage);
+  const codexNative = computerUse?.codexNative;
+  const preferCodexNative = settings?.preferCodexNative ?? true;
   const allowedAppsDirty =
     settings !== undefined &&
     parseLines(allowedAppsDraft).join("\n") !== settings.allowedApps.join("\n");
+
+  let codexNativeStatus: ReactNode = null;
+  if (codexNative) {
+    if (codexNative.active) {
+      codexNativeStatus = (
+        <span className="flex items-center gap-1.5">
+          <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT.ok)} />
+          {gt("Active in Codex sessions ({server} healthy); Botvis duplicates hidden.", {
+            server: codexNative.serverName ?? "computer-use",
+          })}
+        </span>
+      );
+    } else if (codexNative.healthy && !preferCodexNative) {
+      codexNativeStatus = (
+        <span className="flex items-center gap-1.5">
+          <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT.muted)} />
+          {gt(
+            "Codex native ({server}) is healthy, but Codex sessions always use Botvis unified Computer Use.",
+            {
+              server: codexNative.serverName ?? "computer-use",
+            },
+          )}
+        </span>
+      );
+    } else if (codexNative.detected && !codexNative.healthy) {
+      codexNativeStatus = (
+        <span className="flex items-center gap-1.5 text-orange-600 dark:text-orange-300">
+          <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT.error)} />
+          {gt(
+            "Codex native ({server}) path is broken; falling back to Botvis Computer Use. Repair it in Connectors.",
+            { server: codexNative.serverName ?? "computer-use" },
+          )}
+        </span>
+      );
+    } else {
+      codexNativeStatus = (
+        <span className="flex items-center gap-1.5">
+          <span className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT.muted)} />
+          {gt("Codex native Computer Use not detected; Codex sessions use Botvis Computer Use.")}
+        </span>
+      );
+    }
+  }
 
   let status: ReactNode;
   if (!computerUse) {
@@ -276,6 +321,26 @@ function ComputerUseSettingsPage() {
               disabled={unavailable || busy || !settings}
               aria-label={gt("Enable Computer Use")}
               onCheckedChange={(checked) => setEnabled(Boolean(checked))}
+            />
+          }
+        />
+
+        <SettingsRow
+          title={gt("Prefer Codex native Computer Use")}
+          description={
+            <T>
+              In Codex sessions, automatically prefer Codex's own Computer Use when enabled and
+              healthy, hiding duplicate Botvis computer_* tools. Turn off to always use Botvis's
+              unified Computer Use in Codex too.
+            </T>
+          }
+          status={codexNativeStatus}
+          control={
+            <Switch
+              checked={preferCodexNative}
+              disabled={unavailable || busy || !settings}
+              aria-label={gt("Prefer Codex native Computer Use")}
+              onCheckedChange={(checked) => updateSettings({ preferCodexNative: Boolean(checked) })}
             />
           }
         />

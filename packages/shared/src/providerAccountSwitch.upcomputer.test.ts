@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   hasOtherSameDriverProviderAccounts,
   resolveNewThreadModelSelectionWithAutoSwitch,
+  resolveUsageLimitRecoveryAccountSelection,
   selectAutoSwitchSiblingAccount,
   summarizeProviderAccountQuota,
   summarizeProviderAccountQuotaWindows,
@@ -922,5 +923,74 @@ describe("summarizeProviderAccountQuotaWindows", () => {
         },
       }).selection,
     ).toEqual({ instanceId: healthy.instanceId, model: "gemini-4-neon" });
+  });
+
+  it("prefers a healthy user-selected sibling draft account for usage-limit recovery", () => {
+    const driver = ProviderDriverKind.make("codex");
+    const models = [
+      {
+        slug: "gpt-5.3-codex",
+        name: "6.3 Astra",
+        isCustom: false,
+        isDefault: true,
+        capabilities: {},
+      },
+    ];
+    const limited = makeProvider({
+      instanceId: "codex",
+      driver,
+      models,
+      rateLimitedUntil: "2026-12-04T16:00:00.000Z",
+    });
+    const backup = makeProvider({
+      instanceId: "codex_backup",
+      driver,
+      models,
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 10 }],
+      },
+    });
+    const chosen = makeProvider({
+      instanceId: "codex_chosen",
+      driver,
+      models,
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 40 }],
+      },
+    });
+    const otherAgent = makeProvider({
+      instanceId: "antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {},
+        },
+      ],
+    });
+
+    expect(
+      resolveUsageLimitRecoveryAccountSelection({
+        rateLimitedSelection: { instanceId: limited.instanceId, model: "gpt-5.3-codex" },
+        draftSelection: { instanceId: chosen.instanceId, model: "gpt-5.3-codex" },
+        providers: [limited, backup, chosen, otherAgent],
+        now: NOW,
+      })?.instanceId,
+    ).toBe(chosen.instanceId);
+
+    // Switching the draft to another provider still recovers against the rate-limited provider's siblings.
+    expect(
+      resolveUsageLimitRecoveryAccountSelection({
+        rateLimitedSelection: { instanceId: limited.instanceId, model: "gpt-5.3-codex" },
+        draftSelection: { instanceId: otherAgent.instanceId, model: "gemini-4-neon" },
+        providers: [limited, backup, chosen, otherAgent],
+        now: NOW,
+      })?.instanceId,
+    ).toBe(backup.instanceId);
   });
 });

@@ -9895,7 +9895,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           AND t.archived_at IS NULL
           AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
           AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
-          AND json_extract(t.payload_json, '$.sidebarHidden') IS NOT 1${
+          AND json_extract(t.payload_json, '$.sidebarHidden') IS NOT 1
+          AND NOT (
+            t.thread_id GLOB 'botvis:*'
+            AND t.thread_id NOT GLOB 'botvis:conv:?*'
+            AND NOT (t.thread_id GLOB 'botvis:task:?*' AND t.project_id != 'botvis-chat-project')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads parent
+            WHERE parent.thread_id = json_extract(t.payload_json, '$.delegatedFrom.threadId')
+              AND parent.deleted_at IS NULL
+              AND parent.archived_at IS NULL
+          )${
             query.projectIds === undefined
               ? sql``
               : sql` AND t.project_id IN ${sql.in(query.projectIds)}`
@@ -9923,6 +9934,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       interface RankedSession {
         readonly threadId: ThreadId;
         readonly pinned: boolean;
+        readonly priorityRank: number;
         readonly sortMs: number;
         readonly sortAt: string;
       }
@@ -9993,10 +10005,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           continue;
         }
 
+        const priorityRank =
+          category === "abnormal" ? 0 : category === "running" ? 1 : category === "unread" ? 2 : 3;
         const sortMs = maxMs(recencyMs, updatedMs, createdMs) ?? 0;
         matching.push({
           threadId: ThreadId.make(row.thread_id),
           pinned: isPinned,
+          priorityRank,
           sortMs,
           sortAt: DateTime.formatIso(DateTime.makeUnsafe(sortMs)),
         });
@@ -10004,6 +10019,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
 
       matching.sort((left, right) => {
         if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+        if (left.priorityRank !== right.priorityRank) return left.priorityRank - right.priorityRank;
         if (left.sortMs !== right.sortMs) return right.sortMs - left.sortMs;
         return left.threadId < right.threadId ? -1 : left.threadId > right.threadId ? 1 : 0;
       });
@@ -10016,6 +10032,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           : matching.filter((entry) => {
               if (entry.pinned !== cursor.pinned) {
                 return cursor.pinned && !entry.pinned;
+              }
+              if (cursor.priorityRank !== undefined && entry.priorityRank !== cursor.priorityRank) {
+                return entry.priorityRank > cursor.priorityRank;
               }
               if (entry.sortAt !== cursor.sortAt) {
                 return entry.sortAt < cursor.sortAt;
@@ -10030,6 +10049,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         hasMore && last !== undefined
           ? {
               pinned: last.pinned,
+              priorityRank: last.priorityRank,
               sortAt: last.sortAt,
               threadId: last.threadId,
             }

@@ -8,6 +8,7 @@ import type {
   BotSidebarGroup,
   BotSidebarLayout,
   BotSidebarPreferences,
+  BotSidebarSessionCenterMode,
   BotSidebarViewTab,
   Conversation,
   DomainEvent,
@@ -195,10 +196,16 @@ function normalizeBotSidebarLayoutForStore(raw: unknown): BotSidebarLayout {
 }
 
 const VALID_BOT_LAYOUT_MODES = new Set<BotSidebarBotLayoutMode>(["hybrid", "list", "cards"]);
+const VALID_SESSION_CENTER_MODES = new Set<BotSidebarSessionCenterMode>([
+  "status_bar",
+  "inline",
+  "hidden",
+]);
 const VALID_SIDEBAR_VIEW_TABS = new Set<BotSidebarViewTab>(["bots", "projects", "tasks"]);
 
 export const DEFAULT_BOT_SIDEBAR_APPEARANCE: BotSidebarAppearancePreferences = {
   botLayout: "hybrid",
+  sessionCenterMode: "status_bar",
   recentSessionsEnabled: true,
   hostSwitcherEnabled: false,
   viewSwitcherEnabled: true,
@@ -221,9 +228,29 @@ function normalizeBotSidebarAppearanceForStore(
     VALID_BOT_LAYOUT_MODES.has(obj.botLayout as BotSidebarBotLayoutMode)
       ? (obj.botLayout as BotSidebarBotLayoutMode)
       : fallback.botLayout;
-  const recentSessionsEnabled =
-    typeof obj.recentSessionsEnabled === "boolean"
+  const hasExplicitSessionCenterMode =
+    typeof obj.sessionCenterMode === "string" &&
+    VALID_SESSION_CENTER_MODES.has(obj.sessionCenterMode as BotSidebarSessionCenterMode);
+  const hasExplicitRecentSessions = typeof obj.recentSessionsEnabled === "boolean";
+  const fallbackSessionCenterMode: BotSidebarSessionCenterMode =
+    fallback.sessionCenterMode && VALID_SESSION_CENTER_MODES.has(fallback.sessionCenterMode)
+      ? fallback.sessionCenterMode
+      : fallback.recentSessionsEnabled === false
+        ? "hidden"
+        : "status_bar";
+  const sessionCenterMode: BotSidebarSessionCenterMode = hasExplicitSessionCenterMode
+    ? (obj.sessionCenterMode as BotSidebarSessionCenterMode)
+    : hasExplicitRecentSessions
       ? obj.recentSessionsEnabled
+        ? fallbackSessionCenterMode === "hidden"
+          ? "status_bar"
+          : fallbackSessionCenterMode
+        : "hidden"
+      : fallbackSessionCenterMode;
+  const recentSessionsEnabled = hasExplicitSessionCenterMode
+    ? sessionCenterMode !== "hidden"
+    : hasExplicitRecentSessions
+      ? (obj.recentSessionsEnabled as boolean)
       : fallback.recentSessionsEnabled;
   const hostSwitcherEnabled =
     typeof obj.hostSwitcherEnabled === "boolean"
@@ -252,6 +279,7 @@ function normalizeBotSidebarAppearanceForStore(
   }
   return {
     botLayout,
+    sessionCenterMode,
     recentSessionsEnabled,
     hostSwitcherEnabled,
     viewSwitcherEnabled,
@@ -630,6 +658,7 @@ export function buildBotRoster(
           .map((t) => ({
             id: t.id,
             assignedBotId: t.assignedBotId!,
+            source: t.source ?? "",
             needsAction: t.needsAction,
             isRead: t.isRead,
           }));
@@ -659,11 +688,12 @@ export function buildBotRoster(
     list.push({ status, sequence: msg.sequence ?? -1 });
   }
 
-  const isSilentScheduleTask = (taskId: string) =>
-    silentScheduleConvIds.has(`conv_sched_${taskId}`);
+  const isExcludedScheduleTask = (task: { readonly id: string; readonly source?: string }) =>
+    task.source === "schedule" || silentScheduleConvIds.has(`conv_sched_${task.id}`);
 
   const tasksByBotId = new Map<string, typeof taskSummaries>();
-  const nonSilentTaskIds: string[] = [];
+  const nonScheduleTaskIds: string[] = [];
+  const excludedScheduleTaskIds = new Set<string>();
   for (const task of taskSummaries) {
     if (!task.assignedBotId) continue;
     let list = tasksByBotId.get(task.assignedBotId);
@@ -672,19 +702,25 @@ export function buildBotRoster(
       tasksByBotId.set(task.assignedBotId, list);
     }
     list.push(task);
-    if (!isSilentScheduleTask(task.id)) {
-      nonSilentTaskIds.push(task.id);
+    if (isExcludedScheduleTask(task)) {
+      excludedScheduleTaskIds.add(task.id);
+    } else {
+      nonScheduleTaskIds.push(task.id);
     }
   }
 
   const runs =
     typeof orchestrator.listRunsForTasks === "function"
-      ? orchestrator.listRunsForTasks(nonSilentTaskIds)
+      ? orchestrator.listRunsForTasks(nonScheduleTaskIds)
       : orchestrator.listRuns();
 
   const runsByTaskId = new Map<string, typeof runs>();
   for (const run of runs) {
-    if (silentScheduleConvIds.has(`conv_sched_${run.taskId}`)) continue;
+    if (
+      excludedScheduleTaskIds.has(run.taskId) ||
+      silentScheduleConvIds.has(`conv_sched_${run.taskId}`)
+    )
+      continue;
     let list = runsByTaskId.get(run.taskId);
     if (!list) {
       list = [];
@@ -693,18 +729,27 @@ export function buildBotRoster(
     list.push(run);
   }
 
-  const inFlightConvIdSet = new Set(inFlightByConv.keys());
+  const inFlightConvIdSet = new Set(
+    Array.from(inFlightByConv.keys()).filter((convId) => !convId.startsWith("conv_sched_")),
+  );
   const convsByBotId =
     typeof store.inbox.listTopActiveConversationsByBot === "function"
       ? store.inbox.listTopActiveConversationsByBot({
           perBotLimit: 20,
           excludeIds: silentScheduleConvIds,
+          excludeScheduled: true,
           alwaysIncludeIds: inFlightConvIdSet,
         })
       : (() => {
           const grouped = new Map<string, ReturnType<typeof store.inbox.listConversations>>();
           for (const conv of store.inbox.listConversations({ includeArchived: false })) {
-            if (!conv.botId || conv.archivedAt || silentScheduleConvIds.has(conv.id)) continue;
+            if (
+              !conv.botId ||
+              conv.archivedAt ||
+              conv.id.startsWith("conv_sched_") ||
+              silentScheduleConvIds.has(conv.id)
+            )
+              continue;
             let list = grouped.get(conv.botId);
             if (!list) {
               list = [];
@@ -922,7 +967,7 @@ export function buildBotRoster(
 
     return {
       ...bot,
-      unread: botTasks.filter((t) => !t.isRead && !isSilentScheduleTask(t.id)).length,
+      unread: botTasks.filter((t) => !t.isRead && !isExcludedScheduleTask(t)).length,
       needsAction: botTasks.filter((t) => t.needsAction).length,
       approvals: pendingApprovals.filter((a) => a.botId === bot.id || botTaskIds.has(a.taskId))
         .length,

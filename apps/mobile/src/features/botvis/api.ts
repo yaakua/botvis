@@ -306,6 +306,10 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     lastReadAt: typeof raw.lastReadAt === "string" ? raw.lastReadAt : null,
     hasUnreadCompletion:
       typeof raw.hasUnreadCompletion === "boolean" ? raw.hasUnreadCompletion : false,
+    pendingConfirmations: Number(raw.pendingConfirmations ?? 0),
+    pendingConfirmationConversationIds: Array.isArray(raw.pendingConfirmationConversationIds)
+      ? raw.pendingConfirmationConversationIds.map(String)
+      : undefined,
   };
 }
 
@@ -340,6 +344,16 @@ function normalizeInboxTask(item: Record<string, unknown>, fallbackId = ""): Bot
     createdAt: typeof item.createdAt === "string" ? item.createdAt : undefined,
     archivedAt: typeof item.archivedAt === "string" ? item.archivedAt : null,
     metadata,
+    parentTaskId: typeof item.parentTaskId === "string" ? item.parentTaskId : null,
+    sourceConversationId:
+      typeof item.sourceConversationId === "string" ? item.sourceConversationId : null,
+    linkedProjectIds: Array.isArray(item.linkedProjectIds) ? item.linkedProjectIds.map(String) : [],
+    scheduleId: typeof item.scheduleId === "string" ? item.scheduleId : null,
+    childCount: typeof item.childCount === "number" ? item.childCount : 0,
+    activeRunCount: typeof item.activeRunCount === "number" ? item.activeRunCount : 0,
+    pendingApprovalCount:
+      typeof item.pendingApprovalCount === "number" ? item.pendingApprovalCount : 0,
+    readAt: typeof item.readAt === "string" ? item.readAt : null,
   };
 }
 

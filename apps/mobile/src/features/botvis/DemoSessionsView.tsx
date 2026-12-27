@@ -38,6 +38,7 @@ function statusMeta(
   readonly dotClassName: string;
   readonly pillClassName: string;
   readonly textClassName: string;
+  readonly breathing?: boolean;
 } {
   switch (status) {
     case "running":
@@ -46,6 +47,7 @@ function statusMeta(
         dotClassName: "bg-adaptive-sky-600-400",
         pillClassName: "bg-adaptive-sky-500-a12-a16",
         textClassName: "text-adaptive-sky-700-300",
+        breathing: true,
       };
     case "attention":
       return {
@@ -143,21 +145,6 @@ export function DemoSessionsView(props: { readonly searchQuery: string }) {
                 }}
               />
             ) : null}
-            {runningCount > 0 || statusFilter === "running" ? (
-              <StatusPill
-                size="compact"
-                dotClassName="bg-adaptive-sky-600-400"
-                label={t(`Running ${runningCount}`, `运行中 ${runningCount}`)}
-                pillClassName="bg-adaptive-sky-500-a12-a16"
-                textClassName="text-adaptive-sky-700-300"
-                selected={statusFilter === "running"}
-                selectedClassName="border border-adaptive-sky-600-400"
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  setStatusFilter((curr) => (curr === "running" ? "all" : "running"));
-                }}
-              />
-            ) : null}
             {unreadCount > 0 || statusFilter === "unread" ? (
               <StatusPill
                 size="compact"
@@ -170,6 +157,22 @@ export function DemoSessionsView(props: { readonly searchQuery: string }) {
                 onPress={() => {
                   void Haptics.selectionAsync().catch(() => {});
                   setStatusFilter((curr) => (curr === "unread" ? "all" : "unread"));
+                }}
+              />
+            ) : null}
+            {runningCount > 0 || statusFilter === "running" ? (
+              <StatusPill
+                size="compact"
+                dotClassName="bg-adaptive-sky-600-400"
+                breathing={runningCount > 0}
+                label={t(`Running ${runningCount}`, `运行中 ${runningCount}`)}
+                pillClassName="bg-adaptive-sky-500-a12-a16"
+                textClassName="text-adaptive-sky-700-300"
+                selected={statusFilter === "running"}
+                selectedClassName="border border-adaptive-sky-600-400"
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  setStatusFilter((curr) => (curr === "running" ? "all" : "running"));
                 }}
               />
             ) : null}

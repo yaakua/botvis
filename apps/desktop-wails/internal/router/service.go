@@ -710,6 +710,7 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	type taskSummary struct {
 		id          string
 		botID       string
+		source      string
 		status      string
 		needsAction bool
 		isRead      bool
@@ -720,6 +721,7 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		`SELECT
 		   t.id,
 		   COALESCE(t.assigned_bot_id, ''),
+		   COALESCE(t.source, ''),
 		   t.status,
 		   t.needs_action,
 		   CASE WHEN rr.task_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
@@ -734,7 +736,7 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 	for tRows.Next() {
 		var ts taskSummary
 		var na, ir int
-		if err := tRows.Scan(&ts.id, &ts.botID, &ts.status, &na, &ir); err != nil {
+		if err := tRows.Scan(&ts.id, &ts.botID, &ts.source, &ts.status, &na, &ir); err != nil {
 			tRows.Close()
 			return nil, err
 		}
@@ -846,9 +848,14 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 
 		unread := 0
 		needsAction := 0
+		scheduledTaskIDs := make(map[string]struct{})
 		for _, t := range botTasks {
 			_, isSilentTask := silentConvIDs["conv_sched_"+t.id]
-			if !isSilentTask && !t.isRead {
+			isScheduledTask := t.source == "schedule" || isSilentTask
+			if isScheduledTask {
+				scheduledTaskIDs[t.id] = struct{}{}
+			}
+			if !isScheduledTask && !t.isRead {
 				unread++
 			}
 			if t.needsAction {
@@ -874,6 +881,9 @@ func (s *Service) ListBotRoster(ctx context.Context) ([]domain.BotRosterItem, er
 		var lastCompletedAt *string
 		for _, r := range runs {
 			if _, ok := botTaskSet[r.taskID]; !ok {
+				continue
+			}
+			if _, isScheduledTask := scheduledTaskIDs[r.taskID]; isScheduledTask {
 				continue
 			}
 			if _, isSilentTask := silentConvIDs["conv_sched_"+r.taskID]; isSilentTask {
@@ -1100,6 +1110,9 @@ func (s *Service) loadBotConversationRosterStats(ctx context.Context, silentConv
 		if err := cRows.Scan(&c.id, &c.botID, &c.updatedAt); err != nil {
 			cRows.Close()
 			return nil, err
+		}
+		if strings.HasPrefix(c.id, "conv_sched_") {
+			continue
 		}
 		if _, isSilent := silentConvIDs[c.id]; isSilent {
 			continue
@@ -1655,6 +1668,7 @@ func defaultBotSidebarAppearance() domain.BotSidebarAppearancePreferences {
 	return domain.BotSidebarAppearancePreferences{
 		BotLayout:             "hybrid",
 		RecentSessionsEnabled: true,
+		SessionCenterMode:     "status_bar",
 		HostSwitcherEnabled:   false,
 		ViewSwitcherEnabled:   true,
 		HiddenViewModes:       []string{},
@@ -1668,6 +1682,29 @@ func normalizeBotSidebarLayoutMode(raw string, fallback string) string {
 	default:
 		return fallback
 	}
+}
+
+func isValidBotSidebarSessionCenterMode(raw string) bool {
+	switch strings.TrimSpace(raw) {
+	case "status_bar", "inline", "hidden":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeBotSidebarSessionCenterMode(raw string, recentEnabled bool, fallback string) string {
+	trimmed := strings.TrimSpace(raw)
+	if isValidBotSidebarSessionCenterMode(trimmed) {
+		return trimmed
+	}
+	if !recentEnabled {
+		return "hidden"
+	}
+	if isValidBotSidebarSessionCenterMode(fallback) {
+		return strings.TrimSpace(fallback)
+	}
+	return "status_bar"
 }
 
 func normalizeHiddenViewModes(modes []string) []string {
@@ -1691,9 +1728,15 @@ func normalizeBotSidebarAppearance(in *domain.BotSidebarAppearancePreferences) *
 		return nil
 	}
 	defaults := defaultBotSidebarAppearance()
+	mode := normalizeBotSidebarSessionCenterMode(in.SessionCenterMode, in.RecentSessionsEnabled, defaults.SessionCenterMode)
+	recentEnabled := in.RecentSessionsEnabled
+	if isValidBotSidebarSessionCenterMode(in.SessionCenterMode) {
+		recentEnabled = mode != "hidden"
+	}
 	normalized := domain.BotSidebarAppearancePreferences{
 		BotLayout:             normalizeBotSidebarLayoutMode(in.BotLayout, defaults.BotLayout),
-		RecentSessionsEnabled: in.RecentSessionsEnabled,
+		SessionCenterMode:     mode,
+		RecentSessionsEnabled: recentEnabled,
 		HostSwitcherEnabled:   in.HostSwitcherEnabled,
 		ViewSwitcherEnabled:   in.ViewSwitcherEnabled,
 		HiddenViewModes:       normalizeHiddenViewModes(in.HiddenViewModes),
@@ -1712,8 +1755,16 @@ func applyBotSidebarAppearancePatch(current *domain.BotSidebarAppearancePreferen
 	if patch.BotLayout != nil {
 		base.BotLayout = normalizeBotSidebarLayoutMode(*patch.BotLayout, base.BotLayout)
 	}
-	if patch.RecentSessionsEnabled != nil {
+	if patch.SessionCenterMode != nil && isValidBotSidebarSessionCenterMode(*patch.SessionCenterMode) {
+		base.SessionCenterMode = strings.TrimSpace(*patch.SessionCenterMode)
+		base.RecentSessionsEnabled = base.SessionCenterMode != "hidden"
+	} else if patch.RecentSessionsEnabled != nil {
 		base.RecentSessionsEnabled = *patch.RecentSessionsEnabled
+		if !base.RecentSessionsEnabled {
+			base.SessionCenterMode = "hidden"
+		} else if base.SessionCenterMode == "hidden" || base.SessionCenterMode == "" {
+			base.SessionCenterMode = "status_bar"
+		}
 	}
 	if patch.HostSwitcherEnabled != nil {
 		base.HostSwitcherEnabled = *patch.HostSwitcherEnabled

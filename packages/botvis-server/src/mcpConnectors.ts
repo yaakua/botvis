@@ -1176,6 +1176,32 @@ function readCachedAntigravityTools(homeDir: string): Map<string, string[]> {
   return result;
 }
 
+export function discoverCodexPluginMcpFiles(codexHome: string): string[] {
+  const cacheRoot = NodePath.join(codexHome, "plugins", "cache");
+  if (!NodeFS.existsSync(cacheRoot)) return [];
+  const results: string[] = [];
+  const listDirs = (dir: string): string[] => {
+    try {
+      return NodeFS.readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+        .map((entry) => NodePath.join(dir, entry.name));
+    } catch {
+      return [];
+    }
+  };
+  for (const marketplaceDir of listDirs(cacheRoot)) {
+    for (const pluginDir of listDirs(marketplaceDir)) {
+      for (const versionDir of listDirs(pluginDir)) {
+        const mcpPath = NodePath.join(versionDir, ".mcp.json");
+        if (NodeFS.existsSync(mcpPath)) {
+          results.push(NodePath.resolve(mcpPath));
+        }
+      }
+    }
+  }
+  return results.toSorted();
+}
+
 export interface StashedLocalMcpEntry {
   readonly serverName: string;
   readonly client: McpConnectorSourceClient;
@@ -1365,10 +1391,17 @@ export function discoverLocalMcpServers(
     }
   }
 
-  scanCodexToml(NodePath.join(homeDir, ".codex", "config.toml"));
+  const scanCodexHome = (codexHome: string) => {
+    scanCodexToml(NodePath.join(codexHome, "config.toml"));
+    for (const pluginMcpPath of discoverCodexPluginMcpFiles(codexHome)) {
+      scanJsonFile(pluginMcpPath, "codex", "user", "mcpServers");
+    }
+  };
+
+  scanCodexHome(NodePath.join(homeDir, ".codex"));
   for (const dir of options.extraCodexHomes ?? []) {
     if (dir.trim()) {
-      scanCodexToml(NodePath.join(dir.trim(), "config.toml"));
+      scanCodexHome(dir.trim());
     }
   }
 

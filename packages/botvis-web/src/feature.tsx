@@ -51,6 +51,12 @@ const LazyBotvisSidebarSection = lazy(() =>
   })),
 );
 
+const LazyBotvisSessionCenterSidebar = lazy(() =>
+  import("./components/SessionCenterSidebar.tsx").then((module) => ({
+    default: module.SessionCenterSidebar,
+  })),
+);
+
 const LazyBotvisCoordinator = lazy(() =>
   import("./components/BotvisNavBadges.tsx").then((module) => ({
     default: module.BotvisCoordinator,
@@ -127,6 +133,14 @@ function BotvisSidebarSectionSlot() {
   return (
     <Suspense fallback={null}>
       <LazyBotvisSidebarSection />
+    </Suspense>
+  );
+}
+
+function BotvisSessionCenterSidebarSlot() {
+  return (
+    <Suspense fallback={null}>
+      <LazyBotvisSessionCenterSidebar />
     </Suspense>
   );
 }
@@ -322,6 +336,7 @@ export const BOTVIS_WEB_FEATURE = defineExperimentalWebFeature({
   id: BOTVIS_WEB_FEATURE_META.id,
   version: BOTVIS_WEB_FEATURE_META.version,
   sidebarSection: BotvisSidebarSectionSlot,
+  secondarySidebar: BotvisSessionCenterSidebarSlot,
   coordinator: BotvisCoordinatorSlot,
   chatHeaderAccessory: ProjectQuickCommandsHeaderAccessorySlot,
   chatTopBanner: BotvisSessionNavBarSlot,

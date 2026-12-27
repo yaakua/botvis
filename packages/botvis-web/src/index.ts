@@ -54,6 +54,8 @@ export {
   openBotvisQuickCommandLogDrawer,
   openBotvisSessionBackgroundLogDrawer,
   openBotvisWelcomeOnboarding,
+  startBotvisNewChatWithProject,
+  startBotvisNewChatWithPromptDraft,
   useBotvisApi,
   useBotvisRefreshEffect,
   useBotvisStore,
@@ -62,6 +64,11 @@ export {
   type BotvisCreditTopupModalOptions,
   type BotvisQuickCommandLogTarget,
 } from "./context/BotvisContext.tsx";
+export {
+  closeSessionCenter as closeBotvisSessionCenter,
+  locateProjectInSessionCenter as locateProjectInBotvisSessionCenter,
+  openSessionCenter as openBotvisSessionCenter,
+} from "./components/sessionCenterStore.ts";
 export {
   CreditUsageHistoryPanel,
   type CreditUsageHistoryPanelProps,

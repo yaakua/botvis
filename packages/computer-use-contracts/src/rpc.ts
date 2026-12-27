@@ -46,8 +46,20 @@ export const ComputerUseSettingsInput = Schema.Struct({
   requireActionApproval: Schema.Boolean,
   allowCoordinateFallback: Schema.Boolean,
   allowedApps: Schema.Array(Schema.String),
+  preferCodexNative: Schema.optional(Schema.Boolean),
 });
 export type ComputerUseSettingsInput = typeof ComputerUseSettingsInput.Type;
+
+export const CodexNativeComputerUseStatus = Schema.Struct({
+  detected: Schema.Boolean,
+  healthy: Schema.Boolean,
+  active: Schema.Boolean,
+  serverName: Schema.optional(Schema.String),
+  configPath: Schema.optional(Schema.String),
+  command: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+});
+export type CodexNativeComputerUseStatus = typeof CodexNativeComputerUseStatus.Type;
 
 export const ComputerUseRuntimeSnapshot = Schema.Struct({
   status: Schema.Literals(["disabled", "stopped", "starting", "ready", "error"]),
@@ -63,6 +75,7 @@ export const ComputerUseRuntimeSnapshot = Schema.Struct({
   doctorStatus: Schema.optional(Schema.Literals(["ok", "warning", "error"])),
   doctorMessage: Schema.optional(Schema.String),
   checkedAt: Schema.optional(Schema.String),
+  codexNative: Schema.optional(CodexNativeComputerUseStatus),
 });
 export type ComputerUseRuntimeSnapshot = typeof ComputerUseRuntimeSnapshot.Type;
 

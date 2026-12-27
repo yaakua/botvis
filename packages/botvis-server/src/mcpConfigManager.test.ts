@@ -5,13 +5,16 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyMcpConnectorsOrganize,
+  autoRepairBrokenMcpConfigs,
   buildMcpConnectorsOrganizePlan,
   deleteCodexTomlServer,
   deleteMcpConnectorSources,
+  detectMcpConfigRepairIssues,
   readStashedMcpEntries,
   setCodexTomlServerEnabled,
   setCodexTomlServerUrl,
   toggleMcpConnectorSources,
+  writeMcpRepairSettings,
 } from "./mcpConfigManager.ts";
 import { discoverLocalMcpServers } from "./mcpConnectors.ts";
 
@@ -334,6 +337,237 @@ describe("mcpConfigManager", () => {
         mcpServers: Record<string, unknown>;
       };
       expect(legacyAfter.mcpServers.plausible).toBeUndefined();
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it("detects and auto-repairs relative Codex paths, stale .app bundle paths in TOML and plugin .mcp.json, and versioned extension paths", () => {
+    const env = makeTempEnv();
+    try {
+      const fakeAppsDir = NodePath.join(env.root, "Applications");
+      const chatGptApp = NodePath.join(fakeAppsDir, "ChatGPT.app");
+      const nodeReplBin = NodePath.join(chatGptApp, "Contents/Resources/cua_node/bin/node_repl");
+      const nodeBin = NodePath.join(chatGptApp, "Contents/Resources/cua_node/bin/node");
+      const nodeModulesDir = NodePath.join(
+        chatGptApp,
+        "Contents/Resources/cua_node/lib/node_modules",
+      );
+      const codexCliBin = NodePath.join(
+        chatGptApp,
+        "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+      );
+      for (const f of [nodeReplBin, nodeBin, codexCliBin]) {
+        NodeFS.mkdirSync(NodePath.dirname(f), { recursive: true });
+        NodeFS.writeFileSync(f, "#!/bin/sh\n", { mode: 0o755 });
+      }
+      NodeFS.mkdirSync(nodeModulesDir, { recursive: true });
+
+      const codexHome = NodePath.join(env.homeDir, ".codex");
+      const skyBin = NodePath.join(
+        codexHome,
+        "computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(skyBin), { recursive: true });
+      NodeFS.writeFileSync(skyBin, "#!/bin/sh\n", { mode: 0o755 });
+
+      const stalePrefix =
+        "/Applications/.gettokenswitch-codex-backups/404f3389062b/d561f563/Codex.app";
+      const codexTomlPath = NodePath.join(codexHome, "config.toml");
+      NodeFS.writeFileSync(
+        codexTomlPath,
+        [
+          "# Keep this comment",
+          `notify = [${JSON.stringify(skyBin)}, "turn-ended"]`,
+          "",
+          "[mcp_servers.computer-use]",
+          'command = "./Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient"',
+          'args = ["mcp"]',
+          'cwd = "."',
+          "enabled = true",
+          "",
+          "[mcp_servers.node_repl]",
+          "args = []",
+          `command = "${stalePrefix}/Contents/Resources/cua_node/bin/node_repl"`,
+          "",
+          "[mcp_servers.node_repl.env]",
+          `NODE_REPL_NODE_MODULE_DIRS = "${stalePrefix}/Contents/Resources/cua_node/lib/node_modules"`,
+          `NODE_REPL_NODE_PATH = "${stalePrefix}/Contents/Resources/cua_node/bin/node"`,
+          `NODE_REPL_TRUSTED_CODE_PATHS = "${codexHome}:${stalePrefix}/Contents/Resources/cua_node/lib/node_modules"`,
+          `CODEX_CLI_PATH = "${stalePrefix}/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"`,
+          "",
+        ].join("\n"),
+      );
+
+      // Stale Codex plugin .mcp.json (cua_repl)
+      const cuaPluginMcp = NodePath.join(
+        codexHome,
+        "plugins/cache/openai-bundled/unified-computer-use/26.1120.50957/.mcp.json",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(cuaPluginMcp), { recursive: true });
+      NodeFS.writeFileSync(
+        cuaPluginMcp,
+        JSON.stringify(
+          {
+            mcpServers: {
+              cua_repl: {
+                command: `${stalePrefix}/Contents/Resources/cua_node/bin/node_repl`,
+                args: ["--require-browser-access"],
+                enabled: true,
+                env: {
+                  NODE_REPL_NODE_PATH: `${stalePrefix}/Contents/Resources/cua_node/bin/node`,
+                  NODE_REPL_TRUSTED_CODE_PATHS: `${codexHome}:${stalePrefix}/Contents/Resources/cua_node/lib/node_modules`,
+                  CODEX_CLI_PATH: `${stalePrefix}/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`,
+                },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      // Valid relative plugin .mcp.json (computer-history) must NOT be flagged
+      const historyPluginDir = NodePath.join(
+        codexHome,
+        "plugins/cache/openai-bundled/computer-history/1.0.1",
+      );
+      const historyLauncher = NodePath.join(historyPluginDir, "bin/computer-use-client-launcher");
+      NodeFS.mkdirSync(NodePath.dirname(historyLauncher), { recursive: true });
+      NodeFS.writeFileSync(historyLauncher, "#!/bin/sh\n", { mode: 0o755 });
+      NodeFS.writeFileSync(
+        NodePath.join(historyPluginDir, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            "computer-history": {
+              command: "./bin/computer-use-client-launcher",
+              args: ["computer-history", "mcp"],
+              cwd: ".",
+            },
+          },
+        }),
+      );
+
+      // Claude config: 1 outdated versioned extension path (auto-fixable) + 1 uninstalled missing binary (manual only)
+      const extNewBin = NodePath.join(
+        env.homeDir,
+        ".antigravity/extensions/highagency.pencildev-0.7.0/out/mcp-server",
+      );
+      NodeFS.mkdirSync(NodePath.dirname(extNewBin), { recursive: true });
+      NodeFS.writeFileSync(extNewBin, "#!/bin/sh\n", { mode: 0o755 });
+
+      const claudePath = NodePath.join(env.homeDir, ".claude.json");
+      NodeFS.writeFileSync(
+        claudePath,
+        JSON.stringify(
+          {
+            mcpServers: {
+              pencil: {
+                command: NodePath.join(
+                  env.homeDir,
+                  ".antigravity/extensions/highagency.pencildev-0.6.23/out/mcp-server",
+                ),
+                args: [],
+              },
+              "ghost-mcp": {
+                command: "/nonexistent/ghost/bin/server",
+                args: [],
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+
+      const scanOpts = {
+        dataDir: env.dataDir,
+        homeDir: env.homeDir,
+        appSearchDirs: [fakeAppsDir],
+      };
+
+      // Discovery includes Codex plugin cua_repl
+      const discovered = discoverLocalMcpServers({ homeDir: env.homeDir });
+      expect(discovered.items.some((i) => i.name === "cua_repl")).toBe(true);
+
+      // Detection finds all 5 issues and ignores valid computer-history
+      const detected = detectMcpConfigRepairIssues(scanOpts);
+      expect(detected.map((i) => i.serverName).toSorted()).toEqual([
+        "computer-use",
+        "cua_repl",
+        "ghost-mcp",
+        "node_repl",
+        "pencil",
+      ]);
+      expect(detected.find((i) => i.serverName === "computer-use")?.autoFixable).toBe(true);
+      expect(detected.find((i) => i.serverName === "node_repl")?.autoFixable).toBe(true);
+      expect(detected.find((i) => i.serverName === "cua_repl")?.autoFixable).toBe(true);
+      expect(detected.find((i) => i.serverName === "pencil")?.autoFixable).toBe(true);
+      expect(detected.find((i) => i.serverName === "ghost-mcp")?.autoFixable).toBe(false);
+
+      // When auto-repair is turned off, nothing is mutated
+      writeMcpRepairSettings(env.dataDir, { autoRepairBrokenPaths: false });
+      const pausedOutcome = autoRepairBrokenMcpConfigs(scanOpts);
+      expect(pausedOutcome.repaired).toHaveLength(0);
+      expect(pausedOutcome.remainingIssues).toHaveLength(5);
+
+      // Re-enable auto-repair -> fixes all 4 high-confidence paths with backups, leaves ghost-mcp untouched
+      writeMcpRepairSettings(env.dataDir, { autoRepairBrokenPaths: true });
+      const healed = autoRepairBrokenMcpConfigs(scanOpts);
+      expect(healed.repaired.map((r) => r.serverName).toSorted()).toEqual([
+        "computer-use",
+        "cua_repl",
+        "node_repl",
+        "pencil",
+      ]);
+      expect(healed.remainingIssues.map((i) => i.serverName)).toEqual(["ghost-mcp"]);
+
+      // Verify TOML rewrite preserved comment and updated computer-use + node_repl + env paths
+      const tomlAfter = NodeFS.readFileSync(codexTomlPath, "utf8");
+      expect(tomlAfter).toContain("# Keep this comment");
+      expect(tomlAfter).toContain(`command = ${JSON.stringify(skyBin)}`);
+      expect(tomlAfter).toContain(
+        `cwd = ${JSON.stringify(NodePath.join(codexHome, "computer-use"))}`,
+      );
+      expect(tomlAfter).toContain(`command = ${JSON.stringify(nodeReplBin)}`);
+      expect(tomlAfter).toContain(
+        `NODE_REPL_TRUSTED_CODE_PATHS = ${JSON.stringify(`${codexHome}:${nodeModulesDir}`)}`,
+      );
+      expect(tomlAfter).not.toContain(stalePrefix);
+
+      // Verify Codex plugin .mcp.json updated cleanly and supports JSON toggle
+      const cuaAfter = JSON.parse(NodeFS.readFileSync(cuaPluginMcp, "utf8")) as {
+        mcpServers: {
+          cua_repl: { command: string; enabled: boolean; env: Record<string, string> };
+        };
+      };
+      expect(cuaAfter.mcpServers.cua_repl.command).toBe(nodeReplBin);
+      expect(cuaAfter.mcpServers.cua_repl.env.NODE_REPL_NODE_PATH).toBe(nodeBin);
+      expect(cuaAfter.mcpServers.cua_repl.env.CODEX_CLI_PATH).toBe(codexCliBin);
+
+      // Verify Claude pencil updated to 0.7.0 while ghost-mcp was not removed
+      const claudeAfter = JSON.parse(NodeFS.readFileSync(claudePath, "utf8")) as {
+        mcpServers: { pencil: { command: string }; "ghost-mcp": { command: string } };
+      };
+      expect(claudeAfter.mcpServers.pencil.command).toBe(extNewBin);
+      expect(claudeAfter.mcpServers["ghost-mcp"].command).toBe("/nonexistent/ghost/bin/server");
+
+      // Idempotent second run
+      const secondRun = autoRepairBrokenMcpConfigs(scanOpts);
+      expect(secondRun.repaired).toHaveLength(0);
+      expect(secondRun.remainingIssues.map((i) => i.serverName)).toEqual(["ghost-mcp"]);
+
+      // Toggle Codex plugin .mcp.json via JSON `enabled` flag
+      const toggleRes = toggleMcpConnectorSources(
+        scanOpts,
+        [{ serverName: "cua_repl", client: "codex", configPath: cuaPluginMcp, projectPath: null }],
+        false,
+      );
+      expect(toggleRes.ok).toBe(true);
+      const cuaDisabled = JSON.parse(NodeFS.readFileSync(cuaPluginMcp, "utf8")) as {
+        mcpServers: { cua_repl: { enabled: boolean } };
+      };
+      expect(cuaDisabled.mcpServers.cua_repl.enabled).toBe(false);
     } finally {
       env.cleanup();
     }

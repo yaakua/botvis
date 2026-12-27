@@ -32,7 +32,19 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "uuid-1" }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppText: ({
+    children,
+    className,
+    accessibilityRole,
+  }: {
+    children: ReactNode;
+    className?: string;
+    accessibilityRole?: string;
+  }) => (
+    <span className={className} role={accessibilityRole}>
+      {children}
+    </span>
+  ),
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, disabled, onPress }: ButtonProps) => (
@@ -267,5 +279,97 @@ describe("UsageLimitRecoveryCard", () => {
 
     act(() => buttons[1]!.click());
     expect(onChooseAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it("evaluates sibling accounts against rateLimitedModelSelection even when draft switched providers, and renders readable error text", async () => {
+    mockState.startTurn
+      .mockReset()
+      .mockResolvedValue(AsyncResult.fail(new Error("Could not switch right now.")));
+    const codexExhausted = ProviderInstanceId.make("codex");
+    const codexHealthy = ProviderInstanceId.make("codex_backup");
+    const antigravityDraft = ProviderInstanceId.make("antigravity");
+    const serverConfig = {
+      providers: [
+        {
+          instanceId: codexExhausted,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          rateLimitedUntil: new Date(DAY_MS).toISOString(),
+          models: [{ slug: "gpt-5.3-codex", name: "6.3 Astra", isDefault: true, isCustom: false }],
+        },
+        {
+          instanceId: codexHealthy,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: "gpt-5.3-codex", name: "6.3 Astra", isDefault: true, isCustom: false }],
+        },
+        {
+          instanceId: antigravityDraft,
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          models: [{ slug: "gemini-4-neon", name: "Neon", isDefault: true, isCustom: false }],
+        },
+      ],
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        autoSwitchProviderAccounts: true,
+        providerInstances: {
+          ...DEFAULT_SERVER_SETTINGS.providerInstances,
+          [codexExhausted]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          [codexHealthy]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+          [antigravityDraft]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+        },
+      },
+    } as unknown as ServerConfig;
+    // Simulates ThreadRouteScreen overlaying draftModelSelection onto selectedThread.modelSelection.
+    const thread = {
+      ...failedThread(new Date(DAY_MS).toISOString()),
+      projectId: "proj-1",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      modelSelection: { instanceId: antigravityDraft, model: "gemini-4-neon" },
+    } as unknown as EnvironmentThreadShell;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={thread}
+          environmentId={"env-1" as EnvironmentId}
+          serverConfig={serverConfig}
+          rateLimitedModelSelection={{ instanceId: codexExhausted, model: "gpt-5.3-codex" }}
+          draftModelSelection={{ instanceId: antigravityDraft, model: "gemini-4-neon" }}
+          canSwitchAccount
+          onChooseAccount={() => {}}
+        />,
+      ),
+    );
+
+    const switchButton = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Switch account & continue",
+    );
+    expect(switchButton).toBeDefined();
+
+    await act(async () => switchButton!.click());
+    expect(mockState.startTurn).toHaveBeenCalledTimes(1);
+    expect(mockState.startTurn.mock.calls[0]?.[0]).toMatchObject({
+      input: {
+        modelSelection: { instanceId: codexHealthy, model: "gpt-5.3-codex" },
+      },
+    });
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain("Could not switch right now.");
+    expect(alert?.getAttribute("class")).toContain("text-danger-foreground");
   });
 });

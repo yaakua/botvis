@@ -8,11 +8,11 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { BreathingStatusDot } from "../components/BreathingStatusDot";
 import { Button } from "../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { observeVisibleAnimation } from "../lib/visibleAnimation";
 import {
   resolveAttentionBadgeTone,
   type SidebarThreadFilterCounts,
@@ -202,21 +202,11 @@ export function SidebarThreadFilterBar({
                 />
               }
             >
-              <span
-                ref={observeVisibleAnimation}
-                data-visible-animation=""
-                aria-hidden
-                className="relative inline-flex size-1.5 shrink-0 items-center justify-center"
-              >
-                <span
-                  data-visible-animation-child=""
-                  className="pointer-events-none absolute inset-0 rounded-full bg-info/45 motion-safe:animate-status-breathe-halo"
-                />
-                <span
-                  data-visible-animation-child=""
-                  className="relative inline-flex size-full rounded-full bg-info motion-safe:animate-status-breathe-dot"
-                />
-              </span>
+              <BreathingStatusDot
+                className="size-1.5"
+                dotClassName="bg-info"
+                haloClassName="bg-info/45"
+              />
               <span>{counts.running}</span>
             </TooltipTrigger>
             <TooltipPopup side="top">{gt("Running")}</TooltipPopup>

@@ -18,6 +18,7 @@ describe("sidebarAppearance.logic", () => {
       }),
     ).toEqual({
       botLayout: "hybrid",
+      sessionCenterMode: "hidden",
       recentSessionsEnabled: false,
       hostSwitcherEnabled: false,
       viewSwitcherEnabled: true,
@@ -32,6 +33,7 @@ describe("sidebarAppearance.logic", () => {
     });
     expect(first).toEqual({
       botLayout: "cards",
+      sessionCenterMode: "status_bar",
       recentSessionsEnabled: true,
       hostSwitcherEnabled: true,
       viewSwitcherEnabled: true,
@@ -39,10 +41,12 @@ describe("sidebarAppearance.logic", () => {
     });
 
     const second = mergeBotSidebarAppearancePatch(first, {
+      sessionCenterMode: "inline",
       hiddenViewModes: ["projects"],
     });
     expect(second).toEqual({
       botLayout: "cards",
+      sessionCenterMode: "inline",
       recentSessionsEnabled: true,
       hostSwitcherEnabled: true,
       viewSwitcherEnabled: true,

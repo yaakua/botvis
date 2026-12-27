@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { McpSchema, McpServer } from "effect/ai";
 
 import type { ServerConfig } from "../../../../apps/server/src/config.ts";
@@ -25,7 +26,10 @@ import { enumsGeminiRejects } from "../../../../apps/server/src/mcp/geminiToolSc
 import { ComputerUseService, createComputerUseService } from "../computerUse/ComputerUseService.ts";
 import { COMPUTER_USE_TOOL_NAMES } from "../computerUse/ComputerUseToolDefinitions.ts";
 import { computerUseSettingsPath } from "../settings/ComputerUseSettingsFile.ts";
-import { ComputerUseMcpToolsLive } from "./ComputerUseMcpTools.ts";
+import {
+  ComputerUseMcpToolsLive,
+  shouldExposeComputerUseForCurrentCaller,
+} from "./ComputerUseMcpTools.ts";
 
 // A stand-in for the sidecar: it records each call and never touches the desktop.
 function writeFixtureBackend(directory: string, callsPath: string): string {
@@ -67,7 +71,7 @@ function textOf(result: McpSchema.CallToolResult): string {
   return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
 
-function makeFixture() {
+function makeFixture(options?: { readonly codexNativeHealthy?: boolean }) {
   const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "computer-use-mcp-"));
   const settingsPath = NodePath.join(directory, "settings.json");
   const callsPath = NodePath.join(directory, "calls.log");
@@ -85,9 +89,22 @@ function makeFixture() {
     interactionMode: "plan",
     runtimeMode: "full-access",
   };
+  const nativeState = { healthy: options?.codexNativeHealthy ?? false };
   const computerUse = createComputerUseService(
     { stateDir: directory, settingsPath } as ServerConfig["Service"],
-    { childProcessSpawner: {} as never },
+    {
+      childProcessSpawner: {} as never,
+      codexNativeProbe: () =>
+        nativeState.healthy
+          ? {
+              detected: true,
+              healthy: true,
+              serverName: "computer-use",
+              configPath: "/tmp/codex/config.toml",
+              command: "/tmp/codex/SkyComputerUseClient",
+            }
+          : { detected: false, healthy: false },
+    },
   );
   const threads = Layer.mock(ThreadManagementService)({
     getThreadShell: (id) =>
@@ -117,6 +134,8 @@ function makeFixture() {
   return {
     layer,
     thread,
+    nativeState,
+    computerUse,
     writeSettings,
     settingsPath,
     cleanup,
@@ -226,3 +245,43 @@ it.live("settings carried over from a V1 settings.json apply until saved here", 
     assert.isFalse(enabled.isError);
   }).pipe(Effect.provide(fixture.layer), Effect.ensuring(fixture.cleanup));
 });
+
+it.live(
+  "hides duplicate computer_* tools in Codex sessions when Codex native is healthy and preferCodexNative is on",
+  () => {
+    const fixture = makeFixture({ codexNativeHealthy: true });
+    fixture.writeSettings({ enabled: true, preferCodexNative: true });
+    const exposedFor = (providerInstanceId: string) =>
+      shouldExposeComputerUseForCurrentCaller(fixture.computerUse, Option.none()).pipe(
+        Effect.provideService(McpInvocationContext, {
+          environmentId: EnvironmentId.make("environment-1"),
+          requestNamespace: "session-1",
+          thread: {
+            threadId,
+            providerSessionId: "session-1",
+            providerInstanceId: ProviderInstanceId.make(providerInstanceId),
+          },
+          client: undefined,
+          capabilities: new Set<never>(),
+          issuedAt: 0,
+        }),
+      );
+
+    return Effect.gen(function* () {
+      // 1. Codex + preferCodexNative=true + healthy native -> hidden
+      assert.isFalse(yield* exposedFor("codex"));
+
+      // 2. Non-Codex provider (Claude) still sees all Botvis computer_* tools
+      assert.isTrue(yield* exposedFor("claudeAgent"));
+
+      // 3. Turning preferCodexNative off exposes Botvis unified computer_* tools to Codex
+      fixture.writeSettings({ enabled: true, preferCodexNative: false });
+      assert.isTrue(yield* exposedFor("codex"));
+
+      // 4. Re-enabling preferCodexNative with unhealthy native falls back to Botvis computer_* tools
+      fixture.writeSettings({ enabled: true, preferCodexNative: true });
+      fixture.nativeState.healthy = false;
+      assert.isTrue(yield* exposedFor("codex"));
+    }).pipe(Effect.provide(fixture.layer), Effect.ensuring(fixture.cleanup));
+  },
+);

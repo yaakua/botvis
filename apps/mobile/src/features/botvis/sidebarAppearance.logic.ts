@@ -2,6 +2,7 @@ import type {
   BotSidebarAppearancePatch,
   BotSidebarAppearancePreferences,
   BotSidebarBotLayoutMode,
+  BotSidebarSessionCenterMode,
   BotSidebarViewTab,
 } from "./types";
 
@@ -16,10 +17,16 @@ export const ALL_MOBILE_PRIMARY_TABS: readonly MobileWorkspacePrimaryTab[] = [
 ];
 
 const VALID_BOT_LAYOUT_MODES = new Set<BotSidebarBotLayoutMode>(["hybrid", "list", "cards"]);
+const VALID_SESSION_CENTER_MODES = new Set<BotSidebarSessionCenterMode>([
+  "status_bar",
+  "inline",
+  "hidden",
+]);
 const VALID_PC_VIEW_TABS = new Set<BotSidebarViewTab>(ALL_PC_SIDEBAR_VIEW_TABS);
 
 export const DEFAULT_BOT_SIDEBAR_APPEARANCE: BotSidebarAppearancePreferences = {
   botLayout: "hybrid",
+  sessionCenterMode: "status_bar",
   recentSessionsEnabled: true,
   hostSwitcherEnabled: false,
   viewSwitcherEnabled: true,
@@ -71,9 +78,29 @@ export function normalizeBotSidebarAppearance(
     VALID_BOT_LAYOUT_MODES.has(obj.botLayout as BotSidebarBotLayoutMode)
       ? (obj.botLayout as BotSidebarBotLayoutMode)
       : fallback.botLayout;
-  const recentSessionsEnabled =
-    typeof obj.recentSessionsEnabled === "boolean"
+  const hasExplicitSessionCenterMode =
+    typeof obj.sessionCenterMode === "string" &&
+    VALID_SESSION_CENTER_MODES.has(obj.sessionCenterMode as BotSidebarSessionCenterMode);
+  const hasExplicitRecentSessions = typeof obj.recentSessionsEnabled === "boolean";
+  const fallbackSessionCenterMode: BotSidebarSessionCenterMode =
+    fallback.sessionCenterMode && VALID_SESSION_CENTER_MODES.has(fallback.sessionCenterMode)
+      ? fallback.sessionCenterMode
+      : fallback.recentSessionsEnabled === false
+        ? "hidden"
+        : "status_bar";
+  const sessionCenterMode: BotSidebarSessionCenterMode = hasExplicitSessionCenterMode
+    ? (obj.sessionCenterMode as BotSidebarSessionCenterMode)
+    : hasExplicitRecentSessions
       ? obj.recentSessionsEnabled
+        ? fallbackSessionCenterMode === "hidden"
+          ? "status_bar"
+          : fallbackSessionCenterMode
+        : "hidden"
+      : fallbackSessionCenterMode;
+  const recentSessionsEnabled = hasExplicitSessionCenterMode
+    ? sessionCenterMode !== "hidden"
+    : hasExplicitRecentSessions
+      ? (obj.recentSessionsEnabled as boolean)
       : fallback.recentSessionsEnabled;
   const hostSwitcherEnabled =
     typeof obj.hostSwitcherEnabled === "boolean"
@@ -90,6 +117,7 @@ export function normalizeBotSidebarAppearance(
 
   return {
     botLayout,
+    sessionCenterMode,
     recentSessionsEnabled,
     hostSwitcherEnabled,
     viewSwitcherEnabled,

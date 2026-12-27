@@ -1,7 +1,9 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SIDEBAR_BOT_LAYOUT,
+  DEFAULT_SIDEBAR_SESSION_CENTER_MODE,
   type SidebarBotLayout,
+  type SidebarSessionCenterMode,
   type SidebarViewTab,
 } from "@t3tools/contracts/settings";
 import { msg, useGT, useMessages } from "gt-react";
@@ -17,6 +19,28 @@ import {
 import { Switch } from "../ui/switch";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
+
+const SESSION_CENTER_MODE_OPTIONS: ReadonlyArray<{
+  readonly value: SidebarSessionCenterMode;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    value: "status_bar",
+    label: msg("Status reminders"),
+    description: msg("Show compact reminder pills that open Session Center."),
+  },
+  {
+    value: "inline",
+    label: msg("Inline list"),
+    description: msg("Keep the expandable Recent Sessions list inside the primary sidebar."),
+  },
+  {
+    value: "hidden",
+    label: msg("Hide reminders"),
+    description: msg("Hide the dynamic row; Session Center stays in the toolbar."),
+  },
+];
 
 const BOT_LAYOUT_OPTIONS: ReadonlyArray<{
   readonly value: SidebarBotLayout;
@@ -149,9 +173,18 @@ export function SidebarLayoutSettingsSection() {
   const searchableSetting = useSearchableSetting();
 
   const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
+  const sidebarSessionCenterMode = useClientSettings(
+    (settings) => settings.sidebarSessionCenterMode,
+  );
   const sidebarRecentSessionsEnabled = useClientSettings(
     (settings) => settings.sidebarRecentSessionsEnabled,
   );
+  const effectiveSessionCenterMode: SidebarSessionCenterMode =
+    sidebarSessionCenterMode === "inline" || sidebarSessionCenterMode === "hidden"
+      ? sidebarSessionCenterMode
+      : sidebarRecentSessionsEnabled === false
+        ? "hidden"
+        : "status_bar";
   const sidebarHostSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarHostSwitcherEnabled,
   );
@@ -250,31 +283,65 @@ export function SidebarLayoutSettingsSection() {
       <SettingsRow
         {...searchableSetting("sidebar-recent-sessions")}
         description={gt(
-          "Show the Recent Sessions panel in the sidebar. When hidden, session history stays accessible from More actions.",
+          "Choose how active session reminders appear in the primary sidebar. Session Center remains available from the toolbar and More actions.",
         )}
         resetAction={
-          sidebarRecentSessionsEnabled !== DEFAULT_CLIENT_SETTINGS.sidebarRecentSessionsEnabled ? (
+          effectiveSessionCenterMode !== DEFAULT_SIDEBAR_SESSION_CENTER_MODE ? (
             <SettingResetButton
-              ariaLabel={gt("Reset Recent Sessions visibility to default")}
+              ariaLabel={gt("Reset Session Center display mode to default")}
               onClick={() =>
                 void updateClientSettings({
-                  sidebarRecentSessionsEnabled:
-                    DEFAULT_CLIENT_SETTINGS.sidebarRecentSessionsEnabled,
+                  sidebarSessionCenterMode: DEFAULT_SIDEBAR_SESSION_CENTER_MODE,
+                  sidebarRecentSessionsEnabled: true,
                 })
               }
             />
           ) : null
         }
-        control={
-          <Switch
-            checked={sidebarRecentSessionsEnabled}
-            onCheckedChange={(checked) =>
-              void updateClientSettings({ sidebarRecentSessionsEnabled: Boolean(checked) })
-            }
-            aria-label={gt("Show Recent Sessions in sidebar")}
-          />
-        }
-      />
+      >
+        <div
+          role="radiogroup"
+          aria-label={gt("Session Center reminders")}
+          className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3"
+        >
+          {SESSION_CENTER_MODE_OPTIONS.map((option) => {
+            const selected = effectiveSessionCenterMode === option.value;
+            const label = m(option.label);
+            const description = m(option.description);
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                data-testid={`sidebar-session-center-mode-${option.value}`}
+                onClick={() =>
+                  void updateClientSettings({
+                    sidebarSessionCenterMode: option.value,
+                    sidebarRecentSessionsEnabled: option.value !== "hidden",
+                  })
+                }
+                className={cn(
+                  "flex cursor-pointer flex-col gap-1 rounded-xl border p-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  selected
+                    ? "border-primary/60 bg-primary/[0.05] shadow-2xs"
+                    : "border-border/75 bg-card/40 hover:border-border hover:bg-muted/40",
+                )}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-semibold text-foreground">{label}</span>
+                  {selected ? (
+                    <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                      <CheckIcon aria-hidden className="size-2.5" />
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-2xs leading-snug text-muted-foreground">{description}</p>
+              </button>
+            );
+          })}
+        </div>
+      </SettingsRow>
 
       <SettingsRow
         {...searchableSetting("sidebar-host-switcher")}
