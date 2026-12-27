@@ -59,6 +59,7 @@ import {
   formatScheduleRuleLabel,
   getUnifiedSchedulePrompt,
   getUnifiedScheduleTitle,
+  isScheduleSubscriptionLoading,
   resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
   toUnifiedBotScheduleItem,
@@ -293,13 +294,11 @@ export function ScheduleDetailRouteScreen({ route }: StaticScreenProps<ScheduleD
       : t(`Project · ${unifiedItem.projectName}`, `项目 · ${unifiedItem.projectName}`)
     : undefined;
 
+  const projectTasksLoading = kind === "project" && isScheduleSubscriptionLoading(hostTasksQuery);
   const isLoading =
-    unifiedItem === null &&
-    ((kind === "bot" && snapshot.isLoading) || (kind === "project" && hostTasksQuery.isPending));
+    unifiedItem === null && ((kind === "bot" && snapshot.isLoading) || projectTasksLoading);
   const isRefreshing =
-    snapshot.isRefreshing ||
-    (kind === "project" && hostTasksQuery.isPending) ||
-    occurrencesQuery.isRefreshing;
+    snapshot.isRefreshing || projectTasksLoading || occurrencesQuery.isRefreshing;
   const loadError =
     snapshot.error ?? (kind === "project" ? hostTasksQuery.error : occurrencesQuery.error);
 

@@ -84,6 +84,7 @@ import {
   formatScheduleRuleLabel,
   getUnifiedScheduleLastError,
   getUnifiedScheduleTitle,
+  isScheduleSubscriptionLoading,
   resolveCachedBotRunThreadId,
   resolveMobileTaskRunRowPresentation,
   resolveUnifiedScheduleStatus,
@@ -760,7 +761,7 @@ export function SchedulesTabScreen(
   };
 
   const isInitialLoading =
-    (snapshot.isLoading || hostTasksQuery.isPending) &&
+    (snapshot.isLoading || isScheduleSubscriptionLoading(hostTasksQuery)) &&
     sortedItems.length === 0 &&
     allRuns.length === 0;
   const combinedError = isDemoMode

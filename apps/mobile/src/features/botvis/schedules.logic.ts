@@ -1207,3 +1207,11 @@ export function resolveMobileTaskRunRowPresentation(input: {
     cardBorderClassName: "border-border-subtle",
   };
 }
+
+export function isScheduleSubscriptionLoading(query: {
+  readonly isPending: boolean;
+  readonly data: { readonly tasks: ReadonlyArray<unknown> } | null;
+}) {
+  // Live subscriptions keep waiting for updates after the first snapshot, even when it is empty.
+  return query.isPending && query.data === null;
+}

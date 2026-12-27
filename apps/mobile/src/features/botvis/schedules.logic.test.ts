@@ -20,6 +20,7 @@ import {
   formatMobileRunDuration,
   formatScheduleRuleLabel,
   hasSettledOccurrencesBefore,
+  isScheduleSubscriptionLoading,
   mergeScheduleOccurrences,
   resolveCachedBotRunThreadId,
   resolveMobileTaskRunRowPresentation,
@@ -868,4 +869,10 @@ describe("mobile schedule runs helpers", () => {
       ),
     ).toBeNull();
   });
+});
+
+it("distinguishes a pending first schedule snapshot from an open subscription", () => {
+  expect(isScheduleSubscriptionLoading({ isPending: true, data: null })).toBe(true);
+  expect(isScheduleSubscriptionLoading({ isPending: true, data: { tasks: [] } })).toBe(false);
+  expect(isScheduleSubscriptionLoading({ isPending: false, data: null })).toBe(false);
 });
