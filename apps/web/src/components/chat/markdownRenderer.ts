@@ -8,6 +8,7 @@ import remarkRehype from "remark-rehype";
 import { type PluggableList, unified } from "unified";
 import { VFile } from "vfile";
 
+import { HEADING_IDS_FILE_DATA_KEY } from "./markdownFragments";
 import { remarkParseWithoutUnusedSyntax } from "./markdownSyntaxGates";
 
 export type MarkdownUrlTransform = (url: string, key: string, node: Element) => string;
@@ -82,8 +83,13 @@ export function createMarkdownRenderer({
     }
   };
 
-  const render = (text: string): ReactElement => {
-    const key = keyPrefix + text;
+  const keyFor = (text: string, headingIds?: string) =>
+    headingIds === undefined
+      ? `${keyPrefix}0\u0000${text}`
+      : `${keyPrefix}1\u0000${headingIds.length}\u0000${headingIds}\u0000${text}`;
+
+  const render = (text: string, headingIds?: string): ReactElement => {
+    const key = keyFor(text, headingIds);
     const cached = rendered.get(key);
     if (cached !== undefined) {
       // Refresh its place in the eviction order.
@@ -92,6 +98,9 @@ export function createMarkdownRenderer({
       return cached;
     }
     const file = new VFile(text);
+    if (headingIds !== undefined) {
+      file.data[HEADING_IDS_FILE_DATA_KEY] = headingIds.split("\u0000");
+    }
     const tree = processor.runSync(processor.parse(file), file) as Root;
     prepare(tree);
     return toJsxRuntime(tree, {
@@ -106,8 +115,8 @@ export function createMarkdownRenderer({
   };
 
   return Object.assign(render, {
-    remember(text: string, element: ReactElement) {
-      const key = keyPrefix + text;
+    remember(text: string, element: ReactElement, headingIds?: string) {
+      const key = keyFor(text, headingIds);
       if (!rendered.has(key)) remember(key, element);
     },
   });

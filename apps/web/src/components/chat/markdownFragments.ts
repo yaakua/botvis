@@ -2,7 +2,14 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 
 import { hastPlainTextDeep } from "./markdownHast.logic";
 
-const SANITIZED_FRAGMENT_PREFIX = "user-content-";
+export const SANITIZED_FRAGMENT_PREFIX = "user-content-";
+
+export const HEADING_IDS_FILE_DATA_KEY = "chatMarkdownHeadingIds";
+
+interface RehypeHeadingIdsOptions {
+  /** Precomputed document-order ids for headings with non-empty slugs in this block. */
+  readonly headingIds?: ReadonlyArray<string> | undefined;
+}
 
 function decodeMarkdownFragmentId(href: string): string {
   const encodedId = href.slice(1);
@@ -76,12 +83,33 @@ export function githubHeadingSlug(text: string): string {
     .replace(/ /g, "-");
 }
 
+export function createHeadingIdAllocator(taken: Set<string> = new Set()) {
+  const nextSuffix = new Map<string, number>();
+  return {
+    nextId(slug: string): string {
+      let count = nextSuffix.get(slug) ?? 0;
+      let id = `${SANITIZED_FRAGMENT_PREFIX}${slug}`;
+      while (taken.has(id)) {
+        count += 1;
+        id = `${SANITIZED_FRAGMENT_PREFIX}${slug}-${count}`;
+      }
+      nextSuffix.set(slug, count);
+      taken.add(id);
+      return id;
+    },
+  };
+}
+
 /**
  * Like the sanitizer's ids, they carry the `user-content-` prefix so they cannot clobber app
  * element ids; fragment lookup strips it.
  */
-export function rehypeHeadingIds() {
-  return (tree: HeadingHastNode) => {
+export function rehypeHeadingIds(options?: RehypeHeadingIdsOptions) {
+  return (tree: HeadingHastNode, file?: { data?: Record<string, unknown> }) => {
+    const fileHeadingIds = file?.data?.[HEADING_IDS_FILE_DATA_KEY];
+    const overrideIds =
+      options?.headingIds ??
+      (Array.isArray(fileHeadingIds) ? (fileHeadingIds as ReadonlyArray<string>) : undefined);
     const taken = new Set<string>();
     const collect = (node: HeadingHastNode) => {
       const id = node.properties?.id;
@@ -89,18 +117,15 @@ export function rehypeHeadingIds() {
       node.children?.forEach(collect);
     };
     collect(tree);
-    const nextSuffix = new Map<string, number>();
+    const allocator = createHeadingIdAllocator(taken);
+    let overrideIndex = 0;
     const visit = (node: HeadingHastNode) => {
       if (node.type === "element" && node.tagName && /^h[1-6]$/.test(node.tagName)) {
         const slug = githubHeadingSlug(hastPlainTextDeep(node));
         if (node.properties?.id === undefined && slug) {
-          let count = nextSuffix.get(slug) ?? 0;
-          let id = `${SANITIZED_FRAGMENT_PREFIX}${slug}`;
-          while (taken.has(id)) {
-            count += 1;
-            id = `${SANITIZED_FRAGMENT_PREFIX}${slug}-${count}`;
-          }
-          nextSuffix.set(slug, count);
+          const overrideId = overrideIds?.[overrideIndex];
+          overrideIndex += 1;
+          const id = typeof overrideId === "string" ? overrideId : allocator.nextId(slug);
           taken.add(id);
           node.properties = { ...node.properties, id };
         }

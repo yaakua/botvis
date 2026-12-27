@@ -9,13 +9,13 @@ import remarkMath from "remark-math";
 import type { PluggableList } from "unified";
 import { describe, expect, it } from "vite-plus/test";
 
-import { splitMarkdownBlocks } from "./markdownStreamBlocks";
+import { splitMarkdownBlocks, type MarkdownStreamBlock } from "./markdownStreamBlocks";
 import { rehypeHeadingIds } from "./markdownFragments";
 
 const MATH_PLUGINS: PluggableList = [[remarkMath, { singleDollarTextMath: true }]];
 
 // Whitespace between top-level blocks collapses in the rendered message.
-const renderMarkdown = (source: string, math = false) =>
+const renderMarkdown = (source: string, math = false, headingIds?: string) =>
   renderToStaticMarkup(
     <ReactMarkdown
       remarkPlugins={[
@@ -23,7 +23,12 @@ const renderMarkdown = (source: string, math = false) =>
         ...(math ? MATH_PLUGINS : []),
         ...CHAT_MARKDOWN_REMARK_PLUGINS,
       ]}
-      rehypePlugins={[...CHAT_MARKDOWN_REHYPE_PLUGINS, rehypeHeadingIds]}
+      rehypePlugins={[
+        ...CHAT_MARKDOWN_REHYPE_PLUGINS,
+        headingIds === undefined
+          ? rehypeHeadingIds
+          : [rehypeHeadingIds, { headingIds: headingIds.split("\u0000") }],
+      ]}
     >
       {source}
     </ReactMarkdown>,
@@ -31,7 +36,7 @@ const renderMarkdown = (source: string, math = false) =>
     .replace(/>\s+</g, "><")
     .trim();
 
-const html = (source: string) => renderMarkdown(source);
+const html = (block: MarkdownStreamBlock) => renderMarkdown(block.text, false, block.headingIds);
 
 const punctuatedHeadings = ["Step 1: Install", "Done:", "apps/web", "Fix (web)", "What's next?"];
 
@@ -46,6 +51,18 @@ describe("splitMarkdownBlocks", () => {
     "## a ` x ` b\n\n## a x b",
     "# Setup\n\n# $$ Setup $$\n\n[second](#setup-1)",
     "# Setup\n\n# Setup\n\n[Second setup](#setup-1)",
+    "## Setup\n\n## Setup\n\n## Setup-1\n\n## Setup-1",
+    "## Setup-1\n\n## Setup\n\n## Setup\n\n## Setup",
+    "## 结论-1\n\n第一段。\n\n## 结论\n\n第二段。\n\n## 结论\n\n[跳转](#结论-2)\n\n## 结论-2",
+    "## 结论\n\n## 结论\n## ---\n## 结论\n## 结论-1",
+    "## 结论\n\n```bash\n# 结论\n## 结论\n```\n\n## 结论\n\n结束。",
+    "引文。\n\n    # 结论\n\n## 结论\n\n## 结论",
+    "- ```\n  # Setup\n  ```\n\n## Setup\n\n## Setup",
+    "- item\n\n     ```\n  # Setup\n     ```\n\n## Setup\n\n## Setup",
+    "> ```\n> ## Setup\n> ```\n\n## Setup\n\n## Setup",
+    '## Setup\n\nAfter <span title=">" id="setup">pin</span>.',
+    '## Setup\n\nAfter <span id="setup">pin</span>.',
+    '## Setup\n\nSee <span\n  id="setup-1">pin</span>.\n\n## Setup',
     "\ufeff# Setup\n\n# Setup\n\n[second](#setup-1)",
     "> Setup\n> ===\n\n> Setup\n> ===",
     "# onetwo\n\none\ntwo\n===",
@@ -66,39 +83,65 @@ describe("splitMarkdownBlocks", () => {
   ])("renders each block as the whole text renders it, at every streamed prefix: %j", (text) => {
     for (let end = 0; end <= text.length; end++) {
       const source = text.slice(0, end);
-      const blocks = splitMarkdownBlocks(source) ?? [source];
-      expect(blocks.join("")).toBe(source);
-      expect(blocks.map(html).join("")).toBe(html(source));
-      expect(blocks.map((block) => renderMarkdown(block, true)).join("")).toBe(
-        renderMarkdown(source, true),
-      );
+      const blocks = splitMarkdownBlocks(source) ?? [{ text: source }];
+      expect(blocks.map((block) => block.text).join("")).toBe(source);
+      expect(blocks.map(html).join("")).toBe(renderMarkdown(source));
+      expect(
+        blocks.map((block) => renderMarkdown(block.text, true, block.headingIds)).join(""),
+      ).toBe(renderMarkdown(source, true));
     }
   });
 
   it.each(punctuatedHeadings)("keeps splitting headings with prose punctuation: %s", (heading) => {
     expect(splitMarkdownBlocks(`## ${heading}\n\nNext paragraph.`)).toEqual([
-      `## ${heading}\n\n`,
-      "Next paragraph.",
+      { text: `## ${heading}\n\n` },
+      { text: "Next paragraph." },
+    ]);
+  });
+
+  it("keeps splitting repeated plain headings and attaches document-order heading ids", () => {
+    expect(
+      splitMarkdownBlocks("## 结论\n\n第一段。\n\n## 结论\n\n第二段。\n\n## 结论-1\n\n第三段。"),
+    ).toEqual([
+      { text: "## 结论\n\n" },
+      { text: "第一段。\n\n" },
+      { text: "## 结论\n\n", headingIds: "user-content-结论-1" },
+      { text: "第二段。\n\n" },
+      { text: "## 结论-1\n\n", headingIds: "user-content-结论-1-1" },
+      { text: "第三段。" },
+    ]);
+
+    expect(splitMarkdownBlocks("## Setup-1\n\n## Setup\n\n## Setup")).toEqual([
+      { text: "## Setup-1\n\n" },
+      { text: "## Setup\n\n" },
+      { text: "## Setup", headingIds: "user-content-setup-2" },
     ]);
   });
 
   it("splits only between closed blocks", () => {
     expect(splitMarkdownBlocks("a\n\n```\nb\n\nc\n```\n\n- d\n\n- e\n\nf")).toEqual([
-      "a\n\n",
-      "```\nb\n\nc\n```\n\n- d\n\n- e\n\n",
-      "f",
+      { text: "a\n\n" },
+      { text: "```\nb\n\nc\n```\n\n- d\n\n- e\n\n" },
+      { text: "f" },
     ]);
-    expect(splitMarkdownBlocks("a\n\n---\n\nb")).toEqual(["a\n\n", "---\n\n", "b"]);
+    expect(splitMarkdownBlocks("a\n\n---\n\nb")).toEqual([
+      { text: "a\n\n" },
+      { text: "---\n\n" },
+      { text: "b" },
+    ]);
   });
 
   it.each([
     "[ref]\n\n[ref]: /later",
     "a[^x]\n\n[^x]: note",
     "<details>\n\nbody\n\n</details>",
+    '## Setup\n\nInline <span id="setup">pin</span>.',
     ":::note\n\ncontent\n\n:::",
     "$$\na\n\nb\n$$",
     "a\r\n\r\nb",
-  ])("keeps text with document-wide syntax whole: %j", (text) => {
+    "## `Setup`\n\n## Setup",
+    "Setup\n===\n\n## Setup",
+  ])("keeps text with document-wide or ambiguous heading syntax whole: %j", (text) => {
     expect(splitMarkdownBlocks(text)).toBeNull();
   });
 });

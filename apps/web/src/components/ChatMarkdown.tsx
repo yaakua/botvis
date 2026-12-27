@@ -216,7 +216,7 @@ import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, IssueLinkPreviewFallback } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
-import { splitMarkdownBlocks } from "./chat/markdownStreamBlocks";
+import { splitMarkdownBlocks, type MarkdownStreamBlock } from "./chat/markdownStreamBlocks";
 import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
 import { HtmlRenderFrame } from "./chat/HtmlRenderFrame";
 import { HTML_RENDER_MARKDOWN_LANGUAGE, readHtmlRenderReference } from "@t3tools/shared/htmlRender";
@@ -2132,12 +2132,14 @@ function markdownRenderer(remarkPlugins: PluggableList, rehypePlugins: Pluggable
 
 const MarkdownSource = memo(function MarkdownSource({
   text,
+  headingIds,
   remarkPlugins,
   rehypePlugins,
   shared,
   cache,
 }: {
   text: string;
+  headingIds?: string | undefined;
   remarkPlugins: PluggableList;
   rehypePlugins: PluggableList;
   /** The plugins are one of the shared sets. */
@@ -2154,11 +2156,11 @@ const MarkdownSource = memo(function MarkdownSource({
         components: CHAT_MARKDOWN_COMPONENTS,
         urlTransform: markdownUrlTransform,
       });
-  const element = render(text);
+  const element = render(text, headingIds);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Caching during render would make React Compiler rebuild the element when `cache` flips.
   useEffect(() => {
-    if (shared && cache) render.remember(text, element);
-  }, [render, text, element, shared, cache]);
+    if (shared && cache) render.remember(text, element, headingIds);
+  }, [render, text, headingIds, element, shared, cache]);
   return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
 });
 
@@ -2175,9 +2177,10 @@ function ChatMarkdown({
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState({ text, inline, ...props });
   const hasInsights = renderInsights && text.includes("★ Insight");
-  // Streaming re-renders only the last block; offsets for task edits need the whole text.
+  // Keep streamed blocks mounted on completion. Newly opened history and task edits use whole documents.
+  const [mountedStreaming] = useState(props.isStreaming === true);
   const streamingBlocks =
-    props.isStreaming === true &&
+    (mountedStreaming || props.isStreaming === true) &&
     !inline &&
     extraRemarkPlugins.length === 0 &&
     !props.onTaskListChange
@@ -2213,7 +2216,7 @@ function ChatMarkdown({
           : sharedRemarkPlugins,
         extraRemarkPlugins,
       );
-  const blocks = streamingBlocks ?? [text];
+  const blocks: ReadonlyArray<MarkdownStreamBlock> = streamingBlocks ?? [{ text }];
 
   return (
     <Root
@@ -2228,11 +2231,12 @@ function ChatMarkdown({
       onCopy={handleCopy}
     >
       <ChatMarkdownRendererContext value={componentState}>
-        {blocks.map((source, index) => (
+        {blocks.map((block, index) => (
           <MarkdownSource
             // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
             key={index}
-            text={source}
+            text={block.text}
+            headingIds={block.headingIds}
             remarkPlugins={remarkPlugins}
             rehypePlugins={
               parseRawHtml

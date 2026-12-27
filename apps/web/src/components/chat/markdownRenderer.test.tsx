@@ -7,6 +7,7 @@ import ReactMarkdown from "react-markdown";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createIncrementalMarkdownPlugin } from "../../markdown-incremental";
+import { rehypeHeadingIds } from "./markdownFragments";
 import { createMarkdownRenderer } from "./markdownRenderer";
 
 // Visible in the markup, so every URL attribute must pass through it.
@@ -84,5 +85,28 @@ describe("createMarkdownRenderer", () => {
     const large = "x".repeat(600_000);
     render.remember(large, render(large));
     expect(render("Kept *message*")).toBe(element);
+  });
+
+  it("applies heading id overrides and separates cache entries by heading ids", () => {
+    const renderWithHeadingIds = createMarkdownRenderer({
+      remarkPlugins: CHAT_MARKDOWN_REMARK_PLUGINS,
+      rehypePlugins: [...CHAT_MARKDOWN_REHYPE_PLUGINS, rehypeHeadingIds],
+      components: {},
+      urlTransform,
+    });
+    const source = "## 结论\n\n";
+    const first = renderWithHeadingIds(source);
+    const second = renderWithHeadingIds(source, "user-content-结论-1");
+    const third = renderWithHeadingIds(source, "user-content-结论-2");
+    renderWithHeadingIds.remember(source, first);
+    renderWithHeadingIds.remember(source, second, "user-content-结论-1");
+    renderWithHeadingIds.remember(source, third, "user-content-结论-2");
+
+    expect(renderToStaticMarkup(first)).toBe('<h2 id="user-content-结论">结论</h2>');
+    expect(renderToStaticMarkup(second)).toBe('<h2 id="user-content-结论-1">结论</h2>');
+    expect(renderToStaticMarkup(third)).toBe('<h2 id="user-content-结论-2">结论</h2>');
+    expect(renderWithHeadingIds(source)).toBe(first);
+    expect(renderWithHeadingIds(source, "user-content-结论-1")).toBe(second);
+    expect(renderWithHeadingIds(source, "user-content-结论-2")).toBe(third);
   });
 });

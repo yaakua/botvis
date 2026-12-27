@@ -309,6 +309,14 @@ it("reuses the parse of a streaming reply's finished blocks when it remounts", a
   }
   await using screen = await render(message);
   await expect.element(screen.getByText("Still growing")).toBeVisible();
+  await screen.rerender(
+    <ChatMarkdown
+      cwd="/tmp/project"
+      text={"Finished block\n\nStill growing"}
+      isStreaming={false}
+    />,
+  );
+  await expect.element(screen.getByText("Still growing")).toBeVisible();
   expect(parsedSources.filter((source) => source.includes("Finished block"))).toHaveLength(1);
 });
 
@@ -749,6 +757,65 @@ describe("ChatMarkdown headings", () => {
       "user-content-install",
       "user-content-install-2",
     ]);
+  });
+
+  it("keeps repeated and colliding heading ids and fragment jumps consistent from streaming to finished", async () => {
+    setup();
+    const text = [
+      "## 结论",
+      "",
+      "第一段。",
+      "",
+      "## 结论",
+      "",
+      "第二段。",
+      "",
+      "## 结论-1",
+      "",
+      "第三段。",
+      "",
+      "## 总结-1",
+      "",
+      "第四段。",
+      "",
+      "## 总结",
+      "",
+      "第五段。",
+      "",
+      "## 总结",
+      "",
+      "跳转到[第二个结论](#结论-1)和[跳过冲突的总结](#总结-2)。",
+    ].join("\n");
+    const expectedIds = [
+      "user-content-结论",
+      "user-content-结论-1",
+      "user-content-结论-1-1",
+      "user-content-总结-1",
+      "user-content-总结",
+      "user-content-总结-2",
+    ];
+    await using screen = await render(<ChatMarkdown cwd={undefined} text={text} isStreaming />);
+    using scrollIntoView = vi
+      .spyOn(HTMLElement.prototype, "scrollIntoView")
+      .mockImplementation(() => {});
+    const streamingHeadings = [...screen.container.querySelectorAll("h2")];
+    expect(streamingHeadings.map((heading) => heading.id)).toEqual(expectedIds);
+
+    await userEvent.click(screen.getByRole("link", { name: "第二个结论" }));
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(streamingHeadings[1]);
+
+    await userEvent.click(screen.getByRole("link", { name: "跳过冲突的总结" }));
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(streamingHeadings[5]);
+
+    await screen.rerender(<ChatMarkdown cwd={undefined} text={text} isStreaming={false} />);
+    const finishedHeadings = [...screen.container.querySelectorAll("h2")];
+    expect(finishedHeadings.map((heading) => heading.id)).toEqual(expectedIds);
+
+    await userEvent.click(screen.getByRole("link", { name: "第二个结论" }));
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(finishedHeadings[1]);
+
+    await userEvent.click(screen.getByRole("link", { name: "跳过冲突的总结" }));
+    expect(scrollIntoView.mock.contexts.at(-1)).toBe(finishedHeadings[5]);
   });
 });
 
