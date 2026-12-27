@@ -15,6 +15,8 @@ export type ModelEsque = {
   channelLabel?: string | undefined;
   channelRouteKey?: string | undefined;
   channelBaseModel?: string | undefined;
+  channelDescription?: string | undefined;
+  isDefaultChannel?: boolean | undefined;
   isLegacy?: boolean | undefined;
   isUnavailable?: boolean | undefined;
 };

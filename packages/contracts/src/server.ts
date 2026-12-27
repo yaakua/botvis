@@ -106,6 +106,8 @@ export const ServerProviderModel = Schema.Struct({
   channelRouteKey: Schema.optional(TrimmedNonEmptyString),
   channelBaseModel: Schema.optional(TrimmedNonEmptyString),
   channelLabel: Schema.optional(TrimmedNonEmptyString),
+  channelDescription: Schema.optional(TrimmedNonEmptyString),
+  isDefaultChannel: Schema.optional(Schema.Boolean),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),
   isLegacy: Schema.optional(Schema.Boolean),

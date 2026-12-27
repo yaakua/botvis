@@ -68,8 +68,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
   const gt = useGT();
-  const hideChannelLabel = props.relayProvider === "botvis";
-  const visibleChannelLabel = hideChannelLabel ? undefined : props.channelLabel;
+  const visibleChannelLabel = props.channelLabel;
   const effectiveRouteLabel =
     props.routeLabel ??
     (props.sourceLabel

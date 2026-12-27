@@ -292,12 +292,31 @@ export function parseModelPricingTableModels(
       nonEmptyString(item.rateDescription) ??
       nonEmptyString(item.rate_description) ??
       nonEmptyString(item.rate_multiplier_description);
+    const channelRouteKey = nonEmptyString(item.routeKey) ?? nonEmptyString(item.route_key);
+    const channelBaseModel =
+      nonEmptyString(item.baseModelCode) ?? nonEmptyString(item.base_model);
+    const channelLabel = nonEmptyString(item.routeLabel) ?? nonEmptyString(item.channel);
+    const channelDescription =
+      nonEmptyString(item.routeDescription) ?? nonEmptyString(item.channel_description);
+    const isDefaultChannel =
+      typeof item.isDefaultRoute === "boolean"
+        ? item.isDefaultRoute
+        : typeof item.is_default_channel === "boolean"
+          ? item.is_default_channel
+          : channelRouteKey
+            ? channelRouteKey.toLowerCase() === "default"
+            : undefined;
     models.push({
       slug: code,
       canonicalModelCode: code,
       ...(vendor ? { vendor } : {}),
       ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
       ...(rateDescription ? { rateDescription } : {}),
+      ...(channelRouteKey ? { channelRouteKey } : {}),
+      ...(channelBaseModel ? { channelBaseModel } : {}),
+      ...(channelLabel ? { channelLabel } : {}),
+      ...(channelDescription ? { channelDescription } : {}),
+      ...(isDefaultChannel !== undefined ? { isDefaultChannel } : {}),
     });
   }
   return models.length > 0 ? models : undefined;
@@ -328,11 +347,30 @@ export function parseModelPricingTableMetadata(
       nonEmptyString(item.rateDescription) ??
       nonEmptyString(item.rate_description) ??
       nonEmptyString(item.rate_multiplier_description);
+    const channelRouteKey = nonEmptyString(item.routeKey) ?? nonEmptyString(item.route_key);
+    const channelBaseModel =
+      nonEmptyString(item.baseModelCode) ?? nonEmptyString(item.base_model);
+    const channelLabel = nonEmptyString(item.routeLabel) ?? nonEmptyString(item.channel);
+    const channelDescription =
+      nonEmptyString(item.routeDescription) ?? nonEmptyString(item.channel_description);
+    const isDefaultChannel =
+      typeof item.isDefaultRoute === "boolean"
+        ? item.isDefaultRoute
+        : typeof item.is_default_channel === "boolean"
+          ? item.is_default_channel
+          : channelRouteKey
+            ? channelRouteKey.toLowerCase() === "default"
+            : undefined;
     const entry: ModelPlazaMetadataEntry = {
       canonicalModelCode: code,
       ...(vendor ? { vendor } : {}),
       ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
       ...(rateDescription ? { rateDescription } : {}),
+      ...(channelRouteKey ? { channelRouteKey } : {}),
+      ...(channelBaseModel ? { channelBaseModel } : {}),
+      ...(channelLabel ? { channelLabel } : {}),
+      ...(channelDescription ? { channelDescription } : {}),
+      ...(isDefaultChannel !== undefined ? { isDefaultChannel } : {}),
     };
     byModel.set(code.toLowerCase(), entry);
     if (Array.isArray(item.aliases)) {
@@ -359,6 +397,10 @@ export interface ModelPlazaMetadataEntry {
   readonly rateMultiplier?: number | undefined;
   readonly rateDescription?: string | undefined;
   readonly channelLabel?: string | undefined;
+  readonly channelRouteKey?: string | undefined;
+  readonly channelBaseModel?: string | undefined;
+  readonly channelDescription?: string | undefined;
+  readonly isDefaultChannel?: boolean | undefined;
 }
 
 /**
@@ -423,6 +465,10 @@ export function extractCustomModelPricingMetadata(item: Record<string, unknown>)
   readonly rateMultiplier?: number | undefined;
   readonly rateDescription?: string | undefined;
   readonly channelLabel?: string | undefined;
+  readonly channelRouteKey?: string | undefined;
+  readonly channelBaseModel?: string | undefined;
+  readonly channelDescription?: string | undefined;
+  readonly isDefaultChannel?: boolean | undefined;
 } {
   const pricing = isRecord(item.pricing) ? item.pricing : undefined;
   const vendor =
@@ -438,12 +484,26 @@ export function extractCustomModelPricingMetadata(item: Record<string, unknown>)
     nonEmptyString(item.billing_multiplier_description) ??
     nonEmptyString(item.rate_multiplier_description) ??
     nonEmptyString(pricing?.rate_multiplier_description);
-  const channelLabel = nonEmptyString(item.channel);
+  const channelLabel = nonEmptyString(item.channel) ?? nonEmptyString(item.route_label);
+  const channelRouteKey = nonEmptyString(item.route_key) ?? nonEmptyString(item.routeKey);
+  const channelBaseModel = nonEmptyString(item.base_model) ?? nonEmptyString(item.baseModelCode);
+  const channelDescription =
+    nonEmptyString(item.channel_description) ?? nonEmptyString(item.route_description);
+  const isDefaultChannel =
+    typeof item.is_default_channel === "boolean"
+      ? item.is_default_channel
+      : typeof item.isDefaultRoute === "boolean"
+        ? item.isDefaultRoute
+        : undefined;
   return {
     ...(vendor ? { vendor } : {}),
     ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
     ...(rateDescription ? { rateDescription } : {}),
     ...(channelLabel ? { channelLabel } : {}),
+    ...(channelRouteKey ? { channelRouteKey } : {}),
+    ...(channelBaseModel ? { channelBaseModel } : {}),
+    ...(channelDescription ? { channelDescription } : {}),
+    ...(isDefaultChannel !== undefined ? { isDefaultChannel } : {}),
   };
 }
 
@@ -508,6 +568,10 @@ export function applyModelPlazaMetadata<
     readonly rateMultiplier?: number | undefined;
     readonly rateDescription?: string | undefined;
     readonly channelLabel?: string | undefined;
+    readonly channelRouteKey?: string | undefined;
+    readonly channelBaseModel?: string | undefined;
+    readonly channelDescription?: string | undefined;
+    readonly isDefaultChannel?: boolean | undefined;
   },
 >(
   models: ReadonlyArray<T>,
@@ -531,6 +595,26 @@ export function applyModelPlazaMetadata<
           ? { rateDescription: meta.rateDescription }
           : {}),
       ...(model.channelLabel ? {} : meta.channelLabel ? { channelLabel: meta.channelLabel } : {}),
+      ...(model.channelRouteKey
+        ? {}
+        : meta.channelRouteKey
+          ? { channelRouteKey: meta.channelRouteKey }
+          : {}),
+      ...(model.channelBaseModel
+        ? {}
+        : meta.channelBaseModel
+          ? { channelBaseModel: meta.channelBaseModel }
+          : {}),
+      ...(model.channelDescription
+        ? {}
+        : meta.channelDescription
+          ? { channelDescription: meta.channelDescription }
+          : {}),
+      ...(model.isDefaultChannel !== undefined
+        ? {}
+        : meta.isDefaultChannel !== undefined
+          ? { isDefaultChannel: meta.isDefaultChannel }
+          : {}),
     };
   });
 }
