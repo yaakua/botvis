@@ -863,6 +863,11 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 		}
 	}
 	payload.UpdateAvailable = updateAvailable
+	if payload.Artifact != nil && !isInstallableDesktopArtifact(m.platform, payload.Artifact) {
+		payload.Artifact = nil
+		payload.UpdateAvailable = false
+		updateAvailable = false
+	}
 
 	// Check if a verified copy of the artifact already exists on disk (e.g. from a previous session).
 	var preDownloadedPath string
@@ -1351,6 +1356,9 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 		}
 	}
 
+	if !isInstallableDesktopFile(m.platform, filePath) {
+		return m.failInstall("Downloaded update file is not a valid installer for this platform.", false)
+	}
 	if err := m.openInstaller(filePath); err != nil {
 		return m.failInstall(fmt.Sprintf("Failed to open update installer: %v", err), true)
 	}
@@ -1492,12 +1500,17 @@ func (m *Manager) fetchFallbackManifestRelease(ctx context.Context, channel, cur
 			dlURL = strings.TrimSpace(obj.DirectURL)
 		}
 		if dlURL != "" {
-			art = &Artifact{
+			candidate := &Artifact{
 				URL:      dlURL,
 				SHA256:   strings.TrimSpace(obj.SHA256),
 				Size:     obj.SizeBytes,
 				Format:   strings.TrimSpace(obj.Format),
 				Filename: strings.TrimSpace(obj.Filename),
+			}
+			if isInstallableDesktopArtifact(m.platform, candidate) {
+				art = candidate
+			} else {
+				updateAvailable = false
 			}
 		}
 	}
@@ -1511,6 +1524,50 @@ func (m *Manager) fetchFallbackManifestRelease(ctx context.Context, channel, cur
 		PublishedAt:     strings.TrimSpace(manifest.PublishedAt),
 		Artifact:        art,
 	}, true
+}
+
+func isInstallableDesktopArtifact(platform string, artifact *Artifact) bool {
+	if artifact == nil {
+		return false
+	}
+	format := strings.ToLower(strings.TrimSpace(artifact.Format))
+	if format == "binary" {
+		return false
+	}
+	name := strings.TrimSpace(artifact.Filename)
+	if name == "" {
+		name = strings.TrimSpace(artifact.URL)
+	}
+	if idx := strings.IndexAny(name, "?#"); idx >= 0 {
+		name = name[:idx]
+	}
+	return isInstallableDesktopFile(platform, name)
+}
+
+func isInstallableDesktopFile(platform, filePath string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(filePath)))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return false
+	}
+	if strings.HasPrefix(base, "botvis-server-") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "darwin":
+		return strings.HasSuffix(base, ".dmg") || strings.HasSuffix(base, ".zip")
+	case "windows":
+		return strings.HasSuffix(base, ".exe") || strings.HasSuffix(base, ".msi") || strings.HasSuffix(base, ".zip")
+	case "linux":
+		return strings.HasSuffix(base, ".appimage") ||
+			strings.HasSuffix(base, ".deb") ||
+			strings.HasSuffix(base, ".rpm") ||
+			strings.HasSuffix(base, ".tar.gz") ||
+			strings.HasSuffix(base, ".tgz") ||
+			strings.HasSuffix(base, ".tar.xz") ||
+			strings.HasSuffix(base, ".zip")
+	default:
+		return false
+	}
 }
 
 func (m *Manager) buildLatestURL(channel, currentVersion string) (string, error) {

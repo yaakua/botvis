@@ -8,6 +8,7 @@ const DEFAULT_API_URL = "https://botvis.dev";
 
 const SKIP_BASENAMES = new Set(["SHA256SUMS.txt", ".DS_Store", "Thumbs.db"]);
 const SKIP_EXTENSIONS = [".sha256", ".sig", ".asc", ".minisig"];
+const HEADLESS_SERVER_PREFIX = "botvis-server-";
 
 function printUsage() {
   console.log(`Usage: node scripts/publish-release-manifest.mjs [options]
@@ -206,6 +207,9 @@ function shouldSkipFile(name) {
     return true;
   }
   const lower = name.toLowerCase();
+  if (lower.startsWith(HEADLESS_SERVER_PREFIX)) {
+    return true;
+  }
   return SKIP_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
@@ -311,6 +315,9 @@ function collectArtifacts(artifactsDir, baseDownloadUrl) {
       continue;
     }
     const format = detectFormat(entry.name);
+    if (format === "binary") {
+      continue;
+    }
     const priority = getFormatPriority(targetKey, format);
     const prevPriority = priorities.get(targetKey) ?? -1;
     if (priority <= prevPriority) {
@@ -464,7 +471,14 @@ async function main() {
   throw lastError;
 }
 
-main().catch((err) => {
-  console.error(`[publish-release-manifest] Error: ${err.message}`);
-  process.exit(1);
-});
+export { collectArtifacts, detectFormat, detectTargetKey, shouldSkipFile };
+
+const isEntrypoint =
+  process.argv[1] &&
+  NodePath.resolve(process.argv[1]) === NodePath.resolve(new URL(import.meta.url).pathname);
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(`[publish-release-manifest] Error: ${err.message}`);
+    process.exit(1);
+  });
+}

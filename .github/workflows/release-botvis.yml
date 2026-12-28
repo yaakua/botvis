@@ -988,7 +988,6 @@ jobs:
             out="../../server-binaries/botvis-server-${os}-${arch}"
             echo "Building ${out} ..."
             CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/botvis-server
-            cp "${out}" "../../release-artifacts/botvis-server-${os}-${arch}"
           done
 
       - name: Generate SHA256SUMS.txt
@@ -1030,7 +1029,9 @@ jobs:
           body_path: release-notes.md
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
           generate_release_notes: true
-          files: release-artifacts/*
+          files: |
+            release-artifacts/*
+            server-binaries/botvis-server-*
 
       - name: Upload release artifacts and latest.json to Cloudflare R2
         id: upload-r2
@@ -1102,10 +1103,14 @@ jobs:
           done
 
           if [ -d "server-binaries" ]; then
-            echo "Uploading headless botvis-server binaries to s3://${R2_BUCKET}/server/ ..."
+            echo "Uploading headless botvis-server binaries to s3://${R2_BUCKET}/server/ and v${VERSION}/ ..."
             for file in server-binaries/botvis-server-*; do
               [ -f "$file" ] || continue
               fname="$(basename "$file")"
+              r2_retry aws s3 cp "$file" "s3://${R2_BUCKET}/v${VERSION}/${fname}" \
+                --endpoint-url "${ENDPOINT}" \
+                --content-type "application/octet-stream" \
+                --cache-control "public, max-age=31536000, immutable"
               r2_retry aws s3 cp "$file" "s3://${R2_BUCKET}/server/v${VERSION}/${fname}" \
                 --endpoint-url "${ENDPOINT}" \
                 --content-type "application/octet-stream" \
@@ -1125,24 +1130,28 @@ jobs:
             MANIFEST_KEY="nightly.json"
           fi
 
-          node scripts/publish-release-manifest.mjs \
-            --version "${VERSION}" \
-            --channel "${CHANNEL}" \
-            --release-url "${RELEASE_URL}" \
-            --notes-file "release-notes.md" \
-            --artifacts-dir "release-artifacts" \
-            --base-download-url "${R2_VERSION_BASE}" \
-            --fallback-download-url "${GITHUB_BASE}" \
-            --r2-base-url "${R2_BASE}" \
-            --ios-app-store-url "${IOS_APP_STORE_URL}" \
-            --ios-testflight-url "${IOS_TESTFLIGHT_URL}" \
-            --output-manifest "${MANIFEST_FILE}" \
-            --skip-api
+          if [ "${{ needs.prepare.outputs.desktop_mode }}" = "shell" ]; then
+            node scripts/publish-release-manifest.mjs \
+              --version "${VERSION}" \
+              --channel "${CHANNEL}" \
+              --release-url "${RELEASE_URL}" \
+              --notes-file "release-notes.md" \
+              --artifacts-dir "release-artifacts" \
+              --base-download-url "${R2_VERSION_BASE}" \
+              --fallback-download-url "${GITHUB_BASE}" \
+              --r2-base-url "${R2_BASE}" \
+              --ios-app-store-url "${IOS_APP_STORE_URL}" \
+              --ios-testflight-url "${IOS_TESTFLIGHT_URL}" \
+              --output-manifest "${MANIFEST_FILE}" \
+              --skip-api
 
-          r2_retry aws s3 cp "${MANIFEST_FILE}" "s3://${R2_BUCKET}/${MANIFEST_KEY}" \
-            --endpoint-url "${ENDPOINT}" \
-            --content-type "application/json; charset=utf-8" \
-            --cache-control "public, max-age=60, must-revalidate"
+            r2_retry aws s3 cp "${MANIFEST_FILE}" "s3://${R2_BUCKET}/${MANIFEST_KEY}" \
+              --endpoint-url "${ENDPOINT}" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=60, must-revalidate"
+          else
+            echo "Skipping desktop ${MANIFEST_KEY} update because desktop_mode=${{ needs.prepare.outputs.desktop_mode }}."
+          fi
 
           if [ "$CHANNEL" = "latest" ] && find release-artifacts -maxdepth 1 -type f -name '*.apk' | grep -q .; then
             EXISTING_MOBILE_MANIFEST="existing-mobile-latest.json"
@@ -1218,7 +1227,11 @@ jobs:
             ARGS+=(--mandatory)
           fi
 
-          node scripts/publish-release-manifest.mjs "${ARGS[@]}"
+          if [ "${{ needs.prepare.outputs.desktop_mode }}" = "shell" ]; then
+            node scripts/publish-release-manifest.mjs "${ARGS[@]}"
+          else
+            echo "Skipping Botvis desktop Update API publish because desktop_mode=${{ needs.prepare.outputs.desktop_mode }}."
+          fi
 
           if [ -f "changelog.json" ]; then
             node scripts/sync-website-changelog.mjs --file "changelog.json" || \

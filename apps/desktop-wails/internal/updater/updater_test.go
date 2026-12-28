@@ -1320,3 +1320,79 @@ func TestBuildDarwinApplyScriptLaunchesProgressUIAfterAppExits(t *testing.T) {
 		t.Fatalf("expected TARGET_VERSION to be quoted in script:\n%s", script)
 	}
 }
+
+func TestRejectsHeadlessServerBinaryArtifacts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+				UpdateAvailable: true,
+				LatestVersion:   "26.1228.1",
+				Channel:         "latest",
+				Artifact: &Artifact{
+					URL:      "https://downloads.botvis.dev/v26.1228.1/botvis-server-darwin-arm64",
+					Format:   "binary",
+					Filename: "botvis-server-darwin-arm64",
+				},
+			})
+		case "/latest.json":
+			_, _ = w.Write([]byte(`{
+				"version": "26.1228.1",
+				"artifacts": {
+					"darwin-arm64": {
+						"filename": "botvis-server-darwin-arm64",
+						"format": "binary",
+						"r2Url": "https://downloads.botvis.dev/v26.1228.1/botvis-server-darwin-arm64"
+					}
+				}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	opened := false
+	mgr := NewManager(Options{
+		BackendURL:          srv.URL,
+		FallbackManifestURL: srv.URL + "/latest.json",
+		CurrentVersion:      "26.1227.7",
+		Channel:             "latest",
+		Platform:            "darwin",
+		Arch:                "arm64",
+		StateDir:            stateDir,
+		OpenInstallerFunc: func(string) error {
+			opened = true
+			return nil
+		},
+		SelfInstallFunc: func(context.Context, string) error {
+			return errFallbackToOpener
+		},
+	})
+
+	checkRes := mgr.CheckForUpdate(context.Background())
+	if checkRes.State.Status != "up-to-date" || checkRes.State.AvailableVersion != nil {
+		t.Fatalf("expected raw server binary update to be ignored, got %+v", checkRes.State)
+	}
+
+	if rel, ok := mgr.fetchFallbackManifestRelease(context.Background(), "latest", "26.1227.7"); !ok || rel.UpdateAvailable || rel.Artifact != nil {
+		t.Fatalf("expected fallback manifest to reject server binary, ok=%v rel=%+v", ok, rel)
+	}
+
+	rawBinaryPath := filepath.Join(stateDir, "botvis-server-darwin-arm64")
+	if err := os.WriteFile(rawBinaryPath, []byte("macho"), 0o700); err != nil {
+		t.Fatalf("write raw binary: %v", err)
+	}
+	ver := "26.1228.1"
+	mgr.mu.Lock()
+	mgr.downloadedPath = rawBinaryPath
+	mgr.state.DownloadedVersion = &ver
+	mgr.mu.Unlock()
+
+	installRes := mgr.InstallUpdate(context.Background(), ver)
+	if installRes.Accepted || opened {
+		t.Fatalf("expected InstallUpdate to refuse raw server binary without invoking opener, res=%+v opened=%v", installRes, opened)
+	}
+}
