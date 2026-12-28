@@ -71,6 +71,238 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     }
   });
 
+  it("leaves equivalent legacy details byte-for-byte intact across scopes and repairs only missing files", () => {
+    const layout = resolveExternalDataDir({ cliDataDir: makeTempDir("botvis-mirrors-") });
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    try {
+      const mirror = new AssetFileMirror(layout);
+      const stop = mirror.bindMemoryStore(store);
+      const paths = [];
+      for (const scope of [
+        { scope: "global" },
+        { scope: "bot", botId: "b" },
+        { scope: "project", projectId: "shared" },
+        { scope: "project", projectId: "p", botId: "b" },
+        { scope: "task", taskId: "t", botId: "b" },
+        { scope: "conversation", conversationId: "c", botId: "b" },
+      ] as const) {
+        const entry = store.governance.saveBotMemory({
+          ...scope,
+          sourceRef: "manual",
+          contentRef: "inline",
+          content: "Legacy rule",
+        });
+        const md = mirror.memoryDetailPath(entry);
+        const json = md.slice(0, -3) + ".json";
+        const markdown = NodeFS.readFileSync(md, "utf8").replaceAll("\n", "\r\n");
+        const legacy = { ...entry };
+        if (entry.scope === "task") {
+          delete legacy.topics;
+          delete legacy.linkedEntityIds;
+          delete legacy.recallMode;
+        }
+        const compact = JSON.stringify(Object.fromEntries(Object.entries(legacy).reverse()));
+        NodeFS.writeFileSync(json, compact);
+        NodeFS.writeFileSync(md, markdown);
+        paths.push({ md, json, compact, markdown });
+      }
+      stop();
+      NodeFS.unlinkSync(paths[0]!.json);
+      NodeFS.unlinkSync(paths[1]!.md);
+      mirror.bindMemoryStore(store)();
+      for (const [i, { md, json, compact, markdown }] of paths.entries()) {
+        expect(JSON.parse(NodeFS.readFileSync(json, "utf8"))).toEqual(JSON.parse(compact));
+        if (i !== 0) expect(NodeFS.readFileSync(json, "utf8")).toBe(compact);
+        expect(NodeFS.readFileSync(md, "utf8")).toBe(
+          i === 1 ? markdown.replaceAll("\r\n", "\n") : markdown,
+        );
+      }
+      expect(NodeFS.existsSync(NodePath.join(layout.backupsDir, "memory-mirror"))).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("protects conflicting and inactive originals before repair, including interrupted retries", () => {
+    const layout = ensureExternalDataDirLayout(
+      resolveExternalDataDir({ cliDataDir: makeTempDir("botvis-repair-") }),
+    );
+    const store = new BotvisProjectionsStore({ dbPath: layout.stateDbPath, now: () => FIXED_NOW });
+    try {
+      const mirror = new AssetFileMirror(layout);
+      const save = (content: string) =>
+        store.governance.saveBotMemory({
+          scope: "bot",
+          botId: "b",
+          topics: ["Workflow"],
+          sourceRef: "manual",
+          contentRef: "inline",
+          content,
+        });
+      const active = save("SQLite rule");
+      const forgotten = save("Forgotten");
+      const superseded = save("Superseded");
+      mirror.bindMemoryStore(store)();
+      store.governance.updateBotMemory(forgotten.id, { status: "forgotten" });
+      store.governance.updateBotMemory(superseded.id, { status: "superseded" });
+      const md = mirror.memoryDetailPath(active);
+      const json = md.slice(0, -3) + ".json";
+      const edited = Buffer.from("unpublished changes");
+      const broken = Buffer.from([0xff, 0, 123]);
+      NodeFS.writeFileSync(md, edited);
+      NodeFS.writeFileSync(json, broken);
+      const originals = [
+        md,
+        json,
+        ...[forgotten, superseded].flatMap((entry) => {
+          const detail = mirror.memoryDetailPath(entry);
+          return [detail, detail.slice(0, -3) + ".json"];
+        }),
+      ].map((path) => [path, NodeFS.readFileSync(path)] as const);
+      const archive = NodePath.join(layout.backupsDir, "memory-mirror");
+      expect(AssetFileMirror.preflightMemoryStore(layout, store)).toMatchObject({
+        malformed: 1,
+        divergent: 1,
+        inactive: 4,
+      });
+      NodeFS.writeFileSync(archive, "blocked");
+      mirror.bindMemoryStore(store)();
+      for (const [path, bytes] of originals) expect(NodeFS.readFileSync(path)).toEqual(bytes);
+      NodeFS.unlinkSync(archive);
+      mirror.bindMemoryStore(store)();
+      for (const [path, bytes] of originals) {
+        const hash = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+        const copy = NodePath.join(
+          archive,
+          hash,
+          NodePath.relative(layout.memoriesAssetsDir, path),
+        );
+        expect(NodeFS.readFileSync(copy)).toEqual(bytes);
+        if (NodePath.sep === "/") expect(NodeFS.statSync(copy).mode & 0o777).toBe(0o600);
+        if (path !== md && path !== json) expect(NodeFS.existsSync(path)).toBe(false);
+      }
+      expect(JSON.parse(NodeFS.readFileSync(json, "utf8"))).toEqual(active);
+      expect(NodeFS.readFileSync(md, "utf8")).toContain("SQLite rule");
+      const backups = () => NodeFS.readdirSync(archive, { recursive: true }).sort();
+      const previous = backups();
+      NodeFS.writeFileSync(md, edited);
+      NodeFS.unlinkSync(json);
+      const dispose = mirror.bindMemoryStore(store);
+      expect(NodeFS.readFileSync(md, "utf8")).toContain("SQLite rule");
+      expect(NodeFS.existsSync(json)).toBe(true);
+      store.governance.updateBotMemory(active.id, { content: "Updated", topics: ["New topic"] });
+      expect(NodeFS.readFileSync(md, "utf8")).toContain("Updated");
+      const topics = NodePath.join(NodePath.dirname(md), "TOPICS.md");
+      expect(NodeFS.readFileSync(topics, "utf8")).toContain("New topic");
+      NodeFS.writeFileSync(md, edited);
+      store.governance.deleteBotMemory(active.id);
+      for (const path of [topics, json, md]) expect(NodeFS.existsSync(path)).toBe(false);
+      expect(backups()).toEqual(previous);
+      dispose();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("reports counts without writes or disclosure and never imports orphaned files", () => {
+    const layout = resolveExternalDataDir({ cliDataDir: makeTempDir("botvis-inspect-") });
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    try {
+      const entry = store.governance.saveBotMemory({
+        scope: "project",
+        projectId: "private-project",
+        sourceRef: "manual",
+        contentRef: "inline",
+        content: "private text",
+        userLocked: true,
+      });
+      const changes = () => store.database.handle.prepare("SELECT total_changes() AS n").get();
+      const before = changes();
+      expect(AssetFileMirror.preflightMemoryStore(layout, store).missing).toBe(2);
+      expect(NodeFS.readdirSync(layout.dataDir)).toEqual([]);
+      const mirror = new AssetFileMirror(layout);
+      const md = mirror.writeMemory(entry);
+      const json = md.slice(0, -3) + ".json";
+      const orphan = NodePath.join(NodePath.dirname(md), "orphan.json");
+      const foreign = JSON.stringify({ ...entry, id: "orphan", content: "other text" });
+      NodeFS.writeFileSync(orphan, foreign);
+      NodeFS.writeFileSync(json, foreign);
+      const report = AssetFileMirror.preflightMemoryStore(layout, store);
+      expect(report).toEqual({
+        unchanged: 1,
+        divergent: 1,
+        orphaned: 1,
+        inactive: 0,
+        malformed: 0,
+        unsafe: 0,
+        missing: 0,
+        errors: 0,
+      });
+      expect(NodeFS.readFileSync(json, "utf8")).toBe(foreign);
+      expect(NodeFS.existsSync(NodePath.join(layout.backupsDir, "memory-mirror"))).toBe(false);
+      mirror.bindMemoryStore(store)();
+      expect(NodeFS.readFileSync(orphan, "utf8")).toBe(foreign);
+      expect(JSON.parse(NodeFS.readFileSync(json, "utf8"))).toEqual(entry);
+      expect(store.governance.getBotMemory("orphan")).toBeNull();
+      expect(store.governance.getBotMemory(entry.id)).toEqual(entry);
+      expect(changes()).toEqual(before);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("skips links in details, scope directories, backups and generated indexes", () => {
+    const layout = resolveExternalDataDir({ cliDataDir: makeTempDir("botvis-links-") });
+    const outside = makeTempDir("botvis-outside-");
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    try {
+      const mirror = new AssetFileMirror(layout);
+      const save = (botId: string) =>
+        store.governance.saveBotMemory({
+          scope: "bot",
+          botId,
+          sourceRef: "manual",
+          contentRef: "inline",
+          content: "local",
+        });
+      const linked = save("linked");
+      const local = save("local");
+      const index = save("index");
+      const md = mirror.writeMemory(local);
+      const json = md.slice(0, -3) + ".json";
+      const target = NodePath.join(outside, "external.json");
+      const foreign = JSON.stringify({ ...linked, id: "external" });
+      NodeFS.writeFileSync(target, foreign);
+      NodeFS.unlinkSync(json);
+      NodeFS.symlinkSync(target, json, "file");
+      NodeFS.symlinkSync(outside, NodePath.join(layout.memoriesAssetsDir, "linked"), "junction");
+      NodeFS.symlinkSync(outside, NodePath.join(layout.backupsDir, "memory-mirror"), "junction");
+      const indexMd = mirror.writeMemory(index);
+      const root = NodePath.dirname(indexMd);
+      NodeFS.symlinkSync(outside, NodePath.join(root, "topics"), "junction");
+      const conflict = mirror.writeMemory(save("conflict"));
+      NodeFS.writeFileSync(conflict, "handwritten");
+      expect(AssetFileMirror.preflightMemoryStore(layout, store).unsafe).toBeGreaterThan(0);
+      const dispose = mirror.bindMemoryStore(store);
+      expect(NodeFS.readFileSync(conflict, "utf8")).toBe("handwritten");
+      expect(
+        mirror
+          .readAllMirroredAssets()
+          .memories.map((entry) => entry.botId)
+          .sort(),
+      ).toEqual(["conflict", "index"]);
+      store.governance.updateBotMemory(linked.id, { content: "new" });
+      store.governance.deleteBotMemory(local.id);
+      mirror.removeMemory("linked", "external");
+      expect(NodeFS.lstatSync(json).isSymbolicLink()).toBe(true);
+      expect(NodeFS.readdirSync(outside)).toEqual(["external.json"]);
+      expect(NodeFS.readFileSync(target, "utf8")).toBe(foreign);
+      dispose();
+    } finally {
+      store.close();
+    }
+  });
+
   it("resolves external data dir precedence (--data-dir > BOTVIS_DATA_DIR > default), mirrors readable assets, and snapshots before v1->v3 migration", () => {
     const cliDir = makeTempDir("botvis-cli-dir-");
     const envDir = makeTempDir("botvis-env-dir-");

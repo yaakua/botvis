@@ -4,7 +4,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { BotMemoryEntry, BotProfile, BotSkill, ExternalDataDirStatus } from "./types.ts";
 import type { BotvisProjectionsStore } from "./projections.ts";
-import { MemoryIndexFiles, writeMemoryFile } from "./memory-index-files.ts";
+import { MemoryIndexFiles } from "./memory-index-files.ts";
+import {
+  inspectMemoryFiles,
+  memoryPathKind,
+  MemoryMirrorFiles,
+  type MemoryDetail,
+} from "./memory-mirror-files.ts";
 import { effectiveMemoryTopics } from "@botvis/contracts/memory-topics";
 import { PROJECTION_SCHEMA_VERSION } from "./projection-db.ts";
 
@@ -129,6 +135,14 @@ export function ensureExternalDataDirLayout(layout: ExternalDataDirLayout): Exte
     layout.managedSystemsStateDir,
   ];
   for (const dir of standardDirs) {
+    if (
+      (dir === layout.assetsDir ||
+        dir === layout.backupsDir ||
+        NodePath.dirname(dir) === layout.assetsDir ||
+        NodePath.dirname(dir) === layout.backupsDir) &&
+      memoryPathKind(layout.dataDir, dir) === "unsafe"
+    )
+      continue;
     NodeFS.mkdirSync(dir, { recursive: true });
   }
   NodeFS.mkdirSync(layout.vaultDir, { recursive: true, mode: 0o700 });
@@ -214,8 +228,70 @@ export function getExternalDataDirStatus(
 }
 
 function safeFileSlug(input: string): string {
-  if (input === "." || input === "..") return "item";
-  return input.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "item";
+  const slug = input.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return !slug || slug === "." || slug === ".." ? "item" : slug;
+}
+
+function memoryDetailPath(layout: ExternalDataDirLayout, memory: BotMemoryEntry): string {
+  const scopeDir =
+    memory.scope === "global" || !memory.botId
+      ? memory.scope === "project" && memory.projectId
+        ? NodePath.join(
+            layout.memoriesAssetsDir,
+            "shared",
+            "projects",
+            safeFileSlug(memory.projectId),
+          )
+        : NodePath.join(layout.memoriesAssetsDir, "global")
+      : memory.scope === "project" && memory.projectId
+        ? NodePath.join(
+            layout.memoriesAssetsDir,
+            safeFileSlug(memory.botId),
+            "projects",
+            safeFileSlug(memory.projectId),
+          )
+        : NodePath.join(
+            layout.memoriesAssetsDir,
+            safeFileSlug(memory.botId),
+            safeFileSlug(memory.scope),
+          );
+  return NodePath.join(scopeDir, `${safeFileSlug(memory.id)}.md`);
+}
+
+function memoryDetails(memory: BotMemoryEntry, mdPath: string): MemoryDetail[] {
+  const jsonPath = mdPath.slice(0, -3) + ".json";
+  if (memory.status && memory.status !== "active")
+    return [
+      [jsonPath, null],
+      [mdPath, null],
+    ];
+  const mdLines = [
+    "---",
+    `id: ${memory.id}`,
+    `botId: ${memory.botId ?? "global"}`,
+    ...(memory.sourceBotId ? [`sourceBotId: ${memory.sourceBotId}`] : []),
+    ...(memory.ownerId ? [`ownerId: ${memory.ownerId}`] : []),
+    `scope: ${memory.scope}`,
+    `category: ${memory.category ?? "fact"}`,
+    `recallMode: ${memory.recallMode ?? "auto"}`,
+    `topics: ${JSON.stringify(effectiveMemoryTopics(memory))}`,
+    `linkedEntityIds: ${JSON.stringify(memory.linkedEntityIds ?? [])}`,
+    `status: ${memory.status ?? "active"}`,
+    `userLocked: ${String(memory.userLocked)}`,
+    ...(memory.projectId ? [`projectId: ${memory.projectId}`] : []),
+    ...(memory.conversationId ? [`conversationId: ${memory.conversationId}`] : []),
+    ...(memory.taskId ? [`taskId: ${memory.taskId}`] : []),
+    `updatedAt: ${memory.updatedAt}`,
+    "---",
+    "",
+    memory.summary ? `# ${memory.summary}\n` : "",
+    memory.content ?? memory.contentRef,
+    "",
+  ];
+  return [
+    [jsonPath, JSON.stringify(memory, null, 2) + "\n"],
+    [mdPath, mdLines.join("\n")],
+  ];
 }
 
 /**
@@ -242,23 +318,46 @@ export class AssetFileMirror {
     if (NodeFS.existsSync(filePath)) NodeFS.rmSync(filePath, { force: true });
   }
 
+  // Avoid constructing the mirror here, since its constructor creates the layout.
+  static preflightMemoryStore(layout: ExternalDataDirLayout, store: BotvisProjectionsStore) {
+    function* details() {
+      for (const entry of store.governance.listBotMemories({ includeAll: true })) {
+        yield* memoryDetails(entry, memoryDetailPath(layout, entry));
+      }
+    }
+    return inspectMemoryFiles(layout, details());
+  }
+
   bindMemoryStore(store: BotvisProjectionsStore) {
-    const indexes = new MemoryIndexFiles();
+    const indexes = new MemoryIndexFiles(this.layout.dataDir);
+    const files = new MemoryMirrorFiles(this.layout);
     const sync = (entries: readonly BotMemoryEntry[]) => {
       const roots = new Set<string>();
+      let preserved = 0;
+      let failed = 0;
       for (const entry of entries) {
         try {
           const detail = this.memoryDetailPath(entry);
-          roots.add(indexes.stage(entry, detail));
-          if (entry.status && entry.status !== "active") {
-            NodeFS.rmSync(detail, { force: true });
-            NodeFS.rmSync(detail.slice(0, -3) + ".json", { force: true });
-          } else this.writeMemory(entry);
+          let available = false;
+          try {
+            preserved += files.sync(memoryDetails(entry, detail));
+            available = true;
+          } finally {
+            roots.add(indexes.stage(entry, detail, available));
+          }
         } catch {
-          process.emitWarning(
-            "Botvis could not mirror a memory. The database remains authoritative.",
-          );
+          failed++;
         }
+      }
+      if (failed > 0) {
+        process.emitWarning(
+          `Botvis could not synchronize some memory mirrors (${failed}). The database remains authoritative.`,
+        );
+      }
+      if (preserved > 0) {
+        process.emitWarning(
+          `Botvis preserved previous memory files (${preserved}) under backups/memory-mirror.`,
+        );
       }
       for (const root of roots) {
         try {
@@ -280,59 +379,12 @@ export class AssetFileMirror {
   }
 
   memoryDetailPath(memory: BotMemoryEntry): string {
-    const scopeDir =
-      memory.scope === "global" || !memory.botId
-        ? memory.scope === "project" && memory.projectId
-          ? NodePath.join(
-              this.layout.memoriesAssetsDir,
-              "shared",
-              "projects",
-              safeFileSlug(memory.projectId),
-            )
-          : NodePath.join(this.layout.memoriesAssetsDir, "global")
-        : memory.scope === "project" && memory.projectId
-          ? NodePath.join(
-              this.layout.memoriesAssetsDir,
-              safeFileSlug(memory.botId),
-              "projects",
-              safeFileSlug(memory.projectId),
-            )
-          : NodePath.join(
-              this.layout.memoriesAssetsDir,
-              safeFileSlug(memory.botId),
-              safeFileSlug(memory.scope),
-            );
-    return NodePath.join(scopeDir, `${safeFileSlug(memory.id)}.md`);
+    return memoryDetailPath(this.layout, memory);
   }
 
   writeMemory(memory: BotMemoryEntry): string {
     const mdPath = this.memoryDetailPath(memory);
-    const jsonPath = mdPath.slice(0, -3) + ".json";
-    writeMemoryFile(jsonPath, JSON.stringify(memory, null, 2) + "\n");
-    const mdLines = [
-      "---",
-      `id: ${memory.id}`,
-      `botId: ${memory.botId ?? "global"}`,
-      ...(memory.sourceBotId ? [`sourceBotId: ${memory.sourceBotId}`] : []),
-      ...(memory.ownerId ? [`ownerId: ${memory.ownerId}`] : []),
-      `scope: ${memory.scope}`,
-      `category: ${memory.category ?? "fact"}`,
-      `recallMode: ${memory.recallMode ?? "auto"}`,
-      `topics: ${JSON.stringify(effectiveMemoryTopics(memory))}`,
-      `linkedEntityIds: ${JSON.stringify(memory.linkedEntityIds ?? [])}`,
-      `status: ${memory.status ?? "active"}`,
-      `userLocked: ${String(memory.userLocked)}`,
-      ...(memory.projectId ? [`projectId: ${memory.projectId}`] : []),
-      ...(memory.conversationId ? [`conversationId: ${memory.conversationId}`] : []),
-      ...(memory.taskId ? [`taskId: ${memory.taskId}`] : []),
-      `updatedAt: ${memory.updatedAt}`,
-      "---",
-      "",
-      memory.summary ? `# ${memory.summary}\n` : "",
-      memory.content ?? memory.contentRef,
-      "",
-    ];
-    writeMemoryFile(mdPath, mdLines.join("\n"));
+    new MemoryMirrorFiles(this.layout).sync(memoryDetails(memory, mdPath));
     return mdPath;
   }
 
@@ -346,11 +398,14 @@ export class AssetFileMirror {
         ];
     const baseName = safeFileSlug(memoryId);
     const walk = (dir: string) => {
-      if (!NodeFS.existsSync(dir)) return;
+      if (memoryPathKind(this.layout.dataDir, dir) !== "directory") return;
       for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
         const full = NodePath.join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
-        else if (entry.name === `${baseName}.json` || entry.name === `${baseName}.md`) {
+        else if (
+          (entry.name === `${baseName}.json` || entry.name === `${baseName}.md`) &&
+          memoryPathKind(this.layout.dataDir, full) === "file"
+        ) {
           NodeFS.rmSync(full, { force: true });
         }
       }
@@ -432,11 +487,14 @@ export class AssetFileMirror {
 
     const memories: BotMemoryEntry[] = [];
     const walkMemories = (dir: string) => {
-      if (!NodeFS.existsSync(dir)) return;
+      if (memoryPathKind(this.layout.dataDir, dir) !== "directory") return;
       for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
         const full = NodePath.join(dir, entry.name);
         if (entry.isDirectory()) walkMemories(full);
-        else if (entry.name.endsWith(".json")) {
+        else if (
+          entry.name.endsWith(".json") &&
+          memoryPathKind(this.layout.dataDir, full) === "file"
+        ) {
           try {
             const parsed = JSON.parse(NodeFS.readFileSync(full, "utf8")) as BotMemoryEntry;
             if (parsed?.id) memories.push(parsed);
