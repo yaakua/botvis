@@ -3,6 +3,7 @@ import { memoryBrief } from "@botvis/contracts/memory-topics";
 import type { GovernanceStore } from "./governance-store.ts";
 import { memoryRelevance } from "@botvis/contracts/memory-relevance";
 import { rankedMemories, memoryEntries, type RankedMemory } from "./memory-recall.ts";
+import { sameVisibleRevision, webCreateRequested } from "./memory-trigger.ts";
 import { memoryGraph } from "./memory-graph.ts";
 import { MAX_INLINE_ALWAYS_CHARS } from "./memory-organizer.ts";
 import { lookupMemories, type MemoryLookup } from "./memory-directory.ts";
@@ -122,6 +123,41 @@ function memoryText(memory: BotMemoryEntry): string {
 }
 
 const MAX_RELEVANT_ON_DEMAND_SLOTS = 8;
+const MAX_TURN_CLAUSES = 3;
+
+function loadTurnClauses(ranked: readonly RankedMemory[], governance: GovernanceStore) {
+  const items: RankedMemory[] = [];
+  let matched = 0;
+  let readFailures = 0;
+  let stale = 0;
+  for (const item of ranked) {
+    if (!item.trigger) {
+      items.push(item);
+      continue;
+    }
+    if (++matched > MAX_RELEVANT_ON_DEMAND_SLOTS) continue;
+    // summariesOnly projects at most 96 characters, even when two distinct rules share a prefix.
+    let detail: BotMemoryEntry | null;
+    try {
+      detail = governance.getBotMemory(item.entry.id);
+    } catch {
+      readFailures++;
+      items.push(item);
+      continue;
+    }
+    if (!sameVisibleRevision(item.entry, detail)) {
+      stale++;
+      continue;
+    }
+    const clause = detail.content;
+    items.push(
+      clause?.trim() && clause.length <= MAX_INLINE_ALWAYS_CHARS
+        ? { ...item, clause, body: clause.trim() }
+        : item,
+    );
+  }
+  return { items, matched, readFailures, stale };
+}
 
 function formatMatchHint(matchReason: string | null): string {
   if (!matchReason || matchReason === "text") return "";
@@ -233,14 +269,33 @@ function renderContext(
 
   let relevantBudget = Math.min(1800, Math.floor(maxChars * 0.45));
   let relevantSlots = MAX_RELEVANT_ON_DEMAND_SLOTS;
+  const clauses = new Map<string, string>();
+  let triggerSummaries = 0;
+  const hasTriggers = !!relevantOnDemand[0]?.trigger;
+  for (const item of relevantOnDemand) {
+    if (!item.trigger || clauses.size >= MAX_TURN_CLAUSES) break;
+    if (!item.clause) continue;
+    const line = `- [Full ${item.entry.category ?? "memory"} · ${item.trigger} | ${item.entry.id}] ${item.clause}`;
+    const cost = line.length + 2;
+    if (cost > Math.min(remaining, relevantBudget)) continue;
+    add(dynamic, line);
+    relevantBudget -= cost;
+    relevantSlots--;
+    included.set(item.entry.id, `clause:${item.trigger}`);
+    clauses.set(item.entry.id, item.clause);
+  }
   for (const item of relevantOnDemand) {
     if (relevantSlots < 1) break;
+    if (clauses.has(item.entry.id)) continue;
     const hint = formatMatchHint(item.matchReason);
     const line = `- [${item.topic} | ${item.entry.id}${hint}] ${memoryBrief(item.entry)}`;
-    const cost = line.length + 2;
+    const headerCost = hasTriggers && !relevantHeaderAdded ? relevantHeader.length + 2 : 0;
+    const cost = line.length + 2 + headerCost;
+    if (hasTriggers && cost > remaining) continue;
     if (cost > relevantBudget || !ensureRelevantHeader() || !add(dynamic, line)) continue;
     relevantBudget -= cost;
     relevantSlots -= 1;
+    if (item.trigger) triggerSummaries++;
     included.set(item.entry.id, item.reason);
   }
 
@@ -267,6 +322,8 @@ function renderContext(
     dynamicText,
     permanentOverflow,
     included,
+    clauses,
+    triggerSummaries,
     highlights,
     text: [stableText, dynamicText].filter(Boolean).join("\n\n"),
   };
@@ -299,6 +356,7 @@ export interface AssembleContextInput {
   readonly allowedProjectIds?: ReadonlySet<string> | undefined;
   readonly includeMemories?: boolean | undefined;
   readonly includeSkills?: boolean | undefined;
+  readonly turnHints?: boolean | undefined;
 }
 
 /**
@@ -461,10 +519,18 @@ export class BotContextAssembler {
   assembleForTurn(input: AssembleContextInput) {
     const candidates = this.candidates(input, input.userMessage !== undefined);
     const relevance = memoryRelevance(input.userMessage ?? "", "automatic");
-    const ranked = rankedMemories(candidates, relevance, {
+    const enabled =
+      input.userMessage !== undefined &&
+      input.includeMemories !== false &&
+      (input.turnHints ?? process.env.BOTVIS_MEMORY_TURN_HINTS !== "0");
+    const webCreate = enabled && webCreateRequested(input.userMessage ?? "");
+    const suggestions = rankedMemories(candidates, relevance, {
+      ...(enabled ? { turn: { webCreate, projectId: input.projectId } } : {}),
       graph: candidates.graph,
       query: input.userMessage,
     });
+    const loaded = webCreate ? loadTurnClauses(suggestions, this.governance) : null;
+    const ranked = loaded?.items ?? suggestions;
     const matching = new Set(ranked.map(({ entry }) => entry.id));
     const matched = (m: BotMemoryEntry) => matching.has(m.id);
     const globalMemories = candidates.globalMemories.filter(matched);
@@ -793,6 +859,8 @@ export class BotContextAssembler {
     const sent = (memory: BotMemoryEntry) => {
       const reason = rendered.included.get(memory.id);
       if (!reason) return false;
+      const clause = rendered.clauses.get(memory.id);
+      if (clause) memory.content = clause;
       memory.recallReason = reason;
       return true;
     };
@@ -806,6 +874,15 @@ export class BotContextAssembler {
     if (rendered.text) assembled.renderedContextPrompt = rendered.text;
     return {
       context: assembled,
+      triggerDiagnostics: {
+        enabled,
+        intent: webCreate ? "web.create" : null,
+        matched: loaded?.matched ?? 0,
+        clauses: rendered.clauses.size,
+        summaries: rendered.triggerSummaries,
+        readFailures: loaded?.readFailures ?? 0,
+        stale: loaded?.stale ?? 0,
+      },
       stableText: rendered.stableText,
       dynamicText: rendered.dynamicText,
       permanentOverflow: rendered.permanentOverflow,

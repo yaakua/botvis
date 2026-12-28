@@ -1,5 +1,6 @@
 import { resolveMemoryRecallMode } from "@botvis/contracts";
 import { effectiveMemoryTopics, topicsForText } from "@botvis/contracts/memory-topics";
+import { webCreateRule } from "./memory-trigger.ts";
 import type { MemoryGraphHit } from "./memory-graph.ts";
 import type { AssembledBotContext, BotMemoryEntry } from "./types.ts";
 
@@ -15,6 +16,8 @@ type Candidates = Pick<
 
 export interface RankedMemory {
   readonly entry: BotMemoryEntry;
+  readonly trigger?: "web.create";
+  readonly clause?: string;
   readonly body: string;
   readonly priority: 0 | 1 | 2 | 3;
   readonly score: number;
@@ -62,6 +65,7 @@ export function rankedMemories(
   relevance: (text: string) => number,
   options: {
     search?: boolean;
+    turn?: { webCreate: boolean; projectId?: string | null | undefined };
     graph?: ReadonlyMap<string, MemoryGraphHit>;
     query?: string | undefined;
   } = {},
@@ -102,8 +106,21 @@ export function rankedMemories(
             ? "text"
             : null));
     const score = (exact ? 5 : graphHit ? 4 : intent ? 2 : 0) + Math.max(topicScore, textScore);
-    if (!always && score === 0) continue;
-    const reason = always ? "always" : (matchReason ?? "index");
+    const triggered =
+      !always &&
+      !options.search &&
+      options.turn &&
+      (score > 0 || options.turn.webCreate) &&
+      webCreateRule(entry);
+    if (
+      triggered &&
+      (!options.turn?.webCreate ||
+        related ||
+        (entry.projectId && entry.projectId !== options.turn.projectId))
+    )
+      continue;
+    if (!always && !triggered && score === 0) continue;
+    const reason = always ? "always" : triggered ? "summary:web.create" : (matchReason ?? "index");
     const priority: 0 | 1 | 2 | 3 = !always
       ? 0
       : entry.userLocked && entry.category === "constraint"
@@ -113,6 +130,7 @@ export function rankedMemories(
           : 1;
     ranked.push({
       entry,
+      ...(triggered ? { trigger: "web.create" as const } : {}),
       body,
       priority,
       score,
@@ -124,6 +142,7 @@ export function rankedMemories(
   return ranked.sort(
     (a, b) =>
       b.priority - a.priority ||
+      Number(!!b.trigger) - Number(!!a.trigger) ||
       b.score - a.score ||
       b.entry.updatedAt.localeCompare(a.entry.updatedAt) ||
       a.entry.id.localeCompare(b.entry.id),
