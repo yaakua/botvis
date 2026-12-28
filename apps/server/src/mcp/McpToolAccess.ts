@@ -7,6 +7,7 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -30,6 +31,7 @@ import {
   callerLinkOrigin,
 } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import type { ToolPreflight } from "./ToolPreflight.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
   assertFullAccess,
@@ -162,6 +164,49 @@ export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
         Effect.andThen(writingCaller),
         Effect.flatMap(() => handle(params)),
       ),
+    undefined,
+  );
+
+/** For registered thread-bound tools, after toolkit decoding and live caller checks. */
+export const preflightAsCaller = <
+  P extends { readonly callId: string; readonly receipt?: string | undefined },
+  A,
+  E,
+  R,
+>(
+  tool: Tool.Any,
+  preflight: ToolPreflight,
+  handle: (args: Omit<P, "callId" | "receipt">) => Effect.Effect<A, E, R>,
+) =>
+  declare(
+    (params: P) =>
+      Effect.gen(function* () {
+        const scope = yield* requireThreadCaller;
+        const { caller } = yield* writingCaller;
+        const { callId, receipt, ...args } = params;
+        const check = preflight.check({
+          toolId: "builtin:" + tool.name,
+          schemaVersion: "builtin",
+          callId,
+          receipt,
+          args,
+          caller: {
+            environmentId: scope.environmentId,
+            threadId: scope.thread.threadId,
+            sessionId: scope.thread.providerSessionId,
+            taskId: caller?.activeRunId ?? "",
+            projectId: caller?.projectId ?? null,
+            botId: null,
+          },
+        });
+        const block = check.status === "allow" ? check.commit() : check;
+        if (block)
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: stableStringify(block),
+          });
+        return yield* handle(args);
+      }),
     undefined,
   );
 

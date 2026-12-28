@@ -343,7 +343,19 @@ export interface ExternalToolDescribeResult {
   readonly approvalHint?: string | undefined;
 }
 
+export interface ToolMemoryHint {
+  readonly id: string;
+  readonly revision: string;
+  readonly reason: string;
+  readonly level: "summary" | "clause";
+  readonly text: string;
+  readonly complete: boolean;
+}
+
 export interface ExternalToolGateway {
+  readonly discoverMemoryHints?: (
+    toolIds: readonly string[],
+  ) => Effect.Effect<readonly ToolMemoryHint[]>;
   readonly searchExternal: (input: {
     readonly threadId: string;
     readonly query: string;
@@ -371,6 +383,7 @@ export interface ExternalToolGateway {
     readonly arguments: Record<string, unknown>;
     readonly expectedVersion?: string | undefined;
     readonly callId?: string | undefined;
+    readonly receipt?: string | undefined;
   }) => Effect.Effect<McpSchema.CallToolResult>;
   readonly recordNativeToolSuccess?: (input: {
     readonly threadId: string;
