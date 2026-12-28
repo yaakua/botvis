@@ -868,6 +868,73 @@ export interface SessionCenterProjectGroupingResult<
   readonly duplicateTitleKeys: ReadonlySet<string>;
 }
 
+export function hasSessionCenterAutoExpandItems(items: ReadonlyArray<SessionCenterItem>): boolean {
+  return items.some(
+    (item) =>
+      item.isCurrent ||
+      item.stickySettledLabel !== undefined ||
+      item.status === "attention" ||
+      item.status === "running" ||
+      item.status === "waiting" ||
+      (item.status === "unread" && !item.isSilent),
+  );
+}
+
+export function resolveSessionCenterProjectDefaultExpanded(input: {
+  readonly items: ReadonlyArray<SessionCenterItem>;
+  readonly hasActiveFilter: boolean;
+}): boolean {
+  if (input.items.length === 0) return false;
+  return input.hasActiveFilter || hasSessionCenterAutoExpandItems(input.items);
+}
+
+export function resolveSessionCenterBotDefaultExpanded(input: {
+  readonly directItems: ReadonlyArray<SessionCenterItem>;
+  readonly crossProjectItems: ReadonlyArray<SessionCenterItem>;
+  readonly scopedProjects: ReadonlyArray<{ readonly items: ReadonlyArray<SessionCenterItem> }>;
+  readonly hasActiveFilter: boolean;
+}): boolean {
+  const hasAnyItems =
+    input.directItems.length > 0 ||
+    input.crossProjectItems.length > 0 ||
+    input.scopedProjects.some((project) => project.items.length > 0);
+  if (!hasAnyItems) return false;
+  if (input.hasActiveFilter) return true;
+  return (
+    hasSessionCenterAutoExpandItems(input.directItems) ||
+    hasSessionCenterAutoExpandItems(input.crossProjectItems) ||
+    input.scopedProjects.some((project) => hasSessionCenterAutoExpandItems(project.items))
+  );
+}
+
+function compareProjectBucketPriority(
+  a: {
+    readonly items: ReadonlyArray<SessionCenterItem>;
+    readonly project: Pick<SessionCenterProjectLike, "pinned">;
+    readonly index: number;
+  },
+  b: {
+    readonly items: ReadonlyArray<SessionCenterItem>;
+    readonly project: Pick<SessionCenterProjectLike, "pinned">;
+    readonly index: number;
+  },
+): number {
+  const aTop = a.items[0];
+  const bTop = b.items[0];
+  if (aTop && bTop) {
+    const rankDiff = sessionCenterStatusPriorityRank(aTop) - sessionCenterStatusPriorityRank(bTop);
+    if (rankDiff !== 0) return rankDiff;
+    const activityDiff = compareIsoDesc(aTop.lastActivityAt, bTop.lastActivityAt);
+    if (activityDiff !== 0) return activityDiff;
+  } else if (aTop || bTop) {
+    return aTop ? -1 : 1;
+  }
+  if (Boolean(a.project.pinned) !== Boolean(b.project.pinned)) {
+    return a.project.pinned ? -1 : 1;
+  }
+  return a.index - b.index;
+}
+
 /**
  * Guarantees every item in `items` appears in exactly ONE bucket:
  * a single matching project bucket, `crossProjectItems`, `noProjectItems` (direct projectless),
@@ -931,19 +998,26 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
     }
   }
 
-  const projectBuckets: SessionCenterProjectBucket<TProject>[] = [];
+  const indexedProjectBuckets: Array<{
+    readonly bucket: SessionCenterProjectBucket<TProject>;
+    readonly index: number;
+  }> = [];
   const emptyProjects: TProject[] = [];
 
-  for (const project of eligibleProjects) {
+  for (let index = 0; index < eligibleProjects.length; index += 1) {
+    const project = eligibleProjects[index]!;
     const bucketItems = itemsByProjectKey.get(project.projectKey) ?? [];
     if (bucketItems.length > 0) {
       bucketItems.sort(sortByStatusThenActivityDesc);
-      projectBuckets.push({
-        kind: "project",
-        projectKey: project.projectKey,
-        project,
-        items: bucketItems,
-        isDuplicateTitle: duplicateTitleKeys.has(project.projectKey),
+      indexedProjectBuckets.push({
+        index,
+        bucket: {
+          kind: "project",
+          projectKey: project.projectKey,
+          project,
+          items: bucketItems,
+          isDuplicateTitle: duplicateTitleKeys.has(project.projectKey),
+        },
       });
       continue;
     }
@@ -955,17 +1029,28 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
 
     if (nameMatchesQuery) {
       // Search directly surfaces matching empty projects.
-      projectBuckets.push({
-        kind: "project",
-        projectKey: project.projectKey,
-        project,
-        items: [],
-        isDuplicateTitle: duplicateTitleKeys.has(project.projectKey),
+      indexedProjectBuckets.push({
+        index,
+        bucket: {
+          kind: "project",
+          projectKey: project.projectKey,
+          project,
+          items: [],
+          isDuplicateTitle: duplicateTitleKeys.has(project.projectKey),
+        },
       });
     } else if (!hasActiveFilter && !hasQuery) {
       emptyProjects.push(project);
     }
   }
+
+  indexedProjectBuckets.sort((a, b) =>
+    compareProjectBucketPriority(
+      { items: a.bucket.items, project: a.bucket.project, index: a.index },
+      { items: b.bucket.items, project: b.bucket.project, index: b.index },
+    ),
+  );
+  const projectBuckets = indexedProjectBuckets.map((entry) => entry.bucket);
 
   crossProjectItems.sort(sortByStatusThenActivityDesc);
   noProjectItems.sort(sortByStatusThenActivityDesc);
@@ -1192,15 +1277,30 @@ export function groupSessionCenterByBot<
       });
     }
 
+    const sortedScopedProjects = scopedProjects
+      .map((entry, index) => ({ entry, index }))
+      .sort((a, b) =>
+        compareProjectBucketPriority(
+          { items: a.entry.items, project: a.entry.project, index: a.index },
+          { items: b.entry.items, project: b.entry.project, index: b.index },
+        ),
+      )
+      .map(({ entry }) => entry);
+
     directItems.sort(sortByStatusThenActivityDesc);
     crossProjectItems.sort(sortByStatusThenActivityDesc);
     const totalMatchedCount =
       directItems.length +
       crossProjectItems.length +
-      scopedProjects.reduce((sum, entry) => sum + entry.items.length, 0);
+      sortedScopedProjects.reduce((sum, entry) => sum + entry.items.length, 0);
 
     const botNameMatches = hasQuery && bot.name.toLowerCase().includes(normalizedQuery);
-    if (pruning && totalMatchedCount === 0 && !botNameMatches && scopedProjects.length === 0) {
+    if (
+      pruning &&
+      totalMatchedCount === 0 &&
+      !botNameMatches &&
+      sortedScopedProjects.length === 0
+    ) {
       return null;
     }
 
@@ -1210,7 +1310,7 @@ export function groupSessionCenterByBot<
       isPinned: pinnedSet.has(bot.id),
       directItems,
       crossProjectItems,
-      scopedProjects,
+      scopedProjects: sortedScopedProjects,
       totalMatchedCount,
     };
   };

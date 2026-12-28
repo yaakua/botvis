@@ -289,7 +289,11 @@ export function ComposerModelPicker({
   readonly onProviderModelSelect: (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
+    options?: {
+      focusComposer?: boolean;
+      autoContinue?: boolean;
+      ignoreDraftContent?: boolean;
+    },
   ) => void;
 }) {
   const { instanceEntries, modelOptionsByInstance } = pickerProps;
@@ -316,6 +320,7 @@ export function ComposerModelPicker({
       const remaining = next[0] ?? selectedModelSelection;
       onProviderModelSelect(remaining.instanceId, remaining.model, {
         focusComposer: false,
+        autoContinue: false,
       });
     }
   };
@@ -330,6 +335,12 @@ export function ComposerModelPicker({
             onToggleModel: toggleModel,
           }
         : {})}
+      onAccountSwitch={(instanceId, model, options) => {
+        onMultipleModelSelectionsChange(null);
+        onProviderModelSelect(instanceId, model, {
+          ignoreDraftContent: options?.fromAccountChooser === true,
+        });
+      }}
       onInstanceModelChange={(instanceId, model) => {
         onMultipleModelSelectionsChange(null);
         onProviderModelSelect(instanceId, model);

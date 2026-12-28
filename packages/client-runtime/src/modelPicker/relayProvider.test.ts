@@ -175,8 +175,8 @@ describe("buildUnifiedRelayCatalog", () => {
     ]);
   });
 
-  it("never exposes non-Claude GetToken models under Claude even when only claudeAgent is present", () => {
-    const { models } = buildUnifiedRelayCatalog({
+  it("keeps all GetToken models when only a single backend is enabled, and splits drivers when both exist (matching Botvis)", () => {
+    const singleBackend = buildUnifiedRelayCatalog({
       relayKind: "gettoken",
       models: [
         makeModel({
@@ -186,6 +186,7 @@ describe("buildUnifiedRelayCatalog", () => {
           driverKind: "claudeAgent",
           channelRouteKey: "claude-stable",
           channelLabel: "稳定渠道",
+          isDefaultChannel: true,
         }),
         makeModel({
           slug: "gpt-6.3-astra",
@@ -194,6 +195,7 @@ describe("buildUnifiedRelayCatalog", () => {
           driverKind: "claudeAgent",
           channelRouteKey: "default",
           channelLabel: "特惠渠道",
+          isDefaultChannel: true,
         }),
         makeModel({
           slug: "deepseek-v4.1-flash",
@@ -202,12 +204,71 @@ describe("buildUnifiedRelayCatalog", () => {
           driverKind: "claudeAgent",
           channelRouteKey: "china",
           channelLabel: "国模特惠",
+          isDefaultChannel: true,
         }),
       ],
     });
 
-    expect(models.map((item) => `${item.driverKind}:${item.slug}`)).toEqual([
+    expect(singleBackend.models.map((item) => `${item.driverKind}:${item.slug}`)).toEqual([
       "claudeAgent:claude-opus-5-5",
+      "claudeAgent:gpt-6.3-astra",
+      "claudeAgent:deepseek-v4.1-flash",
+    ]);
+
+    const dualBackend = buildUnifiedRelayCatalog({
+      relayKind: "gettoken",
+      models: [
+        makeModel({
+          slug: "claude-opus-5-5",
+          label: "Claude Opus 5.5",
+          instanceId: "claudeAgent_gettoken",
+          driverKind: "claudeAgent",
+          channelRouteKey: "claude-stable",
+          channelLabel: "稳定渠道",
+          isDefaultChannel: true,
+        }),
+        makeModel({
+          slug: "claude-opus-5-5",
+          label: "Claude Opus 5.5",
+          instanceId: "codex_gettoken",
+          driverKind: "codex",
+          channelRouteKey: "claude-stable",
+          channelLabel: "稳定渠道",
+          isDefaultChannel: true,
+        }),
+        makeModel({
+          slug: "gpt-6.3-astra",
+          label: "GPT-6.3-Astra",
+          instanceId: "claudeAgent_gettoken",
+          driverKind: "claudeAgent",
+          channelRouteKey: "default",
+          channelLabel: "特惠渠道",
+          isDefaultChannel: true,
+        }),
+        makeModel({
+          slug: "gpt-6.3-astra",
+          label: "GPT-6.3-Astra",
+          instanceId: "codex_gettoken",
+          driverKind: "codex",
+          channelRouteKey: "default",
+          channelLabel: "特惠渠道",
+          isDefaultChannel: true,
+        }),
+        makeModel({
+          slug: "deepseek-v4.1-flash",
+          label: "deepseek-v4.1-flash",
+          instanceId: "claudeAgent_gettoken",
+          driverKind: "claudeAgent",
+          channelRouteKey: "china",
+          channelLabel: "国模特惠",
+          isDefaultChannel: true,
+        }),
+      ],
+    });
+
+    expect(dualBackend.models.map((item) => `${item.driverKind}:${item.slug}`)).toEqual([
+      "claudeAgent:claude-opus-5-5",
+      "codex:gpt-6.3-astra",
     ]);
   });
 

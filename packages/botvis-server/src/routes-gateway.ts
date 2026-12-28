@@ -1,3 +1,4 @@
+import { requirePublishingModel } from "./publishingModels.ts";
 import * as NodeCrypto from "node:crypto";
 import {
   BOTVIS_EXTENSION_OWNER_ID,
@@ -956,6 +957,10 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       }
       assertBotsExportable(ctx.cp, [body.botId.trim()]);
       const result = await ctx.cp.gateway.publishBotToCloudStore({
+        recommendedModelHint: requirePublishingModel(
+          await ctx.publishingModels(),
+          body.recommendedModelHint,
+        ),
         botId: body.botId.trim(),
         slug: body.slug,
         name: body.name,
@@ -984,6 +989,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       const body = ctx.readBody() as CloudBotStoreUpdateInput;
       if (body.botId?.trim()) {
         assertBotsExportable(ctx.cp, [body.botId.trim()]);
+      }
+      if (body.botId || body.recommendedModelHint !== undefined) {
+        requirePublishingModel(await ctx.publishingModels(), body.recommendedModelHint);
       }
       const result = await ctx.cp.gateway.updateCloudBotStoreListing(slugOrId, body);
       return jsonResponse(result, 200);
@@ -1422,6 +1430,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         botIds: body.botIds ?? [],
       }).manifest;
     assertManifestExportable(manifest);
+    requirePublishingModel(await ctx.publishingModels(), manifest.recommendedModelHint);
     const published = await ctx.cp.gateway.publishBotPackToCloudStore(manifest, body.botIds);
     return jsonResponse(published, 201);
   }),

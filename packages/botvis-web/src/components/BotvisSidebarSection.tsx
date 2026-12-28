@@ -58,6 +58,7 @@ import {
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { useSidebarCreateBot } from "~/components/sidebar/useSidebarCreateBot";
 import { useSidebar } from "~/components/ui/sidebar";
 import { BotvisMoreActionsButton } from "~/components/sidebar/BotvisMoreActionsButton";
 import { SidebarInboxButton, SidebarVersionBadge } from "~/components/sidebar/SidebarVersionBadge";
@@ -113,7 +114,6 @@ import {
   markBotvisBotUnreadOptimistic,
   openBotvisAttentionDrawer,
   openBotvisBotSettings,
-  openBotvisCreateDialog,
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisDraftConversation,
@@ -562,15 +562,7 @@ function BotvisBotsSidebarSection() {
     }
   };
 
-  const createBot = () => {
-    if (isMobile) {
-      setOpenMobile(false);
-    }
-    openBotvisCreateDialog();
-    if (pathname !== "/botvis") {
-      void navigate({ to: "/$", params: { _splat: "botvis" } });
-    }
-  };
+  const createBot = useSidebarCreateBot();
 
   const togglePin = (botId: string) => {
     if (botId === DEFAULT_BOT_ID) return;
@@ -1832,8 +1824,8 @@ function BotvisBotsSidebarSection() {
           className={cn(
             "relative z-20 flex shrink-0 flex-col",
             hasMacTrafficLights
-              ? "@[320px]/sidebar-header:flex-row @[320px]/sidebar-header:items-center @[320px]/sidebar-header:gap-2 @[320px]/sidebar-header:pr-3"
-              : "@[248px]/sidebar-header:flex-row @[248px]/sidebar-header:items-center @[248px]/sidebar-header:gap-2 @[248px]/sidebar-header:pr-3",
+              ? "@[256px]/sidebar-header:flex-row @[256px]/sidebar-header:items-center @[256px]/sidebar-header:gap-2 @[256px]/sidebar-header:pr-3"
+              : "@[184px]/sidebar-header:flex-row @[184px]/sidebar-header:items-center @[184px]/sidebar-header:gap-2 @[184px]/sidebar-header:pr-3",
           )}
           data-botvis-sidebar-header=""
         >
@@ -1842,8 +1834,8 @@ function BotvisBotsSidebarSection() {
               "flex h-11 min-w-0 shrink-0 items-center pr-3 md:h-[var(--workspace-topbar-height)]",
               isElectron && "drag-region",
               hasMacTrafficLights
-                ? "pl-3 md:pl-21.5 @[320px]/sidebar-header:flex-1 @[320px]/sidebar-header:pr-0"
-                : "pl-3 @[248px]/sidebar-header:flex-1 @[248px]/sidebar-header:pr-0",
+                ? "pl-3 md:pl-21.5 @[256px]/sidebar-header:flex-1 @[256px]/sidebar-header:pr-0"
+                : "pl-3 @[184px]/sidebar-header:flex-1 @[184px]/sidebar-header:pr-0",
             )}
           >
             <div
@@ -1861,58 +1853,11 @@ function BotvisBotsSidebarSection() {
             className={cn(
               "flex shrink-0 flex-wrap items-center gap-1 px-3 pb-2 [-webkit-app-region:no-drag]",
               hasMacTrafficLights
-                ? "@[320px]/sidebar-header:flex-nowrap @[320px]/sidebar-header:px-0 @[320px]/sidebar-header:pb-0"
-                : "@[248px]/sidebar-header:flex-nowrap @[248px]/sidebar-header:px-0 @[248px]/sidebar-header:pb-0",
+                ? "@[256px]/sidebar-header:flex-nowrap @[256px]/sidebar-header:px-0 @[256px]/sidebar-header:pb-0"
+                : "@[184px]/sidebar-header:flex-nowrap @[184px]/sidebar-header:px-0 @[184px]/sidebar-header:pb-0",
             )}
           >
             <SidebarInboxButton size="sm" />
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={t("Session Center", "会话中心")}
-                    data-testid="botvis-sidebar-session-center-trigger"
-                    data-track="sidebar.botvis.session_center"
-                    onClick={() => openSessionCenter()}
-                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
-                  >
-                    <MessageSquareTextIcon className="size-3.5" />
-                  </button>
-                }
-              />
-              <TooltipPopup side="bottom">{t("Session Center", "会话中心")}</TooltipPopup>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={t("Search", "搜索")}
-                    data-testid="botvis-sidebar-search"
-                    data-track="sidebar.botvis.search"
-                    onClick={() => openCommandPalette()}
-                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
-                  >
-                    <SearchIcon className="size-3.5" />
-                  </button>
-                }
-              />
-              <TooltipPopup side="bottom">
-                {t("Search Bots, projects, threads...", "搜索 Bot、项目、会话...")}
-              </TooltipPopup>
-            </Tooltip>
-
-            <button
-              type="button"
-              aria-label={t("New Bot", "新建 Bot")}
-              data-testid="botvis-sidebar-new-bot"
-              data-track="sidebar.botvis.new_bot"
-              onClick={createBot}
-              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sidebar-border/75 bg-sidebar-row-hover/55 text-sidebar-muted-foreground transition-[background-color,color,transform] duration-150 [-webkit-app-region:no-drag] hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:scale-95"
-            >
-              <PlusIcon className="size-3.5" />
-            </button>
 
             <BotvisMoreActionsButton placement="header" size="sm" />
           </div>
@@ -2062,7 +2007,7 @@ function BotvisBotsSidebarSection() {
 
           {bots.length === 0 ? (
             <div className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-              {t("No Bots yet. Click + to create one.", "还没有 Bot，点击右上角 + 创建一个。")}
+              {t("No Bots yet. Click + to create one.", "还没有 Bot，点击 + 创建一个。")}
             </div>
           ) : null}
         </div>

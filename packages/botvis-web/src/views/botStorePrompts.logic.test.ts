@@ -5,10 +5,12 @@ describe("botStorePrompts.logic", () => {
   it("generates a Chinese first-time publish prompt for a single Bot with built-in tools and optional media policy", () => {
     const prompt = buildBotStoreAssistantPrompt({
       mode: "publish",
+      recommendedModelHint: "gpt-6.3-astra",
       locale: "zh",
       selectedBots: [{ id: "bot_req", name: "需求收集与任务助手" }],
     });
 
+    expect(prompt).toContain('recommendedModelHint="gpt-6.3-astra"');
     expect(prompt).toContain("需求收集与任务助手 (bot_req)");
     expect(prompt).toContain("botvis_store_publish_guide");
     expect(prompt).toContain("botvis_store_prepare_pack");

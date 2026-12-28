@@ -118,7 +118,7 @@ import {
   copyPromptLink,
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
-import { useClientSettings } from "../hooks/useSettings";
+import { getClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { claimDraftMoveForAddedProject } from "../composerContextRow/draftIntoAddedProject";
 import { selectAddedProjectInSidebar } from "../sidebarProjects/sidebarProjectScope";
@@ -857,7 +857,7 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const openProjectFromSearch = async (project: (typeof projects)[number]) => {
-    if (hasBotvisFeature) {
+    if (hasBotvisFeature && getClientSettings().sidebarViewSwitcherEnabled) {
       setSidebarViewMode("projects");
     }
     const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
@@ -2165,7 +2165,7 @@ function OpenCommandPaletteDialog(props: {
                 query: linkedThreadSearch.query,
                 icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
                 runThread: async (thread) => {
-                  if (hasBotvisFeature) {
+                  if (hasBotvisFeature && getClientSettings().sidebarViewSwitcherEnabled) {
                     setSidebarViewMode("projects");
                   }
                   await navigate({

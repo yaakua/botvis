@@ -3,7 +3,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import {
-  getSidebarViewMode,
   resetSidebarViewModeForTest,
   setSidebarFeedbackUnreadCount,
   setSidebarViewUnreadCounts,
@@ -71,7 +70,7 @@ function expectedNotices(options: FooterState["options"]) {
 
 const STATES = [...FULL_FOOTER_STATES, ...COMPACT_FOOTER_STATES];
 
-import { SidebarChromeHeader } from "./SidebarChrome";
+import { SidebarChromeHeader, SidebarChromeFooter } from "./SidebarChrome";
 import { SidebarProvider } from "../ui/sidebar";
 
 it.each(STATES.map((state) => [state.name, state] as const))(
@@ -120,6 +119,8 @@ it.each(STATES.map((state) => [state.name, state] as const))(
       // The icon column's undo tile portals out of the footer and leaves a hidden anchor.
       const notices = [...footer.children].filter(
         (child) =>
+          !child.hasAttribute("data-store-shortcut") &&
+          !child.hasAttribute("data-sidebar-shortcuts") &&
           !menus.includes(child) &&
           !child.contains(views) &&
           !child.hasAttribute("data-sidebar-host-switcher") &&
@@ -185,7 +186,7 @@ it("header More actions opens the full secondary menu (including embedded host s
   }
 });
 
-it("does not show hidden view badges on the More actions icon or relocated view switcher, while still switching views", async () => {
+it("does not show a view switcher or hidden view badges in More actions when bottom view switcher is off", async () => {
   resetSidebarViewModeForTest("bots");
   setSidebarFeedbackUnreadCount(0);
   setSidebarViewUnreadCounts({
@@ -210,21 +211,36 @@ it("does not show hidden view badges on the More actions icon or relocated view 
       .element(screen.getByTestId("sidebar-more-actions-feedback-badge"))
       .not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-    await expect.element(page.getByTestId("sidebar-more-view-mode-projects")).toBeVisible();
-    await expect.element(page.getByTestId("sidebar-more-view-mode-tasks")).toBeVisible();
-    await expect
-      .element(page.getByTestId("sidebar-more-view-mode-projects-badge"))
-      .not.toBeInTheDocument();
-    await expect
-      .element(page.getByTestId("sidebar-more-view-mode-tasks-badge"))
-      .not.toBeInTheDocument();
-    await userEvent.click(page.getByTestId("sidebar-more-view-mode-tasks"));
-    expect(getSidebarViewMode()).toBe("tasks");
+    await expect.element(page.getByText("Model Setup")).toBeVisible();
+    expect(document.querySelector("[data-botvis-more-views]")).toBeNull();
   } finally {
     await persistClientSettingsPatch({
-      sidebarViewSwitcherEnabled: true,
+      sidebarViewSwitcherEnabled: false,
       sidebarHiddenViewModes: [],
     });
     resetSidebarViewModeForTest("bots");
   }
+});
+
+it("keeps the store accessible from More after hiding its shortcut across mounts", async () => {
+  const sidebar = () => (
+    <SidebarProvider>
+      <div data-sidebar-compact="false" className="w-64 bg-sidebar">
+        <SidebarChromeHeader isElectron={false} />
+        <SidebarChromeFooter />
+      </div>
+    </SidebarProvider>
+  );
+  {
+    await using screen = await render(sidebar());
+    await userEvent.click(screen.getByRole("button", { name: "Hide" }));
+    await expect.element(screen.getByTestId("botvis-sidebar-search")).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: "Bot Store" })).not.toBeInTheDocument();
+  }
+  await using screen = await render(sidebar());
+  await expect.element(screen.getByRole("link", { name: "Bot Store" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+  await expect.element(page.getByText("Bot Store")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Pin" }));
+  await expect.element(screen.getByRole("link", { name: "Bot Store" })).toBeVisible();
 });

@@ -139,6 +139,14 @@ describe("ClientSettings terminal close confirmation", () => {
   });
 });
 
+describe("ServerSettings restart continuation defaults", () => {
+  it("enables automatic restart continuation without prompting by default", () => {
+    const defaults = decodeServerSettings({});
+    expect(defaults.continueThreadsAfterServerUpdate).toBe(true);
+    expect(defaults.promptInterruptedTasksOnRestart).toBe(false);
+  });
+});
+
 describe("ServerSettings usage price overrides", () => {
   const prices = { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 8 };
 

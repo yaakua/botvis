@@ -1864,3 +1864,125 @@ it("shows single-channel Botvis route label and refreshes Botvis relay models on
     );
   });
 });
+
+it("shows all model families and Default route badge for single-backend GetToken just like Botvis", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1024, 620);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const getTokenClaudeId = ProviderInstanceId.make("claudeAgent");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: getTokenClaudeId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://api.clawto.link" },
+      checkedAt: "2026-12-28T06:00:00Z",
+      models: [
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          vendor: "anthropic",
+          channelLabel: "稳定渠道",
+          channelRouteKey: "claude-stable",
+          isDefaultChannel: true,
+          rateMultiplier: 2.4,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "claude-base/claude-opus-5-5",
+          name: "Claude Opus 5.5 · 特惠渠道",
+          vendor: "anthropic",
+          channelLabel: "特惠渠道",
+          channelRouteKey: "claude-base",
+          channelBaseModel: "claude-opus-5-5",
+          rateMultiplier: 0.3,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "gpt-6.3-astra",
+          name: "GPT-6.3-Astra",
+          vendor: "openai",
+          channelLabel: "默认渠道",
+          channelRouteKey: "default",
+          isDefaultChannel: true,
+          rateMultiplier: 0.5,
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "deepseek-v4.1-flash",
+          name: "DeepSeek-V4.1-Flash",
+          vendor: "deepseek",
+          channelLabel: "国模特惠",
+          channelRouteKey: "guomo",
+          isDefaultChannel: true,
+          rateMultiplier: 0.17,
+          isCustom: false,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+
+  const onSelect = vi.fn();
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={getTokenClaudeId}
+      model="claude-opus-5-5"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={onSelect}
+    />,
+  );
+
+  await screen.getByRole("button", { name: "Choose model" }).click();
+
+  // Family filter sidebar appears on the left just like Botvis.
+  const familyToolbar = document.querySelector("[data-model-families]");
+  expect(familyToolbar).not.toBeNull();
+  expect(familyToolbar?.textContent).toContain("GPT");
+  expect(familyToolbar?.textContent).toContain("Claude");
+  expect(familyToolbar?.textContent).toContain("DeepSeek");
+
+  // All 3 models across vendors remain selectable even with only claudeAgent enabled.
+  const opusOption = page.getByRole("option", { name: /Claude Opus 5\.5/ });
+  const gptOption = page.getByRole("option", { name: /GPT-6\.3-Astra/ });
+  const deepseekOption = page.getByRole("option", { name: /DeepSeek-V4\.1-Flash/ });
+  await expect.element(opusOption).toBeVisible();
+  await expect.element(gptOption).toBeVisible();
+  await expect.element(deepseekOption).toBeVisible();
+
+  // Expanding multi-channel GetToken model shows the default channel first with Default badge.
+  const expandButton = opusOption
+    .element()
+    .querySelector<HTMLButtonElement>("button[aria-expanded]");
+  expect(expandButton).not.toBeNull();
+  await userEvent.click(expandButton!);
+
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("特惠渠道");
+    expect(document.body.textContent).toContain("Default");
+  });
+
+  const screenshotDir = import.meta.env.VITE_GETTOKEN_PICKER_SCREENSHOT_DIR as string | undefined;
+  if (screenshotDir) {
+    await page.screenshot({
+      path: `${screenshotDir}/gettoken-unified-picker.png`,
+      element: page.getByRole("listbox").element().closest("[data-model-picker-content]")!,
+      animations: "disabled",
+    });
+  }
+});

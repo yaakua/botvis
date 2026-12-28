@@ -9,12 +9,15 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   hasOtherSameDriverProviderAccounts,
+  isUsageLimitBlockedThread,
   resolveNewThreadModelSelectionWithAutoSwitch,
   resolveUsageLimitRecoveryAccountSelection,
   selectAutoSwitchSiblingAccount,
+  shouldAutoContinueAfterUsageLimitSelectionChange,
   summarizeProviderAccountQuota,
   summarizeProviderAccountQuotaWindows,
 } from "./providerAccountSwitch.ts";
+import { CHATGPT_USAGE_LIMIT_CODE, CHATGPT_WORKSPACE_USAGE_LIMIT_CODE } from "./usageLimits.ts";
 
 const NOW = Date.parse("2026-12-04T12:00:00.000Z");
 
@@ -992,5 +995,279 @@ describe("summarizeProviderAccountQuotaWindows", () => {
         now: NOW,
       })?.instanceId,
     ).toBe(backup.instanceId);
+  });
+});
+
+describe("isUsageLimitBlockedThread", () => {
+  it("recognizes usage_limit and ChatGPT sharing limit failures and excludes non-recoverable states", () => {
+    expect(
+      isUsageLimitBlockedThread({
+        status: "failed",
+        lastErrorClass: "usage_limit",
+        latestRunId: "run-1",
+      }),
+    ).toBe(true);
+    expect(
+      isUsageLimitBlockedThread({
+        status: "failed",
+        lastErrorClass: "provider_error",
+        lastErrorCode: CHATGPT_USAGE_LIMIT_CODE,
+        latestRunId: "run-1",
+      }),
+    ).toBe(true);
+    expect(
+      isUsageLimitBlockedThread({
+        status: "failed",
+        lastErrorClass: "provider_error",
+        lastErrorCode: CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+        latestRunId: "run-1",
+      }),
+    ).toBe(true);
+    expect(
+      isUsageLimitBlockedThread({
+        status: "failed",
+        lastErrorClass: "usage_limit",
+        latestRunId: "run-1",
+        settledOverride: "settled",
+      }),
+    ).toBe(false);
+    expect(
+      isUsageLimitBlockedThread({
+        status: "failed",
+        lastErrorClass: "usage_limit",
+        latestRunId: "run-1",
+        archivedAt: "2026-12-04T12:00:00.000Z",
+      }),
+    ).toBe(false);
+    expect(
+      isUsageLimitBlockedThread({
+        status: "failed",
+        lastErrorClass: "usage_limit",
+        latestRunId: "run-1",
+        hasPendingRequest: true,
+      }),
+    ).toBe(false);
+    expect(
+      isUsageLimitBlockedThread({
+        status: "failed",
+        lastErrorClass: "provider_error",
+        latestRunId: "run-1",
+      }),
+    ).toBe(false);
+    expect(
+      isUsageLimitBlockedThread({
+        status: "completed",
+        lastErrorClass: "usage_limit",
+        latestRunId: "run-1",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("shouldAutoContinueAfterUsageLimitSelectionChange", () => {
+  it("continues when switching to a healthy different agent, sibling account, or relay", () => {
+    const codexLimited = makeProvider({
+      instanceId: "codex",
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [{ id: "primary", kind: "session", label: "5h", usedPercent: 100 }],
+      },
+    });
+    const codexBackup = makeProvider({
+      instanceId: "codex_b",
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [{ id: "primary", kind: "session", label: "5h", usedPercent: 20 }],
+      },
+    });
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        { slug: "gemini-4-helium", name: "Gemini Helium", isCustom: false, capabilities: {} },
+        { slug: "claude-opus-4", name: "Claude Opus", isCustom: false, capabilities: {} },
+      ],
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          { id: "gemini-5h", kind: "session", label: "5h", usedPercent: 98 },
+          { id: "3p-5h", kind: "session", label: "5h", usedPercent: 100 },
+        ],
+      },
+    });
+    const relay = makeProvider({
+      instanceId: "codex_botvis",
+      driver: ProviderDriverKind.make("codex"),
+      auth: { status: "authenticated", type: "customEndpoint", endpoint: "https://api.botvis.dev" },
+    });
+    const providers = [codexLimited, codexBackup, antigravity, relay];
+    const rateLimitedSelection = { instanceId: codexLimited.instanceId, model: "gpt-5.4" };
+
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection,
+        nextSelection: { instanceId: antigravity.instanceId, model: "gemini-4-helium" },
+        providers,
+        now: NOW,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection,
+        nextSelection: { instanceId: antigravity.instanceId, model: "gemini-4-helium" },
+        providers,
+        now: NOW,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          providerInstances: {
+            [antigravity.instanceId]: {
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: false,
+            },
+          },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection,
+        nextSelection: { instanceId: codexBackup.instanceId, model: "gpt-5.4" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection,
+        nextSelection: { instanceId: relay.instanceId, model: "gpt-5.4" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(true);
+    // Exhausted pool on the target agent does not auto-continue.
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection,
+        nextSelection: { instanceId: antigravity.instanceId, model: "claude-opus-4" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(false);
+  });
+
+  it("handles same-account model switches by quota pool and skips exhausted or ineligible targets", () => {
+    const codexLimited = makeProvider({
+      instanceId: "codex",
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [{ id: "primary", kind: "session", label: "5h", usedPercent: 100 }],
+      },
+    });
+    const codexStale = makeProvider({ instanceId: "codex_stale" });
+    const antigravity = makeProvider({
+      instanceId: "antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
+      models: [
+        { slug: "gemini-4-helium", name: "Gemini Helium", isCustom: false, capabilities: {} },
+        { slug: "claude-opus-4", name: "Claude Opus", isCustom: false, capabilities: {} },
+      ],
+      rateLimitedUntilByPool: { "3p": "2026-12-04T16:00:00.000Z" },
+    });
+    const claude = makeProvider({
+      instanceId: "claudeAgent",
+      driver: ProviderDriverKind.make("claudeAgent"),
+      models: [
+        { slug: "claude-opus-4-6", name: "Opus", isCustom: false, capabilities: {} },
+        { slug: "claude-sonnet-4-6", name: "Sonnet", isCustom: false, capabilities: {} },
+      ],
+      usageLimits: {
+        checkedAt: "2026-12-04T11:55:00.000Z",
+        windows: [
+          { id: "five_hour", kind: "session", label: "5h", usedPercent: 20 },
+          { id: "seven_day_opus", kind: "weekly", label: "7d Opus", usedPercent: 100 },
+        ],
+      },
+    });
+    const unauth = makeProvider({
+      instanceId: "codex_unauth",
+      auth: { status: "unauthenticated" },
+    });
+    const providers = [codexLimited, codexStale, antigravity, claude, unauth];
+
+    // Antigravity: switching from rate-limited 3p pool to Gemini pool on same account continues.
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection: { instanceId: antigravity.instanceId, model: "claude-opus-4" },
+        nextSelection: { instanceId: antigravity.instanceId, model: "gemini-4-helium" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(true);
+    // Claude: switching from exhausted scoped weekly model to an unexhausted sibling model continues.
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection: { instanceId: claude.instanceId, model: "claude-opus-4-6" },
+        nextSelection: { instanceId: claude.instanceId, model: "claude-sonnet-4-6" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(true);
+    // Codex: switching model on same account does not clear an account-wide or unknown limit.
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection: { instanceId: codexLimited.instanceId, model: "gpt-5.4" },
+        nextSelection: { instanceId: codexLimited.instanceId, model: "gpt-5.4-mini" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection: { instanceId: codexStale.instanceId, model: "gpt-5.4" },
+        nextSelection: { instanceId: codexStale.instanceId, model: "gpt-5.4-mini" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(false);
+    // Unauthenticated account or non-blocked thread does not continue.
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: true,
+        canContinue: true,
+        rateLimitedSelection: { instanceId: codexLimited.instanceId, model: "gpt-5.4" },
+        nextSelection: { instanceId: unauth.instanceId, model: "gpt-5.4" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: false,
+        canContinue: true,
+        rateLimitedSelection: { instanceId: codexLimited.instanceId, model: "gpt-5.4" },
+        nextSelection: { instanceId: antigravity.instanceId, model: "gemini-4-helium" },
+        providers,
+        now: NOW,
+      }),
+    ).toBe(false);
   });
 });

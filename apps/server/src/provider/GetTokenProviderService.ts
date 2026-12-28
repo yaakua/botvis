@@ -120,7 +120,7 @@ export function buildGetTokenCodexInstanceConfig(input: {
       enabled: true,
       setupMode: "existing",
       apiBaseUrl: cleanBaseUrl,
-      customEndpointModelFilter: "non-claude",
+      customEndpointModelFilter: "all",
       relayProvider: "gettoken",
     },
     environment: [
@@ -150,7 +150,7 @@ export function buildGetTokenClaudeInstanceConfig(input: {
     config: {
       enabled: true,
       apiBaseUrl: cleanBaseUrl,
-      customEndpointModelFilter: "claude-only",
+      customEndpointModelFilter: "all",
       relayProvider: "gettoken",
     },
     environment: [

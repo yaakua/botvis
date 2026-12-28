@@ -3753,6 +3753,8 @@
   "5a3a2f227353f1d9": "Vérifier les mises à jour des fournisseurs",
   "21e44f6a07aa6e47": "Paramètre propre à l’environnement. Sélectionnez Tous les projets pour le modifier.",
   "795b85ddb2ad68aa": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles et récupère les mises à jour du catalogue de modèles. Désactivé, les nouveaux modèles peuvent ne pas apparaître.",
+  "36f1d10c8c483f96": "Confirm quit and restore interrupted tasks",
+  "5cabafcb0cb06d3f": "Ask for confirmation before quitting while tasks are running, and let you choose which interrupted tasks to restart on next launch.",
   "38ad2a29247279dd": "Poursuivre après un redémarrage",
   "36a43717ed18c17f": "Reprend les fils interrompus après une mise à jour ou un redémarrage.",
   "d24e3cd7bcf08490": "Empêcher la mise en veille pendant que les agents travaillent",

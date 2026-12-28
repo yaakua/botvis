@@ -3758,6 +3758,8 @@
   "5a3a2f227353f1d9": "Anbieter-Updates prüfen",
   "21e44f6a07aa6e47": "Umgebungsweite Einstellung. Wähle „Alle Projekte“, um sie zu ändern.",
   "795b85ddb2ad68aa": "Installierte Anbieter-CLIs auf neuere Versionen prüfen und Aktualisierungen des Modellkatalogs abrufen. Wenn aus, erscheinen neue Modelle eventuell nicht.",
+  "36f1d10c8c483f96": "Confirm quit and restore interrupted tasks",
+  "5cabafcb0cb06d3f": "Ask for confirmation before quitting while tasks are running, and let you choose which interrupted tasks to restart on next launch.",
   "38ad2a29247279dd": "Nach Neustart fortsetzen",
   "36a43717ed18c17f": "Unterbrochene Threads nach einem Update oder Neustart fortsetzen.",
   "d24e3cd7bcf08490": "Wach halten, während Agenten arbeiten",

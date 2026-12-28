@@ -2655,7 +2655,9 @@ function ModelListPane() {
               <Text className="shrink text-xs font-t3-medium text-foreground" numberOfLines={1}>
                 {item.routeLabel}
               </Text>
-              {item.option.isDefaultChannel && session.activeAgent?.relayKind === "botvis" ? (
+              {item.option.isDefaultChannel &&
+              (session.activeAgent?.relayKind === "botvis" ||
+                session.activeAgent?.relayKind === "gettoken") ? (
                 <Text className="shrink-0 rounded bg-subtle px-1 py-0.5 text-3xs font-t3-medium text-foreground-muted">
                   {gt("Default")}
                 </Text>
@@ -3316,7 +3318,9 @@ export function ExistingThreadSettingsRouteScreen({
   const queuedRunEdit = useQueuedRunEdit(threadKey);
   // A queued edit can end while the sheet is open; the prompt then belongs to the thread's draft.
   const draftKey = activeComposerDraftKey(threadKey, route.params.draftKey, queuedRunEdit);
-  const prompt = useComposerDraft(draftKey).text;
+  const draft = useComposerDraft(draftKey);
+  const prompt = draft.text;
+  const hasDraftContent = draft.text.trim().length > 0 || draft.attachments.length > 0;
 
   if (!selectedThread) {
     return <View className="flex-1 bg-sheet" />;
@@ -3327,12 +3331,11 @@ export function ExistingThreadSettingsRouteScreen({
     selectedThreadCwd,
   );
   const modelSelection = draftSettings.modelSelection ?? selectedThread.modelSelection;
-  const lockedProviderInstanceId = threadAllowsProviderSwitch({
+  const canSwitchThreadProvider = threadAllowsProviderSwitch({
     thread: selectedThread,
     projection: structure?.projection,
-  })
-    ? undefined
-    : modelSelection.instanceId;
+  });
+  const lockedProviderInstanceId = canSwitchThreadProvider ? undefined : modelSelection.instanceId;
   const modelOptions = buildModelOptions(
     serverConfig,
     modelSelection,
@@ -3346,7 +3349,20 @@ export function ExistingThreadSettingsRouteScreen({
         option.selection.model === modelSelection.model,
     ) ?? null;
   const updateModelSelection = (selection: ModelSelection) =>
-    selectThreadModel(route.params, selection);
+    selectThreadModel(
+      route.params,
+      selection,
+      queuedRunEdit === null
+        ? {
+            usageLimitRecovery: {
+              serverConfig,
+              canSwitchProvider: canSwitchThreadProvider,
+              hasDraftContent,
+              ignoreDraftContent: route.params.initialOpenAccountSwitcher === true,
+            },
+          }
+        : undefined,
+    );
 
   return (
     <ThreadSettingsPickerScreen

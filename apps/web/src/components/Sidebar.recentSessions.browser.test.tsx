@@ -223,29 +223,31 @@ it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, 
   expect(document.querySelector("[data-sidebar-view-switcher]")).toBeNull();
   expect(document.querySelector("[data-sidebar-host-switcher]")).toBeNull();
 
-  // More actions remains visible and surfaces the hidden view tabs, Recent sessions, and Environments.
+  // More actions remains visible and surfaces Session Center, Recent sessions, and Environments without a redundant view switcher.
   const moreActions = screen.getByRole("button", { name: /More actions/ });
   await expect.element(moreActions).toBeVisible();
   await userEvent.click(moreActions);
-  await expect.element(page.getByTestId("sidebar-more-view-mode-bots")).toBeVisible();
-  await expect.element(page.getByTestId("sidebar-more-view-mode-projects")).toBeVisible();
-  await expect.element(page.getByTestId("sidebar-more-view-mode-tasks")).toBeVisible();
+  expect(document.querySelector("[data-botvis-more-views]")).toBeNull();
+  await expect.element(page.getByTestId("sidebar-more-session-center")).toBeVisible();
   await expect.element(page.getByTestId("sidebar-more-recent-sessions")).toBeVisible();
   await expect.element(page.getByTestId("sidebar-more-environments")).toBeVisible();
 
-  // Switching via More actions to Projects works seamlessly.
-  await userEvent.click(page.getByTestId("sidebar-more-view-mode-projects"));
-  await expect.poll(() => document.querySelector("[data-botvis-sidebar-bots]")).toBeNull();
-
-  // Switch back to Bots and switch layout to cards.
+  // Enabling the classic bottom view switcher exposes Projects/Bots tabs and switching layout to cards works.
   await userEvent.click(moreActions);
-  await userEvent.click(page.getByTestId("sidebar-more-view-mode-bots"));
-  await persistClientSettingsPatch({ sidebarBotLayout: "cards" }, async () => undefined);
+  await persistClientSettingsPatch(
+    { sidebarViewSwitcherEnabled: true, sidebarBotLayout: "cards" },
+    async () => undefined,
+  );
+  await expect.element(screen.getByTestId("sidebar-view-mode-projects")).toBeVisible();
   await expect
     .poll(() =>
       document.querySelector("[data-botvis-sidebar-bots]")?.getAttribute("data-botvis-bot-layout"),
     )
     .toBe("cards");
+  await userEvent.click(screen.getByTestId("sidebar-view-mode-projects"));
+  await expect.poll(() => document.querySelector("[data-botvis-sidebar-bots]")).toBeNull();
+  await userEvent.click(screen.getByTestId("sidebar-view-mode-bots"));
+  await expect.poll(() => document.querySelector("[data-botvis-sidebar-bots]")).not.toBeNull();
 });
 
 it("caps Session Center recent list and paginates full history on the real /sessions tab", async () => {
@@ -289,7 +291,8 @@ it("caps Session Center recent list and paginates full history on the real /sess
     router: false,
   });
 
-  await userEvent.click(screen.getByTestId("botvis-sidebar-session-center-trigger"));
+  await userEvent.click(screen.getByRole("button", { name: /More actions/ }));
+  await userEvent.click(page.getByTestId("sidebar-more-session-center"));
   const panel = page.getByRole("complementary", { name: "Session Center" });
   await expect.element(panel).toBeVisible();
   await userEvent.click(screen.getByTestId("session-center-grouping-recent"));

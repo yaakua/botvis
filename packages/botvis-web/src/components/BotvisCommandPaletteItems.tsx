@@ -22,6 +22,7 @@ import {
   StoreIcon,
 } from "lucide-react";
 
+import { getClientSettings } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   getSidebarViewUnreadCounts,
@@ -578,7 +579,11 @@ export function buildBotvisCommandPaletteItems(
       ],
       icon: <CalendarClockIcon className={ICON_CLASS} />,
       run: async () => {
-        setSidebarViewMode("tasks");
+        if (getClientSettings().sidebarViewSwitcherEnabled) {
+          setSidebarViewMode("tasks");
+        } else {
+          openSessionCenter({ groupingMode: "tasks", statusFilter: "all" });
+        }
       },
     },
     ...(taskUnreadCount > 0

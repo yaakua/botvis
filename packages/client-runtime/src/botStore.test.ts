@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildDefaultStoreSlotBindings,
+  countStoreUpdates,
+  refreshStoreUpdates,
+  syncStoreUpdates,
+  getStoreUpdateCount,
   describeStoreSlotBindingSummary,
   extractCloudListingDetailMeta,
   filterStoreCatalogItems,
@@ -136,6 +140,25 @@ describe("botStore shared catalog logic", () => {
       },
     ]);
     expect(matched?.packInstanceId).toBe("p-active");
+
+    const catalog = {
+      items: [makeListing(), makeListing({ id: "other", slug: "other" })],
+      localLinks: [
+        { role: "installed", slug: "video-studio", version: "1.0.0" },
+        { role: "published", slug: "other", version: "1.0.0" },
+      ],
+      remoteError: null,
+    };
+    expect(countStoreUpdates(catalog, [])).toBe(1);
+    expect(countStoreUpdates(catalog, [matched!])).toBe(1);
+    expect(countStoreUpdates(catalog, [{ ...matched!, version: "1.10.0" }])).toBe(0);
+    expect(countStoreUpdates(catalog, [{ ...matched!, version: "1.2.0" }])).toBe(0);
+    expect(
+      countStoreUpdates({ ...catalog, localLinks: [] }, [{ ...matched!, detached: true }]),
+    ).toBe(0);
+    expect(
+      countStoreUpdates({ ...catalog, items: [makeListing({ status: "pending_review" })] }, []),
+    ).toBe(0);
 
     const meta = extractCloudListingDetailMeta(
       makeListing({
@@ -450,4 +473,22 @@ describe("botStore shared catalog logic", () => {
       isDeferred: true,
     });
   });
+});
+
+it("keeps completed store updates ahead of a stale foreground check", async () => {
+  const id = "store-update-test";
+  const catalog = {
+    items: [makeListing()],
+    localLinks: [{ role: "installed", slug: "video-studio", version: "1.0.0" }],
+    remoteError: null,
+  };
+  const request = refreshStoreUpdates(id, async () => [catalog, []]);
+  syncStoreUpdates(id, { ...catalog, localLinks: [] }, []);
+  await request;
+  expect(getStoreUpdateCount(id)).toBe(0);
+  syncStoreUpdates(id, catalog, []);
+  expect(getStoreUpdateCount(id)).toBe(1);
+  expect(getStoreUpdateCount("other-host")).toBe(0);
+  syncStoreUpdates(id, { ...catalog, localLinks: [] }, []);
+  expect(getStoreUpdateCount(id)).toBe(0);
 });

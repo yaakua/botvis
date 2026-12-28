@@ -2,6 +2,7 @@ import {
   defaultInstanceIdForDriver,
   isProviderAvailable,
   resolveProjectProviderInstanceEnabled,
+  resolveProviderInstanceEnabled,
   type ModelSelection,
   type ProjectId,
   type ProviderDriverKind,
@@ -13,6 +14,8 @@ import {
 
 import {
   antigravityQuotaPool,
+  CHATGPT_USAGE_LIMIT_CODE,
+  CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
   differentAntigravityQuotaPools,
   exhaustedUsageWindow,
   isModelUnavailableOnProvider,
@@ -69,6 +72,16 @@ const KNOWN_BOTVIS_RELAY_INSTANCE_IDS = new Set<string>([
   "claudeAgent_botvis",
   "claudeAgent_botvis_official",
 ]);
+
+export function isBotvisRelay(provider: Pick<ServerProvider, "instanceId" | "auth">): boolean {
+  const host = parseEndpointHostname(provider.auth?.endpoint);
+  return (
+    KNOWN_BOTVIS_RELAY_INSTANCE_IDS.has(provider.instanceId) ||
+    host === "tokenapi.youidian.com" ||
+    host === "gateway.botvis.dev" ||
+    host === "api.botvis.dev"
+  );
+}
 
 const KNOWN_GETTOKEN_RELAY_INSTANCE_IDS = new Set<string>([
   "codex_gettoken",
@@ -587,6 +600,94 @@ export function resolveUsageLimitRecoveryAccountSelection(input: {
     settings,
     projectId,
   });
+}
+
+export function isUsageLimitBlockedThread(input: {
+  readonly status?: string | null | undefined;
+  readonly lastErrorClass?: string | null | undefined;
+  readonly lastErrorCode?: string | null | undefined;
+  readonly latestRunId?: string | null | undefined;
+  readonly settledOverride?: string | null | undefined;
+  readonly archivedAt?: string | null | undefined;
+  readonly deletedAt?: string | null | undefined;
+  readonly hasPendingRequest?: boolean | undefined;
+}): boolean {
+  if (input.status !== "failed") return false;
+  if (!input.latestRunId) return false;
+  if (input.settledOverride === "settled") return false;
+  if (input.archivedAt != null || input.deletedAt != null) return false;
+  if (input.hasPendingRequest === true) return false;
+  const chatGptLimit =
+    input.lastErrorCode === CHATGPT_USAGE_LIMIT_CODE ||
+    input.lastErrorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  return input.lastErrorClass === "usage_limit" || chatGptLimit;
+}
+
+/**
+ * Decides whether explicitly selecting `nextSelection` on a thread blocked by a usage limit
+ * should immediately dispatch a continuation turn instead of waiting for manual input.
+ */
+export function shouldAutoContinueAfterUsageLimitSelectionChange(input: {
+  readonly threadBlocked: boolean;
+  readonly canContinue: boolean;
+  readonly rateLimitedSelection: ModelSelection;
+  readonly nextSelection: ModelSelection;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly now: number;
+  readonly settings?:
+    | Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">
+    | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+}): boolean {
+  if (!input.threadBlocked || !input.canContinue) return false;
+  const { rateLimitedSelection, nextSelection, providers, now, settings, projectId } = input;
+  const nextProvider = providers.find((entry) => entry.instanceId === nextSelection.instanceId);
+  if (!nextProvider) return false;
+  if (
+    !nextProvider.enabled ||
+    !nextProvider.installed ||
+    !isProviderAvailable(nextProvider) ||
+    nextProvider.auth.status === "unauthenticated" ||
+    nextProvider.status === "error" ||
+    isProviderVerificationRequired(nextProvider)
+  ) {
+    return false;
+  }
+  if (settings) {
+    const projectOverride =
+      projectId == null
+        ? undefined
+        : settings.projectSettingsOverrides[projectId]?.providerInstances?.[nextProvider.instanceId]
+            ?.enabled;
+    if (projectOverride === false) return false;
+    if (
+      projectOverride === undefined &&
+      Object.hasOwn(settings.providerInstances, nextProvider.instanceId)
+    ) {
+      const instanceConfig = settings.providerInstances[nextProvider.instanceId];
+      if (instanceConfig !== undefined && !resolveProviderInstanceEnabled(instanceConfig)) {
+        return false;
+      }
+    }
+  }
+  if (isProviderRateLimited(nextProvider, now, nextSelection.model)) return false;
+  if (exhaustedUsageWindow(nextProvider, now, nextSelection.model) !== undefined) return false;
+  if (isModelUnavailableOnProvider(nextProvider, nextSelection.model)) return false;
+
+  if (nextSelection.instanceId === rateLimitedSelection.instanceId) {
+    // Switching models on the same account only clears the limit when it leaves the exhausted
+    // quota pool (for example Antigravity Gemini vs Claude/GPT, or a model-scoped weekly limit).
+    if (nextProvider.driver === "antigravity") {
+      const prevModel = resolveUsageLimitModelSlug(nextProvider, rateLimitedSelection.model);
+      const nextModel = resolveUsageLimitModelSlug(nextProvider, nextSelection.model);
+      if (differentAntigravityQuotaPools(prevModel, nextModel)) {
+        return true;
+      }
+    }
+    return exhaustedUsageWindow(nextProvider, now, rateLimitedSelection.model) !== undefined;
+  }
+
+  return true;
 }
 
 export function resolveNewThreadModelSelectionWithAutoSwitch(input: {

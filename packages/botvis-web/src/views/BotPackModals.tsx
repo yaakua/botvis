@@ -33,13 +33,9 @@ import { Textarea } from "~/components/ui/textarea";
 
 import type { BotRosterItem } from "../api.ts";
 import { openBotvisWelcomeOnboarding, useBotvisApi } from "../context/BotvisContext.tsx";
-import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { useBotvisText } from "../i18n.ts";
 import { isBotStoreAuthRequiredError } from "./botStoreInstall.logic.ts";
-import {
-  buildStorePublishSuccessNotice,
-  partitionExportableBots,
-  resolveStorePublishCapability,
-} from "./botStoreRoles.logic.ts";
+import { partitionExportableBots, resolveStorePublishCapability } from "./botStoreRoles.logic.ts";
 
 // B2 · 3-Way Semantic Merge Conflict Decision Card & Rollback / Detach Modal
 
@@ -691,11 +687,10 @@ export function BotPackExportPublishModal({
   readonly canPublishCloud: boolean;
   readonly accountState?: BotvisAccountState | null | undefined;
   readonly onClose: () => void;
-  readonly onSwitchToAssistantPublish?: (botIds: ReadonlyArray<string>) => void;
+  readonly onSwitchToAssistantPublish: (botIds: ReadonlyArray<string>) => void;
   readonly onPublished: (message: string) => Promise<void>;
 }) {
   const api = useBotvisApi();
-  const locale = useBotvisLocale();
   const t = useBotvisText();
 
   const { exportable, protectedBots } = partitionExportableBots(bots);
@@ -768,30 +763,6 @@ export function BotPackExportPublishModal({
       URL.revokeObjectURL(url);
       await onPublished(
         t(`Exported ${res.filename} successfully.`, `已脱敏并导出离线包 ${res.filename}。`),
-      );
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handlePublishCloud = async () => {
-    setBusy("publish");
-    setError(null);
-    try {
-      const res = await api.publishBotPackToCloudStore(
-        preview ? { manifest: preview.manifest } : { botIds: selectedBotIds },
-      );
-      await onPublished(
-        buildStorePublishSuccessNotice({
-          listing: res.listing,
-          version: res.version,
-          role: publishCapability.role,
-          isUpdate: false,
-          locale: locale === "zh" ? "zh" : "en",
-        }),
       );
       onClose();
     } catch (err) {
@@ -1058,22 +1029,12 @@ export function BotPackExportPublishModal({
             <Button
               size="xs"
               disabled={busy !== null || selectedBotIds.length === 0 || !allowCloudPublish}
-              onClick={() => {
-                if (onSwitchToAssistantPublish) {
-                  onSwitchToAssistantPublish(selectedBotIds);
-                } else {
-                  void handlePublishCloud();
-                }
-              }}
+              onClick={() => onSwitchToAssistantPublish(selectedBotIds)}
             >
               <CloudUploadIcon className="size-3.5" />
               <span>
                 {allowCloudPublish
-                  ? onSwitchToAssistantPublish
-                    ? t("Publish via Botvis Chat", "通过 Botvis 对话上架云端")
-                    : publishCapability.mode === "official_direct"
-                      ? t("Publish Official Pack", "免审直发 👑 官方出品")
-                      : t("Submit Pack for Review", "提交商城审核上架")
+                  ? t("Publish via Botvis Chat", "通过 Botvis 对话上架云端")
                   : publishCapability.mode === "developer_role_required"
                     ? t("Certified Developers Only", "仅认证开发者可上架")
                     : t("Sign in to Publish", "登录后可上架云端")}

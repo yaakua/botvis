@@ -34,7 +34,7 @@ describe("GetTokenProviderService", () => {
       enabled: true,
       setupMode: "existing",
       apiBaseUrl: GETTOKEN_CN_BASE_URL,
-      customEndpointModelFilter: "non-claude",
+      customEndpointModelFilter: "all",
       relayProvider: "gettoken",
     });
     expect(codex.environment).toEqual([
@@ -50,7 +50,7 @@ describe("GetTokenProviderService", () => {
     expect(claude.config).toMatchObject({
       enabled: true,
       apiBaseUrl: GETTOKEN_GLOBAL_BASE_URL,
-      customEndpointModelFilter: "claude-only",
+      customEndpointModelFilter: "all",
       relayProvider: "gettoken",
     });
     expect(claude.environment).toEqual([

@@ -568,6 +568,23 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   />
                   <View className="border-t border-border-subtle">
                     <SettingsSwitchRow
+                      icon="exclamationmark.triangle"
+                      label={gt("Confirm quit and restore interrupted tasks")}
+                      subtitle={managedSubtitle(
+                        "promptInterruptedTasksOnRestart",
+                        projectSelected
+                          ? gt("Environment-wide setting. Select All projects to change it.")
+                          : gt(
+                              "Ask for confirmation before quitting while tasks are running, and let you choose which interrupted tasks to restart on next launch.",
+                            ),
+                      )}
+                      value={uniform("promptInterruptedTasksOnRestart")}
+                      disabled={disabledFor("promptInterruptedTasksOnRestart")}
+                      onValueChange={(value) => write({ promptInterruptedTasksOnRestart: value })}
+                    />
+                  </View>
+                  <View className="border-t border-border-subtle">
+                    <SettingsSwitchRow
                       icon="arrow.uturn.forward"
                       label={gt("Continue after restart")}
                       subtitle={managedSubtitle(

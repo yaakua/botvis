@@ -15,7 +15,6 @@ import {
   buildSessionCenterOpenItemReadPlan,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
-  computeSessionCenterTabCounts,
   filterSessionCenterItems,
   formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
@@ -23,6 +22,8 @@ import {
   groupSessionCenterByProject,
   isSessionCenterNodeExpanded,
   queryAllSessionsPage,
+  resolveSessionCenterBotDefaultExpanded,
+  resolveSessionCenterProjectDefaultExpanded,
   resolveSessionCenterProjectExpandKey,
   resolveSessionCenterStatusFilterUpdate,
   resolveSessionCenterTabBadgeDisplay,
@@ -65,6 +66,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SearchField } from "../../components/ui/SearchField";
 import { useBarOverlap } from "../../components/ui/useBarInset";
+import { useHardwareBack } from "../../lib/backHandler";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { threadEnvironment } from "../../state/threads";
@@ -494,6 +496,17 @@ export function SessionCenterScreen(props: {
       return next;
     });
   };
+
+  const exitAllSessions = () => {
+    setRetainedIds(new Set());
+    updateFilter({ historyMode: false, searchQuery: "" });
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  };
+
+  useHardwareBack(isActiveScreen && filterState.historyMode && !props.initialHistoryMode, () => {
+    exitAllSessions();
+    return true;
+  });
 
   const openAllSessionsTab = (preset?: {
     readonly projectKey?: string | undefined;
@@ -987,13 +1000,27 @@ export function SessionCenterScreen(props: {
       project.projectKey,
       options?.ownerBotId,
     );
-    const defaultExpanded = hasActiveFilter || projectItems.some((item) => item.isCurrent);
+    const defaultExpanded = resolveSessionCenterProjectDefaultExpanded({
+      items: projectItems,
+      hasActiveFilter,
+    });
     const expanded = isSessionCenterNodeExpanded({
       key: projectExpandKey,
       defaultExpanded,
       expandedKeys: filterState.expandedProjectKeys,
       collapsedKeys: filterState.collapsedProjectKeys,
     });
+    const topItem = projectItems[0];
+    const collapsedStatusDot =
+      !expanded && topItem
+        ? topItem.status === "attention"
+          ? "attention"
+          : topItem.status === "running"
+            ? "running"
+            : topItem.status === "unread" && !topItem.isSilent
+              ? "unread"
+              : null
+        : null;
     const capped = capSessionCenterBucketItems(projectItems, {
       expanded: expandedBucketKeys.has(bucketKey),
     });
@@ -1050,6 +1077,13 @@ export function SessionCenterScreen(props: {
                 size={13}
                 tintColorClassName="accent-warning-foreground"
               />
+            ) : null}
+            {collapsedStatusDot === "running" ? (
+              <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+            ) : collapsedStatusDot === "attention" ? (
+              <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+            ) : collapsedStatusDot === "unread" ? (
+              <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
             ) : null}
             {projectItems.length > 0 ? (
               <Text textRole="micro" className="font-t3-medium tabular-nums text-foreground-muted">
@@ -1134,16 +1168,7 @@ export function SessionCenterScreen(props: {
     : Math.max(insets.bottom, 12);
 
   const labels = sessionCenterLabels(t);
-  const tabCounts = useMemo(
-    () =>
-      computeSessionCenterTabCounts({
-        items: model.items,
-        projects: model.projects,
-        bots: model.bots,
-        projectScope: "grouped",
-      }),
-    [model.bots, model.items, model.projects],
-  );
+  const recentBadge = resolveSessionCenterTabBadgeDisplay(model.counts);
   const embeddedAndroidAppBar =
     embedded && Platform.OS === "android" ? (
       <AppBar
@@ -1167,8 +1192,16 @@ export function SessionCenterScreen(props: {
     <>
       {!embedded ? (
         <AppBar
-          title={t("Session Center", "会话中心")}
+          title={
+            filterState.historyMode
+              ? t("All Sessions", "所有会话")
+              : t("Session Center", "会话中心")
+          }
           onBack={() => {
+            if (filterState.historyMode && !props.initialHistoryMode) {
+              exitAllSessions();
+              return;
+            }
             if (navigation.canGoBack()) navigation.goBack();
             else navigation.dispatch(StackActions.replace("Home"));
           }}
@@ -1183,99 +1216,110 @@ export function SessionCenterScreen(props: {
             : undefined
         }
       >
-        <View
-          style={{ overflow: "visible" }}
-          className="flex-row rounded-xl border border-border-subtle/80 bg-screen/80 p-1"
-        >
-          {sessionCenterGroups.map((id) => {
-            const active = !filterState.historyMode && filterState.groupingMode === id;
-            const badge = resolveSessionCenterTabBadgeDisplay(tabCounts[id]);
-            const summary = badge ? formatSessionCenterCountsSummary(badge.counts, t) : null;
-            return (
+        {filterState.historyMode ? (
+          <View className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle/80 bg-card px-2 py-1">
+            {embedded || !props.initialHistoryMode ? (
               <Pressable
-                key={id}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                accessibilityLabel={summary ? `${labels[id]}, ${summary}` : labels[id]}
-                onPress={() =>
-                  updateFilter({
-                    historyMode: false,
-                    groupingMode: id,
-                    sourceFilter: "all",
-                    statusFilter: "all",
-                    searchQuery: "",
-                  })
-                }
-                style={{ minHeight: Platform.OS === "android" ? 40 : 36, overflow: "visible" }}
-                className={cn(
-                  "relative flex-1 items-center justify-center rounded-lg border",
-                  active ? "border-border/75 bg-card-alt" : "border-transparent",
-                )}
+                accessibilityRole="button"
+                accessibilityLabel={t("Back", "返回")}
+                onPress={exitAllSessions}
+                style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
+                className="flex-row items-center gap-1 rounded-lg px-2 active:bg-subtle"
               >
-                <Text
-                  textRole="caption"
+                <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />
+                <Text textRole="caption" className="font-t3-semibold text-foreground">
+                  {t("Back", "返回")}
+                </Text>
+              </Pressable>
+            ) : (
+              <View style={{ width: 64 }} />
+            )}
+            <View className="flex-row items-center gap-1.5">
+              <Text textRole="footnote" className="font-t3-bold text-foreground">
+                {t("All Sessions", "所有会话")}
+              </Text>
+              <View className="rounded-full bg-subtle px-2 py-0.5">
+                <Text textRole="micro" className="tabular-nums text-foreground-muted">
+                  {allSessionsPage.totalItems}
+                </Text>
+              </View>
+            </View>
+            <View style={{ width: 64 }} />
+          </View>
+        ) : (
+          <View
+            style={{ overflow: "visible" }}
+            className="flex-row rounded-xl border border-border-subtle/80 bg-screen/80 p-1"
+          >
+            {sessionCenterGroups.map((id) => {
+              const active = filterState.groupingMode === id;
+              const badge = id === "recent" ? recentBadge : null;
+              const summary = badge ? formatSessionCenterCountsSummary(badge.counts, t) : null;
+              return (
+                <Pressable
+                  key={id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={summary ? `${labels[id]}, ${summary}` : labels[id]}
+                  onPress={() =>
+                    updateFilter({
+                      historyMode: false,
+                      groupingMode: id,
+                      sourceFilter: "all",
+                      statusFilter: "all",
+                      searchQuery: "",
+                    })
+                  }
+                  style={{ minHeight: Platform.OS === "android" ? 40 : 36, overflow: "visible" }}
                   className={cn(
-                    active
-                      ? "font-t3-bold text-foreground"
-                      : "font-t3-medium text-foreground-muted",
+                    "relative flex-1 items-center justify-center rounded-lg border",
+                    active ? "border-border/75 bg-card-alt" : "border-transparent",
                   )}
                 >
-                  {labels[id]}
-                </Text>
-                {badge ? (
-                  <View
-                    pointerEvents="none"
-                    style={{
-                      position: "absolute",
-                      top: -6,
-                      right: -2,
-                      minWidth: 16,
-                      height: 16,
-                      borderRadius: 8,
-                      paddingHorizontal: 4,
-                      backgroundColor: SESSION_CENTER_TAB_BADGE_COLORS[badge.tone],
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
+                  <Text
+                    textRole="caption"
+                    className={cn(
+                      active
+                        ? "font-t3-bold text-foreground"
+                        : "font-t3-medium text-foreground-muted",
+                    )}
                   >
-                    <Text
+                    {labels[id]}
+                  </Text>
+                  {badge ? (
+                    <View
+                      pointerEvents="none"
                       style={{
-                        color: "#ffffff",
-                        fontSize: 10,
-                        lineHeight: 12,
-                        fontWeight: "700",
-                        fontVariant: ["tabular-nums"],
+                        position: "absolute",
+                        top: -6,
+                        right: -2,
+                        minWidth: 16,
+                        height: 16,
+                        borderRadius: 8,
+                        paddingHorizontal: 4,
+                        backgroundColor: SESSION_CENTER_TAB_BADGE_COLORS[badge.tone],
+                        alignItems: "center",
+                        justifyContent: "center",
                       }}
                     >
-                      {badge.text}
-                    </Text>
-                  </View>
-                ) : null}
-              </Pressable>
-            );
-          })}
-          <Pressable
-            accessibilityRole="tab"
-            accessibilityState={{ selected: filterState.historyMode }}
-            onPress={() => openAllSessionsTab()}
-            style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
-            className={cn(
-              "flex-1 items-center justify-center rounded-lg border",
-              filterState.historyMode ? "border-border/75 bg-card-alt" : "border-transparent",
-            )}
-          >
-            <Text
-              textRole="caption"
-              className={cn(
-                filterState.historyMode
-                  ? "font-t3-bold text-foreground"
-                  : "font-t3-medium text-foreground-muted",
-              )}
-            >
-              {t("All", "全部")}
-            </Text>
-          </Pressable>
-        </View>
+                      <Text
+                        style={{
+                          color: "#ffffff",
+                          fontSize: 10,
+                          lineHeight: 12,
+                          fontWeight: "700",
+                          fontVariant: ["tabular-nums"],
+                        }}
+                      >
+                        {badge.text}
+                      </Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
       </View>
     </>
   );
@@ -1792,10 +1836,7 @@ export function SessionCenterScreen(props: {
           gap: 12,
           paddingHorizontal: 14,
           paddingTop: 12,
-          paddingBottom:
-            !filterState.historyMode && filterState.groupingMode === "project"
-              ? 12
-              : bottomClearance,
+          paddingBottom: !filterState.historyMode ? 12 : bottomClearance,
           flexGrow: 1,
         }}
         onScroll={(event) => {
@@ -2220,11 +2261,12 @@ export function SessionCenterScreen(props: {
               ]),
               ...botGrouping.ungroupedBots,
             ].map((bucket) => {
-              const defaultExpanded =
-                hasActiveFilter ||
-                bucket.directItems.some((item) => item.isCurrent) ||
-                bucket.crossProjectItems.some((item) => item.isCurrent) ||
-                bucket.scopedProjects.some((p) => p.items.some((item) => item.isCurrent));
+              const defaultExpanded = resolveSessionCenterBotDefaultExpanded({
+                directItems: bucket.directItems,
+                crossProjectItems: bucket.crossProjectItems,
+                scopedProjects: bucket.scopedProjects,
+                hasActiveFilter,
+              });
               const expanded = isSessionCenterNodeExpanded({
                 key: bucket.botId,
                 defaultExpanded,
@@ -2428,8 +2470,8 @@ export function SessionCenterScreen(props: {
         )}
       </ScrollView>
 
-      {/* Fixed Bottom Actions (Projects tab only; "All" is already in the top tabs) */}
-      {!filterState.historyMode && filterState.groupingMode === "project" ? (
+      {/* Fixed Bottom Actions matching PC Session Center footer */}
+      {!filterState.historyMode ? (
         <View
           style={{
             paddingBottom: embedded
@@ -2442,25 +2484,41 @@ export function SessionCenterScreen(props: {
         >
           <Pressable
             accessibilityRole="button"
-            onPress={() => navigation.navigate("AddProject")}
+            onPress={() => openAllSessionsTab()}
             style={{ minHeight: MIN_TOUCH }}
-            className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card"
+            className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card px-2 active:opacity-75"
           >
-            <SymbolView name="folder.badge.plus" size={15} tintColorClassName="accent-icon" />
-            <Text textRole="footnote" className="font-t3-medium text-foreground">
-              {t("Add Project", "添加项目")}
+            <SymbolView name="clock" size={14} tintColorClassName="accent-icon" />
+            <Text textRole="caption" numberOfLines={1} className="font-t3-medium text-foreground">
+              {t("All Sessions", "所有会话")}
             </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
             onPress={() => navigation.navigate("SettingsProjectOverview")}
             style={{ minHeight: MIN_TOUCH }}
-            className="flex-1 items-center justify-center rounded-xl border border-border-subtle bg-card"
+            className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card px-2 active:opacity-75"
           >
-            <Text textRole="footnote" className="font-t3-medium text-foreground">
-              {t("Manage Projects", "管理项目")}
+            <SymbolView name="slider.horizontal.3" size={14} tintColorClassName="accent-icon" />
+            <Text textRole="caption" numberOfLines={1} className="font-t3-medium text-foreground">
+              {filterState.groupingMode === "project"
+                ? t("Manage", "管理项目")
+                : t("Manage Projects", "管理项目")}
             </Text>
           </Pressable>
+          {filterState.groupingMode === "project" ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => navigation.navigate("AddProject")}
+              style={{ minHeight: MIN_TOUCH }}
+              className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card px-2 active:opacity-75"
+            >
+              <SymbolView name="folder.badge.plus" size={14} tintColorClassName="accent-icon" />
+              <Text textRole="caption" numberOfLines={1} className="font-t3-medium text-foreground">
+                {t("Add Project", "添加项目")}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 

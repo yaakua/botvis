@@ -1,3 +1,6 @@
+import { botvisPublishingModels } from "@t3tools/shared/botModel";
+import { useEnvironmentProviders } from "~/state/environments";
+import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
@@ -51,6 +54,7 @@ import { canAccessDeveloperCenter } from "@t3tools/client-runtime/developer-cent
 import { AppTelemetryPrivacyCard } from "../components/AppTelemetryPrivacyCard.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
+import { storeUpdateAvailable, syncStoreUpdates } from "@t3tools/client-runtime/bot-store";
 import {
   bumpBotvisEventVersion,
   openBotvisAppDiagnosticModal,
@@ -61,6 +65,8 @@ import {
   setBotvisSettingsOpen,
   setBotvisWorkspaceMode,
   useBotvisApi,
+  useBotvisEnvironment,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -174,6 +180,7 @@ function BotvisBotStoreContent({
   readonly onDeepLink: (id: string) => void;
 }) {
   const api = useBotvisApi();
+  const environmentId = useBotvisEnvironmentId();
   const navigate = useNavigate();
   const locale = useBotvisLocale();
   const t = useBotvisText();
@@ -201,6 +208,16 @@ function BotvisBotStoreContent({
     void navigate({ to: ".", search: true, state: { botStoreTemplateId: id } });
   };
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
+  const environment = useBotvisEnvironment();
+  const providers = useEnvironmentProviders();
+  const serverProviders =
+    (environment && providers.get(environment.environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const publishingModels = useMemo(
+    () => botvisPublishingModels(serverProviders),
+    [serverProviders],
+  );
+  const [selectedModel, setSelectedModel] = useState("");
+  const recommendedModelHint = publishingModels.has(selectedModel) ? selectedModel : "";
   const [publishPromptMode, setPublishPromptMode] = useState<BotStorePromptMode>("publish");
   const [publishLocalePreset, setPublishLocalePreset] = useState<"zh" | "zh_en" | "en">("zh_en");
   const [selectedPromptBotIds, setSelectedPromptBotIds] = useState<string[]>([]);
@@ -241,9 +258,11 @@ function BotvisBotStoreContent({
         api.listCloudBotStoreListings?.().catch(() => null) ?? Promise.resolve(null),
         api.getAccountState?.().catch(() => null) ?? Promise.resolve(null),
         api.getCapabilitiesConfig?.().catch(() => null) ?? Promise.resolve(null),
-        api.listInstalledBotPacks?.().catch(() => []) ?? Promise.resolve([]),
+        api.listInstalledBotPacks?.().catch(() => null) ?? Promise.resolve(null),
       ]);
-      setInstalledPacks(packsRes);
+      setInstalledPacks(packsRes ?? []);
+      if (environmentId && cloudRes && packsRes)
+        syncStoreUpdates(environmentId, cloudRes, packsRes);
       if (cloudRes) {
         setCloudListings(cloudRes.items ?? []);
         setLocalStoreLinks(cloudRes.localLinks ?? []);
@@ -257,7 +276,7 @@ function BotvisBotStoreContent({
     } finally {
       setLoading(false);
     }
-  }, [api]);
+  }, [api, environmentId]);
 
   useBotvisRefreshEffect(loadTemplates);
 
@@ -532,6 +551,7 @@ function BotvisBotStoreContent({
 
   const openPublishDialog = (initialBotIds?: ReadonlyArray<string>) => {
     const defaultBot = exportableBots.find((b) => b.id !== "bot-default") ?? exportableBots[0];
+    setSelectedModel("");
     setPublishPromptMode("publish");
     setSelectedPromptBotIds(
       initialBotIds && initialBotIds.length > 0
@@ -548,6 +568,7 @@ function BotvisBotStoreContent({
   const openUpdateDialog = (listing: CloudBotStoreListing) => {
     const linked = publishedLinkBySlug.get(listing.slug);
     const linkedExportable = linked ? exportableBots.find((b) => b.id === linked.botId) : undefined;
+    setSelectedModel("");
     setPublishPromptMode("update");
     setSelectedUpdateSlug(listing.slug);
     setSelectedPromptBotIds(linkedExportable ? [linkedExportable.id] : []);
@@ -579,6 +600,7 @@ function BotvisBotStoreContent({
     () =>
       buildBotStoreAssistantPrompt({
         mode: publishPromptMode,
+        recommendedModelHint,
         locale: activeUiLocale,
         selectedBots: selectedPromptBots,
         targetLocales: publishTargetLocales,
@@ -597,6 +619,7 @@ function BotvisBotStoreContent({
       activeUpdateListing,
       publishCapability.mode,
       publishPromptMode,
+      recommendedModelHint,
       publishTargetLocales,
       selectedPromptBots,
     ],
@@ -1384,13 +1407,7 @@ function BotvisBotStoreContent({
               isCloud && tpl.storeSlug ? installedLinkBySlug.get(tpl.storeSlug) : undefined;
             const installedVersion =
               matchingActivePack?.version ?? installedCloudLink?.version ?? null;
-            const hasCloudUpdate = Boolean(
-              isCloud &&
-              tpl.version &&
-              installedVersion &&
-              installedVersion !== tpl.version &&
-              (matchingActivePack || installedCloudLink),
-            );
+            const hasCloudUpdate = isCloud && storeUpdateAvailable(installedVersion, tpl.version);
             const clusterMembers = tpl.clusterMembers ?? [];
             const installedBotId = !isCluster
               ? (Object.values(matchingActivePack?.memberMap ?? {})[0]?.botId ??
@@ -1892,6 +1909,33 @@ function BotvisBotStoreContent({
                     </button>
                   </div>
 
+                  <label className="block font-medium text-foreground">
+                    {t("Default Botvis model", "Botvis 默认模型")}
+                    <select
+                      required
+                      value={recommendedModelHint}
+                      onChange={(event) => {
+                        setSelectedModel(event.target.value);
+                        setPromptCopied(false);
+                      }}
+                      className="mt-1 block w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
+                    >
+                      <option value="" disabled>
+                        {publishingModels.size
+                          ? t("Choose a model", "请选择模型")
+                          : t(
+                              "Connect the Botvis provider to load models",
+                              "请先连接 Botvis 提供方以加载模型",
+                            )}
+                      </option>
+                      {Array.from(publishingModels, ([slug, name]) => (
+                        <option key={slug} value={slug}>
+                          {name === slug ? name : `${name} (${slug})`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
                   {/* Optional Quick Target Picker */}
                   {publishPromptMode === "update" ? (
                     <div className="grid gap-3 sm:grid-cols-2">
@@ -2156,6 +2200,7 @@ function BotvisBotStoreContent({
                   <Button
                     size="xs"
                     variant="outline"
+                    disabled={!recommendedModelHint}
                     data-bot-store-copy-prompt=""
                     onClick={() => void handleCopyStorePrompt()}
                   >
@@ -2172,6 +2217,7 @@ function BotvisBotStoreContent({
                   </Button>
                   <Button
                     size="xs"
+                    disabled={!recommendedModelHint}
                     data-bot-store-launch-chat=""
                     onClick={handleLaunchStorePromptInChat}
                   >

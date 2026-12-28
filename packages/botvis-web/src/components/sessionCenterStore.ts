@@ -277,39 +277,10 @@ export function syncSessionCenterEnvironment(environmentId: string | null): void
 export interface OpenSessionCenterOptions {
   readonly statusFilter?: SessionCenterStatusFilter | undefined;
   readonly groupingMode?: SessionCenterGroupingMode | undefined;
-  readonly fromReminder?: boolean | undefined;
   readonly projectKey?: string | undefined;
 }
 
 export function openSessionCenter(options: OpenSessionCenterOptions = {}): void {
-  if (options.fromReminder) {
-    updateState((prev) => {
-      const requestedStatus = options.statusFilter ?? "all";
-      if (!prev.open) {
-        return {
-          ...prev,
-          open: true,
-          ...resolveSessionCenterStatusFilterUpdate(prev, requestedStatus),
-          groupingMode: options.groupingMode ?? "recent",
-          collapsedProjectKeys: [],
-          collapsedBotIds: [],
-          retainedIds: [],
-        };
-      }
-      // Clicking the active reminder again cancels only the status limit.
-      const nextStatus = prev.statusFilter === requestedStatus ? "all" : requestedStatus;
-      return {
-        ...prev,
-        ...resolveSessionCenterStatusFilterUpdate(prev, nextStatus),
-        groupingMode: options.groupingMode ?? "recent",
-        collapsedProjectKeys: [],
-        collapsedBotIds: [],
-        retainedIds: [],
-      };
-    });
-    return;
-  }
-
   // Opening via a permanent toolbar button with no explicit destination toggles open/close.
   if (
     options.statusFilter === undefined &&

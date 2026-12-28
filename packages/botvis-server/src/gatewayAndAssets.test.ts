@@ -786,6 +786,7 @@ describe("Asset Hub Auto-Collection, Staging Lifecycle, Filtering, ZIP Bundle & 
 
       // 1. Author publishes v1.0.0
       const published = await cpAuthor.gateway.publishBotToCloudStore({
+        recommendedModelHint: "gpt-6.3-astra",
         botId: localBot.id,
         slug: "crossborder-radar",
         category: "ecommerce",
@@ -817,6 +818,7 @@ describe("Asset Hub Auto-Collection, Staging Lifecycle, Filtering, ZIP Bundle & 
       await cpNewUser.gateway.connectPersonalApiKey("bvk_live_newuser_token_654321");
       const pulled1 = await cpNewUser.gateway.pullCloudBotStoreListing("crossborder-radar");
       expect(pulled1.action).toBe("installed");
+      expect(pulled1.bot.defaultModel).toBe("gpt-6.3-astra");
       expect(pulled1.installedVersion).toBe("1.0.0");
       expect(pulled1.bot.protectionMode).toBe("store_protected");
       expect(pulled1.bot.instructions).toBe("");

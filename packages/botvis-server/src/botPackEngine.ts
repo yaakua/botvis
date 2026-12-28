@@ -846,7 +846,12 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       highlights,
       os: osList.length > 0 ? osList : ["darwin", "win32", "linux"],
       recommendedModelTier: rawV2.recommendedModelTier ?? "coding",
-      recommendedModelHint: rawV2.recommendedModelHint,
+      recommendedModelHint:
+        typeof rawV2.recommendedModelHint === "string"
+          ? rawV2.recommendedModelHint.trim()
+          : typeof payload.recommendedModelHint === "string"
+            ? payload.recommendedModelHint.trim()
+            : undefined,
       permissions: normalizeCloudPermissions(rawV2Record.permissions),
       capabilitySlots,
       dependencies: Array.isArray(rawV2.dependencies) ? rawV2.dependencies : [],
@@ -893,6 +898,10 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
       ? payload.highlights.filter((x): x is string => typeof x === "string")
       : [],
     os: ["darwin", "win32", "linux"],
+    recommendedModelHint:
+      typeof payload.recommendedModelHint === "string"
+        ? payload.recommendedModelHint.trim()
+        : undefined,
     recommendedModelTier: inferModelTier(
       typeof payload.defaultProvider === "string" ? payload.defaultProvider : undefined,
       typeof payload.defaultModel === "string" ? payload.defaultModel : undefined,
@@ -1526,6 +1535,7 @@ export function installBotPack(
     const createdBot = cp.createBot({
       id: botId,
       name: member.name,
+      defaultModel: manifest.recommendedModelHint,
       customRoleLabel:
         member.customRoleLabel ?? (manifest.kind === "cluster" ? "Cluster Member" : "Bot"),
       avatar: member.avatar ?? manifest.avatar ?? "sparkles",
@@ -2761,6 +2771,7 @@ export async function applyBotPackUpdate(
       const newBot = cp.createBot({
         id: newBotId,
         name: upMember.name,
+        defaultModel: targetManifest.recommendedModelHint,
         customRoleLabel: upMember.customRoleLabel ?? "Cluster Member",
         avatar: upMember.avatar ?? targetManifest.avatar ?? "sparkles",
         description: upMember.description ?? targetManifest.description,

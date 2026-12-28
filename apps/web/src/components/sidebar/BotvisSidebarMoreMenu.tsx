@@ -3,30 +3,26 @@ import {
   BotIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
-  CheckIcon,
   ChevronRightIcon,
   CoinsIcon,
-  FolderIcon,
   GiftIcon,
   ImagesIcon,
   KeyRoundIcon,
   LaptopIcon,
   MessageSquareHeartIcon,
   MessagesSquareIcon,
+  PinIcon,
   PlugIcon,
   RefreshCwIcon,
   SettingsIcon,
-  StoreIcon,
 } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { type ReactNode, useState } from "react";
 
+import { BotStoreIcon } from "./BotStoreIcon";
+import { useBotStoreShortcutHidden } from "./useBotStoreShortcutHidden";
 import { cn } from "~/lib/utils";
-import {
-  type SidebarViewMode,
-  useSidebarFeedbackUnreadCount,
-  useSidebarViewMode,
-} from "~/sidebarViewMode/sidebarViewMode";
+import { useSidebarFeedbackUnreadCount } from "~/sidebarViewMode/sidebarViewMode";
 import {
   BOTVIS_BALANCE_POLL_INTERVAL_MS,
   useBotvisAccountBalance,
@@ -41,13 +37,9 @@ export interface BotvisSidebarMoreMenuProps {
   readonly pullRequestsSupported: boolean;
   readonly issuesSupported: boolean;
   readonly assetHubEnabled?: boolean;
-  /** Sidebar view tabs hidden from the footer switcher, surfaced here so they remain reachable. */
-  readonly moreMenuViewModes?: ReadonlyArray<SidebarViewMode>;
   readonly showRecentSessionsEntry?: boolean;
-  readonly showSessionCenterEntry?: boolean;
   readonly showHostSwitcherEntry?: boolean;
   readonly hostSwitcherSection?: ReactNode;
-  readonly onSelectViewMode?: (mode: SidebarViewMode) => void;
   readonly onOpenRecentSessions?: () => void;
   readonly onOpenSessionCenter?: () => void;
   readonly onNavigateEnvironments?: () => void;
@@ -72,12 +64,9 @@ export function BotvisSidebarMoreMenu({
   pullRequestsSupported,
   issuesSupported,
   assetHubEnabled: _assetHubEnabled = false,
-  moreMenuViewModes = [],
   showRecentSessionsEntry = false,
-  showSessionCenterEntry = false,
   showHostSwitcherEntry = false,
   hostSwitcherSection,
-  onSelectViewMode,
   onOpenRecentSessions,
   onOpenSessionCenter,
   onNavigateEnvironments,
@@ -97,33 +86,14 @@ export function BotvisSidebarMoreMenu({
   onNavigateIssues,
 }: BotvisSidebarMoreMenuProps) {
   const gt = useGT();
+  const [storeHidden, setStoreHidden] = useBotStoreShortcutHidden();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
-  const [currentViewMode, setViewMode] = useSidebarViewMode();
   const { account, refreshing, refresh } = useBotvisAccountBalance(primaryEnvironmentId, {
     pollIntervalMs: BOTVIS_BALANCE_POLL_INTERVAL_MS,
   });
 
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
-
-  const viewModeLabels: Record<SidebarViewMode, string> = {
-    bots: gt("Bot", { $context: "sidebar view mode toggle" }),
-    projects: gt("Projects"),
-    tasks: gt("Tasks", { $context: "sidebar view mode toggle" }),
-  };
-  const viewModeIcons: Record<SidebarViewMode, typeof BotIcon> = {
-    bots: BotIcon,
-    projects: FolderIcon,
-    tasks: CalendarClockIcon,
-  };
-  const handleSelectViewMode = (mode: SidebarViewMode) => {
-    close();
-    if (onSelectViewMode) {
-      onSelectViewMode(mode);
-    } else {
-      setViewMode(mode);
-    }
-  };
 
   const avatarUrl = account?.user?.avatarUrl?.trim() || null;
   const showAvatarImage = avatarUrl !== null && failedAvatarUrl !== avatarUrl;
@@ -292,108 +262,51 @@ export function BotvisSidebarMoreMenu({
         </button>
       )}
 
-      {/* 1.5 Relocated Sidebar Views (when bottom view tabs are hidden) */}
-      {moreMenuViewModes.length > 0 ? (
-        <div
-          data-botvis-more-views=""
-          className="flex flex-col gap-1.5 rounded-lg border border-border/65 bg-muted/25 p-1.5"
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          data-track="sidebar.more.bot_store"
+          onClick={() => {
+            close();
+            onNavigateBotStore();
+          }}
+          className="group flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg border border-primary/25 bg-primary/[0.04] px-2.5 py-2 text-left transition-colors outline-none hover:border-primary/40 hover:bg-primary/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <div className="px-1 text-3xs font-medium tracking-wide text-muted-foreground">
-            <T>Sidebar views</T>
-          </div>
-          {moreMenuViewModes.length > 1 ? (
-            <div className="grid grid-cols-3 gap-1">
-              {moreMenuViewModes.map((mode) => {
-                const Icon = viewModeIcons[mode];
-                const active = currentViewMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    data-testid={`sidebar-more-view-mode-${mode}`}
-                    data-track={`sidebar.more.view_mode.${mode}`}
-                    aria-pressed={active}
-                    onClick={() => handleSelectViewMode(mode)}
-                    className={cn(
-                      "flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      active
-                        ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
-                        : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
-                    )}
-                  >
-                    <Icon
-                      aria-hidden
-                      className={cn("size-3.5 shrink-0", active && "text-primary")}
-                    />
-                    <span className="truncate">{viewModeLabels[mode]}</span>
-                  </button>
-                );
-              })}
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
+            <BotStoreIcon />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-semibold text-foreground">
+              <T>Bot Store</T>
             </div>
-          ) : (
-            moreMenuViewModes.map((mode) => {
-              const Icon = viewModeIcons[mode];
-              const active = currentViewMode === mode;
-              return (
+            <div className="truncate text-2xs text-muted-foreground">
+              <T>Starter Templates</T>
+            </div>
+          </div>
+          <ChevronRightIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+          />
+        </button>
+
+        {storeHidden && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
                 <button
-                  key={mode}
                   type="button"
-                  data-testid={`sidebar-more-view-mode-${mode}`}
-                  data-track={`sidebar.more.view_mode.${mode}`}
-                  aria-pressed={active}
-                  onClick={() => handleSelectViewMode(mode)}
-                  className={cn(
-                    "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    active
-                      ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
-                      : "font-medium text-foreground hover:bg-muted/70",
-                  )}
+                  aria-label={gt("Pin")}
+                  onClick={() => setStoreHidden(false)}
+                  className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
-                  <Icon
-                    aria-hidden
-                    className={cn(
-                      "size-3.5 shrink-0",
-                      active ? "text-primary" : "text-muted-foreground",
-                    )}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{viewModeLabels[mode]}</span>
-                  {active ? (
-                    <CheckIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
-                  ) : null}
+                  <PinIcon aria-hidden className="size-4" />
                 </button>
-              );
-            })
-          )}
-        </div>
-      ) : null}
-
-      {/* 2. Featured Primary Entry (Bot Store) */}
-      <button
-        type="button"
-        data-track="sidebar.more.bot_store"
-        onClick={() => {
-          close();
-          onNavigateBotStore();
-        }}
-        className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-primary/25 bg-primary/[0.04] px-2.5 py-2 text-left transition-colors outline-none hover:border-primary/40 hover:bg-primary/[0.08] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
-          <StoreIcon aria-hidden className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-semibold text-foreground">
-            <T>Bot Store</T>
-          </div>
-          <div className="truncate text-2xs text-muted-foreground">
-            <T>Starter Templates</T>
-          </div>
-        </div>
-        <ChevronRightIcon
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
-        />
-      </button>
-
+              }
+            />
+            <TooltipPopup>{gt("Pin")}</TooltipPopup>
+          </Tooltip>
+        )}
+      </div>
       {/* 3. Primary Workspace Grid (Model Setup, Data Hub, Usage, Connectors) */}
       <div className="grid grid-cols-2 gap-1.5">
         <button
@@ -487,7 +400,7 @@ export function BotvisSidebarMoreMenu({
 
       {/* 4. Secondary Tools List */}
       <div className="flex flex-col gap-0.5">
-        {showSessionCenterEntry && onOpenSessionCenter ? (
+        {onOpenSessionCenter ? (
           <button
             type="button"
             data-testid="sidebar-more-session-center"

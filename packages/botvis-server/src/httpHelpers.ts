@@ -11,6 +11,7 @@ import {
 } from "../../../apps/server/src/extensionApi.ts";
 import * as EnvironmentAuth from "../../../apps/server/src/auth/EnvironmentAuth.ts";
 import * as ToolLaunch from "../../../apps/server/src/resourceTelemetry/ToolLaunch.ts";
+import { readPublishingModels } from "./publishingModels.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import { ConflictError, ValidationError, mapErrorToHttp } from "./errors.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
@@ -86,6 +87,7 @@ export interface CoreProjectMetadataSyncInput {
 }
 
 export interface BotvisRequestContext {
+  readonly publishingModels: () => Promise<ReadonlyMap<string, string>>;
   readonly cp: BotvisControlPlane;
   readonly beforeCommand: (command: string, category?: string) => Promise<void>;
   readonly request: HttpServerRequest.HttpServerRequest;
@@ -192,6 +194,7 @@ export function defineBotvisRoute(
       try: async (signal) =>
         await handler({
           cp,
+          publishingModels: () => runWithServices(readPublishingModels, { signal }),
           beforeCommand: async (command, category) => {
             const kind = ToolLaunch.heavyCommand(command, category);
             if (

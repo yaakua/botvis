@@ -311,36 +311,42 @@ describe("collectRestartingMachines", () => {
       id: string,
       overrides: Partial<UpdateEverythingMachine> = {},
       enabled = false,
+      promptOnRestart = false,
     ) => {
       const base = machine(id, "0.0.40", "boot-service", overrides);
       return {
         ...base,
         serverConfig: {
           environment: base.serverConfig!.environment,
-          settings: { continueThreadsAfterServerUpdate: enabled },
+          settings: {
+            continueThreadsAfterServerUpdate: enabled,
+            promptInterruptedTasksOnRestart: promptOnRestart,
+          },
         },
       };
     };
     const machines = [
       withContinuation("this-app", { hostedByThisApp: true }, true),
       withContinuation("alvin", {}, true),
+      withContinuation("prompting", {}, true, true),
       withContinuation("opted-out", {}, false),
       machine("old", "0.0.40", "boot-service"),
       withContinuation("providers-only"),
     ];
-    const servers = ["alvin", "opted-out", "old"].map((id) => ({
+    const servers = ["alvin", "prompting", "opted-out", "old"].map((id) => ({
       environmentId: EnvironmentId.make(id),
     }));
 
     expect(collectRestartingMachines(machines, servers, true)).toEqual([
       { environmentId: "this-app", continuesThreads: true },
       { environmentId: "alvin", continuesThreads: true },
+      { environmentId: "prompting", continuesThreads: false },
       { environmentId: "opted-out", continuesThreads: false },
       { environmentId: "old", continuesThreads: false },
     ]);
     expect(
       collectRestartingMachines(machines, servers, false).map((entry) => entry.environmentId),
-    ).toEqual(["alvin", "opted-out", "old"]);
+    ).toEqual(["alvin", "prompting", "opted-out", "old"]);
   });
 });
 

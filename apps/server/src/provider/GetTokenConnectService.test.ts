@@ -1250,7 +1250,7 @@ describe("GetTokenConnectService", () => {
           config: {
             setupMode: "existing",
             apiBaseUrl: "https://api.clawto.link",
-            customEndpointModelFilter: "non-claude",
+            customEndpointModelFilter: "all",
             relayProvider: "gettoken",
           },
           environment: [
@@ -1265,7 +1265,7 @@ describe("GetTokenConnectService", () => {
           enabled: true,
           config: {
             apiBaseUrl: "https://api.clawto.link",
-            customEndpointModelFilter: "claude-only",
+            customEndpointModelFilter: "all",
             relayProvider: "gettoken",
           },
           environment: [

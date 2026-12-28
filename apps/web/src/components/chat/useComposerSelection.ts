@@ -9,10 +9,12 @@ import {
   type EnvironmentId,
   type ModelSelection,
   ProviderInstanceId,
+  type RunId,
   type ServerProvider,
   type ThreadId,
   RuntimeMode,
 } from "@t3tools/contracts";
+import { shouldAutoContinueAfterUsageLimitSelectionChange } from "@t3tools/shared/providerAccountSwitch";
 import type { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type SetStateAction } from "react";
@@ -25,6 +27,7 @@ import {
   threadHasStarted,
 } from "../../lib/chatThreadActions";
 import {
+  composerDraftHasUserContent,
   type DraftThreadEnvMode,
   isSameModel,
   useComposerDraftStore,
@@ -58,6 +61,12 @@ interface ComposerSelectionInput {
     SetStateAction<Record<string, boolean>>
   >;
   readonly scheduleComposerFocus: () => void;
+  readonly usageLimitRecovery?: {
+    readonly runId: RunId;
+    readonly blocked: boolean;
+    readonly canContinue: boolean;
+    readonly onAutoContinue: (nextSelection: ModelSelection, runId: RunId) => Promise<void>;
+  } | null;
 }
 
 /**
@@ -83,6 +92,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus,
+    usageLimitRecovery = null,
   } = input;
   const messages = useMessages();
   const navigate = useNavigate();
@@ -132,7 +142,11 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const onProviderModelSelect = (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
+    options?: {
+      focusComposer?: boolean;
+      autoContinue?: boolean;
+      ignoreDraftContent?: boolean;
+    },
   ) => {
     if (!activeThread) return;
     const entry = providerStatuses.find((snapshot) => snapshot.instanceId === instanceId);
@@ -182,12 +196,40 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       activeThread.modelSelection.instanceId;
     const shownSelection =
       draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
+    const mayAutoContinue = (nextSelection: ModelSelection) =>
+      !isLocalDraftThread &&
+      options?.autoContinue !== false &&
+      usageLimitRecovery !== null &&
+      usageLimitRecovery.blocked &&
+      (options?.ignoreDraftContent === true || !composerDraftHasUserContent(storedDraft)) &&
+      shouldAutoContinueAfterUsageLimitSelectionChange({
+        threadBlocked: usageLimitRecovery.blocked,
+        canContinue: usageLimitRecovery.canContinue,
+        rateLimitedSelection: activeThread.modelSelection,
+        nextSelection,
+        providers: providerStatuses,
+        now: Date.now(),
+        settings,
+        projectId: activeThread.projectId,
+      });
     if (
       !resolvedModel ||
       (instanceId === shownInstanceId &&
         shownSelection.instanceId === instanceId &&
         shownSelection.model === resolvedModel)
     ) {
+      // Re-picking a healthy non-exhausted draft selection while still blocked by a usage limit
+      // continues the interrupted run instead of leaving the user to type manually.
+      if (
+        resolvedModel &&
+        usageLimitRecovery !== null &&
+        shownSelection.instanceId !== activeThread.modelSelection.instanceId &&
+        mayAutoContinue(shownSelection)
+      ) {
+        void usageLimitRecovery.onAutoContinue(shownSelection, usageLimitRecovery.runId);
+        if (options?.focusComposer !== false) scheduleComposerFocus();
+        return;
+      }
       // Re-picking the shown model keeps its options and saves it again if that save failed.
       if (resolvedModel && !isLocalDraftThread) applyThreadModelPick(threadRef);
       if (options?.focusComposer !== false) scheduleComposerFocus();
@@ -234,6 +276,11 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       replaceOptions: true,
     });
     setStickyComposerModelSelection(nextModelSelection);
+    if (usageLimitRecovery !== null && mayAutoContinue(nextModelSelection)) {
+      void usageLimitRecovery.onAutoContinue(nextModelSelection, usageLimitRecovery.runId);
+      if (options?.focusComposer !== false) scheduleComposerFocus();
+      return;
+    }
     if (!isLocalDraftThread) applyThreadModelPick(threadRef);
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };

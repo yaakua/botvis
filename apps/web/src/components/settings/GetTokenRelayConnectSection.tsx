@@ -360,7 +360,7 @@ export function useGetTokenRelayConnect({
         config: {
           setupMode: "existing",
           apiBaseUrl: cleanBaseUrl,
-          customEndpointModelFilter: "non-claude",
+          customEndpointModelFilter: "all",
           relayProvider: "gettoken",
         },
         environment: [{ name: "OPENAI_API_KEY", value: cleanKey, sensitive: true }],
@@ -394,7 +394,7 @@ export function useGetTokenRelayConnect({
         enabled: true,
         config: {
           apiBaseUrl: cleanBaseUrl,
-          customEndpointModelFilter: "claude-only",
+          customEndpointModelFilter: "all",
           relayProvider: "gettoken",
         },
         environment: [{ name: claudeAuthHeader, value: cleanKey, sensitive: true }],

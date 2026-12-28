@@ -89,6 +89,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import { readPublishingModels, requirePublishingModel } from "./publishingModels.ts";
 import * as Schema from "effect/Schema";
 import { runSwarm, SwarmInput } from "./swarm.ts";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -5694,6 +5695,10 @@ const STORE_LOCALIZED_COPY_SCHEMA: JsonSchema.JsonSchema = {
 const STORE_PREPARE_PACK_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   properties: {
+    recommendedModelHint: {
+      type: "string",
+      description: "Publisher-selected Botvis model slug from botvis_store_status.botvisModels.",
+    },
     mode: {
       type: "string",
       enum: ["publish", "update"],
@@ -5783,7 +5788,7 @@ const STORE_PREPARE_PACK_SCHEMA: JsonSchema.JsonSchema = {
       description: "Include Bot quick commands (default true).",
     },
   },
-  required: ["mode", "botIds", "version", "i18n"],
+  required: ["mode", "botIds", "version", "i18n", "recommendedModelHint"],
   additionalProperties: false,
 };
 
@@ -8959,25 +8964,30 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
         ),
       ),
       botvis_store_status: McpToolAccess.reads(() =>
-        Effect.tryPromise({
-          try: () => getStorePublishStatus(cp),
-          catch: (err) => ({
-            _tag: "BotvisStoreToolError" as const,
-            message: err instanceof Error ? err.message : String(err),
-          }),
-        }).pipe(
-          Effect.match({
-            onSuccess: (result) =>
-              new McpSchema.CallToolResult({
-                isError: false,
-                content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
-              }),
-            onFailure: (err) =>
-              new McpSchema.CallToolResult({
-                isError: true,
-                content: [{ type: "text", text: err.message }],
-              }),
-          }),
+        Effect.flatMap(readPublishingModels, (models) =>
+          Effect.tryPromise({
+            try: async () => ({
+              ...(await getStorePublishStatus(cp)),
+              botvisModels: [...models.keys()],
+            }),
+            catch: (err) => ({
+              _tag: "BotvisStoreToolError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          ),
         ),
       ),
       botvis_store_inspect_bot: McpToolAccess.reads((rawArgs: unknown) => {
@@ -9014,7 +9024,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
         );
       }),
       botvis_store_prepare_pack: McpToolAccess.writes((rawArgs: unknown) =>
-        Effect.sync(() => {
+        Effect.map(readPublishingModels, (models) => {
           const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
             string,
             unknown
@@ -9051,6 +9061,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           }
           const tried = trySyncValue(() =>
             prepareStorePackDraft(cp, {
+              recommendedModelHint: requirePublishingModel(models, raw.recommendedModelHint),
               mode,
               botIds,
               cloudSlug: typeof raw.cloudSlug === "string" ? raw.cloudSlug : undefined,

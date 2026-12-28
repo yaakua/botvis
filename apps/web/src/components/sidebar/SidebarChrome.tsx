@@ -1,4 +1,11 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  PlusIcon,
+  SearchIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -40,6 +47,10 @@ import { useShownPathname } from "../../hooks/useShownPathname";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { openCommandPalette } from "../../commandPaletteBus";
+import { useSidebarViewMode } from "../../sidebarViewMode/sidebarViewMode";
+import { useSidebarCreateBot } from "./useSidebarCreateBot";
+import { BotStoreShortcut } from "./BotStoreShortcut";
 import { BotvisMoreActionsButton } from "./BotvisMoreActionsButton";
 import { SidebarFooterNotices } from "./SidebarFooterNotices.upcomputer";
 import { SidebarHostSwitcher } from "./SidebarHostSwitcher";
@@ -349,10 +360,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const sidebarViewSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarViewSwitcherEnabled,
   );
-  const sidebarHiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
   const { showBottomBar } = resolveSidebarViewModePlacement({
     viewSwitcherEnabled: sidebarViewSwitcherEnabled,
-    hiddenViewModes: sidebarHiddenViewModes,
   });
 
   const handleBackClick = () => {
@@ -454,11 +463,55 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   );
 });
 
+function SidebarShortcuts({ compact }: { compact: boolean }) {
+  const [mode] = useSidebarViewMode();
+  const gt = useGT();
+  const createBot = useSidebarCreateBot();
+  if (compact || mode !== "bots") return <BotStoreShortcut compact={compact} />;
+
+  return (
+    <div
+      data-sidebar-shortcuts=""
+      className="@container/shortcuts flex shrink-0 items-center gap-1.5 [&>[data-store-shortcut]]:flex-1"
+    >
+      <BotStoreShortcut compact={false} />
+      <button
+        type="button"
+        data-testid="botvis-sidebar-search"
+        data-track="sidebar.botvis.search"
+        onClick={() => openCommandPalette()}
+        className="flex h-9 min-w-9 cursor-pointer first:grow items-center justify-center gap-1.5 rounded-lg bg-sidebar-row-hover/55 px-2 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <SearchIcon aria-hidden className="size-4 shrink-0" />
+        <span className="sr-only @[232px]/shortcuts:not-sr-only">{gt("Search")}</span>
+      </button>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              aria-label={gt("Create Bot")}
+              data-testid="botvis-sidebar-new-bot"
+              data-track="sidebar.botvis.new_bot"
+              onClick={createBot}
+              className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-row-hover/55 text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <PlusIcon aria-hidden className="size-4" />
+            </button>
+          }
+        />
+        <TooltipPopup side="top">{gt("Create Bot")}</TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+}
+
 export const SidebarChromeFooter = memo(function SidebarChromeFooter({
   compact,
 }: {
   readonly compact?: boolean | undefined;
 } = {}) {
+  const sidebarCompact = useSidebarCompact();
   return (
     <SidebarFooter ref={observeSidebarFooterHeight}>
       <SidebarProviderUpdatePill />
@@ -467,6 +520,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
       ) : (
         <SidebarUpdateArchitectureWarning />
       )}
+      {hasBotvisFeature && <SidebarShortcuts compact={compact ?? sidebarCompact} />}
       <SidebarUtilityMenu compactOverride={compact} />
     </SidebarFooter>
   );

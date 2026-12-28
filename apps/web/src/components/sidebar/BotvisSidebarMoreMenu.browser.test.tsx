@@ -31,6 +31,11 @@ let fetchHandler: (url: string, init?: RequestInit) => Response | Promise<Respon
     { status: 200, headers: { "Content-Type": "application/json" } },
   );
 
+vi.mock("@botvis/web", () => ({
+  useBotvisEnvironmentId: () => null,
+  useBotvisApi: () => ({}),
+}));
+
 vi.mock("~/state/environments", () => ({
   usePrimaryEnvironmentId: () => envId,
   useEnvironmentHttpBaseUrl: () => "http://127.0.0.1:3773",
@@ -261,7 +266,7 @@ it("renders real OAuth avatar with no-referrer policy and falls back to initial 
   await expect.element(screen.getByText("欧")).toBeVisible();
 });
 
-it("surfaces relocated sidebar views, recent sessions, and environments when hidden from the sidebar", async () => {
+it("surfaces sign-in prompt, recent sessions, and environments without a redundant view switcher", async () => {
   setup(() =>
     jsonResponse({
       account: {
@@ -275,7 +280,6 @@ it("surfaces relocated sidebar views, recent sessions, and environments when hid
   );
 
   const close = vi.fn();
-  const onSelectViewMode = vi.fn();
   const onOpenRecentSessions = vi.fn();
   const onNavigateEnvironments = vi.fn();
   const onSignIn = vi.fn();
@@ -286,10 +290,8 @@ it("surfaces relocated sidebar views, recent sessions, and environments when hid
       close={close}
       pullRequestsSupported={false}
       issuesSupported={false}
-      moreMenuViewModes={["bots", "projects", "tasks"]}
       showRecentSessionsEntry
       showHostSwitcherEntry
-      onSelectViewMode={onSelectViewMode}
       onOpenRecentSessions={onOpenRecentSessions}
       onNavigateEnvironments={onNavigateEnvironments}
       onNavigateAccount={noop}
@@ -313,12 +315,7 @@ it("surfaces relocated sidebar views, recent sessions, and environments when hid
   expect(onSignIn).toHaveBeenCalledTimes(1);
   expect(noop).not.toHaveBeenCalled();
 
-  await expect.element(screen.getByTestId("sidebar-more-view-mode-bots")).toBeVisible();
-  await expect.element(screen.getByTestId("sidebar-more-view-mode-projects")).toBeVisible();
-  await expect.element(screen.getByTestId("sidebar-more-view-mode-tasks")).toBeVisible();
-  await userEvent.click(screen.getByTestId("sidebar-more-view-mode-projects"));
-  expect(onSelectViewMode).toHaveBeenCalledWith("projects");
-  expect(close).toHaveBeenCalledTimes(2);
+  expect(screen.container.querySelector("[data-botvis-more-views]")).toBeNull();
 
   await userEvent.click(screen.getByTestId("sidebar-more-recent-sessions"));
   expect(onOpenRecentSessions).toHaveBeenCalledTimes(1);

@@ -13,6 +13,7 @@ export interface BotStorePromptListingRef {
 }
 
 export interface BuildBotStorePromptInput {
+  readonly recommendedModelHint?: string | undefined;
   readonly mode: BotStorePromptMode;
   readonly locale: "zh" | "en";
   readonly selectedBots: ReadonlyArray<BotStorePromptBotRef>;
@@ -114,7 +115,16 @@ export function buildBotStoreAssistantPrompt(input: BuildBotStorePromptInput): s
   const { mode, locale, selectedBots, targetListing, targetLocales } = input;
   const isCluster = selectedBots.length > 1;
   const localeScope = describeTargetLocales(targetLocales, locale);
-  const standardLines = buildStoreStandardLines(locale);
+  const standardLines = [
+    locale === "zh"
+      ? input.recommendedModelHint
+        ? `发布方已选定 Botvis 默认模型。调用 botvis_store_prepare_pack 时传入 recommendedModelHint=${JSON.stringify(input.recommendedModelHint)}。`
+        : "请从 botvis_store_status 的 botvisModels 中让我选择默认模型，作为 recommendedModelHint。"
+      : input.recommendedModelHint
+        ? `Use the publisher's selected Botvis model in botvis_store_prepare_pack: recommendedModelHint=${JSON.stringify(input.recommendedModelHint)}.`
+        : "Ask me to select recommendedModelHint from botvis_store_status.botvisModels.",
+    ...buildStoreStandardLines(locale),
+  ];
   const botSummary =
     selectedBots.length > 0 ? selectedBots.map((b) => `${b.name} (${b.id})`).join("、") : "";
   const botSummaryEn =

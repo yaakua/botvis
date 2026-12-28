@@ -130,6 +130,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     model: string,
     accountSelectionMode?: ModelPickerAccountSelectionMode,
   ) => void;
+  /** Applies an account switch from the picker's account menu without closing or losing chooser context. */
+  onAccountSwitch?: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    options?: { readonly fromAccountChooser?: boolean },
+  ) => void;
   /** Controlled per-selection account mode ("auto" vs pinned "manual") when managed independently of global settings. */
   accountSelectionMode?: ModelPickerAccountSelectionMode | undefined;
   /** Applies a controlled account mode or account switch inside the picker without closing it. */
@@ -401,8 +407,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             },
           }
         : {})}
-      onAccountSwitch={(instanceId, model) => {
-        if (!props.disabled) props.onInstanceModelChange(instanceId, model);
+      onAccountSwitch={(instanceId, model, options) => {
+        if (props.disabled) return;
+        if (props.onAccountSwitch) {
+          props.onAccountSwitch(instanceId, model, options);
+        } else {
+          props.onInstanceModelChange(instanceId, model);
+        }
       }}
       {...(docked
         ? {

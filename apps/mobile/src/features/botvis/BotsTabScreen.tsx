@@ -1,3 +1,4 @@
+import { StoreShortcutIcon } from "./StoreShortcutIcon";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
@@ -1730,16 +1731,21 @@ export function BotsTabScreen(
               onOpenEnvironments={openEnvironments}
             />
           }
-          actions={[
-            {
-              accessibilityLabel: t("AI App Store", "AI 应用商店"),
-              icon: "storefront",
-              onPress: () => {
+          trailing={
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("AI App Store", "AI 应用商店")}
+              className="size-11 items-center justify-center active:opacity-75"
+              onPress={() => {
                 void Haptics.selectionAsync();
                 (navigation as any).navigate("BotStore");
-              },
-            },
-            ...(canCreateBot
+              }}
+            >
+              <StoreShortcutIcon size={20} />
+            </Pressable>
+          }
+          actions={
+            canCreateBot
               ? [
                   {
                     accessibilityLabel: t("Create Bot", "创建 Bot"),
@@ -1747,8 +1753,8 @@ export function BotsTabScreen(
                     onPress: handleOpenCreateBot,
                   },
                 ]
-              : []),
-          ]}
+              : []
+          }
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,
@@ -1953,7 +1959,7 @@ export function BotsTabScreen(
                     </View>
                     <View className="flex-row flex-wrap items-center gap-1.5">
                       <ActionPillButton
-                        icon="storefront"
+                        customIcon={<StoreShortcutIcon size={14} />}
                         accessibilityLabel={t("AI App Store", "AI 应用商店")}
                         label={t("Store", "商城")}
                         onPress={() => (navigation as any).navigate("BotStore")}
@@ -2666,7 +2672,7 @@ function MobileNewUserGuide(props: {
           style={{ minHeight: Platform.OS === "android" ? 44 : 40 }}
           className="flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-75"
         >
-          <SymbolView name="storefront" size={15} tintColorClassName="accent-primary-text" />
+          <StoreShortcutIcon size={15} />
           <Text textRole="footnote" className="font-t3-medium text-foreground">
             {t("Browse App Store", "逛逛应用商城")}
           </Text>

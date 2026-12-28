@@ -16,6 +16,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { hasBotvisFeature } from "../product/ProductSlots";
+import { getClientSettings } from "../hooks/useSettings";
 import { setSidebarViewMode } from "../sidebarViewMode/sidebarViewMode";
 import { MessageSquareIcon } from "lucide-react";
 import { useState } from "react";
@@ -193,7 +194,7 @@ export function useCommandPaletteThreadItems(input: {
             },
           });
         }
-        if (hasBotvisFeature) {
+        if (hasBotvisFeature && getClientSettings().sidebarViewSwitcherEnabled) {
           setSidebarViewMode("projects");
         }
         await navigate({

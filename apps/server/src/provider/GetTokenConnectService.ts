@@ -1270,7 +1270,7 @@ export const importGetTokenProviders = Effect.fn("GetTokenConnect.importProvider
         ...preservedHomeConfig(existingInstanceId),
         setupMode: "existing",
         apiBaseUrl: credential.gatewayBaseUrl,
-        customEndpointModelFilter: "non-claude",
+        customEndpointModelFilter: "all",
         relayProvider: "gettoken",
       },
       environment: [
@@ -1305,7 +1305,7 @@ export const importGetTokenProviders = Effect.fn("GetTokenConnect.importProvider
       config: {
         ...preservedHomeConfig(existingInstanceId),
         apiBaseUrl: credential.gatewayBaseUrl,
-        customEndpointModelFilter: "claude-only",
+        customEndpointModelFilter: "all",
         relayProvider: "gettoken",
       },
       environment: [

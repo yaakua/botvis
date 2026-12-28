@@ -1552,7 +1552,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Confirm before quitting while tasks are running and prompt to restart interrupted tasks on launch. */
   promptInterruptedTasksOnRestart: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(true)),
+    Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   /** Holds an OS sleep inhibitor while any run is active; closing a laptop lid still sleeps it. */
   keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),

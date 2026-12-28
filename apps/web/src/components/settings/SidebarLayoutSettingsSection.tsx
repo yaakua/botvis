@@ -4,18 +4,14 @@ import {
   DEFAULT_SIDEBAR_SESSION_CENTER_MODE,
   type SidebarBotLayout,
   type SidebarSessionCenterMode,
-  type SidebarViewTab,
 } from "@t3tools/contracts/settings";
 import { msg, useGT, useMessages } from "gt-react";
-import { BotIcon, CalendarClockIcon, CheckIcon, FolderIcon, PinIcon } from "lucide-react";
+import { CheckIcon, PinIcon } from "lucide-react";
 
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { hasBotvisFeature } from "../../product/ProductSlots";
-import {
-  ALL_SIDEBAR_VIEW_MODES,
-  resolveSidebarViewModePlacement,
-} from "../../sidebarViewMode/sidebarViewVisibility";
+import { getSidebarViewMode, setSidebarViewMode } from "../../sidebarViewMode/sidebarViewMode";
 import { Switch } from "../ui/switch";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -27,8 +23,10 @@ const SESSION_CENTER_MODE_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: "status_bar",
-    label: msg("Status reminders"),
-    description: msg("Show compact reminder pills that open Session Center."),
+    label: msg("Top shortcuts"),
+    description: msg(
+      "Show Recent, Projects, and Tasks shortcuts at the top of the Bot sidebar, with an active count badge on Recent.",
+    ),
   },
   {
     value: "inline",
@@ -37,8 +35,10 @@ const SESSION_CENTER_MODE_OPTIONS: ReadonlyArray<{
   },
   {
     value: "hidden",
-    label: msg("Hide reminders"),
-    description: msg("Hide the dynamic row; Session Center stays in the toolbar."),
+    label: msg("Hidden"),
+    description: msg(
+      "Hide the sidebar shortcuts. Open Session Center from More actions when needed.",
+    ),
   },
 ];
 
@@ -191,33 +191,21 @@ export function SidebarLayoutSettingsSection() {
   const sidebarViewSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarViewSwitcherEnabled,
   );
-  const sidebarHiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
 
   if (!hasBotvisFeature) return null;
 
-  const hiddenSet = new Set<SidebarViewTab>(sidebarHiddenViewModes);
-  const placement = resolveSidebarViewModePlacement({
-    viewSwitcherEnabled: sidebarViewSwitcherEnabled,
-    hiddenViewModes: sidebarHiddenViewModes,
-  });
-
-  const viewTabMeta: Record<
-    SidebarViewTab,
-    { readonly label: string; readonly icon: typeof BotIcon }
-  > = {
-    bots: { label: gt("Bot", { $context: "sidebar view mode toggle" }), icon: BotIcon },
-    projects: { label: gt("Projects"), icon: FolderIcon },
-    tasks: {
-      label: gt("Tasks", { $context: "sidebar view mode toggle" }),
-      icon: CalendarClockIcon,
-    },
-  };
-
-  const toggleBottomViewTab = (tab: SidebarViewTab) => {
-    const nextHidden = hiddenSet.has(tab)
-      ? sidebarHiddenViewModes.filter((entry) => entry !== tab)
-      : [...sidebarHiddenViewModes, tab];
-    void updateClientSettings({ sidebarHiddenViewModes: nextHidden });
+  const setBottomViewSwitcherEnabled = (enabled: boolean) => {
+    if (enabled) {
+      void updateClientSettings({
+        sidebarViewSwitcherEnabled: true,
+        sidebarHiddenViewModes: [],
+      });
+      return;
+    }
+    void updateClientSettings({ sidebarViewSwitcherEnabled: false });
+    if (getSidebarViewMode() !== "bots") {
+      setSidebarViewMode("bots");
+    }
   };
 
   return (
@@ -283,7 +271,7 @@ export function SidebarLayoutSettingsSection() {
       <SettingsRow
         {...searchableSetting("sidebar-recent-sessions")}
         description={gt(
-          "Choose how active session reminders appear in the primary sidebar. Session Center remains available from the toolbar and More actions.",
+          "Choose how Session Center appears at the top of the Bot sidebar. You can always open it from More actions.",
         )}
         resetAction={
           effectiveSessionCenterMode !== DEFAULT_SIDEBAR_SESSION_CENTER_MODE ? (
@@ -374,79 +362,35 @@ export function SidebarLayoutSettingsSection() {
       <SettingsRow
         {...searchableSetting("sidebar-view-tabs")}
         description={gt(
-          "Show the Bot, Projects, and Tasks tabs at the bottom of the sidebar. More actions stays visible and includes any hidden views.",
+          "Show the classic Bot, Projects, and Tasks switcher at the bottom of the sidebar. When off, access Recent, Projects, and Tasks from the top Session Center bar.",
         )}
         resetAction={
-          sidebarViewSwitcherEnabled !== DEFAULT_CLIENT_SETTINGS.sidebarViewSwitcherEnabled ||
-          sidebarHiddenViewModes.length > 0 ? (
+          sidebarViewSwitcherEnabled !== DEFAULT_CLIENT_SETTINGS.sidebarViewSwitcherEnabled ? (
             <SettingResetButton
               ariaLabel={gt("Reset bottom view tabs to default")}
-              onClick={() =>
+              onClick={() => {
                 void updateClientSettings({
                   sidebarViewSwitcherEnabled: DEFAULT_CLIENT_SETTINGS.sidebarViewSwitcherEnabled,
                   sidebarHiddenViewModes: DEFAULT_CLIENT_SETTINGS.sidebarHiddenViewModes,
-                })
-              }
+                });
+                if (
+                  !DEFAULT_CLIENT_SETTINGS.sidebarViewSwitcherEnabled &&
+                  getSidebarViewMode() !== "bots"
+                ) {
+                  setSidebarViewMode("bots");
+                }
+              }}
             />
           ) : null
         }
         control={
           <Switch
             checked={sidebarViewSwitcherEnabled}
-            onCheckedChange={(checked) =>
-              void updateClientSettings({ sidebarViewSwitcherEnabled: Boolean(checked) })
-            }
+            onCheckedChange={(checked) => setBottomViewSwitcherEnabled(Boolean(checked))}
             aria-label={gt("Show bottom view tabs")}
           />
         }
-      >
-        {sidebarViewSwitcherEnabled ? (
-          <div className="flex flex-col gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-2">
-              {ALL_SIDEBAR_VIEW_MODES.map((tab) => {
-                const { label, icon: Icon } = viewTabMeta[tab];
-                const shown = !hiddenSet.has(tab);
-                return (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="switch"
-                    aria-checked={shown}
-                    data-testid={`sidebar-view-tab-toggle-${tab}`}
-                    onClick={() => toggleBottomViewTab(tab)}
-                    className={cn(
-                      "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      shown
-                        ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                        : "border-border/75 bg-muted/30 text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                    )}
-                  >
-                    <Icon
-                      aria-hidden
-                      className={cn("size-3.5 shrink-0", shown && "text-primary")}
-                    />
-                    <span>{label}</span>
-                    {shown ? (
-                      <CheckIcon aria-hidden className="size-3 shrink-0 text-primary" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {!placement.showBottomBar
-                ? gt(
-                    "Fewer than two tabs are selected, so the bottom bar is hidden and all three views appear in More actions.",
-                  )
-                : placement.moreMenuModes.length > 0
-                  ? gt("Hidden tabs automatically move into More actions.")
-                  : gt(
-                      "Turn off individual tabs to move them into More actions without losing access.",
-                    )}
-            </p>
-          </div>
-        ) : null}
-      </SettingsRow>
+      />
     </SettingsSection>
   );
 }

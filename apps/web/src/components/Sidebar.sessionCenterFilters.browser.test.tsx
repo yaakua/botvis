@@ -36,7 +36,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("opens Session Center secondary sidebar from status reminders and permanent toolbar trigger", async () => {
+it("opens Session Center secondary sidebar from Recent and More actions", async () => {
   const first = threadWithQuestion("alpha", "Confirm alpha?");
   const unreadAt = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
   const base = threadWithHistory("gamma", 1);
@@ -62,25 +62,26 @@ it("opens Session Center secondary sidebar from status reminders and permanent t
     router: false,
   });
 
-  // Dynamic reminder strip shows non-zero counts; clicking opens the secondary sidebar in Recent view.
-  const attentionPill = screen.getByTestId("session-center-pill-attention");
-  await expect.element(attentionPill).toBeVisible();
-  await userEvent.click(attentionPill);
+  const recent = screen.getByTestId("session-center-recent-count");
+  await expect.element(recent).toHaveTextContent("2");
+  await userEvent.click(recent);
 
   const panel = page.getByRole("complementary", { name: "Session Center" });
   await expect.element(panel).toBeVisible();
   await expect.element(panel).toHaveAttribute("data-grouping", "recent");
+  await expect.element(panel).toHaveAttribute("data-status-filter", "all");
+  await userEvent.click(screen.getByTestId("session-center-recent-attention"));
   await expect.element(panel).toHaveAttribute("data-status-filter", "attention");
 
-  // Grouping tabs display corner badges summarizing attention, running, unread, and queued items.
+  // Only the Recent grouping tab displays the corner badge summarizing attention, running, unread, and queued items.
   const recentBadge = screen.getByTestId("session-center-grouping-recent-badge");
   await expect.element(recentBadge).toHaveTextContent("2");
   await expect.element(recentBadge).toHaveAttribute("data-badge-tone", "attention");
   await expect.element(recentBadge).toHaveAttribute("data-attention", "1");
   await expect.element(recentBadge).toHaveAttribute("data-unread", "1");
-  const projectBadge = screen.getByTestId("session-center-grouping-project-badge");
-  await expect.element(projectBadge).toHaveTextContent("2");
-  await expect.element(projectBadge).toHaveAttribute("data-badge-tone", "attention");
+  expect(
+    panel.element().querySelector('[data-testid="session-center-grouping-project-badge"]'),
+  ).toBeNull();
   expect(
     panel.element().querySelector('[data-testid="session-center-grouping-tasks-badge"]'),
   ).toBeNull();
@@ -117,15 +118,17 @@ it("opens Session Center secondary sidebar from status reminders and permanent t
   await expect.element(screen.getByTestId("session-center-manage-projects")).toBeVisible();
   await expect.element(screen.getByTestId("session-center-add-project")).toBeVisible();
 
-  // Clicking the active reminder pill cancels only the status filter.
-  await userEvent.click(attentionPill);
+  await userEvent.click(recent);
+  await expect.element(panel).toHaveAttribute("data-grouping", "recent");
   await expect.element(panel).toHaveAttribute("data-status-filter", "all");
 
   // Escape closes unpinned panel; pin keeps it open on Escape.
   await userEvent.keyboard("{Escape}");
   await expect.element(panel).not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByTestId("botvis-sidebar-session-center-trigger"));
+  await userEvent.click(screen.getByRole("button", { name: /More actions/ }));
+  await expect.element(page.getByTestId("sidebar-more-session-center")).toBeVisible();
+  await userEvent.click(page.getByTestId("sidebar-more-session-center"));
   await expect.element(panel).toBeVisible();
   await userEvent.click(screen.getByTestId("session-center-pin"));
   await expect.element(panel).toHaveAttribute("data-pinned", "true");
@@ -164,7 +167,8 @@ it("resets Session Center source filter to All when clicking a status pill and t
     router: false,
   });
 
-  await userEvent.click(screen.getByTestId("botvis-sidebar-session-center-trigger"));
+  await userEvent.click(screen.getByRole("button", { name: /More actions/ }));
+  await userEvent.click(page.getByTestId("sidebar-more-session-center"));
   const panel = page.getByRole("complementary", { name: "Session Center" });
   await expect.element(panel).toBeVisible();
 

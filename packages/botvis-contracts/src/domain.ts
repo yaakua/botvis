@@ -486,6 +486,7 @@ export interface CloudBotStoreListResult {
 }
 
 export interface CloudBotStorePublishInput {
+  readonly recommendedModelHint?: string | undefined;
   readonly botId: string;
   readonly slug?: string | undefined;
   readonly name?: string | undefined;
@@ -503,6 +504,7 @@ export interface CloudBotStorePublishInput {
 }
 
 export interface CloudBotStoreUpdateInput {
+  readonly recommendedModelHint?: string | undefined;
   readonly botId?: string | undefined;
   readonly name?: string | undefined;
   readonly customRoleLabel?: string | undefined;

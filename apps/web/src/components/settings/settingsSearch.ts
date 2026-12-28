@@ -433,7 +433,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "sidebar-recent-sessions",
     title: msg("Session Center"),
     to: "/settings/appearance",
-    searchTerms: [msg("sidebar session center recent sessions reminders status inline hide panel")],
+    searchTerms: [msg("sidebar session center recent projects tasks shortcuts inline hide panel")],
   },
   {
     id: "sidebar-host-switcher",
@@ -445,7 +445,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "sidebar-view-tabs",
     title: msg("Bottom view tabs"),
     to: "/settings/appearance",
-    searchTerms: [msg("sidebar bottom tabs bot projects tasks switcher footer more actions hide")],
+    searchTerms: [msg("sidebar bottom tabs classic bot projects tasks switcher footer show hide")],
   },
   {
     id: "panel-menu-tasks",

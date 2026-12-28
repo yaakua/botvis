@@ -29,6 +29,7 @@ import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
 import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
 import { AppDiagnosticsSheet } from "./AppDiagnosticsSheet";
 import { DeveloperCenterSheet } from "./DeveloperCenterSheet";
+import { StoreShortcutIcon } from "./StoreShortcutIcon";
 import { useBotvisMobileText } from "./i18n";
 import {
   resolveMobileDrawerWorkspaceTabs,
@@ -600,11 +601,7 @@ function QuickSettingsDrawerContent(props: {
                     className="flex-row items-center gap-3 rounded-[18px] border border-primary/25 bg-primary/[0.06] px-3.5 py-3.5 active:opacity-75"
                   >
                     <View className="size-9 items-center justify-center rounded-xl bg-primary/15">
-                      <SymbolView
-                        name="storefront"
-                        size={18}
-                        tintColorClassName="accent-primary-text"
-                      />
+                      <StoreShortcutIcon size={18} />
                     </View>
                     <View className="min-w-0 flex-1 gap-0.5">
                       <Text

@@ -66,7 +66,7 @@ describe("botWelcome", () => {
     ]);
   });
 
-  it("embeds running associated apps for Store AI Apps and hides text intro and starter prompts", () => {
+  it("offers a separate launcher for running Store apps", () => {
     const state = resolveBotEmptyWelcomeState({
       bot: {
         id: "bot-crm",
@@ -85,12 +85,12 @@ describe("botWelcome", () => {
       ],
     });
 
-    expect(state.mode).toBe("store_embedded_app");
-    expect(state.embeddedKind).toBe("embedded_app");
+    expect(state.mode).toBe("store_app_launcher");
+    expect(state.embeddedKind).toBeNull();
     expect(state.embeddedSystem?.slug).toBe("crm-app");
     expect(state.showIntroText).toBe(false);
     expect(state.introText).toBeNull();
-    expect(state.starterPrompts).toEqual([]);
+    expect(state.starterPrompts).toEqual([{ label: "功能一", prompt: "执行功能一" }]);
     expect(state.shouldAutoEnsureChatProfile).toBe(false);
   });
 
@@ -114,7 +114,7 @@ describe("botWelcome", () => {
 
     expect(state.mode).toBe("store_app_launcher");
     expect(state.showIntroText).toBe(false);
-    expect(state.starterPrompts).toEqual([]);
+    expect(state.starterPrompts).toEqual([{ label: "功能一", prompt: "执行功能一" }]);
     expect(state.systems).toHaveLength(1);
     expect(state.shouldAutoEnsureChatProfile).toBe(false);
 
@@ -128,7 +128,7 @@ describe("botWelcome", () => {
       },
     });
     expect(declaredOnly.mode).toBe("store_app_launcher");
-    expect(declaredOnly.starterPrompts).toEqual([]);
+    expect(declaredOnly.starterPrompts).toEqual([{ label: "功能一", prompt: "执行功能一" }]);
     expect(declaredOnly.shouldAutoEnsureChatProfile).toBe(false);
   });
 

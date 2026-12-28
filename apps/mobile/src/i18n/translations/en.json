@@ -3759,6 +3759,8 @@
   "5a3a2f227353f1d9": "Check provider updates",
   "21e44f6a07aa6e47": "Environment-wide setting. Select All projects to change it.",
   "795b85ddb2ad68aa": "Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.",
+  "36f1d10c8c483f96": "Confirm quit and restore interrupted tasks",
+  "5cabafcb0cb06d3f": "Ask for confirmation before quitting while tasks are running, and let you choose which interrupted tasks to restart on next launch.",
   "38ad2a29247279dd": "Continue after restart",
   "36a43717ed18c17f": "Resume interrupted threads after an update or restart.",
   "d24e3cd7bcf08490": "Keep awake while agents work",

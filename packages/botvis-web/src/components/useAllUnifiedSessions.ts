@@ -19,9 +19,11 @@ import {
   type OrchestrationV2ThreadSessionsCursor,
 } from "@t3tools/contracts";
 
+import { getClientSettings } from "~/hooks/useSettings";
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { requestSidebarProjectLocate, setSidebarViewMode } from "~/sidebarViewMode/sidebarViewMode";
+import { openSessionCenter } from "./sessionCenterStore.ts";
 import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
@@ -520,7 +522,11 @@ export function useAllUnifiedSessions(
               .catch(() => {});
           }
         }
-        if (source === "dialog") setSidebarViewMode(isScheduleSession ? "tasks" : "bots");
+        if (source === "dialog") {
+          setSidebarViewMode(
+            isScheduleSession && getClientSettings().sidebarViewSwitcherEnabled ? "tasks" : "bots",
+          );
+        }
         setBotvisDraftConversation(item.botId, false);
         selectBotvisBot(item.botId);
         selectBotvisConversation(item.botId, item.conversationId);
@@ -534,7 +540,9 @@ export function useAllUnifiedSessions(
 
       if (item.thread) {
         if (source === "dialog" && isScheduleSession) {
-          setSidebarViewMode("tasks");
+          if (getClientSettings().sidebarViewSwitcherEnabled) {
+            setSidebarViewMode("tasks");
+          }
         } else if (source === "dialog") {
           const projectRef = resolveTrayThreadProjectRef(
             {
@@ -547,7 +555,7 @@ export function useAllUnifiedSessions(
           );
           if (projectRef) {
             requestSidebarProjectLocate(projectRef);
-          } else {
+          } else if (getClientSettings().sidebarViewSwitcherEnabled) {
             setSidebarViewMode("projects");
           }
         }
@@ -563,7 +571,9 @@ export function useAllUnifiedSessions(
 
       if (item.taskRun) {
         const run = item.taskRun;
-        if (source === "dialog") setSidebarViewMode("tasks");
+        if (source === "dialog" && getClientSettings().sidebarViewSwitcherEnabled) {
+          setSidebarViewMode("tasks");
+        }
         if (run.source === "botvis" && run.occurrenceId) {
           try {
             const ensured = await api.ensureScheduleOccurrenceSession(run.occurrenceId);
@@ -615,7 +625,11 @@ export function useAllUnifiedSessions(
 
   const viewMore = useCallback(() => {
     closeBotvisAllSessionsDialog();
-    setSidebarViewMode("tasks");
+    if (getClientSettings().sidebarViewSwitcherEnabled) {
+      setSidebarViewMode("tasks");
+    } else {
+      openSessionCenter({ groupingMode: "tasks", statusFilter: "all" });
+    }
     setBotvisWorkspaceMode("tasks");
     if (pathname !== "/botvis") {
       void navigate({ to: "/$", params: { _splat: "botvis" } });

@@ -1,6 +1,8 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   BOT_STORE_CAPABILITY_META,
+  storeUpdateAvailable,
+  syncStoreUpdates,
   filterStoreCatalogItems,
   findMatchingInstalledStorePack,
   formatCardHighlightText,
@@ -156,10 +158,11 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
             setError(err instanceof Error ? err.message : String(err));
             return null;
           }),
-          botvisMobileApi.listInstalledBotPacks(environmentId).catch(() => []),
+          botvisMobileApi.listInstalledBotPacks(environmentId).catch(() => null),
           botvisMobileApi.getAccountBalance(environmentId).catch(() => null),
         ]);
-        setInstalledPacks(packsRes);
+        setInstalledPacks(packsRes ?? []);
+        if (cloudRes && packsRes) syncStoreUpdates(environmentId, cloudRes, packsRes);
         if (accountRes) {
           nextAccountConnected = accountRes.connected;
         }
@@ -548,12 +551,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
     const matchingPack = findMatchingInstalledStorePack(item, installedPacks);
     const installedCloudLink = item.storeSlug ? installedLinkBySlug.get(item.storeSlug) : undefined;
     const installedVersion = matchingPack?.version ?? installedCloudLink?.version ?? null;
-    const hasUpdate = Boolean(
-      item.version &&
-      installedVersion &&
-      installedVersion !== item.version &&
-      (matchingPack || installedCloudLink),
-    );
+    const hasUpdate = storeUpdateAvailable(installedVersion, item.version);
     const installedBotId =
       item.kind !== "cluster"
         ? (Object.values(matchingPack?.memberMap ?? {})[0]?.botId ??

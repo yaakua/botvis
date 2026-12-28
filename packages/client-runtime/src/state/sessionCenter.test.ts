@@ -17,11 +17,14 @@ import {
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
+  hasSessionCenterAutoExpandItems,
   isSessionCenterBotConversationUnread,
   isSessionCenterNodeExpanded,
   queryAllSessionsPage,
   resolveBotScopedProjects,
+  resolveSessionCenterBotDefaultExpanded,
   resolveSessionCenterDisplayMode,
+  resolveSessionCenterProjectDefaultExpanded,
   resolveSessionCenterProjectExpandKey,
   resolveSessionCenterStatusFilterUpdate,
   resolveSessionCenterTabBadgeDisplay,
@@ -1462,5 +1465,144 @@ describe("sessionCenter", () => {
       statusFilter: "all",
       sourceFilter: "all",
     });
+  });
+
+  it("ranks active/running projects ahead of idle projects and orders idle projects by latest activity", () => {
+    const alphaProjects: SessionCenterProjectLike[] = [
+      {
+        id: "p-a",
+        projectKey: "env-mac:p-a",
+        environmentId: "env-mac",
+        name: "adventbuds.com",
+      },
+      {
+        id: "p-b",
+        projectKey: "env-mac:p-b",
+        environmentId: "env-mac",
+        name: "ai-pose-changer",
+      },
+      {
+        id: "p-c",
+        projectKey: "env-mac:p-c",
+        environmentId: "env-mac",
+        name: "botvis",
+      },
+      {
+        id: "p-d",
+        projectKey: "env-mac:p-d",
+        environmentId: "env-mac",
+        name: "z-attention",
+      },
+    ];
+
+    const grouped = groupSessionCenterByProject({
+      projects: alphaProjects,
+      items: [
+        makeItem({
+          id: "thread:a-idle-older",
+          status: "idle",
+          projectId: "p-a",
+          projectKey: "env-mac:p-a",
+          lastActivityAt: "2026-12-27T10:00:00.000Z",
+        }),
+        makeItem({
+          id: "thread:b-idle-newer",
+          status: "idle",
+          projectId: "p-b",
+          projectKey: "env-mac:p-b",
+          lastActivityAt: "2026-12-27T12:50:00.000Z",
+        }),
+        makeItem({
+          id: "thread:c-running",
+          status: "running",
+          projectId: "p-c",
+          projectKey: "env-mac:p-c",
+          lastActivityAt: "2026-12-27T11:00:00.000Z",
+        }),
+        makeItem({
+          id: "thread:d-attention",
+          status: "attention",
+          pendingActionCount: 1,
+          projectId: "p-d",
+          projectKey: "env-mac:p-d",
+          lastActivityAt: "2026-12-27T09:00:00.000Z",
+        }),
+      ],
+    });
+
+    expect(grouped.projectBuckets.map((b) => b.projectKey)).toEqual([
+      "env-mac:p-d",
+      "env-mac:p-c",
+      "env-mac:p-b",
+      "env-mac:p-a",
+    ]);
+
+    // Auto-expand active/running/attention/unread projects by default while keeping idle and empty projects collapsed.
+    expect(hasSessionCenterAutoExpandItems(grouped.projectBuckets[0]!.items)).toBe(true);
+    expect(
+      resolveSessionCenterProjectDefaultExpanded({
+        items: grouped.projectBuckets[1]!.items,
+        hasActiveFilter: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveSessionCenterProjectDefaultExpanded({
+        items: grouped.projectBuckets[2]!.items,
+        hasActiveFilter: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveSessionCenterProjectDefaultExpanded({
+        items: [],
+        hasActiveFilter: true,
+      }),
+    ).toBe(false);
+
+    // Bot buckets auto-expand when a scoped project has a running session and sort active scoped projects first.
+    const byBot = groupSessionCenterByBot({
+      bots: [{ id: "bot-ops", name: "Ops", projectScope: { mode: "all" } }],
+      projects: alphaProjects,
+      items: [
+        makeItem({
+          id: "conv:a-idle",
+          ownerKind: "bot",
+          botId: "bot-ops",
+          status: "idle",
+          projectId: "p-a",
+          projectKey: "env-mac:p-a",
+          lastActivityAt: "2026-12-27T12:50:00.000Z",
+        }),
+        makeItem({
+          id: "conv:c-running",
+          ownerKind: "bot",
+          botId: "bot-ops",
+          status: "running",
+          projectId: "p-c",
+          projectKey: "env-mac:p-c",
+          lastActivityAt: "2026-12-27T11:00:00.000Z",
+        }),
+      ],
+    });
+    const opsBucket = byBot.ungroupedBots[0]!;
+    expect(opsBucket.scopedProjects.slice(0, 2).map((p) => p.projectKey)).toEqual([
+      "env-mac:p-c",
+      "env-mac:p-a",
+    ]);
+    expect(
+      resolveSessionCenterBotDefaultExpanded({
+        directItems: opsBucket.directItems,
+        crossProjectItems: opsBucket.crossProjectItems,
+        scopedProjects: opsBucket.scopedProjects,
+        hasActiveFilter: false,
+      }),
+    ).toBe(true);
+    expect(
+      resolveSessionCenterBotDefaultExpanded({
+        directItems: [makeItem({ id: "conv:idle", status: "idle" })],
+        crossProjectItems: [],
+        scopedProjects: [],
+        hasActiveFilter: false,
+      }),
+    ).toBe(false);
   });
 });

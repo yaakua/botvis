@@ -52,6 +52,8 @@ import {
   watchBotvisHostThreads,
   watchBotvisRestartContinuations,
 } from "./chatBridge.ts";
+import { botvisPublishingModels } from "../../shared/src/botModel.ts";
+import { requirePublishingModel } from "./publishingModels.ts";
 import { BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
 import { BotvisTurnContextLive, resolveBotvisThreadTarget } from "./turnContext.ts";
 
@@ -73,6 +75,21 @@ function makeFakeProvider(
 }
 
 describe("Botvis chatBridge", () => {
+  it("limits publishing to selectable chat models from Botvis", () => {
+    const choices = botvisPublishingModels([
+      makeFakeProvider("codex", "codex", [{ slug: "personal", name: "Personal" }]),
+      makeFakeProvider("codex_botvis_official", "codex", [
+        { slug: "gpt-image-2", name: "Image" },
+        { slug: "glm-*", name: "Wildcard" },
+        { slug: "gpt-6.3-astra", name: "Astra" },
+      ]),
+    ]);
+    expect([...choices.keys()]).toEqual(["gpt-6.3-astra"]);
+    expect(requirePublishingModel(choices, "gpt-6.3-astra")).toBe("gpt-6.3-astra");
+    expect(() => requirePublishingModel(choices, "personal")).toThrow();
+    expect(() => requirePublishingModel(choices, undefined)).toThrow();
+  });
+
   it("resolves the user-selected instanceId, model, and options instead of bot default", () => {
     const providers = [
       makeFakeProvider("claudeAgent", "claudeAgent", [
@@ -264,6 +281,38 @@ describe("Botvis chatBridge", () => {
         windows: [{ id: "primary", kind: "session", label: "5h", usedPercent: 20 }],
       },
     } as unknown as ServerProvider;
+
+    const official = makeFakeProvider("codex_botvis_official", "codex", [
+      { slug: "flash", name: "Flash" },
+      { slug: "gpt-6.3-astra", name: "Astra" },
+    ]);
+    const app = {
+      id: "app",
+      name: "App",
+      enabled: true,
+      defaultInstanceId: official.instanceId,
+      defaultModel: "gpt-6.3-astra",
+    };
+    const system = { instanceId: exhaustedPrimary.instanceId, model: "flash" };
+    expect(resolveHostModelSelection([official, healthyBackup], {}, app, system)?.instanceId).toBe(
+      healthyBackup.instanceId,
+    );
+    expect(
+      resolveHostModelSelection(
+        [exhaustedPrimary, official],
+        {},
+        { ...app, defaultInstanceId: exhaustedPrimary.instanceId },
+        system,
+      )?.instanceId,
+    ).toBe(official.instanceId);
+    expect(
+      resolveHostModelSelection(
+        [official, healthyBackup],
+        {},
+        { ...app, defaultModel: "missing" },
+        system,
+      )?.model,
+    ).toBe("gpt-6.3-astra");
 
     const splitAccounts = ["agy_a", "agy_b"].map((id, index): ServerProvider => ({
       ...makeFakeProvider(id, "antigravity", [

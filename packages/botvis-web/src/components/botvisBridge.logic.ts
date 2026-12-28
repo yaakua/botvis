@@ -5,7 +5,6 @@ import type {
   BotvisBridgeRequestMessage,
   BotvisBridgeResponseMessage,
   BotvisBridgeValidationResult,
-  ManagedSystem,
 } from "@botvis/contracts";
 
 const ALLOWED_BRIDGE_ACTIONS = new Set<BotvisBridgeAction>([
@@ -215,57 +214,23 @@ export function normalizeBotUiSurfaceMode(
 export interface ResolvedBotUiSurface {
   readonly hasCustomSurface: boolean;
   readonly defaultView: ActiveBotUiSurfaceMode;
-  readonly kind: "declarative_schema" | "embedded_app" | null;
-  readonly embeddedSystem: ManagedSystem | null;
+  readonly kind: "declarative_schema" | null;
   readonly allowViewSwitch: boolean;
 }
 
 export function resolveBotUiSurface(
   uiSurface: BotUiSurfaceConfig | null | undefined,
-  botSystems: ReadonlyArray<ManagedSystem>,
 ): ResolvedBotUiSurface {
-  if (uiSurface) {
-    if (
-      uiSurface.kind === "declarative_schema" &&
-      uiSurface.declarativeSchema &&
-      uiSurface.declarativeSchema.tabs.length > 0
-    ) {
-      return {
-        hasCustomSurface: true,
-        defaultView: normalizeBotUiSurfaceMode(uiSurface.defaultView, "workspace_app"),
-        kind: "declarative_schema",
-        embeddedSystem: null,
-        allowViewSwitch: uiSurface.allowViewSwitch !== false,
-      };
-    }
-    if (uiSurface.kind === "embedded_app") {
-      const matched =
-        (uiSurface.embeddedAppSlug
-          ? botSystems.find((s) => s.slug === uiSurface.embeddedAppSlug)
-          : null) ??
-        botSystems.find((s) => s.embeddable) ??
-        null;
-      if (matched) {
-        return {
-          hasCustomSurface: true,
-          defaultView: normalizeBotUiSurfaceMode(uiSurface.defaultView, "workspace_app"),
-          kind: "embedded_app",
-          embeddedSystem: matched,
-          allowViewSwitch: uiSurface.allowViewSwitch !== false,
-        };
-      }
-    }
-  }
-
-  // Fallback: if a Bot owns a running embeddable system, expose view switcher (default stays chat)
-  const fallbackEmbedded = botSystems.find((s) => s.embeddable && s.status === "running") ?? null;
-  if (fallbackEmbedded) {
+  if (
+    uiSurface?.kind === "declarative_schema" &&
+    uiSurface.declarativeSchema &&
+    uiSurface.declarativeSchema.tabs.length > 0
+  ) {
     return {
       hasCustomSurface: true,
-      defaultView: "chat",
-      kind: "embedded_app",
-      embeddedSystem: fallbackEmbedded,
-      allowViewSwitch: true,
+      defaultView: normalizeBotUiSurfaceMode(uiSurface.defaultView, "workspace_app"),
+      kind: "declarative_schema",
+      allowViewSwitch: uiSurface.allowViewSwitch !== false,
     };
   }
 
@@ -273,7 +238,6 @@ export function resolveBotUiSurface(
     hasCustomSurface: false,
     defaultView: "chat",
     kind: null,
-    embeddedSystem: null,
     allowViewSwitch: false,
   };
 }

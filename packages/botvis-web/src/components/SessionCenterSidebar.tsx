@@ -17,13 +17,14 @@ import {
   buildRecentSessionCenterSections,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
-  computeSessionCenterTabCounts,
   filterSessionCenterItems,
   formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
   isSessionCenterNodeExpanded,
+  resolveSessionCenterBotDefaultExpanded,
+  resolveSessionCenterProjectDefaultExpanded,
   resolveSessionCenterProjectExpandKey,
   resolveSessionCenterTabBadgeDisplay,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
@@ -364,23 +365,13 @@ export function SessionCenterSidebar() {
   const showTasks = state.groupingMode === "tasks";
   const showFilters = state.groupingMode !== "recent" && !showProjectList && !showTasks;
   const model = useSessionCenterModel();
-  const tabCounts = useMemo(
-    () =>
-      computeSessionCenterTabCounts({
-        items: model.items,
-        projects: model.projects,
-        bots: model.bots,
-        projectScope: usesDirectProjectList ? "direct-threads" : "grouped",
-      }),
-    [model.bots, model.items, model.projects, usesDirectProjectList],
-  );
+  const recentBadge = resolveSessionCenterTabBadgeDisplay(model.counts);
   const viewportWidth = useSyncExternalStore(
     subscribeViewport,
     readViewportWidth,
     readViewportWidth,
   );
   const sidebarViewSwitcherEnabled = useClientSettings((s) => s.sidebarViewSwitcherEnabled);
-  const sidebarHiddenViewModes = useClientSettings((s) => s.sidebarHiddenViewModes);
   const sidebarSessionCenterMode = useClientSettings((s) => s.sidebarSessionCenterMode);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -406,7 +397,6 @@ export function SessionCenterSidebar() {
     return registerSessionCenterProjectLocateHandler((target) => {
       const placement = resolveSidebarViewModePlacement({
         viewSwitcherEnabled: sidebarViewSwitcherEnabled,
-        hiddenViewModes: sidebarHiddenViewModes,
       });
       const projectsTabHidden = !placement.bottomModes.includes("projects");
       if (!projectsTabHidden && sidebarSessionCenterMode === "inline") {
@@ -418,7 +408,7 @@ export function SessionCenterSidebar() {
       locateProjectInSessionCenter(`${target.environmentId}:${target.projectId}`);
       return true;
     });
-  }, [sidebarHiddenViewModes, sidebarSessionCenterMode, sidebarViewSwitcherEnabled, state.open]);
+  }, [sidebarSessionCenterMode, sidebarViewSwitcherEnabled, state.open]);
 
   // Escape clears search first; otherwise closes a temporary (unpinned) panel.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles Escape dismissal for the Session Center panel
@@ -681,7 +671,10 @@ export function SessionCenterSidebar() {
       project.projectKey,
       options?.ownerBotId,
     );
-    const defaultExpanded = hasActiveFilter || projectItems.some((item) => item.isCurrent);
+    const defaultExpanded = resolveSessionCenterProjectDefaultExpanded({
+      items: projectItems,
+      hasActiveFilter,
+    });
     const expanded = isSessionCenterNodeExpanded({
       key: projectExpandKey,
       defaultExpanded,
@@ -862,11 +855,12 @@ export function SessionCenterSidebar() {
   const renderBotBucket = (
     bucket: SessionCenterBotBucket<(typeof model.bots)[number], SessionCenterProjectEntry>,
   ) => {
-    const defaultExpanded =
-      hasActiveFilter ||
-      bucket.directItems.some((item) => item.isCurrent) ||
-      bucket.crossProjectItems.some((item) => item.isCurrent) ||
-      bucket.scopedProjects.some((p) => p.items.some((item) => item.isCurrent));
+    const defaultExpanded = resolveSessionCenterBotDefaultExpanded({
+      directItems: bucket.directItems,
+      crossProjectItems: bucket.crossProjectItems,
+      scopedProjects: bucket.scopedProjects,
+      hasActiveFilter,
+    });
     const expanded = isSessionCenterNodeExpanded({
       key: bucket.botId,
       defaultExpanded,
@@ -1051,7 +1045,7 @@ export function SessionCenterSidebar() {
   );
 
   const renderRecentGroup = (
-    key: string,
+    key: "attention" | "running" | "unread" | "waiting" | "read",
     title: string,
     dotClassName: string,
     groupItems: ReadonlyArray<SessionCenterItem>,
@@ -1060,15 +1054,31 @@ export function SessionCenterSidebar() {
   ) => {
     if (groupItems.length === 0) return null;
     const grouped = groupActiveTasksWithParents(groupItems, model.parentTaskMetaById);
+    const heading = (
+      <>
+        <span aria-hidden="true" className={cn("size-1.5 rounded-full", dotClassName)} />
+        <span>{title}</span>
+        <span className="font-mono text-[10px] tabular-nums opacity-75">
+          {countLabel ?? groupItems.length}
+        </span>
+      </>
+    );
+    const headingClass =
+      "flex items-center gap-1.5 px-2 pt-1 text-[11px] font-semibold text-sidebar-muted-foreground";
     return (
       <section key={key} className="space-y-1">
-        <div className="flex items-center gap-1.5 px-2 pt-1 text-[11px] font-semibold text-sidebar-muted-foreground">
-          <span aria-hidden="true" className={cn("size-1.5 rounded-full", dotClassName)} />
-          <span>{title}</span>
-          <span className="font-mono text-[10px] tabular-nums opacity-75">
-            {countLabel ?? groupItems.length}
-          </span>
-        </div>
+        {key === "waiting" || key === "read" || state.statusFilter !== "all" ? (
+          <div className={headingClass}>{heading}</div>
+        ) : (
+          <button
+            type="button"
+            className={cn(headingClass, "cursor-pointer hover:text-sidebar-foreground")}
+            data-testid={`session-center-recent-${key}`}
+            onClick={() => setSessionCenterStatusFilter(key)}
+          >
+            {heading}
+          </button>
+        )}
         <div className="space-y-0.5">
           {grouped.map((entry) => {
             if (entry.kind === "item") {
@@ -1286,7 +1296,7 @@ export function SessionCenterSidebar() {
         >
           {sessionCenterGroups.map((id) => {
             const active = state.groupingMode === id;
-            const badge = resolveSessionCenterTabBadgeDisplay(tabCounts[id]);
+            const badge = id === "recent" ? recentBadge : null;
             const summary = badge ? formatSessionCenterCountsSummary(badge.counts, t) : null;
             return (
               <Tooltip key={id} disabled={!summary}>

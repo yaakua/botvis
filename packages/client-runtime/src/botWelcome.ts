@@ -51,7 +51,7 @@ export interface ResolvedBotEmptyWelcomeState<
   readonly introText: string | null;
   readonly starterPrompts: ReadonlyArray<BotWelcomeStarterPrompt>;
   readonly hasAssociatedApp: boolean;
-  readonly embeddedKind: "declarative_schema" | "embedded_app" | null;
+  readonly embeddedKind: "declarative_schema" | null;
   readonly embeddedSystem: TSystem | null;
   readonly systems: ReadonlyArray<TSystem>;
   readonly shouldAutoEnsureChatProfile: boolean;
@@ -222,31 +222,12 @@ export function resolveBotEmptyWelcomeState<
           hasLegacyBoilerplate,
         };
       }
-      if (
-        preferredEmbeddedSystem &&
-        preferredEmbeddedSystem.embeddable &&
-        preferredEmbeddedSystem.status === "running"
-      ) {
-        return {
-          mode: "store_embedded_app",
-          originKind,
-          showIntroText: false,
-          introText: null,
-          starterPrompts: [],
-          hasAssociatedApp: true,
-          embeddedKind: "embedded_app",
-          embeddedSystem: preferredEmbeddedSystem,
-          systems,
-          shouldAutoEnsureChatProfile: false,
-          hasLegacyBoilerplate,
-        };
-      }
       return {
         mode: "store_app_launcher",
         originKind,
         showIntroText: false,
         introText: null,
-        starterPrompts: [],
+        starterPrompts,
         hasAssociatedApp: true,
         embeddedKind: null,
         embeddedSystem: preferredEmbeddedSystem,

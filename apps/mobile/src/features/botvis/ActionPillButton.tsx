@@ -13,6 +13,7 @@ export interface ActionPillButtonProps {
   readonly label: string;
   readonly accessibilityLabel?: string;
   readonly icon?: AppSymbolName;
+  readonly customIcon?: React.ReactNode;
   readonly tone?: "primary" | "secondary";
   readonly size?: "sm" | "md";
   readonly loading?: boolean;
@@ -83,9 +84,12 @@ export function ActionPillButton(props: ActionPillButtonProps) {
       >
         {props.loading ? (
           <AppActivityIndicator colorClassName={iconTintClass} />
-        ) : props.icon ? (
-          <SymbolView name={props.icon} size={iconSize} tintColorClassName={iconTintClass} />
-        ) : null}
+        ) : (
+          (props.customIcon ??
+          (props.icon ? (
+            <SymbolView name={props.icon} size={iconSize} tintColorClassName={iconTintClass} />
+          ) : null))
+        )}
         <Text textRole="caption" numberOfLines={1} className={textClass}>
           {props.label}
         </Text>

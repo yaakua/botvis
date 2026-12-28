@@ -51,6 +51,7 @@
     "test:resource-monitor": "cargo test --locked --manifest-path native/resource-monitor/Cargo.toml",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
+    "build:android:local": "node scripts/build-android-local.mjs",
     "release:botvis": "node scripts/release-botvis-auto.mjs",
     "release:smoke": "node scripts/release-smoke.ts",
     "vm:verify": "node scripts/vm-verify-and-release.mjs --verify-only",

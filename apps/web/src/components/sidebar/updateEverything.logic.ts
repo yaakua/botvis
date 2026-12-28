@@ -26,7 +26,8 @@ export interface UpdateEverythingMachine {
   readonly label: string;
   readonly serverConfig: {
     readonly environment: ServerConfig["environment"];
-    readonly settings: Pick<ServerConfig["settings"], "continueThreadsAfterServerUpdate">;
+    readonly settings: Pick<ServerConfig["settings"], "continueThreadsAfterServerUpdate"> &
+      Partial<Pick<ServerConfig["settings"], "promptInterruptedTasksOnRestart">>;
     readonly managedPolicy?: ServerConfig["managedPolicy"];
   } | null;
   readonly connected: boolean;
@@ -58,7 +59,9 @@ export function collectRestartingMachines(
     return [
       {
         environmentId: machine.environmentId,
-        continuesThreads: config.settings.continueThreadsAfterServerUpdate === true,
+        continuesThreads:
+          config.settings.continueThreadsAfterServerUpdate === true &&
+          config.settings.promptInterruptedTasksOnRestart !== true,
       },
     ];
   });

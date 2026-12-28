@@ -250,9 +250,7 @@ export const discoverClaudeCustomEndpointModels = Effect.fn("discoverClaudeCusto
     const isGetTokenRelay =
       input.relayProvider?.trim().toLowerCase() === "gettoken" ||
       getTokenGateway(input.baseUrl) !== undefined;
-    // GetToken policy: only Claude models run on Claude Code; non-Claude models default to Codex.
-    const effectiveModelFilter: CustomEndpointModelFilter | undefined =
-      input.modelFilter ?? (isGetTokenRelay ? "claude-only" : undefined);
+    const effectiveModelFilter: CustomEndpointModelFilter | undefined = input.modelFilter;
     const getTokenChannelsUrl = isGetTokenRelay
       ? resolveGetTokenModelChannelsUrl(input.baseUrl)
       : undefined;

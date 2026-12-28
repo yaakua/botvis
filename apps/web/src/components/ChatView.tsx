@@ -7,6 +7,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import {
   ACCOUNT_SWITCH_CONTINUATION_PROMPT,
   hasOtherSameDriverProviderAccounts,
+  isUsageLimitBlockedThread,
   resolveNewThreadModelSelectionWithAutoSwitch,
   resolveUsageLimitRecoveryAccountSelection,
 } from "@t3tools/shared/providerAccountSwitch";
@@ -2863,6 +2864,70 @@ export default function ChatView(props: ChatViewProps) {
       settings,
       projectId: activeThreadShell.projectId,
     });
+  const autoContinuingLimitRunRef = useRef<RunId | null>(null);
+  const continueAfterUsageLimitSwitch = useStableCallback(
+    async (
+      nextSelection: ModelSelection,
+      options?: {
+        readonly runId?: RunId;
+        readonly reportError?: boolean;
+      },
+    ) => {
+      if (!activeThreadShell) return;
+      const runId = options?.runId ?? limitRecoveryRun?.runId ?? null;
+      if (runId !== null && autoContinuingLimitRunRef.current === runId) {
+        return;
+      }
+      if (runId !== null) {
+        autoContinuingLimitRunRef.current = runId;
+      }
+      try {
+        // Omit manualContinuationOfRunId so ACP providers start a fresh session with context handoff.
+        const result = await startThreadTurn({
+          environmentId,
+          input: {
+            threadId: activeThreadShell.id,
+            modelSelection: nextSelection,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: ACCOUNT_SWITCH_CONTINUATION_PROMPT,
+              attachments: [],
+            },
+            runtimeMode: activeThreadShell.runtimeMode,
+            interactionMode: activeThreadShell.interactionMode,
+            dispatchMode: "start",
+          },
+        });
+        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        useComposerDraftStore
+          .getState()
+          .setModelSelection(routeThreadRef, nextSelection, { explicit: true });
+      } catch (cause) {
+        if (runId !== null && autoContinuingLimitRunRef.current === runId) {
+          autoContinuingLimitRunRef.current = null;
+        }
+        if (options?.reportError) {
+          toastManager.add({
+            type: "error",
+            title: gt("Could not switch account"),
+            description: thrownErrorMessage(cause, messages) ?? gt("Try again."),
+          });
+          return;
+        }
+        throw cause;
+      }
+    },
+  );
+  const usageLimitAutoContinueBlocked = isUsageLimitBlockedThread({
+    status: serverRuntime?.status,
+    lastErrorClass: serverRuntime?.lastErrorClass,
+    lastErrorCode: serverRuntime?.lastErrorCode,
+    latestRunId: activeThreadShell?.latestRun?.runId,
+    settledOverride: activeThreadShell?.settledOverride,
+    archivedAt: activeThreadShell?.archivedAt,
+    hasPendingRequest: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+  });
   const limitRecoveryBanner =
     limitRecoveryRun !== null && activeThreadShell !== null
       ? usageLimitRecoveryBannerItem(
@@ -2884,27 +2949,9 @@ export default function ChatView(props: ChatViewProps) {
                     instanceId: limitRecoverySiblingAccount.instanceId,
                     model: limitRecoverySiblingAccount.model,
                   };
-                  // Omit manualContinuationOfRunId so ACP providers start a fresh session with context handoff.
-                  const result = await startThreadTurn({
-                    environmentId,
-                    input: {
-                      threadId: activeThreadShell.id,
-                      modelSelection: nextSelection,
-                      message: {
-                        messageId: newMessageId(),
-                        role: "user",
-                        text: ACCOUNT_SWITCH_CONTINUATION_PROMPT,
-                        attachments: [],
-                      },
-                      runtimeMode: activeThreadShell.runtimeMode,
-                      interactionMode: activeThreadShell.interactionMode,
-                      dispatchMode: "start",
-                    },
+                  await continueAfterUsageLimitSwitch(nextSelection, {
+                    runId: limitRecoveryRun.runId,
                   });
-                  if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-                  useComposerDraftStore
-                    .getState()
-                    .setModelSelection(routeThreadRef, nextSelection, { explicit: true });
                 }
               : null,
             onChooseAccount: limitRecoveryHasOtherAccounts
@@ -3294,6 +3341,16 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
+    usageLimitRecovery:
+      usageLimitAutoContinueBlocked && activeThreadShell?.latestRun
+        ? {
+            runId: activeThreadShell.latestRun.runId,
+            blocked: true,
+            canContinue: canSwitchLimitRecoveryAccount && !isSendBusy && !isRevertingCheckpoint,
+            onAutoContinue: (nextSelection, runId) =>
+              continueAfterUsageLimitSwitch(nextSelection, { runId, reportError: true }),
+          }
+        : null,
   });
   const retryFailedProviderRun = (runId: RunId | null) => {
     const failedMessage =

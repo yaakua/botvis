@@ -81,8 +81,8 @@ const SESSION_CENTER_MODE_OPTIONS: ReadonlyArray<{
     value: "hidden",
     labelEn: "Hide reminders",
     labelZh: "隐藏提醒",
-    detailEn: "Hide the dynamic row; Session Center stays in the toolbar.",
-    detailZh: "仅隐藏动态提醒行，工具栏常驻会话中心入口。",
+    detailEn: "Hide the dynamic reminder row.",
+    detailZh: "隐藏动态提醒行。",
   },
 ];
 

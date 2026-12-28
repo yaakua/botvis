@@ -594,6 +594,7 @@ describe("botStorePublisher", () => {
       });
 
       const prepared = prepareStorePackDraft(publisher, {
+        recommendedModelHint: "gpt-6.3-astra",
         mode: "publish",
         botIds: [bot.id],
         slug: "social-pub-pack",
@@ -615,12 +616,14 @@ describe("botStorePublisher", () => {
       });
 
       expect(prepared.readyToSubmit).toBe(true);
+      expect(prepared.recommendedModelHint).toBe("gpt-6.3-astra");
       expect(prepared.summary.dataModelCount).toBe(1);
       expect(prepared.summary.embeddedSystemCount).toBe(1);
 
       // Simulate cloud payload + botvis.dev normalization (unknown fields preserved in templatePayload)
       const sanitized = toCloudStoreManifestPayload({
         schemaVersion: 2,
+        recommendedModelHint: prepared.recommendedModelHint,
         slug: "social-pub-pack",
         name: "社媒视频发布专家",
         version: "1.0.0",
@@ -760,6 +763,7 @@ describe("botStorePublisher", () => {
         acceptPermissions: true,
         autoBindDataModels: true,
       });
+      expect(installed.bots[0]?.defaultModel).toBe("gpt-6.3-astra");
       expect(installed.bots[0]?.uiSurface?.embeddedAppSlug).toBe("social-pub-demo");
 
       const consumerSpaces = consumer.assetHub.executeData(

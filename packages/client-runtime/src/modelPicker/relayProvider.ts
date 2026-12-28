@@ -456,8 +456,7 @@ export function buildUnifiedRelayCatalog<T extends RelayCatalogModelLike>(
 
   const hasCodexBackend = input.models.some((model) => model.driverKind === "codex");
   const hasClaudeBackend = input.models.some((model) => model.driverKind === "claudeAgent");
-  const enforcePreferredDriver =
-    input.relayKind === "gettoken" || (hasCodexBackend && hasClaudeBackend);
+  const enforcePreferredDriver = hasCodexBackend && hasClaudeBackend;
 
   // Pass 1: Deduplicate identical slugs across relay backends.
   const bySlug = new Map<string, T>();
@@ -557,14 +556,11 @@ export function buildUnifiedRelayCatalog<T extends RelayCatalogModelLike>(
         byRoute.set(routeKey, mergeRelayModelMetadata(winner, donor));
       }
 
-      const dedupedRoutes =
-        input.relayKind === "gettoken"
-          ? [...byRoute.values()]
-          : [...byRoute.values()].sort((a, b) => {
-              const aDefault = isDefaultRouteCandidate(a, baseKey) ? 0 : 1;
-              const bDefault = isDefaultRouteCandidate(b, baseKey) ? 0 : 1;
-              return aDefault - bDefault;
-            });
+      const dedupedRoutes = [...byRoute.values()].sort((a, b) => {
+        const aDefault = isDefaultRouteCandidate(a, baseKey) ? 0 : 1;
+        const bDefault = isDefaultRouteCandidate(b, baseKey) ? 0 : 1;
+        return aDefault - bDefault;
+      });
       channelsByBaseModel.set(baseKey, dedupedRoutes);
 
       const representative =

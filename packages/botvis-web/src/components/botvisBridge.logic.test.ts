@@ -1,4 +1,4 @@
-import type { BotUiSurfaceConfig, ManagedSystem } from "@botvis/contracts";
+import type { BotUiSurfaceConfig } from "@botvis/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildWorkbenchExecutionPrompt,
@@ -10,43 +10,6 @@ import {
   sanitizeBridgeResponsePayload,
   validateClientBridgeMessage,
 } from "./botvisBridge.logic.ts";
-
-function makeSystem(overrides: Partial<ManagedSystem> = {}): ManagedSystem {
-  return {
-    id: "sys_crm",
-    botId: "bot_1",
-    slug: "sales-crm",
-    name: "Sales CRM",
-    stack: "botvis-golden-v1",
-    rootDir: "/tmp/sales-crm",
-    schemaName: "app_sales_crm",
-    databaseSecretKey: "botvis/apps/sales-crm/database-url",
-    mcpTokenSecretKey: "botvis/apps/sales-crm/mcp-token",
-    buildCommand: "npm run build",
-    startCommand: "node runtime/boot.mjs",
-    healthPath: "/health",
-    mcpPath: "/mcp",
-    port: 19101,
-    pid: 12345,
-    status: "running",
-    reattached: false,
-    embeddable: true,
-    autoStart: true,
-    lanExposed: false,
-    lanPasscodeEnabled: false,
-    mcpAccessPolicy: "workspace",
-    mcpAllowedBotIds: [],
-    discoveredTools: [],
-    proxyBasePath: "/api/extensions/botvis.core/apps/sales-crm",
-    lanUrls: [],
-    lastError: null,
-    lastHealthAt: null,
-    startedAt: null,
-    createdAt: "2026-12-23T00:00:00.000Z",
-    updatedAt: "2026-12-23T00:00:00.000Z",
-    ...overrides,
-  };
-}
 
 describe("P3-1 uiSurface resolution & controlled botvisBridge security", () => {
   it("resolves declarative_schema, embedded_app, and fallback chat modes accurately", () => {
@@ -70,7 +33,7 @@ describe("P3-1 uiSurface resolution & controlled botvisBridge security", () => {
       },
     };
 
-    const resolvedDecl = resolveBotUiSurface(declarativeSurface, []);
+    const resolvedDecl = resolveBotUiSurface(declarativeSurface);
     expect(resolvedDecl.hasCustomSurface).toBe(true);
     expect(resolvedDecl.defaultView).toBe("workspace_app");
     expect(resolvedDecl.kind).toBe("declarative_schema");
@@ -92,21 +55,12 @@ describe("P3-1 uiSurface resolution & controlled botvisBridge security", () => {
       kind: "embedded_app",
       embeddedAppSlug: "sales-crm",
     };
-    const resolvedEmb = resolveBotUiSurface(embeddedSurface, [makeSystem()]);
-    expect(resolvedEmb.hasCustomSurface).toBe(true);
-    // Legacy "split" configs normalize to full-width workspace_app with right-side chat drawer
-    expect(resolvedEmb.defaultView).toBe("workspace_app");
-    expect(resolvedEmb.kind).toBe("embedded_app");
-    expect(resolvedEmb.embeddedSystem?.slug).toBe("sales-crm");
-
-    // Fallback: no explicit uiSurface, but running embeddable system enables view switcher (default chat)
-    const fallback = resolveBotUiSurface(null, [makeSystem()]);
-    expect(fallback.hasCustomSurface).toBe(true);
-    expect(fallback.defaultView).toBe("chat");
-    expect(fallback.embeddedSystem?.slug).toBe("sales-crm");
+    const resolvedEmb = resolveBotUiSurface(embeddedSurface);
+    expect(resolvedEmb.hasCustomSurface).toBe(false);
+    expect(resolvedEmb.defaultView).toBe("chat");
 
     // Plain chat Bot with no systems
-    const plain = resolveBotUiSurface(null, []);
+    const plain = resolveBotUiSurface(null);
     expect(plain.hasCustomSurface).toBe(false);
     expect(plain.defaultView).toBe("chat");
   });

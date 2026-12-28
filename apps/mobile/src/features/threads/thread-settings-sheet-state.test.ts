@@ -1170,8 +1170,56 @@ describe("thread settings sheet state", () => {
     });
     expect(gtCatalog.models.map((m) => m.selection.model)).toEqual(["gpt-5.4"]);
     expect(gtCatalog.channelsByBaseModel.get("gpt-5.4")?.map((m) => m.channelLabel)).toEqual([
-      "Fast",
       "Standard",
+      "Fast",
+    ]);
+
+    // Single-backend GetToken preserves multi-vendor families just like Botvis.
+    const gtClaudeOnlyBackendGpt: ModelOption = {
+      ...modelOption("gpt-6.3-astra"),
+      key: "claudeAgent:gpt-6.3-astra",
+      label: "GPT-6.3-Astra",
+      providerKey: "claudeAgent",
+      providerLabel: "GetToken",
+      providerDriver: "claudeAgent",
+      relayProvider: "gettoken",
+      channelRouteKey: "default",
+      channelLabel: "特惠渠道",
+      isDefaultChannel: true,
+      selection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "gpt-6.3-astra" },
+    };
+    const gtClaudeOnlyBackendClaude: ModelOption = {
+      ...modelOption("claude-opus-5-5"),
+      key: "claudeAgent:claude-opus-5-5",
+      label: "Claude Opus 5.5",
+      providerKey: "claudeAgent",
+      providerLabel: "GetToken",
+      providerDriver: "claudeAgent",
+      relayProvider: "gettoken",
+      channelRouteKey: "claude-stable",
+      channelLabel: "稳定渠道",
+      isDefaultChannel: true,
+      selection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" },
+    };
+    const [singleBackendGetTokenAgent] = groupProviderGroupsByAgent([
+      {
+        providerKey: "claudeAgent",
+        providerLabel: "GetToken",
+        relayProvider: "gettoken",
+        models: [gtClaudeOnlyBackendClaude, gtClaudeOnlyBackendGpt],
+      },
+    ]);
+    const singleGtCatalog = buildRelayCatalogModels({
+      agent: singleBackendGetTokenAgent!,
+      activeModelSelection: null,
+    });
+    expect(singleGtCatalog.models.map((m) => m.selection.model)).toEqual([
+      "claude-opus-5-5",
+      "gpt-6.3-astra",
+    ]);
+    expect([...buildModelFamilyCounts(singleGtCatalog.models).entries()]).toEqual([
+      ["anthropic", 1],
+      ["openai", 1],
     ]);
   });
 

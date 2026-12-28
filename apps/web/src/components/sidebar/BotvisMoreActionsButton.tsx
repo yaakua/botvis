@@ -3,7 +3,7 @@ import {
   openBotvisSessionCenter,
   openBotvisWelcomeOnboarding,
 } from "@botvis/web";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { memo } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
@@ -11,14 +11,12 @@ import { useIssuesShown } from "~/issuesSetting/issuesShown";
 import { hasBotvisFeature } from "~/product/ProductSlots";
 import { productSurface } from "~/product/productFlags";
 import { SidebarNotifications } from "~/sidebarNotifications/SidebarNotifications";
-import { setSidebarViewMode, useSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
-import { resolveSidebarViewModePlacement } from "~/sidebarViewMode/sidebarViewVisibility";
+import { useSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
 import { useIssuesSupported, usePullRequestsSupported } from "~/state/environments";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { useSidebar } from "../ui/sidebar";
 import { BotvisSidebarMoreMenu } from "./BotvisSidebarMoreMenu";
-import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarHostMenuSection, useSidebarHostSwitcherController } from "./SidebarHostSwitcher";
 
 export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
@@ -31,32 +29,14 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
   readonly onBackdrop?: boolean;
 }) {
   const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
-  const pathname = useLocation({ select: (location) => location.pathname });
-  const { isMobile, setOpen, setOpenMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesShown = useIssuesShown();
   const issuesSupported = useIssuesSupported() && issuesShown;
   const assetHubEnabled = useSidebarAssetHubEnabled();
-  const sidebarSessionCenterMode = useClientSettings(
-    (settings) => settings.sidebarSessionCenterMode,
-  );
-  const sidebarRecentSessionsEnabled = useClientSettings(
-    (settings) => settings.sidebarRecentSessionsEnabled,
-  );
-  const showSessionCenterEntry =
-    sidebarSessionCenterMode === "hidden" || !sidebarRecentSessionsEnabled;
   const sidebarHostSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarHostSwitcherEnabled,
   );
-  const sidebarViewSwitcherEnabled = useClientSettings(
-    (settings) => settings.sidebarViewSwitcherEnabled,
-  );
-  const sidebarHiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
-  const { moreMenuModes } = resolveSidebarViewModePlacement({
-    viewSwitcherEnabled: sidebarViewSwitcherEnabled,
-    hiddenViewModes: sidebarHiddenViewModes,
-  });
 
   const hostController = useSidebarHostSwitcherController();
 
@@ -164,8 +144,6 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
       pullRequestsSupported={pullRequestsSupported}
       issuesSupported={issuesSupported}
       assetHubEnabled={assetHubEnabled}
-      moreMenuViewModes={moreMenuModes}
-      showSessionCenterEntry={showSessionCenterEntry}
       showRecentSessionsEntry
       showHostSwitcherEntry={!sidebarHostSwitcherEnabled}
       hostSwitcherSection={
@@ -173,17 +151,6 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
           <SidebarHostMenuSection controller={hostController} onCloseMenu={close} />
         ) : undefined
       }
-      onSelectViewMode={(mode) => {
-        setSidebarViewMode(mode);
-        if (isMobile) {
-          setOpenMobile(true);
-        } else {
-          setOpen(true);
-        }
-        if (isSidebarUtilityPage(pathname)) {
-          void navigateToMainApp();
-        }
-      }}
       onOpenSessionCenter={handleOpenSessionCenter}
       onOpenRecentSessions={handleOpenRecentSessions}
       onNavigateEnvironments={handleEnvironmentsClick}

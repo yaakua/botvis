@@ -1,3 +1,5 @@
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
+
 export type StoreCategoryFilter =
   | "all"
   | "media"
@@ -1744,4 +1746,91 @@ export function describeStoreSlotBindingSummary(
     isSameDomainFallback: false,
     isCrossDomain: Boolean(binding.isCrossDomainOverride),
   };
+}
+
+type StoreUpdateCatalog = {
+  readonly items: ReadonlyArray<
+    Pick<CloudStoreListingLike, "id" | "slug" | "latestVersion" | "status">
+  >;
+  readonly localLinks: ReadonlyArray<{ role: string; slug: string; version: string }>;
+  readonly remoteError: string | null;
+};
+
+export function storeUpdateAvailable(
+  installed: string | null | undefined,
+  latest: string | undefined,
+) {
+  if (!installed || !latest || installed === latest) return false;
+  if (parseSemver(installed) && parseSemver(latest))
+    return compareSemverVersions(latest, installed) > 0;
+  return true;
+}
+
+export function countStoreUpdates(
+  catalog: StoreUpdateCatalog,
+  packs: readonly StoreInstalledPackLike[],
+) {
+  const installed = new Map(
+    catalog.localLinks
+      .filter((link) => link.role === "installed")
+      .map((link) => [link.slug, link.version]),
+  );
+  const updates = new Set<string>();
+  for (const item of catalog.items) {
+    if (item.status !== "published") continue;
+    const pack = findMatchingInstalledStorePack(
+      { source: "cloud", storeSlug: item.slug, storeListingId: item.id },
+      packs,
+    );
+    if (storeUpdateAvailable(pack?.version ?? installed.get(item.slug), item.latestVersion))
+      updates.add(item.id);
+  }
+  return updates.size;
+}
+
+// @effect-diagnostics-next-line globalDate:off - Shared browser and native foreground cache, outside an Effect runtime.
+const badgeTime = () => Date.now();
+const storeBadges = new Map<string, { count: number; checkedAt: number }>();
+const badgeListeners = new Set<() => void>();
+
+export function subscribeStoreUpdates(listener: () => void) {
+  badgeListeners.add(listener);
+  return () => {
+    badgeListeners.delete(listener);
+  };
+}
+
+export function getStoreUpdateCount(id: string | null) {
+  return id ? (storeBadges.get(id)?.count ?? 0) : 0;
+}
+
+export function syncStoreUpdates(
+  id: string,
+  catalog: StoreUpdateCatalog,
+  packs: readonly StoreInstalledPackLike[],
+) {
+  if (catalog.remoteError) return;
+  const count = countStoreUpdates(catalog, packs);
+  const previous = getStoreUpdateCount(id);
+  storeBadges.set(id, { count, checkedAt: badgeTime() });
+  if (previous !== count) for (const listener of badgeListeners) listener();
+}
+
+export async function refreshStoreUpdates(
+  id: string,
+  load: () => Promise<readonly [StoreUpdateCatalog, readonly StoreInstalledPackLike[]]>,
+) {
+  const previous = storeBadges.get(id);
+  if (previous && badgeTime() - previous.checkedAt < 15 * 60_000) return;
+  const pending = { count: previous?.count ?? 0, checkedAt: badgeTime() };
+  storeBadges.set(id, pending);
+  try {
+    const [catalog, packs] = await load();
+    // A store refresh after an install or update takes precedence over an older background request.
+    if (storeBadges.get(id) !== pending) return;
+    if (catalog.remoteError) pending.checkedAt = 0;
+    else syncStoreUpdates(id, catalog, packs);
+  } catch {
+    if (storeBadges.get(id) === pending) pending.checkedAt = 0;
+  }
 }

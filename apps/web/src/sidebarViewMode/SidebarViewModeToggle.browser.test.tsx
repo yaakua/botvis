@@ -11,6 +11,13 @@ import { resetSidebarViewModeForTest, setSidebarViewUnreadCounts } from "./sideb
 
 it("moves focus with the selected view and advances once per horizontal gesture", async () => {
   resetSidebarViewModeForTest();
+  using _reset = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    sidebarViewSwitcherEnabled: true,
+  });
   await using screen = await render(
     <ul>
       <SidebarViewModeToggle />
@@ -37,6 +44,13 @@ it("moves focus with the selected view and advances once per horizontal gesture"
 
 it("displays completion progress ratios while work is running and totals once finished", async () => {
   resetSidebarViewModeForTest();
+  using _reset = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    sidebarViewSwitcherEnabled: true,
+  });
   setSidebarViewUnreadCounts({
     bots: { pendingApproval: 0, running: 1, unread: 2 },
     projects: { pendingApproval: 0, running: 3, unread: 0 },
@@ -69,7 +83,7 @@ it("displays completion progress ratios while work is running and totals once fi
   resetSidebarViewModeForTest();
 });
 
-it("hides individual bottom tabs and hides the bar entirely when disabled or fewer than two tabs remain", async () => {
+it("shows all three tabs when enabled and hides the bar when disabled", async () => {
   resetSidebarViewModeForTest();
   using _reset = {
     [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
@@ -77,18 +91,17 @@ it("hides individual bottom tabs and hides the bar entirely when disabled or few
 
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
+    sidebarViewSwitcherEnabled: true,
     sidebarHiddenViewModes: ["tasks"],
   });
-  await using partialScreen = await render(
+  await using enabledScreen = await render(
     <ul>
       <SidebarViewModeToggle />
     </ul>,
   );
-  await expect.element(partialScreen.getByTestId("sidebar-view-mode-bots")).toBeVisible();
-  await expect.element(partialScreen.getByTestId("sidebar-view-mode-projects")).toBeVisible();
-  expect(
-    partialScreen.container.querySelector('[data-testid="sidebar-view-mode-tasks"]'),
-  ).toBeNull();
+  await expect.element(enabledScreen.getByTestId("sidebar-view-mode-bots")).toBeVisible();
+  await expect.element(enabledScreen.getByTestId("sidebar-view-mode-projects")).toBeVisible();
+  await expect.element(enabledScreen.getByTestId("sidebar-view-mode-tasks")).toBeVisible();
 
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -100,22 +113,17 @@ it("hides individual bottom tabs and hides the bar entirely when disabled or few
     </ul>,
   );
   expect(hiddenScreen.container.querySelector("[data-sidebar-view-switcher]")).toBeNull();
-
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    sidebarViewSwitcherEnabled: true,
-    sidebarHiddenViewModes: ["projects", "tasks"],
-  });
-  await using singleTabHiddenScreen = await render(
-    <ul>
-      <SidebarViewModeToggle />
-    </ul>,
-  );
-  expect(singleTabHiddenScreen.container.querySelector("[data-sidebar-view-switcher]")).toBeNull();
 });
 
 it("keeps compact rail badges inline beside icons without overlapping them", async () => {
   resetSidebarViewModeForTest();
+  using _reset = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    sidebarViewSwitcherEnabled: true,
+  });
   setSidebarViewUnreadCounts({
     bots: { pendingApproval: 0, running: 2, unread: 0 },
     projects: { pendingApproval: 0, running: 2, unread: 0 },
@@ -149,6 +157,13 @@ it("keeps compact rail badges inline beside icons without overlapping them", asy
 
 it("moves status badges to tab corners when narrow and restores them inline when wide", async () => {
   resetSidebarViewModeForTest();
+  using _reset = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    sidebarViewSwitcherEnabled: true,
+  });
   setSidebarViewUnreadCounts({
     bots: { pendingApproval: 0, running: 2, unread: 0 },
     projects: { pendingApproval: 0, running: 3, unread: 0 },
@@ -174,49 +189,4 @@ it("moves status badges to tab corners when narrow and restores them inline when
   await expect.element(projectsBadge).toHaveAttribute("data-badge-layout", "inline");
 
   resetSidebarViewModeForTest();
-});
-
-it("hides individual bottom tabs and hides the bar entirely when disabled or fewer than two tabs remain", async () => {
-  resetSidebarViewModeForTest();
-  using _reset = {
-    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
-  };
-
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    sidebarHiddenViewModes: ["tasks"],
-  });
-  await using partialScreen = await render(
-    <ul>
-      <SidebarViewModeToggle />
-    </ul>,
-  );
-  await expect.element(partialScreen.getByTestId("sidebar-view-mode-bots")).toBeVisible();
-  await expect.element(partialScreen.getByTestId("sidebar-view-mode-projects")).toBeVisible();
-  expect(
-    partialScreen.container.querySelector('[data-testid="sidebar-view-mode-tasks"]'),
-  ).toBeNull();
-
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    sidebarViewSwitcherEnabled: false,
-  });
-  await using hiddenScreen = await render(
-    <ul>
-      <SidebarViewModeToggle />
-    </ul>,
-  );
-  expect(hiddenScreen.container.querySelector("[data-sidebar-view-switcher]")).toBeNull();
-
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    sidebarViewSwitcherEnabled: true,
-    sidebarHiddenViewModes: ["projects", "tasks"],
-  });
-  await using singleTabHiddenScreen = await render(
-    <ul>
-      <SidebarViewModeToggle />
-    </ul>,
-  );
-  expect(singleTabHiddenScreen.container.querySelector("[data-sidebar-view-switcher]")).toBeNull();
 });

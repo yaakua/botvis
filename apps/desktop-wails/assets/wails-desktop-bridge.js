@@ -501,7 +501,7 @@
     setRunningTasksState: (state) =>
       ipcPost(
         "setRunningTasksState",
-        state || { confirmQuitWithRunningTasks: true, tasks: [] },
+        state || { confirmQuitWithRunningTasks: false, tasks: [] },
       ).then(() => undefined),
     getInterruptedTasks: () => ipcPost("getInterruptedTasks"),
     clearInterruptedTasks: () => ipcPost("clearInterruptedTasks").then(() => undefined),

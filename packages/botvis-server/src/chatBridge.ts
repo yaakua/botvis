@@ -43,6 +43,7 @@ import {
   resolvePrimaryThenFallbackScheduleSelection,
   resolveScheduleFallbackRetrySelection,
 } from "../../shared/src/fallbackModelConflict.ts";
+import { resolveBotInitialModel } from "../../shared/src/botModel.ts";
 import { isProviderRateLimited, usageWindowAppliesToModel } from "../../shared/src/usageLimits.ts";
 import { extractSubagentActivityFromThread } from "../../shared/src/subagentSteps.ts";
 import * as DateTime from "effect/DateTime";
@@ -640,6 +641,18 @@ export function resolveHostModelSelection(
   const requestedModel = executorSpec.model?.trim();
   const hasExplicitRequest = Boolean(requestedInstanceId || requestedProvider || requestedModel);
 
+  if (!hasExplicitRequest && bot) {
+    const initial = resolveBotInitialModel(providers, bot, systemDefaultSelection, nowMs);
+    if (initial) {
+      const provider = providers.find((p) => p.instanceId === initial.instanceId)!;
+      return {
+        modelSelection: initial,
+        providerId: normalizeProviderId(provider.driver),
+        instanceId: initial.instanceId,
+        model: initial.model,
+      };
+    }
+  }
   const defaults = hasExplicitRequest ? null : bot;
   const effectiveInstanceId = requestedInstanceId || defaults?.defaultInstanceId?.trim();
   const effectiveProvider =

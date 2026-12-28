@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -58,6 +59,7 @@ const environmentId = EnvironmentId.make("environment-local");
 const cursor = ProviderInstanceId.make("cursor");
 const stored = createModelSelection(cursor, "claude-opus-5-5", [{ id: "effort", value: "medium" }]);
 
+const antigravity = ProviderInstanceId.make("antigravity");
 const providers: ReadonlyArray<ServerProvider> = [
   {
     instanceId: cursor,
@@ -72,6 +74,19 @@ const providers: ReadonlyArray<ServerProvider> = [
     slashCommands: [],
     skills: [],
   },
+  {
+    instanceId: antigravity,
+    driver: ProviderDriverKind.make("antigravity"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug: "gemini-4-helium", name: "Gemini Helium", isCustom: false, capabilities: {} }],
+    slashCommands: [],
+    skills: [],
+  },
 ];
 
 // The hook reads only the thread's identity and stored selection.
@@ -82,7 +97,10 @@ function cursorThread(id: string) {
 function Picker(props: {
   thread: EnvironmentThreadShell;
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
+  instanceId?: ProviderInstanceId;
   model?: string;
+  selectOptions?: { focusComposer?: boolean; autoContinue?: boolean; ignoreDraftContent?: boolean };
+  usageLimitRecovery?: Parameters<typeof useComposerSelection>[0]["usageLimitRecovery"];
   composerDraftTarget?: ComposerThreadTarget;
   isLocalDraftThread?: boolean;
 }) {
@@ -105,11 +123,18 @@ function Picker(props: {
     setPendingServerThreadEnvModeEntry: () => {},
     setPendingServerThreadStartFromOriginByThreadId: () => {},
     scheduleComposerFocus: () => {},
+    usageLimitRecovery: props.usageLimitRecovery ?? null,
   });
   return (
     <button
       type="button"
-      onClick={() => onProviderModelSelectStable(cursor, props.model ?? stored.model)}
+      onClick={() =>
+        onProviderModelSelectStable(
+          props.instanceId ?? cursor,
+          props.model ?? stored.model,
+          props.selectOptions,
+        )
+      }
     >
       Pick the model
     </button>
@@ -235,5 +260,116 @@ it("stores model picks under composerDraftTarget for unregistered bot draft IDs"
     expect(draft?.modelSelectionExplicit).toBe(true);
     expect(draft?.activeProvider).toBe(cursor);
     expect(draft?.modelSelectionByProvider[cursor]?.model).toBe("auto-smart");
+  });
+});
+
+it("auto-continues when switching to a healthy agent on a usage-limit-blocked thread", async () => {
+  const { setModelSelection } = setup();
+  const onAutoContinue = vi.fn(async () => {});
+  const thread = cursorThread("thread-limit-auto-continue");
+  const runId = RunId.make("run-limited-1");
+  await using _screen = await render(
+    <Picker
+      thread={thread}
+      runtime={null}
+      instanceId={antigravity}
+      model="gemini-4-helium"
+      usageLimitRecovery={{ runId, blocked: true, canContinue: true, onAutoContinue }}
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+
+  await vi.waitFor(() => {
+    expect(onAutoContinue).toHaveBeenCalledWith(
+      { instanceId: antigravity, model: "gemini-4-helium" },
+      runId,
+    );
+  });
+  expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+it("skips auto-continue when the composer has unsent text unless triggered from the account chooser", async () => {
+  setup();
+  const onAutoContinue = vi.fn(async () => {});
+  const thread = cursorThread("thread-limit-draft-text");
+  const target = scopeThreadRef(environmentId, thread.id);
+  const runId = RunId.make("run-limited-2");
+  useComposerDraftStore.getState().setPrompt(target, "follow-up question");
+  await using screen = await render(
+    <Picker
+      thread={thread}
+      runtime={null}
+      instanceId={antigravity}
+      model="gemini-4-helium"
+      usageLimitRecovery={{ runId, blocked: true, canContinue: true, onAutoContinue }}
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+  expect(onAutoContinue).not.toHaveBeenCalled();
+
+  await screen.rerender(
+    <Picker
+      thread={thread}
+      runtime={null}
+      instanceId={antigravity}
+      model="gemini-4-helium"
+      selectOptions={{ ignoreDraftContent: true }}
+      usageLimitRecovery={{ runId, blocked: true, canContinue: true, onAutoContinue }}
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+  await vi.waitFor(() => {
+    expect(onAutoContinue).toHaveBeenCalledWith(
+      { instanceId: antigravity, model: "gemini-4-helium" },
+      runId,
+    );
+  });
+});
+
+it("does not auto-continue when autoContinue is disabled for multi-model toggling", async () => {
+  setup();
+  const onAutoContinue = vi.fn(async () => {});
+  const thread = cursorThread("thread-limit-multimodel");
+  const runId = RunId.make("run-limited-3");
+  await using _screen = await render(
+    <Picker
+      thread={thread}
+      runtime={null}
+      instanceId={antigravity}
+      model="gemini-4-helium"
+      selectOptions={{ focusComposer: false, autoContinue: false }}
+      usageLimitRecovery={{ runId, blocked: true, canContinue: true, onAutoContinue }}
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+  expect(onAutoContinue).not.toHaveBeenCalled();
+});
+
+it("auto-continues when re-picking an already-drafted healthy agent on a blocked thread", async () => {
+  setup();
+  const onAutoContinue = vi.fn(async () => {});
+  const thread = cursorThread("thread-limit-repick-draft");
+  const target = scopeThreadRef(environmentId, thread.id);
+  const runId = RunId.make("run-limited-4");
+  useComposerDraftStore
+    .getState()
+    .setModelSelection(target, createModelSelection(antigravity, "gemini-4-helium"), {
+      explicit: true,
+    });
+  await using _screen = await render(
+    <Picker
+      thread={thread}
+      runtime={null}
+      instanceId={antigravity}
+      model="gemini-4-helium"
+      usageLimitRecovery={{ runId, blocked: true, canContinue: true, onAutoContinue }}
+    />,
+  );
+  await page.getByRole("button", { name: "Pick the model" }).click();
+  await vi.waitFor(() => {
+    expect(onAutoContinue).toHaveBeenCalledWith(
+      { instanceId: antigravity, model: "gemini-4-helium" },
+      runId,
+    );
   });
 });

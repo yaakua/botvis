@@ -4536,8 +4536,6 @@ export class BotvisGatewayService {
       starterPrompts: bot.starterPrompts ?? [],
       highlights: overrides?.highlights ?? [],
       linkedCapabilities: overrides?.linkedCapabilities ?? [],
-      defaultProvider: bot.defaultProvider ?? "codex",
-      defaultModel: bot.defaultModel ?? "",
       permissionMode: "approval_required" as PermissionMode,
       memoryPolicy: bot.memoryPolicy ?? {
         autoRecordRoutineFacts: true,
@@ -4923,6 +4921,7 @@ export class BotvisGatewayService {
       ...(input.i18n ? { i18n: input.i18n } : {}),
       templatePayload: {
         ...templatePayload,
+        recommendedModelHint: input.recommendedModelHint,
         ...(input.i18n ? { i18n: input.i18n } : {}),
         ...(input.demoVideo ? { demoVideo: input.demoVideo } : {}),
       },
@@ -4992,9 +4991,10 @@ export class BotvisGatewayService {
     if (input.version?.trim()) body.version = input.version.trim();
     if (input.changelog?.trim()) body.changelog = input.changelog.trim();
     if (input.i18n) body.i18n = input.i18n;
-    if (templatePayload || input.i18n || input.demoVideo) {
+    if (templatePayload || input.i18n || input.demoVideo || input.recommendedModelHint) {
       body.templatePayload = {
         ...templatePayload,
+        recommendedModelHint: input.recommendedModelHint,
         ...(input.i18n ? { i18n: input.i18n } : {}),
         ...(input.demoVideo ? { demoVideo: input.demoVideo } : {}),
       };

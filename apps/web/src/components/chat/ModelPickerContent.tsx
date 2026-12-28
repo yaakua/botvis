@@ -643,7 +643,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ) => void)
     | undefined;
   /** Applies an account switch inside a docked picker without moving focus away from the picker. */
-  onAccountSwitch?: (instanceId: ProviderInstanceId, model: string) => void;
+  onAccountSwitch?: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    options?: { readonly fromAccountChooser?: boolean },
+  ) => void;
   /** Opens directly on this provider instance (e.g. usage-limit recovery account chooser). */
   initialInstanceId?: ProviderInstanceId | undefined;
   /** Preferred model slug when switching accounts away from another draft provider. */
@@ -1131,7 +1135,15 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     if (nextInstanceId !== props.activeInstanceId) {
       const targetSlug = resolveTargetModelForInstance(nextInstanceId);
       if (targetSlug) {
-        (props.onAccountSwitch ?? onInstanceModelChange)(nextInstanceId, targetSlug);
+        if (props.onAccountSwitch) {
+          props.onAccountSwitch(
+            nextInstanceId,
+            targetSlug,
+            applyForAccountChooser ? { fromAccountChooser: true } : undefined,
+          );
+        } else {
+          onInstanceModelChange(nextInstanceId, targetSlug);
+        }
       }
     }
     if (applyForAccountChooser) {
@@ -1637,7 +1649,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             ? relay === "gettoken"
               ? "max-w-136"
               : "max-w-126"
-            : "max-w-90",
+            : widePicker && relay === "gettoken"
+              ? "max-w-108"
+              : "max-w-90",
           props.docked ? "max-sm:h-56 max-sm:w-full max-sm:max-w-none" : "max-h-86.5",
           props.docked && familyCounts.size > 1 && "max-sm:w-[min(24rem,calc(100vw-1.5rem))]",
         )}
@@ -2088,7 +2102,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                             <span className="truncate">
                               {getTokenLabel(route) ?? gt("Default")}
                             </span>
-                            {route.isDefaultChannel && relay === "botvis" ? (
+                            {route.isDefaultChannel &&
+                            (relay === "botvis" || relay === "gettoken") ? (
                               <span className="shrink-0 rounded border border-border/70 bg-muted/70 px-1 py-0 text-3xs font-medium text-muted-foreground">
                                 {gt("Default")}
                               </span>

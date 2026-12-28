@@ -120,10 +120,8 @@ export function SidebarViewModeToggle() {
   const compact = useSidebarCompact();
   const tooltipSide = useSidebarFooterTooltipSide();
   const viewSwitcherEnabled = useClientSettings((settings) => settings.sidebarViewSwitcherEnabled);
-  const hiddenViewModes = useClientSettings((settings) => settings.sidebarHiddenViewModes);
   const { bottomModes, showBottomBar } = resolveSidebarViewModePlacement({
     viewSwitcherEnabled,
-    hiddenViewModes,
   });
   const bindSwipe = createSwipeBinder(bottomModes);
   const tablistRef = useRef<HTMLDivElement | null>(null);

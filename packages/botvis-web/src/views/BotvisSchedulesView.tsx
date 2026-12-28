@@ -48,11 +48,13 @@ import {
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { useOptionalSidebar } from "~/components/ui/sidebar";
+import { getClientSettings } from "~/hooks/useSettings";
 import {
   resolveSidebarCategoryBadgeDisplay,
   setSidebarViewMode,
   useSidebarViewUnreadCounts,
 } from "~/sidebarViewMode/sidebarViewMode";
+import { openSessionCenter } from "../components/sessionCenterStore.ts";
 import { Empty, EmptyHeader, EmptyDescription, EmptyMedia } from "~/components/ui/empty";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
@@ -1127,7 +1129,11 @@ export function BotvisSchedulesContent({
         variant="outline"
         data-testid="schedules-open-execution-records"
         onClick={() => {
-          setSidebarViewMode("tasks");
+          if (getClientSettings().sidebarViewSwitcherEnabled) {
+            setSidebarViewMode("tasks");
+          } else {
+            openSessionCenter({ groupingMode: "tasks", statusFilter: "all" });
+          }
           if (optionalSidebar) {
             if (optionalSidebar.isMobile) {
               optionalSidebar.setOpenMobile(true);

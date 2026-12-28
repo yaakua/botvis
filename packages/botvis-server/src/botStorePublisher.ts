@@ -439,6 +439,7 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
     permissions,
     os: manifest.os.length > 0 ? [...manifest.os] : ["darwin", "win32", "linux"],
     recommendedModelTier: manifest.recommendedModelTier,
+    recommendedModelHint: manifest.recommendedModelHint,
     capabilitySlots,
     ...(manifest.dataModels && manifest.dataModels.length > 0
       ? { dataModels: manifest.dataModels }
@@ -630,6 +631,7 @@ export function buildStorePublishGuideMarkdown(): string {
     "3. **Cloud Media Hosting (R2 & ImgTo.link)**:",
     "   - To host a local poster/screenshot/video, call `botvis_store_upload_media` (tries Bot Store cloud upload -> Cloudflare R2 from Secret Vault/env -> ImgTo.link API).",
     "   - If an `imgto-link` MCP server is connected in this session (e.g. `upload_image`), you may also upload cover/screenshot images directly via `imgto-link` and pass the returned `https://` URL into `demoVideo.posterUrl`.",
+    "For every publish or update, confirm the default model with the publisher. Pass its exact slug from botvis_store_status.botvisModels as recommendedModelHint to botvis_store_prepare_pack.",
     "4. **Store Protection & Privacy**: Protected store-installed AI Apps (`protectionMode: store_protected`) cannot be re-published. Always run `botvis_store_prepare_pack` so personal paths, secrets, emails, and private project names are sanitized and security-audited before submission.",
     "",
     "## Workflow A · First-Time Publish (首次上架)",
@@ -1125,6 +1127,7 @@ export async function inspectBotsForStorePublish(
 }
 
 export interface PrepareStorePackInput {
+  readonly recommendedModelHint?: string | undefined;
   readonly mode: "publish" | "update";
   readonly botIds: ReadonlyArray<string>;
   readonly cloudSlug?: string | undefined;
@@ -1212,6 +1215,7 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
 
   const manifest: BotPackManifestV2 = {
     ...sanitized.manifest,
+    recommendedModelHint: input.recommendedModelHint?.trim(),
     permissions: {
       ...sanitized.manifest.permissions,
       outboundDomains: mergedDomains,
@@ -1240,6 +1244,7 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     kind: manifest.kind,
     category: manifest.category,
     avatar: manifest.avatar,
+    recommendedModelHint: manifest.recommendedModelHint,
     abstractedModelTier: sanitized.abstractedModelTier,
     detectedCapabilities: sanitized.detectedCapabilities,
     detectedSecrets: sanitized.detectedSecrets,

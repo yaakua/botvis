@@ -116,7 +116,7 @@ describe("restoring V2 settings", () => {
       sidebarSessionCenterMode: "hidden",
       sidebarRecentSessionsEnabled: false,
       sidebarHostSwitcherEnabled: true,
-      sidebarViewSwitcherEnabled: false,
+      sidebarViewSwitcherEnabled: true,
       sidebarHiddenViewModes: ["projects", "tasks"],
     };
     await using screen = await renderRestore();
@@ -135,7 +135,7 @@ describe("restoring V2 settings", () => {
       sidebarSessionCenterMode: "status_bar",
       sidebarRecentSessionsEnabled: true,
       sidebarHostSwitcherEnabled: false,
-      sidebarViewSwitcherEnabled: true,
+      sidebarViewSwitcherEnabled: false,
       sidebarHiddenViewModes: [],
     });
   });
