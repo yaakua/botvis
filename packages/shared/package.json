@@ -691,6 +691,10 @@
       "types": "./src/subagentSteps.ts",
       "import": "./src/subagentSteps.ts"
     },
+    "./botvisProactive": {
+      "types": "./src/botvisProactive.ts",
+      "import": "./src/botvisProactive.ts"
+    },
     "./botvisAutoMemory": {
       "types": "./src/botvisAutoMemory.ts",
       "import": "./src/botvisAutoMemory.ts"

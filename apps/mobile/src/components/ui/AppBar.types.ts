@@ -48,6 +48,13 @@ export interface AppBarMenu {
   readonly items: ReadonlyArray<AppBarMenuItem>;
 }
 
+export interface AppBarPillAction {
+  readonly label: string;
+  readonly accessibilityLabel: string;
+  readonly icon: AppSymbolName;
+  readonly onPress: () => void;
+}
+
 export interface AppBarConfirm {
   readonly label: string;
   readonly onPress: () => void;
@@ -78,6 +85,8 @@ export interface AppBarProps {
   readonly titleContent?: ReactNode;
   readonly subtitle?: string | null;
   readonly actions?: ReadonlyArray<AppBarAction>;
+  /** Compact labelled pill button placed before trailing icon actions (e.g. Mark read). */
+  readonly headerPillAction?: AppBarPillAction;
   /**
    * Pull-to-refresh is the gesture on both platforms. Android also lists this in the overflow
    * menu, or shows it as a button in a bottom sheet, where the sheet owns the pull.

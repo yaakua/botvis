@@ -9,7 +9,7 @@ import {
   prepareNativeMarkdownCached,
   prepareNativeMarkdownWithEmbedsCached,
   splitOversizedMarkdownForMobile,
-  splitStandaloneMarkdownAudioEmbeds,
+  splitStandaloneMarkdownMediaEmbeds,
 } from "./markdownDocument";
 import { markdownImageSources } from "./markdownImageSources";
 
@@ -82,12 +82,14 @@ describe("markdownDocument", () => {
     expect(markdownImageSources(withImages)).toBe(first);
   });
 
-  it("splits standalone top-level audio embeds while keeping inline, nested, and non-audio embeds intact", () => {
-    expect(splitStandaloneMarkdownAudioEmbeds("No audio here\n\n![img](./photo.png)")).toBeNull();
-    expect(splitStandaloneMarkdownAudioEmbeds("Inline ![track](./clip.mp3) in prose")).toBeNull();
-    expect(splitStandaloneMarkdownAudioEmbeds("- ![nested](./clip.mp3)")).toBeNull();
+  it("splits standalone top-level audio, image, and video embeds while keeping inline and nested embeds intact", () => {
+    expect(splitStandaloneMarkdownMediaEmbeds("Plain paragraph without embeds")).toBeNull();
+    expect(splitStandaloneMarkdownMediaEmbeds("Inline ![track](./clip.mp3) in prose")).toBeNull();
+    expect(splitStandaloneMarkdownMediaEmbeds("- ![nested](./clip.mp3)")).toBeNull();
+    expect(splitStandaloneMarkdownMediaEmbeds("Inline ![icon](./icon.png) in prose")).toBeNull();
+    expect(splitStandaloneMarkdownMediaEmbeds("- ![nested](./photo.png)")).toBeNull();
 
-    const markdown = [
+    const audioMarkdown = [
       "- 产物规格：`Focused_Code.wav`",
       "",
       "![Focused_Code.mp3](/tmp/Focused_Code.mp3)",
@@ -96,15 +98,15 @@ describe("markdownDocument", () => {
       "",
       "[ref]: https://example.com/docs",
     ].join("\n");
-    const segments = splitStandaloneMarkdownAudioEmbeds(markdown);
-    expect(segments).toEqual([
+    expect(splitStandaloneMarkdownMediaEmbeds(audioMarkdown)).toEqual([
       {
         kind: "markdown",
         markdown: "- 产物规格：`Focused_Code.wav`",
         sourceOffset: 0,
       },
       {
-        kind: "audio",
+        kind: "media",
+        mediaKind: "audio",
         href: "/tmp/Focused_Code.mp3",
         alt: "Focused_Code.mp3",
         title: null,
@@ -118,16 +120,45 @@ describe("markdownDocument", () => {
       },
     ]);
 
-    const refOnly = splitStandaloneMarkdownAudioEmbeds(
+    const refOnly = splitStandaloneMarkdownMediaEmbeds(
       '![Track][song]\n\n[song]: https://example.com/song.wav "Demo"',
     );
     expect(refOnly).toEqual([
       {
-        kind: "audio",
+        kind: "media",
+        mediaKind: "audio",
         href: "https://example.com/song.wav",
         alt: "Track",
         title: "Demo",
         sourceOffset: 0,
+      },
+    ]);
+
+    const imageMarkdown = [
+      "验证结果如下：",
+      "",
+      "![MCSkinGen_API36 实机验证](/tmp/media_0.png)",
+      "",
+      "> 触达面说明：已同步覆盖 Android 与 iOS。",
+    ].join("\n");
+    expect(splitStandaloneMarkdownMediaEmbeds(imageMarkdown)).toEqual([
+      {
+        kind: "markdown",
+        markdown: "验证结果如下：",
+        sourceOffset: 0,
+      },
+      {
+        kind: "media",
+        mediaKind: "image",
+        href: "/tmp/media_0.png",
+        alt: "MCSkinGen_API36 实机验证",
+        title: null,
+        sourceOffset: expect.any(Number),
+      },
+      {
+        kind: "markdown",
+        markdown: "> 触达面说明：已同步覆盖 Android 与 iOS。",
+        sourceOffset: expect.any(Number),
       },
     ]);
   });

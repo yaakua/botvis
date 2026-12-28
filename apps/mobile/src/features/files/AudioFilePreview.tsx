@@ -2,7 +2,8 @@ import { Button } from "../../components/ui/Button";
 import { useAudioPlayerStatus } from "expo-audio";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useState } from "react";
-import { AppState, Pressable, View } from "react-native";
+import { AppState, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useFullscreenVideoOpen, useMediaAudioSessionHold } from "../../lib/videoAudioSession";
@@ -17,6 +18,7 @@ function timestamp(seconds: number) {
 export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
   const player = usePlaybackAudioPlayer(props.uri);
   const gt = useGT();
+  const insets = useSafeAreaInsets();
   const status = useAudioPlayerStatus(player);
   const [playbackRequested, setPlaybackRequested] = useState(false);
   const playback = createAudioPlaybackSession(player, false, setPlaybackRequested);
@@ -48,7 +50,20 @@ export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
     status.duration > 0 ? Math.min(1, Math.max(0, status.currentTime / status.duration)) : 0;
   const canSeek = status.isLoaded && status.duration > 0 && !status.error;
   return (
-    <View className="flex-1 items-center justify-center gap-6 p-6">
+    <ScrollView
+      className="flex-1"
+      showsVerticalScrollIndicator={false}
+      contentContainerStyle={{
+        flexGrow: 1,
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 24,
+        paddingTop: 24,
+        paddingBottom: Math.max(24, (insets.bottom ?? 0) + 16),
+        paddingLeft: Math.max(24, (insets.left ?? 0) + 16),
+        paddingRight: Math.max(24, (insets.right ?? 0) + 16),
+      }}
+    >
       <View className="h-20 w-20 items-center justify-center rounded-3xl border border-border bg-card">
         <SymbolView name="headphones" size={34} tintColorClassName="accent-primary" />
       </View>
@@ -139,6 +154,6 @@ export function AudioFilePreview(props: { uri: string; onRetry: () => void }) {
           </View>
         </View>
       ) : null}
-    </View>
+    </ScrollView>
   );
 }

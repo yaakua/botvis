@@ -220,6 +220,15 @@ export function WorkspaceToolbar(props: {
               onPress={props.sessionControls.search.onPress}
             />
           ) : null}
+          {props.sessionControls?.markRead ? (
+            <Toolbar.Button
+              identifier="session-mark-read"
+              label={props.sessionControls.markRead.label}
+              accessibilityLabel={props.sessionControls.markRead.accessibilityLabel}
+              icon="checkmark.circle"
+              onPress={props.sessionControls.markRead.onPress}
+            />
+          ) : null}
           {searchButton}
           {selectedTab === "bots" ? (
             <Toolbar.Button

@@ -1,7 +1,7 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { videoMimeType } from "@t3tools/shared/video";
 import { T, useGT, useMessages } from "gt-react-native";
-import { Modal, Pressable, View } from "react-native";
+import { Modal, Pressable, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "./AppActivityIndicator";
@@ -20,6 +20,7 @@ import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { usePreparedConnection } from "../../state/session";
 import { AppText } from "./AppText";
 import { MediaPreviewHeader } from "../MediaPreviewHeader";
+import { MediaSourceCaption } from "../MediaSourceCaption";
 import { MediaVideoPlayer } from "../MediaVideoPlayer";
 
 export type { VideoPreviewSource } from "../../lib/videoPreviewSource";
@@ -114,6 +115,8 @@ function OpenVideoPreviewModal(props: {
   const gt = useGT();
   const { playback } = props;
   const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const isCompactLandscape = window.height < 480;
   const mediaActions = useMediaActions(playback.actionsSource, props.onRequestClose);
 
   return (
@@ -124,14 +127,21 @@ function OpenVideoPreviewModal(props: {
       onRequestClose={props.onRequestClose}
       statusBarTranslucent
       navigationBarTranslucent
+      supportedOrientations={["portrait", "landscape"]}
     >
       <View
         className="flex-1 bg-black"
-        style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+        style={{
+          paddingTop: insets.top ?? 0,
+          paddingBottom: insets.bottom ?? 0,
+          paddingLeft: insets.left ?? 0,
+          paddingRight: insets.right ?? 0,
+        }}
       >
         <MediaPreviewHeader
           title={props.name}
           media={mediaActions}
+          showSourceCaption={false}
           closeAccessibilityLabel={gt("Close video")}
           onClose={props.onRequestClose}
         />
@@ -160,17 +170,22 @@ function OpenVideoPreviewModal(props: {
             {playback.error}
           </AppText>
         ) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt("Save or share video")}
-          disabled={playback.uri === null || mediaActions.sharing}
-          onPress={mediaActions.share}
-          className="mx-4 my-3 min-h-12 items-center justify-center rounded-xl bg-white/15 px-4"
-        >
-          <AppText className="font-t3-medium text-base text-white">
-            {mediaActions.sharing ? gt("Opening share sheet...") : gt("Save or share video")}
-          </AppText>
-        </Pressable>
+        {!isCompactLandscape ? (
+          <>
+            <MediaSourceCaption source={mediaActions.title} collapsible />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Save or share video")}
+              disabled={playback.uri === null || mediaActions.sharing}
+              onPress={mediaActions.share}
+              className="mx-4 my-3 min-h-12 items-center justify-center rounded-xl bg-white/15 px-4 active:opacity-75"
+            >
+              <AppText className="font-t3-medium text-base text-white">
+                {mediaActions.sharing ? gt("Opening share sheet...") : gt("Save or share video")}
+              </AppText>
+            </Pressable>
+          </>
+        ) : null}
       </View>
     </Modal>
   );

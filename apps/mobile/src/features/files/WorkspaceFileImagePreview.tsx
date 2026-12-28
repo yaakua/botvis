@@ -1,6 +1,7 @@
 import { useGT } from "gt-react-native";
 import { useId, useState } from "react";
 import { Image, Pressable, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { FilePreviewLoading } from "./FilePreviewFeedback";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -16,6 +17,7 @@ function ResolvedWorkspaceFileImagePreview(props: {
   readonly actionsSource?: MediaActionsSource;
 }) {
   const gt = useGT();
+  const insets = useSafeAreaInsets();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   const sourceIdentifier = useId();
@@ -34,7 +36,13 @@ function ResolvedWorkspaceFileImagePreview(props: {
             mediaActions.actions.length > 0 ? gt("Touch and hold for media actions") : undefined
           }
           disabled={loadError !== null}
-          className="flex-1 p-4 active:bg-subtle-strong"
+          className="flex-1 active:bg-subtle-strong"
+          style={{
+            paddingTop: 16,
+            paddingBottom: Math.max(16, insets.bottom ?? 0),
+            paddingLeft: Math.max(16, insets.left ?? 0),
+            paddingRight: Math.max(16, insets.right ?? 0),
+          }}
           onPress={() =>
             setPreview({
               kind: "image",

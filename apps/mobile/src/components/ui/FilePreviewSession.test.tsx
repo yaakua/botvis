@@ -34,16 +34,15 @@ vi.mock("../MediaPreviewHeader", () => ({ MediaPreviewHeader: () => null }));
 vi.mock("../../state/mediaActions", () => ({ useMediaActions: () => ({ actions: [] }) }));
 vi.mock("react-native", () => ({ Modal: () => null, View: () => null }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0 }) }));
-vi.mock("react-native-image-viewing", () => ({
-  default: function ImageViewing(props: {
-    images: readonly { uri?: string }[];
-    imageIndex: number;
+vi.mock("./AndroidImageGalleryViewer.android", () => ({
+  AndroidImageGalleryViewer: function AndroidImageGalleryViewer(props: {
+    source: { images: readonly { uri?: string }[]; selectedIndex: number };
   }) {
     useState(() => harness.mounts++);
     harness.previews.push({
       kind: "image",
-      images: props.images,
-      selectedIndex: props.imageIndex,
+      images: props.source.images,
+      selectedIndex: props.source.selectedIndex,
     });
     return null;
   },

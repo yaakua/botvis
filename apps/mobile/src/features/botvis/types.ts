@@ -1,3 +1,4 @@
+import type { ProactiveChatItem } from "@t3tools/shared/botvisProactive";
 import type { BotFormCard } from "@t3tools/client-runtime/bot-form-card";
 
 export type {
@@ -544,6 +545,7 @@ export interface BotThreadTurnEnrichment {
 }
 
 export interface BotThreadContextResponse {
+  readonly proactiveItems?: readonly ProactiveChatItem[] | undefined;
   readonly mode: "bot" | "project";
   readonly bot: BotProfile | null;
   readonly project: ProjectInstance | null;

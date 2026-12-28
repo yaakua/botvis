@@ -2,21 +2,19 @@ import { T, useGT } from "gt-react-native";
 
 import { Button } from "./Button";
 import * as Dialog from "./Dialog";
-import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { Modal, View } from "react-native";
-import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { openAttachmentInViewer } from "../../lib/attachmentDownload";
 import { useMediaActions } from "../../state/mediaActions";
 import type {
-  FilePreviewImages,
   FilePreviewModalProps,
   FilePreviewViewerProps,
   ResolvedFilePreviewDocument,
 } from "./FilePreviewModal.types";
 import { FilePreviewSession } from "./FilePreviewSession";
-import { MediaPreviewHeader } from "../MediaPreviewHeader";
+import { AndroidImageGalleryViewer } from "./AndroidImageGalleryViewer.android";
 
 export type {
   FilePreviewItem,
@@ -41,10 +39,16 @@ function PdfDocumentPreview(props: {
       onRequestClose={props.onRequestClose}
       statusBarTranslucent
       navigationBarTranslucent
+      supportedOrientations={["portrait", "landscape"]}
     >
       <View
         className="flex-1 bg-card"
-        style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+        style={{
+          paddingTop: insets.top ?? 0,
+          paddingBottom: insets.bottom ?? 0,
+          paddingLeft: insets.left ?? 0,
+          paddingRight: insets.right ?? 0,
+        }}
       >
         <SheetHeader
           presentation="inline"
@@ -76,6 +80,7 @@ function DocumentPreview(props: {
   readonly onOpenError?: (error: unknown) => void;
 }) {
   const gt = useGT();
+  const insets = useSafeAreaInsets();
   const { uri, name } = props.source;
   const onRequestClose = useEffectEvent(props.onRequestClose);
   const onOpenError = useEffectEvent((error: unknown) => {
@@ -110,8 +115,23 @@ function DocumentPreview(props: {
     return () => controller.abort();
   }, [uri, name, props.source.mimeType, props.source.kind]);
   return (
-    <Modal transparent animationType="fade" onRequestClose={props.onRequestClose}>
-      <View className="flex-1 items-center justify-center bg-backdrop p-6">
+    <Modal
+      transparent
+      animationType="fade"
+      statusBarTranslucent
+      navigationBarTranslucent
+      supportedOrientations={["portrait", "landscape"]}
+      onRequestClose={props.onRequestClose}
+    >
+      <View
+        className="flex-1 items-center justify-center bg-backdrop p-6"
+        style={{
+          paddingTop: Math.max(24, insets.top ?? 0),
+          paddingBottom: Math.max(24, insets.bottom ?? 0),
+          paddingLeft: Math.max(24, insets.left ?? 0),
+          paddingRight: Math.max(24, insets.right ?? 0),
+        }}
+      >
         <View className="w-full max-w-sm gap-4 rounded-2xl bg-sheet-solid p-6">
           <Text className="font-t3-semibold text-foreground">
             <T>Opening document…</T>
@@ -128,75 +148,16 @@ function DocumentPreview(props: {
   );
 }
 
-type ImagePreviewProps = {
-  readonly source: FilePreviewImages;
-  readonly onRequestClose: () => void;
-};
-
-const ImagePreviewContext = createContext<ImagePreviewProps | null>(null);
-
-function ImagePreviewHeader(header: { readonly imageIndex: number }) {
-  const props = useContext(ImagePreviewContext)!;
-  const source = props.source.images[header.imageIndex];
-  const gt = useGT();
-  const insets = useSafeAreaInsets();
-  const mediaActions = useMediaActions(source?.actionsSource, props.onRequestClose);
-  return (
-    <View className="bg-black/70" style={{ paddingTop: insets.top }}>
-      <MediaPreviewHeader
-        title={source?.name ?? gt("Image")}
-        media={mediaActions}
-        closeAccessibilityLabel={gt("Close image")}
-        onClose={props.onRequestClose}
-      />
-    </View>
-  );
-}
-
-// Images still resolving show the viewer's loading page, and remount by key once their URL arrives.
-function imageViewingProps(source: FilePreviewImages) {
-  return {
-    images: source.images.map((image) => (image.uri ? { uri: image.uri } : {})),
-    keyExtractor: (_: unknown, index: number) => source.images[index]?.uri ?? `pending:${index}`,
-    // Stays fixed: react-native-image-viewing remounts the Modal and replays its fade when it changes.
-    imageIndex: source.selectedIndex,
-  };
-}
-
-function ImagePreview(props: ImagePreviewProps) {
-  return (
-    <ImagePreviewContext value={props}>
-      <ImageViewing
-        {...imageViewingProps(props.source)}
-        visible
-        presentationStyle="fullScreen"
-        onRequestClose={props.onRequestClose}
-        swipeToCloseEnabled={false}
-        doubleTapToZoomEnabled
-        HeaderComponent={ImagePreviewHeader}
-      />
-    </ImagePreviewContext>
-  );
-}
-
 function AndroidFilePreview(props: FilePreviewViewerProps) {
   const { source } = props;
   if (source.kind === "pdf") return <PdfDocumentPreview {...props} source={source} />;
   if (source.kind !== "image") return <DocumentPreview {...props} source={source} />;
   const selected = source.images[source.selectedIndex]!;
   const images = source.images.filter((image) => !image.failed);
-  const gallery = { ...source, images, selectedIndex: images.indexOf(selected) };
-  if (selected.actionsSource)
-    return <ImagePreview source={gallery} onRequestClose={props.onRequestClose} />;
-  return (
-    <ImageViewing
-      {...imageViewingProps(gallery)}
-      visible
-      onRequestClose={props.onRequestClose}
-      swipeToCloseEnabled={false}
-      doubleTapToZoomEnabled
-    />
-  );
+  const resolvedIndex = images.indexOf(selected);
+  const selectedIndex = resolvedIndex >= 0 ? resolvedIndex : 0;
+  const gallery = { ...source, images, selectedIndex };
+  return <AndroidImageGalleryViewer source={gallery} onRequestClose={props.onRequestClose} />;
 }
 
 /** Shows images, PDFs and documents full screen. */

@@ -792,8 +792,8 @@ function QuickSettingsDrawerContent(props: {
                         icon: "bubble.left.and.bubble.right",
                         label: t("Session Center", "会话中心"),
                         subtitle: t(
-                          "Recent, by project, by Bot & All Sessions",
-                          "查看最近、按项目、按 Bot 与所有历史会话",
+                          "Recent, by project, tasks & All Sessions",
+                          "查看最近、按项目、任务与所有历史会话",
                         ),
                         onPress: () => {
                           void Haptics.selectionAsync();

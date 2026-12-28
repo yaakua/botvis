@@ -177,10 +177,13 @@
         "src/features/pull-requests/pullRequestSelection.ts",
       ],
       // Fonts are configured as asset paths; Expo autolinks the native packages.
+      // react-native-image-viewing stays in package.json to keep the existing Android OTA
+      // native fingerprint compatible while Android uses AndroidImageGalleryViewer.
       "ignoreDependencies": [
         "@expo-google-fonts/dm-sans",
         "@t3tools/mobile-review-diff-native",
         "@t3tools/mobile-terminal-native",
+        "react-native-image-viewing",
       ],
     },
     "apps/mobile/modules/t3-highlights": {

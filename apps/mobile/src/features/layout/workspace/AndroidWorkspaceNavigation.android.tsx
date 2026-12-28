@@ -33,7 +33,8 @@ import {
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { FLOATING_TABS, floatingTabsMetrics } from "./floating-workspace-tabs";
 import { useHomeRouteVisible } from "../../home/home-route-visibility";
-import { useBotvisMobileAppearance, useWorkspaceTabStatusBadges } from "../../botvis/state";
+import { useBotvisMobileAppearance } from "../../botvis/state";
+import { useWorkspaceTabStatusBadges } from "../../botvis/useWorkspaceTabStatusBadges";
 import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { useBotvisMobileText } from "../../botvis/i18n";
 import { formatTabBadgeAccessibilityLabel } from "../../botvis/tabStatus.logic";

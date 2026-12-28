@@ -123,6 +123,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       <WorkspaceAppBar
         title={props.title}
         titleContent={props.titleContent}
+        pillAction={props.headerPillAction}
         search={
           search
             ? {
@@ -194,6 +195,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       title={props.title}
       titleContent={props.titleContent}
       subtitle={props.subtitle}
+      headerPillAction={props.headerPillAction}
       onBack={props.onClose ? undefined : props.onBack}
       leading={
         (props.onClose ? (

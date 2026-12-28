@@ -81,7 +81,7 @@ import { dispatchBotvisBotTask, dispatchBotvisProjectTask } from "./mcpTools.ts"
 import { BotvisControlPlaneService } from "./runtime.ts";
 import { resolveBotvisThreadTarget } from "./turnContext.ts";
 import { sanitizeBotForClient } from "./botPackProtection.ts";
-import { resolveProactiveSuggestion } from "./proactiveAssistant.ts";
+import { listProactiveChatSuggestions, resolveProactiveSuggestion } from "./proactiveAssistant.ts";
 
 const VALID_BATCH_ACTIONS = new Set<string>([
   "mark_read",
@@ -2078,11 +2078,7 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
 
         const proactiveSuggestions =
           mode === "bot" && conversationId
-            ? cp.store.proactive.listSuggestions({
-                botId: bot?.id ?? "bot-default",
-                conversationId,
-                limit: 50,
-              })
+            ? listProactiveChatSuggestions(cp, bot?.id ?? "bot-default", conversationId)
             : [];
 
         const context = {

@@ -26,6 +26,9 @@ import {
   setBotvisChatReturnTarget,
   setBotvisWorkspaceMode,
   subscribeBotvisStore,
+  retainBotvisEventStream,
+  subscribeProactiveNotifications,
+  startBotvisNewChatWithPromptDraft,
   syncBotvisBots,
 } from "./BotvisContext.tsx";
 import { sortBotsByCreatedAt } from "../sorting.ts";
@@ -363,4 +366,49 @@ describe("refresh filtering and ephemeral streaming events", () => {
       false,
     );
   });
+});
+
+it("keeps distinct proactive notifications when the analysis result arrives in the same SSE chunk", async () => {
+  const frames = ["first", "first", "second", "done"].map((id) => ({
+    id,
+    type: id === "done" ? "proactive.analyzed" : "proactive.desktop_notify",
+    payload: { eventId: id },
+  }));
+  const received: string[] = [];
+  const stop = subscribeProactiveNotifications((event) => received.push(event.id));
+  const finished = Promise.withResolvers<void>();
+  const unsubscribe = subscribeBotvisStore(() => {
+    if (getBotvisStoreSnapshot().lastEvent?.id === "done") finished.resolve();
+  });
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(
+      new Response(frames.map((frame) => "data: " + JSON.stringify(frame) + "\n\n").join("")),
+    );
+  const release = retainBotvisEventStream(null, "http://localhost");
+  try {
+    await finished.promise;
+    expect(received).toEqual(["first", "second"]);
+  } finally {
+    release();
+    unsubscribe();
+    stop();
+    mock.mockRestore();
+  }
+});
+
+it("opens a separate draft without losing the reminder's original conversation", () => {
+  resetBotvisNavigationStateForTest();
+  selectBotvisBot("bot-default");
+  selectBotvisConversation("bot-default", "conv-source");
+  startBotvisNewChatWithPromptDraft("bot-default", "Check the latest build");
+  const snapshot = getBotvisStoreSnapshot();
+  expect(snapshot.draftConversationByBot["bot-default"]).toBe(true);
+  expect(snapshot.selectedConversationByBot["bot-default"]).toBe("conv-source");
+  expect(snapshot.pendingAssetComposerDraft).toMatchObject({
+    botId: "bot-default",
+    conversationId: null,
+    draftText: "Check the latest build",
+  });
+  resetBotvisNavigationStateForTest();
 });

@@ -1,3 +1,4 @@
+import { proactiveChatDraft, type ProactiveChatItem } from "@t3tools/shared/botvisProactive";
 import * as Haptics from "expo-haptics";
 import { Pressable, ScrollView, useWindowDimensions, View } from "react-native";
 
@@ -10,6 +11,8 @@ import type { PendingThreadProjectAction } from "./threadContext.logic";
 import type { BotMemoryProposal } from "./types";
 
 export interface BotThreadPendingBannerProps {
+  readonly proactiveItems?: readonly ProactiveChatItem[] | undefined;
+  readonly onNewChat?: ((prompt: string) => void) | undefined;
   readonly pendingProjectActions: ReadonlyArray<PendingThreadProjectAction>;
   readonly pendingMemoryProposals: ReadonlyArray<BotMemoryProposal>;
   readonly busyKey: string | null;
@@ -39,6 +42,8 @@ function memoryScopeLabel(
 }
 
 export function BotThreadPendingBanner({
+  proactiveItems = [],
+  onNewChat,
   pendingProjectActions,
   pendingMemoryProposals,
   busyKey,
@@ -51,7 +56,11 @@ export function BotThreadPendingBanner({
   const { height: windowHeight } = useWindowDimensions();
   const maxListHeight = computePendingBannerMaxListHeight(windowHeight);
 
-  if (pendingProjectActions.length === 0 && pendingMemoryProposals.length === 0) {
+  if (
+    !proactiveItems.length &&
+    pendingProjectActions.length === 0 &&
+    pendingMemoryProposals.length === 0
+  ) {
     return null;
   }
 
@@ -64,6 +73,40 @@ export function BotThreadPendingBanner({
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator
       >
+        {proactiveItems.map((item) => (
+          <View
+            key={item.id}
+            className="gap-1.5 rounded-2xl border border-border-subtle bg-card px-3.5 py-2.5"
+          >
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              {item.position ? item.position + ". " : ""}
+              {item.title}
+            </Text>
+            <Text textRole="footnote" className="text-foreground">
+              {item.whatFound}
+            </Text>
+            {item.whatCanDo ? (
+              <Text textRole="footnote" className="text-muted-foreground">
+                {item.whatCanDo}
+              </Text>
+            ) : null}
+            <View className="flex-row items-center gap-2">
+              <Text textRole="caption" className="flex-1 text-muted-foreground">
+                {t("Reply here to continue", "直接回复即可在这里继续")}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!canOperateThread || !onNewChat}
+                className="rounded-xl border border-border-subtle px-3 py-2 active:opacity-75 disabled:opacity-50"
+                onPress={() => onNewChat?.(proactiveChatDraft(item))}
+              >
+                <Text textRole="caption" className="font-t3-semibold text-foreground">
+                  {t("New chat", "新建会话")}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ))}
         {pendingProjectActions.map((item) => {
           const isBusy = busyKey === `project-action:${item.messageId}`;
           return (

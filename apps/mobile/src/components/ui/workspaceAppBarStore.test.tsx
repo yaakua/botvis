@@ -88,4 +88,48 @@ describe("createWorkspaceAppBarStore", () => {
     store.set({}, makeProps(secondOpen, secondSelect));
     expect(listener).toHaveBeenCalledTimes(4);
   });
+
+  it("tracks pillAction visual changes and routes clicks to the latest handler", () => {
+    const store = createWorkspaceAppBarStore();
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    const owner = {};
+    const firstMarkRead = vi.fn();
+    const secondMarkRead = vi.fn();
+
+    store.set(owner, {
+      title: "Botvis, Sessions",
+      pillAction: {
+        label: "一键已读",
+        accessibilityLabel: "一键已读（3 条未读）",
+        icon: "checkmark.circle",
+        onPress: firstMarkRead,
+      },
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Same visual props with fresh callback should not re-emit.
+    store.set(owner, {
+      title: "Botvis, Sessions",
+      pillAction: {
+        label: "一键已读",
+        accessibilityLabel: "一键已读（3 条未读）",
+        icon: "checkmark.circle",
+        onPress: secondMarkRead,
+      },
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    store.invokePillAction();
+    expect(firstMarkRead).not.toHaveBeenCalled();
+    expect(secondMarkRead).toHaveBeenCalledOnce();
+
+    // Hiding pillAction when switching tabs emits immediately.
+    store.set(owner, {
+      title: "Botvis, Sessions",
+      pillAction: undefined,
+    });
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
 });

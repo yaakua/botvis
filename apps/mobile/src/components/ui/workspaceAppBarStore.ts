@@ -1,9 +1,11 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import { isValidElement, type ReactNode } from "react";
+import type { AppBarPillAction } from "./AppBar.types";
 
 export interface WorkspaceAppBarProps {
   readonly title: string;
   readonly titleContent?: ReactNode;
+  readonly pillAction?: AppBarPillAction;
   readonly search?: {
     readonly accessibilityLabel: string;
     readonly active: boolean;
@@ -94,6 +96,13 @@ export function areWorkspaceAppBarPropsEquivalent(
   if (prev.title !== next.title) return false;
   if (!areReactNodesShallowEqual(prev.titleContent, next.titleContent)) return false;
 
+  if ((prev.pillAction === undefined) !== (next.pillAction === undefined)) return false;
+  if (prev.pillAction && next.pillAction) {
+    if (prev.pillAction.label !== next.pillAction.label) return false;
+    if (prev.pillAction.accessibilityLabel !== next.pillAction.accessibilityLabel) return false;
+    if (prev.pillAction.icon !== next.pillAction.icon) return false;
+  }
+
   if ((prev.search === undefined) !== (next.search === undefined)) return false;
   if (prev.search && next.search) {
     // Always re-emit while search is open so the controlled SearchField stays live.
@@ -146,6 +155,9 @@ export function createWorkspaceAppBarStore() {
       content = null;
       latest = null;
       emit();
+    },
+    invokePillAction: () => {
+      latest?.pillAction?.onPress();
     },
     invokeSearchOpen: () => {
       latest?.search?.onOpen();

@@ -6206,12 +6206,27 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               ? raw.botId.trim()
               : DEFAULT_PROACTIVE_BOT_ID;
           const kind = raw.kind === "long_term_goal" ? "long_term_goal" : "open_loop";
+          const caller = yield* resolveCallerContext(cp, thread?.threadId);
+          const sourceConversationId =
+            caller.parentTaskId || caller.isProjectThread ? null : caller.conversationId;
+          const sourceId = sourceConversationId ?? caller.threadId;
           const dedupeKey =
             typeof raw.dedupeKey === "string" && raw.dedupeKey.trim()
               ? raw.dedupeKey.trim()
-              : `mcp:${sha256Hex(`${kind}|${title.toLowerCase()}`).slice(0, 18)}`;
+              : `mcp:${sha256Hex(`${sourceId ?? ""}|${kind}|${title.toLowerCase()}`).slice(0, 18)}`;
           const saved = cp.store.proactive.upsertOpenLoop({
             botId,
+            sourceRefs: sourceId
+              ? [
+                  {
+                    kind: sourceConversationId ? "conversation" : "thread",
+                    refId: sourceId,
+                    conversationId: sourceConversationId,
+                    threadId: caller.threadId,
+                    projectId: caller.projectId,
+                  },
+                ]
+              : [],
             kind: kind as ProactiveOpenLoopKind,
             category:
               typeof raw.category === "string"

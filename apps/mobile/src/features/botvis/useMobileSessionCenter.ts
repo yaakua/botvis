@@ -47,6 +47,7 @@ import {
   isThreadStatusRunning,
   isThreadStatusWaiting,
 } from "./botsList.logic";
+import { normalizeMobileSessionCenterGroupingMode } from "./sessionCenter.logic";
 import { isInternalBotvisChatProject, normalizeProjectRootPath } from "./projectIdentity";
 import {
   collectMobileScheduleRuns,
@@ -61,7 +62,7 @@ import {
   useMobileScheduleRunReadState,
   usePrimaryBotvisEnvironment,
 } from "./state";
-import type { BotInboxTask, ProjectInstance } from "./types";
+import type { BotInboxTask, BotRosterItem, ProjectInstance } from "./types";
 
 function parseMs(iso: string | null | undefined): number {
   if (!iso) return Number.NaN;
@@ -175,9 +176,14 @@ export function getPersistedMobileSessionCenterState(): MobileSessionCenterFilte
 }
 
 export function setPersistedMobileSessionCenterState(next: MobileSessionCenterFilterState): void {
-  persistedSessionCenterState = next;
+  const normalizedGroupingMode = normalizeMobileSessionCenterGroupingMode(next.groupingMode);
+  const resolved =
+    normalizedGroupingMode === next.groupingMode
+      ? next
+      : { ...next, groupingMode: normalizedGroupingMode };
+  persistedSessionCenterState = resolved;
   for (const listener of sessionCenterStateListeners) {
-    listener(next);
+    listener(resolved);
   }
 }
 
@@ -278,6 +284,81 @@ export function markMobileInboxTasksReadOptimistic(
 }
 
 const EMPTY_SESSION_CENTER_COUNTS = computeSessionCenterCounts([]);
+
+interface MobileSessionCenterComputedCacheKey {
+  readonly primaryEnvId: string | null;
+  readonly isConnected: boolean;
+  readonly workspaceEnvs: unknown;
+  readonly rawProjects: unknown;
+  readonly snapshotProjects: unknown;
+  readonly snapshotBots: unknown;
+  readonly snapshotConversations: unknown;
+  readonly snapshotSchedules: unknown;
+  readonly snapshotOccurrences: unknown;
+  readonly snapshotSilentConversationIds: unknown;
+  readonly threads: unknown;
+  readonly hostTasks: unknown;
+  readonly inboxTasks: unknown;
+  readonly localVisitedAtByKey: unknown;
+  readonly localReadState: unknown;
+  readonly localRunReadState: unknown;
+  readonly snapshotNowMs: number;
+}
+
+interface MobileSessionCenterComputedResult {
+  readonly items: SessionCenterItem[];
+  readonly itemsById: Map<string, SessionCenterItem>;
+  readonly identityFor: (
+    item: SessionCenterItem,
+  ) => ReturnType<typeof resolveSessionIdentity<BotRosterItem, MobileSessionCenterProjectEntry>>;
+  readonly parentTaskMetaById: Map<string, SessionCenterParentTaskMeta>;
+  readonly counts: ReturnType<typeof computeSessionCenterCounts>;
+}
+
+interface CachedMobileSessionCenterComputed extends MobileSessionCenterComputedCacheKey {
+  readonly result: MobileSessionCenterComputedResult;
+}
+
+let cachedMobileSessionCenterComputed: CachedMobileSessionCenterComputed | null = null;
+
+function readCachedMobileSessionCenterComputed(
+  key: MobileSessionCenterComputedCacheKey,
+): MobileSessionCenterComputedResult | null {
+  const cached = cachedMobileSessionCenterComputed;
+  if (
+    cached !== null &&
+    cached.primaryEnvId === key.primaryEnvId &&
+    cached.isConnected === key.isConnected &&
+    cached.workspaceEnvs === key.workspaceEnvs &&
+    cached.rawProjects === key.rawProjects &&
+    cached.snapshotProjects === key.snapshotProjects &&
+    cached.snapshotBots === key.snapshotBots &&
+    cached.snapshotConversations === key.snapshotConversations &&
+    cached.snapshotSchedules === key.snapshotSchedules &&
+    cached.snapshotOccurrences === key.snapshotOccurrences &&
+    cached.snapshotSilentConversationIds === key.snapshotSilentConversationIds &&
+    cached.threads === key.threads &&
+    cached.hostTasks === key.hostTasks &&
+    cached.inboxTasks === key.inboxTasks &&
+    cached.localVisitedAtByKey === key.localVisitedAtByKey &&
+    cached.localReadState === key.localReadState &&
+    cached.localRunReadState === key.localRunReadState &&
+    cached.snapshotNowMs === key.snapshotNowMs
+  ) {
+    return cached.result;
+  }
+  return null;
+}
+
+function writeCachedMobileSessionCenterComputed(
+  key: MobileSessionCenterComputedCacheKey,
+  result: MobileSessionCenterComputedResult,
+): void {
+  cachedMobileSessionCenterComputed = {
+    ...key,
+    result,
+  };
+}
 
 export function useMobileSessionCenter(options?: {
   readonly active?: boolean | undefined;
@@ -448,7 +529,7 @@ export function useMobileSessionCenter(options?: {
     return map;
   }, [normalizedProjects]);
 
-  const { items, itemsById, identityFor, parentTaskMetaById } = useMemo(() => {
+  const { items, itemsById, identityFor, parentTaskMetaById, counts } = useMemo(() => {
     if (!enabled) {
       const emptyBotMap = new Map<string, (typeof snapshot.bots)[number]>();
       return {
@@ -457,7 +538,31 @@ export function useMobileSessionCenter(options?: {
         items: [] as SessionCenterItem[],
         itemsById: new Map<string, SessionCenterItem>(),
         parentTaskMetaById: new Map<string, SessionCenterParentTaskMeta>(),
+        counts: EMPTY_SESSION_CENTER_COUNTS,
       };
+    }
+    const cacheKey: MobileSessionCenterComputedCacheKey = {
+      primaryEnvId: primaryEnv.environmentId,
+      isConnected: primaryEnv.isConnected,
+      workspaceEnvs,
+      rawProjects,
+      snapshotProjects: snapshot.projects,
+      snapshotBots: snapshot.bots,
+      snapshotConversations: snapshot.conversations,
+      snapshotSchedules: snapshot.schedules,
+      snapshotOccurrences: snapshot.occurrences,
+      snapshotSilentConversationIds: snapshot.silentConversationIds,
+      threads,
+      hostTasks,
+      inboxTasks,
+      localVisitedAtByKey,
+      localReadState,
+      localRunReadState,
+      snapshotNowMs,
+    };
+    const cached = readCachedMobileSessionCenterComputed(cacheKey);
+    if (cached !== null) {
+      return cached;
     }
     const nowMs = snapshotNowMs;
     const botById = new Map(snapshot.bots.map((bot) => [bot.id, bot] as const));
@@ -973,12 +1078,15 @@ export function useMobileSessionCenter(options?: {
       });
     }
 
-    return {
+    const computed: MobileSessionCenterComputedResult = {
       identityFor: (item: SessionCenterItem) => resolveSessionIdentity(item, botById, projectByKey),
       items: built,
       itemsById: new Map(built.map((item) => [item.id, item] as const)),
       parentTaskMetaById: parentMeta,
+      counts: computeSessionCenterCounts(built),
     };
+    writeCachedMobileSessionCenterComputed(cacheKey, computed);
+    return computed;
   }, [
     enabled,
     envLabelById,
@@ -995,16 +1103,13 @@ export function useMobileSessionCenter(options?: {
     snapshot.bots,
     snapshot.conversations,
     snapshot.occurrences,
+    snapshot.projects,
     snapshot.schedules,
     snapshot.silentConversationIds,
     snapshotNowMs,
     threads,
+    workspaceEnvs,
   ]);
-
-  const counts = useMemo(
-    () => (enabled ? computeSessionCenterCounts(items) : EMPTY_SESSION_CENTER_COUNTS),
-    [enabled, items],
-  );
 
   return {
     primaryEnv,

@@ -216,6 +216,7 @@ function scheduleStatusTone(
 export function SchedulesTabScreen(
   props: {
     readonly embeddedSearchQuery?: string;
+    readonly embeddedScrollToTopRef?: { current: (() => void) | null } | undefined;
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
   } = {},
 ) {
@@ -230,6 +231,20 @@ export function SchedulesTabScreen(
   const embedded = props.embeddedSearchQuery !== undefined;
   const contentTopInset = embedded ? 0 : topInset;
   const listRef = useRef<LegendListRef>(null);
+  const { embeddedScrollToTopRef } = props;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- exposes imperative scroll-to-top handle to parent SessionCenter pager
+  useEffect(() => {
+    if (!embeddedScrollToTopRef) return;
+    embeddedScrollToTopRef.current = () => {
+      void listRef.current?.scrollToOffset({
+        offset: -contentTopInset,
+        animated: true,
+      });
+    };
+    return () => {
+      embeddedScrollToTopRef.current = null;
+    };
+  }, [contentTopInset, embeddedScrollToTopRef]);
   useWorkspaceTabScrollToTop("schedules", () => {
     void listRef.current?.scrollToOffset({
       offset: -contentTopInset,
@@ -881,6 +896,7 @@ export function SchedulesTabScreen(
         estimatedItemSize={128}
         recycleItems
         alwaysBounceVertical
+        nestedScrollEnabled={embedded || undefined}
         renderScrollComponent={NativeScrollView}
         contentInsetAdjustmentBehavior="never"
         contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}

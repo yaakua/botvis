@@ -918,7 +918,7 @@ function ThreadRouteContent(
 
   const latestRun = selectedThread?.latestRun;
   // Paging older rows and streaming tool output do not change the current turn's cards.
-  const threadContextSyncSignal = `${latestRun?.runId ?? ""}:${latestRun?.status ?? ""}:${selectedThreadDetail?.messages.at(-1)?.id ?? ""}`;
+  const threadContextSyncSignal = `${latestRun?.runId ?? ""}:${latestRun?.status ?? ""}:${selectedThreadDetail?.messages.at(-1)?.id ?? ""}:${activeBotConversation?.updatedAt ?? ""}`;
   const botvisThreadContext = useBotvisThreadContext({
     enabled:
       selectedThreadDetailState.status === "live" || Option.isSome(selectedThreadDetailState.error),
@@ -937,15 +937,18 @@ function ThreadRouteContent(
   });
   const creatingNewBotConversation =
     isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
-  const handleCreateNewBotConversation = () => {
+  const handleCreateNewBotConversation = (initialPrompt?: string) => {
     if (!activeBot || !selectedThread || openBotConversation.openingBotId === activeBot.id) return;
     cancelOpeningEnvironmentThread();
-    return runBotConversationAction(() => openBotConversation.startNewBotConversation(activeBot), {
-      canNavigate: () => navigation.isFocused(),
-      onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
-      errorTitle: tBotvis("Could not start conversation", "无法新建对话"),
-      fallbackError: tBotvis("Request failed", "请求失败"),
-    });
+    return runBotConversationAction(
+      () => openBotConversation.startNewBotConversation(activeBot, { initialPrompt }),
+      {
+        canNavigate: () => navigation.isFocused(),
+        onOpened: (opened) => handleOpenBotThreadById(opened.threadId),
+        errorTitle: tBotvis("Could not start conversation", "无法新建对话"),
+        fallbackError: tBotvis("Request failed", "请求失败"),
+      },
+    );
   };
 
   const effectiveBotvisProjects = useMemo(() => {
@@ -2126,6 +2129,12 @@ function ThreadRouteContent(
           botPendingActions={
             <>
               <BotThreadPendingBanner
+                proactiveItems={
+                  isBotThread && activeBot && botvisThreadContext.context?.bot?.id === activeBot.id
+                    ? botvisThreadContext.context.proactiveItems
+                    : undefined
+                }
+                onNewChat={creatingNewBotConversation ? undefined : handleCreateNewBotConversation}
                 pendingProjectActions={threadPendingSummary.pendingProjectActions}
                 pendingMemoryProposals={threadPendingSummary.pendingMemoryProposals}
                 busyKey={threadContextBusyKey}
@@ -2225,7 +2234,7 @@ function ThreadRouteContent(
             );
           }}
           onSelectGlobalSession={handleQuickSwitchToGlobalSession}
-          onNewConversation={handleCreateNewBotConversation}
+          onNewConversation={() => handleCreateNewBotConversation()}
         />
       ) : null}
       {!isBotThread && selectedThread && selectedThreadProject ? (

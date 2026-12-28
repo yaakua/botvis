@@ -119,6 +119,7 @@ import {
   setBotvisChatReturnTarget,
   setBotvisDraftConversation,
   setBotvisWorkspaceMode,
+  startBotvisNewChatWithPromptDraft,
   subscribeBotvisRefresh,
   subscribeBotvisStore,
   syncBotvisBots,
@@ -186,6 +187,7 @@ import {
 } from "./MemoryProposalDialog.logic.ts";
 import { QuickCommandProposalCard } from "./QuickCommandProposalCard.tsx";
 import { extractMessageQuickCommandProposal } from "./quickCommands.logic.ts";
+import { proactiveChatDraft } from "@t3tools/shared/botvisProactive";
 import { ProactiveBriefingCardView } from "./ProactiveBriefingCard.tsx";
 import {
   extractProactiveBriefingCard,
@@ -2755,6 +2757,11 @@ function ThreadMessageFooterView(
               setBusyAction(false);
             }
           }}
+          onNewChat={(suggestion) => {
+            if (!context.bot || context.bot.id !== suggestion.botId) return;
+            startBotvisNewChatWithPromptDraft(context.bot.id, proactiveChatDraft(suggestion));
+            void navigate({ to: "/$", params: { _splat: "botvis" } });
+          }}
           onExecuteAccepted={(suggestion) => {
             if (suggestion.actionPrompt.trim()) {
               props.onSendPrompt(suggestion.actionPrompt);
@@ -2796,9 +2803,7 @@ function ThreadMessageFooterView(
               void navigate({ to: "/$", params: { _splat: "schedules" } });
             }
           }}
-          onOpenSettings={() =>
-            openBotvisBotSettings(context?.bot?.id ?? "bot-default", "proactive")
-          }
+          onOpenSettings={() => openBotvisBotSettings("bot-default", "proactive")}
         />
       ) : null}
 

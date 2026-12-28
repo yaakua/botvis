@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { Box, Icon, IconButton, RNHostView } from "@expo/ui/jetpack-compose";
-import { size } from "@expo/ui/jetpack-compose/modifiers";
+import { fillMaxWidth, size } from "@expo/ui/jetpack-compose/modifiers";
 import {
   createContext,
   use,
@@ -12,7 +12,7 @@ import {
 import { Pressable, View } from "react-native";
 
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
-import { AndroidHeaderIconButton } from "./AndroidScreenHeader.android";
+import { AndroidHeaderIconButton, AndroidHeaderPillButton } from "./AndroidScreenHeader.android";
 import { AppText } from "./AppText";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { useControlTheme } from "./useControlTheme";
@@ -60,6 +60,14 @@ function WorkspaceAppBarHost() {
     <WorkspaceAppBarView
       title={content.title}
       titleContent={content.titleContent}
+      pillAction={
+        content.pillAction
+          ? {
+              ...content.pillAction,
+              onPress: store.invokePillAction,
+            }
+          : undefined
+      }
       search={
         content.search
           ? {
@@ -146,13 +154,20 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
       >
         <NativeAppBar
           title={
-            <RNHostView matchContents={{ vertical: true }}>
-              <View collapsable={false} className="justify-center" style={{ height: ACTION_SIZE }}>
-                {props.titleContent ?? (
-                  <AppText textRole="title" numberOfLines={1} className="text-header-foreground">
-                    {props.title}
-                  </AppText>
-                )}
+            <RNHostView matchContents={{ vertical: true }} modifiers={[fillMaxWidth()]}>
+              <View
+                collapsable={false}
+                className="w-full flex-row items-center justify-between gap-1.5"
+                style={{ height: ACTION_SIZE }}
+              >
+                <View className="min-w-0 flex-1 justify-center">
+                  {props.titleContent ?? (
+                    <AppText textRole="title" numberOfLines={1} className="text-header-foreground">
+                      {props.title}
+                    </AppText>
+                  )}
+                </View>
+                {props.pillAction ? <AndroidHeaderPillButton {...props.pillAction} /> : null}
               </View>
             </RNHostView>
           }

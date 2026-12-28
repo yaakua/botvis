@@ -10,6 +10,7 @@ import {
   CoffeeIcon,
   Link2Icon,
   PauseCircleIcon,
+  MessageSquarePlusIcon,
   RotateCcwIcon,
   Settings2Icon,
   SparklesIcon,
@@ -61,6 +62,7 @@ export interface ProactiveBriefingCardViewProps {
     action: ProactiveFeedbackAction,
     options?: { readonly snoozedUntil?: string | null | undefined },
   ) => void | Promise<void>;
+  readonly onNewChat: (suggestion: ProactiveSuggestion) => void;
   readonly onExecuteAccepted?: ((suggestion: ProactiveSuggestion) => void) | undefined;
   readonly onOpenEvidence?: ((ref: ProactiveSourceRef) => void) | undefined;
   readonly onOpenSettings?: (() => void) | undefined;
@@ -71,6 +73,7 @@ export function ProactiveBriefingCardView({
   busySuggestionId,
   onResolve,
   onExecuteAccepted,
+  onNewChat,
   onOpenEvidence,
   onOpenSettings,
 }: ProactiveBriefingCardViewProps) {
@@ -119,7 +122,7 @@ export function ProactiveBriefingCardView({
 
       <div className="space-y-2.5">
         {card.items.map((item, idx) => {
-          const isBusy = busySuggestionId === item.id;
+          const isBusy = busySuggestionId != null;
           const isPending = item.status === "pending";
           const reverse = getReverseActionForSuggestionStatus(item.status);
           const catLabel = PROACTIVE_CATEGORY_LABELS[item.category];
@@ -207,6 +210,17 @@ export function ProactiveBriefingCardView({
                       }}
                     >
                       {item.primaryActionLabel || t("Handle it", "帮我处理")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={isBusy}
+                      title={t("Open a draft with this Bot", "带上这条提醒，在当前 Bot 中打开草稿")}
+                      onClick={() => onNewChat(item)}
+                    >
+                      <MessageSquarePlusIcon className="size-3" />
+                      {t("New chat", "新建会话")}
                     </Button>
                     <Button
                       type="button"

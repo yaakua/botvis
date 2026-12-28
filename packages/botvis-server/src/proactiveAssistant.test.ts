@@ -43,9 +43,24 @@ describe("ProactiveAssistant 5-layer engine", () => {
               quietHours: { enabled: false, start: "22:00", end: "08:00", timezone: "UTC" },
             });
 
+            const sourceBot = cp.store.saveBot({
+              id: "bot-release",
+              name: "Release",
+              enabled: true,
+            });
+            const source = cp.store.inbox.createConversation({
+              botId: sourceBot.id,
+              scope: "bot",
+              title: "Release planning",
+            });
+            const alerts: string[] = [];
+            cp.subscribe((event) => {
+              if (event.type === "proactive.desktop_notify")
+                alerts.push(String(event.payload.botId));
+            });
             // Step 1: User states a conditional follow-up (no explicit reminder requested)
             cp.store.inbox.addConversationMessage({
-              conversationId: "conv-default",
+              conversationId: source.id,
               senderType: "user",
               senderId: "local-user",
               kind: "text",
@@ -60,7 +75,7 @@ describe("ProactiveAssistant 5-layer engine", () => {
             expect(pass1.run.extractedLoops).toBeGreaterThanOrEqual(1);
             expect(pass1.deliveredChatCount).toBe(0);
 
-            // Step 2: Release completes without website update -> triggers briefing in conv-default
+            // A release elsewhere triggers the original Bot's follow-up.
             nowRef.current = new Date("2026-12-25T12:00:00.000Z");
             cp.store.inbox.addConversationMessage({
               conversationId: "conv-default",
@@ -78,14 +93,35 @@ describe("ProactiveAssistant 5-layer engine", () => {
             expect(pass2.deliveredChatCount).toBe(1);
             expect(pass2.briefing?.items[0]?.category).toBe("forgotten_followup");
 
+            const item = pass2.briefing!.items[0]!;
+            expect(item.conversationId).not.toBe(source.id);
+            expect(item.conversationId).not.toBe("conv-default");
+            expect(cp.store.inbox.getConversation(item.conversationId!)).toMatchObject({
+              botId: sourceBot.id,
+              title: item.title,
+              scope: "bot",
+            });
+            expect(alerts).toEqual([sourceBot.id]);
+            expect(
+              formatActiveProactiveBriefingContext(cp, "bot-default", item.conversationId!),
+            ).toBeNull();
+            const message = cp.store.inbox.getConversationMessage(item.messageId!);
+            expect(message?.content).toContain("新建会话");
+            expect(message?.content).toContain(item.whatCanDo);
+            expect(
+              formatActiveProactiveBriefingContext(cp, "bot-default", "conv-default"),
+            ).toBeNull();
+
             // TurnContext injects active briefing items so natural language replies map to suggestionId
             const ctxBlock = formatActiveProactiveBriefingContext(
               cp,
-              "bot-default",
-              "conv-default",
+              sourceBot.id,
+              item.conversationId,
             );
             expect(ctxBlock).toContain("[Active Proactive Assistant Briefing]");
             expect(ctxBlock).toContain(pass2.briefing!.items[0]!.id);
+            expect(ctxBlock).toContain(source.id);
+            expect(ctxBlock).toContain(item.whatFound);
 
             // Zero-activity fast exit skips LLM completely
             let llmCalls = 0;
@@ -124,6 +160,216 @@ describe("ProactiveAssistant 5-layer engine", () => {
           }),
           Effect.sync(cleanup),
         );
+      }),
+  );
+
+  effectIt.effect(
+    "creates a fresh default chat for unassigned items and preserves original reply numbers",
+    () =>
+      Effect.gen(function* () {
+        const { cp, cleanup } = createTestControlPlane({
+          current: new Date("2026-12-25T10:00:00Z"),
+        });
+        try {
+          const previous = cp.store.inbox.createConversation({
+            botId: "bot-default",
+            title: "Last chat",
+            scope: "bot",
+          });
+          cp.store.inbox.addConversationMessage({
+            conversationId: previous.id,
+            senderType: "user",
+            senderId: "local-user",
+            kind: "text",
+            content: "查看发布进度",
+          });
+          cp.store.inbox.archiveConversation("conv-default");
+          const result = yield* runProactiveAnalysisPass(cp, {
+            passKind: "manual",
+            locale: "zh",
+            llmAnalyzer: async () => ({
+              suggestions: ["检查文档", "检查构建"].map((title) => ({
+                title,
+                category: "risk_warning" as const,
+                priority: "high" as const,
+                whatFound: title,
+                whyNow: "已发布",
+                whatCanDo: title,
+                actionPrompt: title,
+                confidence: 1,
+              })),
+              modelLabel: "fixture",
+              estimatedTokens: 0,
+            }),
+          });
+          expect(result.deliveredChatCount).toBe(2);
+          const [first, second] = result.briefing!.items;
+          expect(first!.conversationId).not.toBe(previous.id);
+          expect(cp.store.inbox.getConversation(first!.conversationId!)?.botId).toBe("bot-default");
+          expect(first!.messageId).toBe(second!.messageId);
+          resolveProactiveSuggestion(cp, first!.id, { action: "complete" });
+          const prompt = formatActiveProactiveBriefingContext(
+            cp,
+            "bot-default",
+            first!.conversationId,
+          );
+          expect(prompt).toContain("② id=" + second!.id);
+          expect(prompt).not.toContain(first!.id);
+        } finally {
+          cleanup();
+        }
+      }),
+  );
+
+  effectIt.effect("splits concurrent Bot, project and scheduled reminders by verified source", () =>
+    Effect.gen(function* () {
+      const now = { current: new Date("2026-12-25T10:00:00Z") };
+      const { cp, cleanup } = createTestControlPlane(now);
+      try {
+        const bot = cp.store.saveBot({ id: "bot-editor", name: "Editor", enabled: true });
+        const other = cp.store.saveBot({ id: "bot-ops", name: "Ops", enabled: true });
+        const sources = [
+          cp.store.inbox.createConversation({ botId: bot.id, scope: "bot", title: "更新官网介绍" }),
+          cp.store.inbox.createConversation({
+            botId: other.id,
+            scope: "bot",
+            title: "更新官网介绍",
+          }),
+          cp.store.inbox.createConversation({
+            botId: bot.id,
+            scope: "project",
+            projectId: "project-1",
+            title: "Project",
+          }),
+          cp.store.inbox.createConversation({
+            botId: other.id,
+            id: "conv_sched_example",
+            title: "Schedule",
+          }),
+        ];
+        cp.store.proactive.updateConfig("bot-default", {
+          dailyMessageLimit: 5,
+          quietHours: { enabled: false, start: "22:00", end: "08:00", timezone: "UTC" },
+        });
+        for (const source of sources) {
+          cp.store.proactive.upsertOpenLoop({
+            botId: "bot-default",
+            kind: "open_loop",
+            category: "forgotten_followup",
+            title: source.title,
+            summary: source.title,
+            userIntent: source.title,
+            triggerType: "time_due",
+            dueAt: "2026-12-25T09:00:00Z",
+            importance: "high",
+            confidence: 1,
+            dedupeKey: "test:" + source.id,
+            sourceRefs: [{ kind: "conversation", refId: source.id, conversationId: source.id }],
+          });
+        }
+        const result = yield* runProactiveAnalysisPass(cp, { passKind: "periodic", locale: "en" });
+        expect(result.deliveredChatCount).toBe(4);
+        const items = cp.store.proactive.listSuggestions({ botId: "bot-default" });
+        expect(new Set(items.map((item) => item.conversationId)).size).toBe(4);
+        for (const [index, source] of sources.entries()) {
+          const item = items.find((s) => s.evidence[0]?.conversationId === source.id)!;
+          const target = index < 2 ? source.botId! : "bot-default";
+          expect(item.conversationId).not.toBe(source.id);
+          expect(cp.store.inbox.getConversation(item.conversationId!)?.botId).toBe(target);
+          expect(cp.store.inbox.getConversationMessage(item.messageId!)?.senderId).toBe(target);
+          expect(formatActiveProactiveBriefingContext(cp, target, item.conversationId)).toContain(
+            item.id,
+          );
+        }
+        const again = yield* runProactiveAnalysisPass(cp, { passKind: "periodic" });
+        expect(again.deliveredChatCount).toBe(0);
+        const reminder = items.find((item) => item.evidence[0]?.conversationId === sources[0]!.id)!;
+        resolveProactiveSuggestion(cp, reminder.id, { action: "complete" });
+        expect(
+          formatActiveProactiveBriefingContext(cp, bot.id, reminder.conversationId),
+        ).toBeNull();
+        const resolved = cp.store.inbox.getConversationMessage(reminder.messageId!);
+        expect(resolved?.metadata?.proactiveCard).toMatchObject({
+          items: [{ botId: bot.id, status: "completed" }],
+        });
+
+        // Confirmation in a reminder chat must not close another Bot's identical task.
+        now.current = new Date("2026-12-25T10:05:00Z");
+        const confirmation = cp.store.inbox.addConversationMessage({
+          conversationId: reminder.conversationId!,
+          senderType: "user",
+          senderId: "local-user",
+          kind: "text",
+          content: "官网介绍已经更新好了。",
+        });
+        const otherItem = items.find(
+          (item) => item.evidence[0]?.conversationId === sources[1]!.id,
+        )!;
+        const followup = yield* runProactiveAnalysisPass(cp, {
+          passKind: "post_turn",
+          llmAnalyzer: async () => ({
+            completions: [{ loopId: otherItem.openLoopId!, sourceMessageId: confirmation.id }],
+          }),
+        });
+        expect(followup.run.closedLoops).toBe(0);
+      } finally {
+        cleanup();
+      }
+    }),
+  );
+
+  effectIt.effect(
+    "separates equal model suggestions by cited origin and rejects unverified sources",
+    () =>
+      Effect.gen(function* () {
+        const { cp, cleanup } = createTestControlPlane({
+          current: new Date("2026-12-25T10:00:00Z"),
+        });
+        try {
+          const messages = ["editor", "ops"].map((name) => {
+            const bot = cp.store.saveBot({ id: "bot-" + name, name, enabled: true });
+            const chat = cp.store.inbox.createConversation({
+              botId: bot.id,
+              scope: "bot",
+              title: name,
+            });
+            return cp.store.inbox.addConversationMessage({
+              conversationId: chat.id,
+              senderType: "user",
+              senderId: "user",
+              kind: "text",
+              content: "Review the draft for " + name,
+            });
+          });
+          const result = yield* runProactiveAnalysisPass(cp, {
+            passKind: "manual",
+            llmAnalyzer: async () => ({
+              suggestions: [messages[0]!.id, messages[1]!.id, "unknown"].map((sourceMessageId) => ({
+                sourceMessageId,
+                category: "risk_warning" as const,
+                priority: "high" as const,
+                title: "Check draft",
+                whatFound: "Draft unfinished",
+                whyNow: "Due",
+                whatCanDo: "Review",
+                actionPrompt: "Review",
+                confidence: 1,
+              })),
+            }),
+          });
+          expect(result.briefings.map((card) => card.items[0]?.botId).sort()).toEqual([
+            "bot-default",
+            "bot-editor",
+            "bot-ops",
+          ]);
+          expect(result.deliveredChatCount).toBe(3);
+          expect(
+            result.briefings.find((card) => card.items[0]?.botId === "bot-default")?.items[0]
+              ?.evidence,
+          ).toEqual([]);
+        } finally {
+          cleanup();
+        }
       }),
   );
 

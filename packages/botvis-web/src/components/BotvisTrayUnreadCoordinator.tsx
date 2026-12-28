@@ -24,6 +24,8 @@ import {
   selectBotvisBot,
   selectBotvisConversation,
   setBotvisDraftConversation,
+  setBotvisWorkspaceMode,
+  subscribeProactiveNotifications,
   useBotvisApi,
   useBotvisEnvironmentId,
   useBotvisStore,
@@ -67,8 +69,7 @@ function BotvisTrayUnreadCoordinatorActive() {
   const t = useBotvisText();
   const activeEnvironmentId = useBotvisEnvironmentId();
 
-  const { badges, lastEvent, localBotReadState, selectedConversationByBot } = useBotvisStore();
-  const seenProactiveNotifyIdsRef = useRef<Set<string>>(new Set());
+  const { badges, localBotReadState, selectedConversationByBot } = useBotvisStore();
   const { bots, conversations, threads, livePreviewByThreadKey } = useLiveBotRoster();
   const projects = useProjects();
   const claimedThreadKeys = useClaimedSidebarThreadKeys();
@@ -374,57 +375,59 @@ function BotvisTrayUnreadCoordinatorActive() {
   }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- surfaces high-priority proactive assistant alerts via desktop notification or toast
-  useEffect(() => {
-    if (!lastEvent || lastEvent.type !== "proactive.desktop_notify") return;
-    const payload = lastEvent.payload as {
-      eventId?: string;
-      botId?: string;
-      conversationId?: string;
-      title?: string;
-      body?: string;
-    };
-    const eventKey = payload.eventId || lastEvent.id;
-    if (seenProactiveNotifyIdsRef.current.has(eventKey)) return;
-    seenProactiveNotifyIdsRef.current.add(eventKey);
-    const botId = payload.botId || "bot-default";
-    const convId = payload.conversationId || null;
-    const title = payload.title?.trim() || t("Proactive reminder", "主动助手提醒");
-    const body = payload.body?.trim() || "";
-    const openTarget = () => {
-      setSidebarViewMode("bots");
-      selectBotvisBot(botId);
-      if (convId) {
-        setBotvisDraftConversation(botId, false);
-        selectBotvisConversation(botId, convId);
-      }
-      if (pathname !== "/botvis") {
-        void navigate({ to: "/$", params: { _splat: "botvis" } });
-      }
-    };
-    const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
-    const isVisibleFocused = document.visibilityState === "visible" && document.hasFocus();
-    if (isVisibleFocused && inAppNotificationsEnabled) {
-      toastManager.add({
-        type: "info",
-        title,
-        description: body,
-        actionProps: {
-          children: t("Open", "查看"),
-          onClick: openTarget,
-        },
-      });
-      return;
-    }
-    if (hasDesktopNotifications(notificationMode)) {
-      showDesktopNotification({
-        tag: `proactive:${eventKey}`,
-        title,
-        body,
-        silent: true,
-        onClick: openTarget,
-      });
-    }
-  }, [lastEvent, navigate, pathname, t]);
+  useEffect(
+    () =>
+      subscribeProactiveNotifications((lastEvent) => {
+        const payload = lastEvent.payload as {
+          eventId?: string;
+          botId?: string;
+          conversationId?: string;
+          title?: string;
+          body?: string;
+        };
+        const eventKey = payload.eventId || lastEvent.id;
+        const botId = payload.botId || "bot-default";
+        const convId = payload.conversationId || null;
+        const title = payload.title?.trim() || t("Proactive reminder", "主动助手提醒");
+        const body = payload.body?.trim() || "";
+        const openTarget = () => {
+          setSidebarViewMode("bots");
+          selectBotvisBot(botId);
+          setBotvisWorkspaceMode("bot");
+          if (convId) {
+            setBotvisDraftConversation(botId, false);
+            selectBotvisConversation(botId, convId);
+          }
+          if (pathname !== "/botvis") {
+            void navigate({ to: "/$", params: { _splat: "botvis" } });
+          }
+        };
+        const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+        const isVisibleFocused = document.visibilityState === "visible" && document.hasFocus();
+        if (isVisibleFocused && inAppNotificationsEnabled) {
+          toastManager.add({
+            type: "info",
+            title,
+            description: body,
+            actionProps: {
+              children: t("Open", "查看"),
+              onClick: openTarget,
+            },
+          });
+          return;
+        }
+        if (hasDesktopNotifications(notificationMode)) {
+          showDesktopNotification({
+            tag: `proactive:${eventKey}`,
+            title,
+            body,
+            silent: true,
+            onClick: openTarget,
+          });
+        }
+      }),
+    [navigate, pathname, t],
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to native desktop tray item clicks and navigates to the selected bot conversation or project thread
   useEffect(() => {

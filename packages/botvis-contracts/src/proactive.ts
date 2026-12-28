@@ -319,7 +319,9 @@ export interface RunProactiveAnalysisInput {
 
 export interface RunProactiveAnalysisResult {
   readonly run: ProactiveAnalysisRunSummary;
+  /** First delivery for single-briefing clients. */
   readonly briefing: ProactiveBriefingCard | null;
+  readonly briefings: readonly ProactiveBriefingCard[];
   readonly deliveredChatCount: number;
   readonly deliveredInboxCount: number;
   readonly queuedQuietHoursCount: number;

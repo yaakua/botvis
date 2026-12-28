@@ -8,7 +8,7 @@ import {
   extractInitialEnrichedLinkUrls,
   prepareNativeMarkdownWithEmbedsCached,
   splitOversizedMarkdownForMobile,
-  splitStandaloneMarkdownAudioEmbeds,
+  splitStandaloneMarkdownMediaEmbeds,
 } from "../lib/markdownDocument";
 import { useGT } from "gt-react-native";
 import {
@@ -298,15 +298,15 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       ),
     [props.markdown, fileEmbedLabel],
   );
-  const standaloneAudioSegments = useMemo(
-    () => (renderImage ? splitStandaloneMarkdownAudioEmbeds(markdown) : null),
+  const standaloneMediaSegments = useMemo(
+    () => (renderImage ? splitStandaloneMarkdownMediaEmbeds(markdown) : null),
     [markdown, renderImage],
   );
   const oversizedMarkdownChunks = useMemo(
-    () => (standaloneAudioSegments ? null : splitOversizedMarkdownForMobile(markdown)),
-    [markdown, standaloneAudioSegments],
+    () => (standaloneMediaSegments ? null : splitOversizedMarkdownForMobile(markdown)),
+    [markdown, standaloneMediaSegments],
   );
-  const isMultiChunk = standaloneAudioSegments !== null || oversizedMarkdownChunks !== null;
+  const isMultiChunk = standaloneMediaSegments !== null || oversizedMarkdownChunks !== null;
   const textLinkRegex = useMemo(
     () => enrichedTextLinkRegex(props.skills, props.models),
     [props.skills, props.models],
@@ -564,9 +564,9 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       );
     };
 
-    const renderedAudioSegments =
-      standaloneAudioSegments && renderImage
-        ? standaloneAudioSegments.map((segment) => {
+    const renderedMediaSegments =
+      standaloneMediaSegments && renderImage
+        ? standaloneMediaSegments.map((segment) => {
             if (segment.kind === "markdown") {
               return renderMarkdownSegment(segment.markdown, `md:${segment.sourceOffset}`);
             }
@@ -576,17 +576,24 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
               title: segment.title,
             });
             return isValidElement(element) ? (
-              <View key={`audio:${segment.sourceOffset}`} style={{ width: "100%" }}>
+              <View
+                key={`media:${segment.sourceOffset}`}
+                style={
+                  segment.mediaKind === "audio"
+                    ? { width: "100%" }
+                    : { width: "100%", marginTop: 4, marginBottom: 10 }
+                }
+              >
                 {element}
               </View>
             ) : null;
           })
         : null;
-    const hasExtractedAudioElements =
-      renderedAudioSegments !== null &&
-      standaloneAudioSegments !== null &&
-      standaloneAudioSegments.every(
-        (segment, index) => segment.kind !== "audio" || renderedAudioSegments[index] !== null,
+    const hasExtractedMediaElements =
+      renderedMediaSegments !== null &&
+      standaloneMediaSegments !== null &&
+      standaloneMediaSegments.every(
+        (segment, index) => segment.kind !== "media" || renderedMediaSegments[index] !== null,
       );
 
     return (
@@ -598,8 +605,8 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           marginBottom: props.marginBottom,
         }}
       >
-        {hasExtractedAudioElements
-          ? renderedAudioSegments
+        {hasExtractedMediaElements
+          ? renderedMediaSegments
           : oversizedMarkdownChunks
             ? oversizedMarkdownChunks.map((chunk) =>
                 renderEnrichedChunk(chunk.markdown, `chunk:${chunk.sourceOffset}`),

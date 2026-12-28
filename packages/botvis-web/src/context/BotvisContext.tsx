@@ -526,6 +526,17 @@ function getStoreSnapshot(): BotvisUiStoreState {
   return storeState;
 }
 
+// A notification and proactive.analyzed can arrive in the same read. React only
+// renders the last snapshot, so deliver each notification before batching refreshes.
+const proactiveListeners = new Set<(event: DomainEvent) => void>();
+
+export function subscribeProactiveNotifications(listener: (event: DomainEvent) => void) {
+  proactiveListeners.add(listener);
+  return () => {
+    proactiveListeners.delete(listener);
+  };
+}
+
 interface ActiveEventStreamEntry {
   readonly baseUrl: string;
   readonly close: () => void;
@@ -556,6 +567,7 @@ function retainEventStream(
   existing?.close();
   const fetchImpl = createEnvironmentFetch(environmentId);
   const api = createBotvisApiClient({ baseUrl, fetchImpl });
+  const seenNotifications = new Set<string>();
   const sub = api.subscribeEvents({
     onStatus: (sseStatus) => {
       if (options?.trackGlobalStatus || envKey === (storeState.activeEnvironmentId ?? "")) {
@@ -574,6 +586,17 @@ function retainEventStream(
         }));
       }
       scheduleSseRefresh(envKey, event);
+      if (
+        envKey === (storeState.activeEnvironmentId ?? "") &&
+        event.type === "proactive.desktop_notify"
+      ) {
+        const key = typeof event.payload.eventId === "string" ? event.payload.eventId : event.id;
+        if (seenNotifications.has(key)) return;
+        seenNotifications.add(key);
+        if (seenNotifications.size > 256)
+          seenNotifications.delete(seenNotifications.values().next().value!);
+        for (const notify of proactiveListeners) notify(event);
+      }
     },
   });
   activeStreamsByEnvKey.set(envKey, {

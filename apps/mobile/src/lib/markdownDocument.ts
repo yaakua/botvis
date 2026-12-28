@@ -930,38 +930,26 @@ export function markdownWithFileEmbeds(
   return { markdown: parts.join(""), fileHrefs };
 }
 
-export type StandaloneMarkdownAudioSegment =
+export type StandaloneMarkdownMediaSegment =
   | { readonly kind: "markdown"; readonly markdown: string; readonly sourceOffset: number }
   | {
-      readonly kind: "audio";
+      readonly kind: "media";
+      readonly mediaKind: ReturnType<typeof mediaKindFromPath>;
       readonly href: string;
       readonly alt: string | null;
       readonly title: string | null;
       readonly sourceOffset: number;
     };
 
-const MAY_CONTAIN_AUDIO_MEDIA =
-  /data:audio\/|\.(?:mp3|wav|ogg|oga|flac|aac|m4a|opus|aiff|webm-audio|weba)(?:[^a-z0-9]|$)/i;
-const standaloneAudioSegmentsCache = new Map<
+const standaloneMediaSegmentsCache = new Map<
   string,
-  ReadonlyArray<StandaloneMarkdownAudioSegment> | null
+  ReadonlyArray<StandaloneMarkdownMediaSegment> | null
 >();
 
-/**
- * Splits standalone top-level audio embeds (`![alt](track.mp3)` on their own paragraph) out of
- * Markdown so mobile renders audio cards in normal flex layout instead of native block slots,
- * whose estimated y-offset on Android can drift from rendered text segments and overlap prose.
- */
-export function splitStandaloneMarkdownAudioEmbeds(
+function splitStandaloneMarkdownEmbedBlocks(
   markdown: string,
-): ReadonlyArray<StandaloneMarkdownAudioSegment> | null {
-  if (!markdown.includes("![") || !MAY_CONTAIN_AUDIO_MEDIA.test(markdown)) return null;
-  const cached = standaloneAudioSegmentsCache.get(markdown);
-  if (cached !== undefined) {
-    standaloneAudioSegmentsCache.delete(markdown);
-    standaloneAudioSegmentsCache.set(markdown, cached);
-    return cached;
-  }
+  includeHref: (href: string) => boolean,
+): ReadonlyArray<StandaloneMarkdownMediaSegment> | null {
   const root = parseMarkdownAstCached(markdown);
   const definitions = new Map<string, { readonly url: string; readonly title: string | null }>();
   const collectDefinitions = (node: MarkdownNode) => {
@@ -975,7 +963,7 @@ export function splitStandaloneMarkdownAudioEmbeds(
   };
   collectDefinitions(root);
 
-  const audioBlocks: Array<{
+  const mediaBlocks: Array<{
     readonly start: number;
     readonly end: number;
     readonly href: string;
@@ -990,11 +978,11 @@ export function splitStandaloneMarkdownAudioEmbeds(
     const definition =
       child.type === "imageReference" ? definitions.get(child.identifier.toUpperCase()) : undefined;
     const href = child.type === "image" ? child.url : definition?.url;
-    if (!href || mediaKindFromPath(href) !== "audio") continue;
+    if (!href || !includeHref(href)) continue;
     const start = block.position?.start.offset;
     const end = block.position?.end.offset;
     if (start === undefined || end === undefined) continue;
-    audioBlocks.push({
+    mediaBlocks.push({
       start,
       end,
       href,
@@ -1003,12 +991,7 @@ export function splitStandaloneMarkdownAudioEmbeds(
     });
   }
 
-  if (audioBlocks.length === 0) {
-    standaloneAudioSegmentsCache.set(markdown, null);
-    if (standaloneAudioSegmentsCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
-      const oldestKey = standaloneAudioSegmentsCache.keys().next().value;
-      if (oldestKey !== undefined) standaloneAudioSegmentsCache.delete(oldestKey);
-    }
+  if (mediaBlocks.length === 0) {
     return null;
   }
 
@@ -1019,9 +1002,9 @@ export function splitStandaloneMarkdownAudioEmbeds(
     return parser.parse(slice).children.some((node) => node.type !== "definition");
   };
 
-  const segments: StandaloneMarkdownAudioSegment[] = [];
+  const segments: StandaloneMarkdownMediaSegment[] = [];
   let cursor = 0;
-  for (const block of audioBlocks) {
+  for (const block of mediaBlocks) {
     const before = markdown.slice(cursor, block.start);
     if (hasVisibleMarkdown(before)) {
       segments.push({
@@ -1031,7 +1014,8 @@ export function splitStandaloneMarkdownAudioEmbeds(
       });
     }
     segments.push({
-      kind: "audio",
+      kind: "media",
+      mediaKind: mediaKindFromPath(block.href),
       href: block.href,
       alt: block.alt,
       title: block.title,
@@ -1047,10 +1031,28 @@ export function splitStandaloneMarkdownAudioEmbeds(
       sourceOffset: cursor,
     });
   }
-  standaloneAudioSegmentsCache.set(markdown, segments);
-  if (standaloneAudioSegmentsCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
-    const oldestKey = standaloneAudioSegmentsCache.keys().next().value;
-    if (oldestKey !== undefined) standaloneAudioSegmentsCache.delete(oldestKey);
+  return segments;
+}
+
+/**
+ * Splits standalone top-level media embeds (`![alt](...)`) out of Markdown so mobile renders
+ * them in flex layout instead of native block slots whose Android height/y-offset can overlap prose.
+ */
+export function splitStandaloneMarkdownMediaEmbeds(
+  markdown: string,
+): ReadonlyArray<StandaloneMarkdownMediaSegment> | null {
+  if (!markdown.includes("![")) return null;
+  const cached = standaloneMediaSegmentsCache.get(markdown);
+  if (cached !== undefined) {
+    standaloneMediaSegmentsCache.delete(markdown);
+    standaloneMediaSegmentsCache.set(markdown, cached);
+    return cached;
+  }
+  const segments = splitStandaloneMarkdownEmbedBlocks(markdown, () => true);
+  standaloneMediaSegmentsCache.set(markdown, segments);
+  if (standaloneMediaSegmentsCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = standaloneMediaSegmentsCache.keys().next().value;
+    if (oldestKey !== undefined) standaloneMediaSegmentsCache.delete(oldestKey);
   }
   return segments;
 }

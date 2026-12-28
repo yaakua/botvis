@@ -2,9 +2,11 @@ import { AppActivityIndicator } from "./AppActivityIndicator";
 import { Column, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
 import { useGT } from "gt-react-native";
 import { use, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 
-import type { AppSymbolName } from "./AppSymbol";
+import { SymbolView, type AppSymbolName } from "./AppSymbol";
+import type { AppBarPillAction } from "./AppBar.types";
+import { AppText } from "./AppText";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
@@ -36,10 +38,37 @@ export function AndroidHeaderIconButton(props: {
   return <IconButton {...props} tintColorClassName="accent-header-foreground" />;
 }
 
+export function AndroidHeaderPillButton(props: AppBarPillAction) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel}
+      hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
+      onPress={props.onPress}
+      style={{ minHeight: 34 }}
+      className="shrink-0 flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-2.5 active:opacity-75"
+    >
+      <SymbolView
+        name={props.icon}
+        size={14}
+        tintColorClassName="accent-adaptive-emerald-600-400"
+      />
+      <AppText
+        textRole="micro"
+        numberOfLines={1}
+        className="font-t3-medium text-adaptive-emerald-700-300"
+      >
+        {props.label}
+      </AppText>
+    </Pressable>
+  );
+}
+
 export function AndroidScreenHeader(props: {
   readonly title: string;
   readonly titleContent?: ReactNode;
   readonly subtitle?: string | null;
+  readonly headerPillAction?: AppBarPillAction;
   readonly actions?: ReadonlyArray<AndroidHeaderAction>;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
@@ -130,8 +159,14 @@ export function AndroidScreenHeader(props: {
           )
         }
         actions={
-          visibleActions.length > 0 || overflowActions.length > 0 || props.trailing ? (
+          props.headerPillAction ||
+          visibleActions.length > 0 ||
+          overflowActions.length > 0 ||
+          props.trailing ? (
             <View collapsable={false} className="flex-row items-center">
+              {props.headerPillAction ? (
+                <AndroidHeaderPillButton {...props.headerPillAction} />
+              ) : null}
               {visibleActions.map((action) =>
                 action.loading ? (
                   <View

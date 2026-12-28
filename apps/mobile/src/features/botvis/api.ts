@@ -1,3 +1,4 @@
+import { pendingProactiveChatItems } from "@t3tools/shared/botvisProactive";
 import type {
   RepairMessageResult,
   RepairMessageInput,
@@ -1560,6 +1561,15 @@ export const botvisMobileApi = {
       .filter((item): item is BotConversationMessage => item !== null);
 
     return {
+      proactiveItems:
+        raw.mode === "bot"
+          ? pendingProactiveChatItems(
+              raw.proactiveSuggestions,
+              asRecord(raw.bot).id,
+              raw.conversationId,
+              legacyMessages,
+            )
+          : [],
       mode: raw.mode === "bot" ? "bot" : "project",
       bot:
         raw.bot && typeof raw.bot === "object" && !Array.isArray(raw.bot)

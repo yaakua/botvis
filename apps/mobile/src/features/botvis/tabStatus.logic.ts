@@ -1,6 +1,8 @@
 import {
-  countAllSessionBadges,
-  countBotBadges,
+  resolveSessionCenterTabBadgeDisplay,
+  type SessionCenterCounts,
+} from "@t3tools/client-runtime/state/session-center";
+import {
   formatSidebarUnreadCount,
   getSidebarCategoryBadgeTotal,
   isScheduleChildConversationId,
@@ -9,36 +11,42 @@ import {
   type SidebarViewBadgeTone,
   type SidebarViewCategoryBadgeCounts,
 } from "@t3tools/client-runtime/state/workspace-badges";
-import {
-  sessionTimeRangeDays,
-  type SessionTimeRange,
-} from "@t3tools/client-runtime/state/session-query";
-import type {
-  EnvironmentProject,
-  EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts";
 
-import {
-  isBotCompletionUnread,
-  mergeBotsWithLiveThreads,
-  type BotLocalReadOverride,
-  type MergeBotsWithLiveThreadsInput,
-} from "./botsList.logic";
+import { isBotCompletionUnread, type BotLocalReadOverride } from "./botsList.logic";
 import type { BotRosterItem, Conversation } from "./types";
 
+export type WorkspaceTabStatusTone = SidebarViewBadgeTone | "waiting";
+
+export interface WorkspaceTabStatusBadgeCounts extends SidebarViewCategoryBadgeCounts {
+  readonly waiting?: number | undefined;
+}
+
 export interface WorkspaceTabStatusBadge {
-  readonly status: SidebarViewBadgeTone | "idle";
+  readonly status: WorkspaceTabStatusTone | "idle";
   readonly count: number;
   readonly badgeText: string | null;
   readonly badgeColor: string | null;
-  readonly counts: SidebarViewCategoryBadgeCounts;
+  readonly counts: WorkspaceTabStatusBadgeCounts;
 }
 
-export const TAB_STATUS_BADGE_COLORS: Readonly<Record<SidebarViewBadgeTone, string>> = {
+export const TAB_STATUS_BADGE_COLORS: Readonly<Record<WorkspaceTabStatusTone, string>> = {
   pending_approval: "#f59e0b",
   running: "#0ea5e9",
   unread: "#10b981",
+  waiting: "#64748b",
+};
+
+export const EMPTY_WORKSPACE_TAB_STATUS_BADGE: WorkspaceTabStatusBadge = {
+  status: "idle",
+  count: 0,
+  badgeText: null,
+  badgeColor: null,
+  counts: {
+    pendingApproval: 0,
+    running: 0,
+    unread: 0,
+    waiting: 0,
+  },
 };
 
 export function resolveWorkspaceTabStatusBadge(
@@ -46,9 +54,6 @@ export function resolveWorkspaceTabStatusBadge(
 ): WorkspaceTabStatusBadge {
   const counts = normalizeCategoryCounts(input);
   const tone = resolveSidebarCategoryBadgeTone(counts);
-  // Sum pending approvals/confirmations, running sessions, and unread completions into the
-  // bottom tab badge while coloring the badge by the highest-priority active tone
-  // (amber=pending, blue=running, green=unread) so users never miss unread or running work.
   const count = getSidebarCategoryBadgeTotal(counts);
   return {
     status: tone ?? "idle",
@@ -59,14 +64,33 @@ export function resolveWorkspaceTabStatusBadge(
   };
 }
 
-export function computeBotsTabStatusCounts(
-  input: MergeBotsWithLiveThreadsInput & {
-    readonly localReadState: Readonly<Record<string, BotLocalReadOverride>>;
-  },
-): SidebarViewCategoryBadgeCounts {
-  return countBotBadges(mergeBotsWithLiveThreads(input), (bot) =>
-    isBotCompletionUnread(bot, input.localReadState[bot.id]),
-  );
+/**
+ * Derives a mobile bottom/sidebar tab badge directly from Session Center counts using the
+ * exact same `resolveSessionCenterTabBadgeDisplay` rules as the "Recent" sub-tab badge,
+ * guaranteeing that the "Sessions" tab badge count and tone stay strictly consistent with
+ * the active/unread counts shown in Recent Sessions.
+ */
+export function resolveWorkspaceTabStatusBadgeFromSessionCenterCounts(
+  counts: SessionCenterCounts,
+): WorkspaceTabStatusBadge {
+  const display = resolveSessionCenterTabBadgeDisplay(counts);
+  if (!display) {
+    return EMPTY_WORKSPACE_TAB_STATUS_BADGE;
+  }
+  const status: WorkspaceTabStatusTone =
+    display.tone === "attention" ? "pending_approval" : display.tone;
+  return {
+    status,
+    count: display.total,
+    badgeText: display.text,
+    badgeColor: TAB_STATUS_BADGE_COLORS[status],
+    counts: {
+      pendingApproval: display.counts.attentionCount,
+      running: display.counts.runningCount,
+      unread: display.counts.unreadCount,
+      waiting: display.counts.waitingCount,
+    },
+  };
 }
 
 function pickLaterReadIso(
@@ -195,70 +219,12 @@ export function buildBotConversationSessionSyncMaps(input: {
   };
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export function computeUnifiedSessionsTabStatusCounts(input: {
-  readonly environmentId?: EnvironmentId | null | undefined;
-  readonly projects: ReadonlyArray<EnvironmentProject>;
-  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
-  readonly bots: ReadonlyArray<
-    Pick<
-      BotRosterItem,
-      | "id"
-      | "enabled"
-      | "running"
-      | "waiting"
-      | "lastReadAt"
-      | "lastCompletedAt"
-      | "hasUnreadCompletion"
-    >
-  >;
-  readonly conversations: ReadonlyArray<
-    Pick<Conversation, "id" | "botId"> & {
-      readonly archivedAt?: string | null | undefined;
-      readonly silent?: boolean | undefined;
-      readonly lastMessageAt?: string | null | undefined;
-      readonly updatedAt?: string | null | undefined;
-      readonly createdAt?: string | null | undefined;
-    }
-  >;
-  readonly localReadState: Readonly<Record<string, BotLocalReadOverride>>;
-  readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
-  readonly silentConversationIds?: ReadonlySet<string> | undefined;
-  readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
-  readonly timeRange?: SessionTimeRange | undefined;
-  readonly nowMs: number;
-}): SidebarViewCategoryBadgeCounts {
-  const syncMaps = buildBotConversationSessionSyncMaps({
-    bots: input.bots,
-    conversations: input.conversations,
-    localReadState: input.localReadState,
-    silentConversationIds: input.silentConversationIds,
-  });
-  const days = input.timeRange ? sessionTimeRangeDays(input.timeRange) : null;
-  const cutoffMs =
-    days !== null && Number.isFinite(input.nowMs) ? input.nowMs - days * DAY_MS : null;
-  return countAllSessionBadges({
-    environmentId: input.environmentId,
-    projects: input.projects,
-    threads: input.threads,
-    threadLastVisitedAtById: input.threadLastVisitedAtById,
-    botReadAtByConversationId: syncMaps.botReadAtByConversationId,
-    botUnreadByConversationId: syncMaps.botUnreadByConversationId,
-    silentConversationIds: input.silentConversationIds,
-    disabledConversationIds: syncMaps.disabledConversationIds,
-    scheduledTaskThreadKeys: input.scheduledTaskThreadKeys,
-    cutoffMs,
-    nowMs: input.nowMs,
-  });
-}
-
 export function formatTabBadgeAccessibilityLabel(
   baseLabel: string,
   badge: WorkspaceTabStatusBadge,
   t: (en: string, zh: string) => string,
 ): string {
-  const { pendingApproval, running, unread } = badge.counts;
+  const { pendingApproval, running, unread, waiting = 0 } = badge.counts;
   const parts: string[] = [];
   if (pendingApproval > 0) {
     parts.push(
@@ -270,6 +236,9 @@ export function formatTabBadgeAccessibilityLabel(
   }
   if (unread > 0) {
     parts.push(t(`${unread} unread`, `${unread} 未读`));
+  }
+  if (waiting > 0) {
+    parts.push(t(`${waiting} queued`, `${waiting} 排队中`));
   }
   return parts.length === 0 ? baseLabel : `${baseLabel}, ${parts.join(", ")}`;
 }
