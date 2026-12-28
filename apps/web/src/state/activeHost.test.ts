@@ -8,7 +8,11 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { desktopLocalConnectionId } from "../connection/desktopLocal";
-import { resolveActiveHostEnvironmentId } from "./activeHost";
+import {
+  isLocalHostEnvironment,
+  resolveActiveHostEnvironmentId,
+  resolveActiveHostRemoteState,
+} from "./activeHost";
 
 const LOCAL_ID = EnvironmentId.make("env-local");
 const REMOTE_ID = EnvironmentId.make("env-remote");
@@ -147,5 +151,86 @@ describe("resolveActiveHostEnvironmentId", () => {
         entries,
       }),
     ).toBe(REMOTE_ID);
+  });
+});
+
+describe("resolveActiveHostRemoteState", () => {
+  it("reports local vs remote active state and ignores disabled or desktop-local targets", () => {
+    const entries = new Map([
+      [
+        LOCAL_ID,
+        entry(
+          new PrimaryConnectionTarget({
+            environmentId: LOCAL_ID,
+            label: "This PC",
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773",
+          }),
+        ),
+      ],
+      [
+        DESKTOP_LOCAL_ID,
+        entry(
+          new BearerConnectionTarget({
+            environmentId: DESKTOP_LOCAL_ID,
+            label: "WSL",
+            connectionId: desktopLocalConnectionId("wsl"),
+          }),
+        ),
+      ],
+      [
+        REMOTE_ID,
+        entry(
+          new RelayConnectionTarget({
+            environmentId: REMOTE_ID,
+            label: "Office Mac",
+          }),
+        ),
+      ],
+    ]);
+
+    expect(
+      isLocalHostEnvironment({
+        environmentId: LOCAL_ID,
+        localEnvironmentId: LOCAL_ID,
+        target: entries.get(LOCAL_ID)!.target,
+      }),
+    ).toBe(true);
+    expect(
+      isLocalHostEnvironment({
+        environmentId: REMOTE_ID,
+        localEnvironmentId: LOCAL_ID,
+        target: entries.get(REMOTE_ID)!.target,
+      }),
+    ).toBe(false);
+
+    expect(
+      resolveActiveHostRemoteState({
+        activeHostId: LOCAL_ID,
+        localEnvironmentId: LOCAL_ID,
+        entries,
+      }),
+    ).toEqual({ isRemoteHostActive: false, hasRemoteHosts: true });
+
+    expect(
+      resolveActiveHostRemoteState({
+        activeHostId: REMOTE_ID,
+        localEnvironmentId: LOCAL_ID,
+        entries,
+      }),
+    ).toEqual({ isRemoteHostActive: true, hasRemoteHosts: true });
+
+    const localOnlyEntries = new Map([
+      [LOCAL_ID, entries.get(LOCAL_ID)!],
+      [DESKTOP_LOCAL_ID, entries.get(DESKTOP_LOCAL_ID)!],
+      [REMOTE_ID, { ...entries.get(REMOTE_ID)!, enabled: false }],
+    ]);
+    expect(
+      resolveActiveHostRemoteState({
+        activeHostId: LOCAL_ID,
+        localEnvironmentId: LOCAL_ID,
+        entries: localOnlyEntries,
+      }),
+    ).toEqual({ isRemoteHostActive: false, hasRemoteHosts: false });
   });
 });

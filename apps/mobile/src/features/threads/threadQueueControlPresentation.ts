@@ -1,3 +1,4 @@
+import { stripBotFormSubmissionPayload } from "@t3tools/client-runtime/bot-form-card";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
@@ -43,7 +44,10 @@ export function resolveThreadQueueRowControls(input: {
     displayText: isAttachmentOnlyBootstrapPrompt(input.text)
       ? ""
       : assistantCitationsToPlainText(
-          replaceComposerContextReferences(input.text, (reference) => reference.label),
+          replaceComposerContextReferences(
+            stripBotFormSubmissionPayload(input.text),
+            (reference) => reference.label,
+          ),
         ).trim(),
     isEditing,
   };

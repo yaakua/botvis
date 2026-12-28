@@ -12,12 +12,14 @@ import { hasBotvisFeature } from "~/product/ProductSlots";
 import { productSurface } from "~/product/productFlags";
 import { SidebarNotifications } from "~/sidebarNotifications/SidebarNotifications";
 import { useSidebarAssetHubEnabled } from "~/sidebarViewMode/sidebarViewMode";
+import { useIsRemoteHostActive } from "~/state/activeHost";
 import { useIssuesSupported, usePullRequestsSupported } from "~/state/environments";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { useSidebar } from "../ui/sidebar";
 import { BotvisSidebarMoreMenu } from "./BotvisSidebarMoreMenu";
 import { SidebarHostMenuSection, useSidebarHostSwitcherController } from "./SidebarHostSwitcher";
+import { shouldPinHostSwitcherInSidebar } from "./SidebarHostSwitcher.logic";
 
 export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
   placement = "header",
@@ -37,6 +39,12 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
   const sidebarHostSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarHostSwitcherEnabled,
   );
+  const isRemoteHostActive = useIsRemoteHostActive();
+  const hostSwitcherPinnedInSidebar = shouldPinHostSwitcherInSidebar({
+    hasBotvisFeature,
+    sidebarHostSwitcherEnabled,
+    isRemoteHostActive,
+  });
 
   const hostController = useSidebarHostSwitcherController();
 
@@ -145,9 +153,9 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
       issuesSupported={issuesSupported}
       assetHubEnabled={assetHubEnabled}
       showRecentSessionsEntry
-      showHostSwitcherEntry={!sidebarHostSwitcherEnabled}
+      showHostSwitcherEntry={!hostSwitcherPinnedInSidebar}
       hostSwitcherSection={
-        !sidebarHostSwitcherEnabled ? (
+        !hostSwitcherPinnedInSidebar ? (
           <SidebarHostMenuSection controller={hostController} onCloseMenu={close} />
         ) : undefined
       }
@@ -179,7 +187,7 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
       iconOnly={placement === "footer"}
       onBackdrop={onBackdrop}
       moreMenuHeader={renderMoreMenuHeader}
-      extraDialogs={!sidebarHostSwitcherEnabled ? hostController.dialogs : undefined}
+      extraDialogs={!hostSwitcherPinnedInSidebar ? hostController.dialogs : undefined}
     />
   );
 });

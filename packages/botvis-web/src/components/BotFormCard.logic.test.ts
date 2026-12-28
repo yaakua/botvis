@@ -8,6 +8,7 @@ import {
   parseDelimitedText,
   serializeTableToCsv,
   serializeTableToJson,
+  stripBotFormSubmissionPayload,
   validateFormValues,
 } from "./BotFormCard.logic.ts";
 
@@ -113,6 +114,15 @@ describe("BotFormCard logic (P1-1)", () => {
     const chatReply = formatFormSubmissionForChat(sampleCard, normalized, true);
     expect(chatReply).toContain("Order Batch Intake");
     expect(chatReply).toContain('"customer": "Acme Corp"');
+    expect(stripBotFormSubmissionPayload(chatReply)).toBe(
+      [
+        "Customer：Acme Corp",
+        "Amount：250",
+        "Priority：Normal",
+        "Notify：是",
+        "Existing Rows：SKU-2",
+      ].join("\n"),
+    );
   });
 
   it("parses CSV with quoted commas/escaped quotes and TSV files, and serializes CSV/JSON exports", () => {

@@ -3,6 +3,7 @@ import {
   buildInitialFormValues,
   extractMessageFormCard,
   extractSelectedDataTableIds,
+  formatFormSubmissionDisplayText,
   formatFormSubmissionForChat,
   formatMcpFormSubmissionForChat,
   normalizeBotFormCard,
@@ -10,6 +11,7 @@ import {
   parseDelimitedText,
   serializeTableToCsv,
   serializeTableToJson,
+  stripBotFormSubmissionPayload,
   validateFormValues,
 } from "./botFormCard.ts";
 
@@ -125,14 +127,101 @@ describe("botFormCard shared logic", () => {
         selectedRows: [{ id: "2", name: "Tais" }],
       },
     });
-    expect(formatFormSubmissionForChat(card, normalized, false)).toContain(
-      'Submitted form "Select Channels":',
-    );
-    expect(formatMcpFormSubmissionForChat(card, "ops.run", { ok: true }, true)).toContain(
-      "已通过表单「Select Channels」调用 ops.run：",
-    );
+    const formattedChat = formatFormSubmissionForChat(card, normalized, false);
+    expect(formattedChat).toContain("Channels: Tais");
+    expect(formattedChat).toContain("<botvis_form_submission>");
+    expect(formattedChat).toContain('"formId": "table-form"');
+    expect(stripBotFormSubmissionPayload(formattedChat)).toBe("Channels: Tais");
+
+    const mcpChat = formatMcpFormSubmissionForChat(card, "ops.run", { ok: true }, true, normalized);
+    expect(stripBotFormSubmissionPayload(mcpChat)).toBe("Channels：Tais\n执行操作：已调用 ops.run");
+    expect(mcpChat).toContain('"target": "ops.run"');
     expect(parseDelimitedText("a,b\n1,2").totalRows).toBe(1);
     expect(serializeTableToCsv([{ key: "a", label: "A" }], [{ a: "1" }])).toBe("A\n1");
     expect(JSON.parse(serializeTableToJson([{ a: 1 }]))).toEqual([{ a: 1 }]);
+  });
+
+  it("formats plain-text Q&A for users while embedding structured JSON for AI and stripping legacy blocks", () => {
+    const card = normalizeBotFormCard({
+      id: "botvis_app_source_hosting_and_sandbox_plan",
+      title: "AI 应用源码托管 & 独立验证环境 · 落地确认",
+      fields: [
+        {
+          name: "rolloutScope",
+          label: "实施范围与推进方式",
+          type: "select",
+          options: [
+            { value: "two_phase", label: "分两阶段推进" },
+            { value: "design_doc_only", label: "仅输出详细技术设计文档（先评审后开发）" },
+          ],
+        },
+        {
+          name: "r2Strategy",
+          label: "R2 源码与构建包存储策略",
+          type: "select",
+          options: [
+            { value: "shared_bucket_private_prefix", label: "复用现有 R2 桶 + 私有前缀鉴权代理" },
+          ],
+        },
+        {
+          name: "freshEnvMcpPolicy",
+          label: "「全新环境」中宿主 MCP 的默认策略",
+          type: "select",
+          options: [
+            { value: "toggle_default_on", label: "默认开启复用宿主 MCP，但允许取消勾选（推荐）" },
+          ],
+        },
+        {
+          name: "notes",
+          label: "补充说明",
+          type: "textarea",
+        },
+      ],
+    })!;
+
+    const submitted = normalizeSubmittedValues(card, {
+      rolloutScope: "design_doc_only",
+      r2Strategy: "shared_bucket_private_prefix",
+      freshEnvMcpPolicy: "toggle_default_on",
+      notes: "",
+    });
+
+    const expectedDisplay = [
+      "实施范围与推进方式：仅输出详细技术设计文档（先评审后开发）",
+      "R2 源码与构建包存储策略：复用现有 R2 桶 + 私有前缀鉴权代理",
+      "「全新环境」中宿主 MCP 的默认策略：默认开启复用宿主 MCP，但允许取消勾选（推荐）",
+    ].join("\n");
+
+    expect(formatFormSubmissionDisplayText(card, submitted, true)).toBe(expectedDisplay);
+
+    const aiMessage = formatFormSubmissionForChat(card, submitted, true);
+    expect(aiMessage).toContain("<botvis_form_submission>");
+    expect(aiMessage).toContain('"rolloutScope": "design_doc_only"');
+    expect(aiMessage).toContain('"displayValue": "仅输出详细技术设计文档（先评审后开发）"');
+    expect(stripBotFormSubmissionPayload(aiMessage)).toBe(expectedDisplay);
+
+    const legacyJsonMessage = [
+      "已提交表单「AI 应用源码托管 & 独立验证环境 · 落地确认」：",
+      "```json",
+      JSON.stringify(
+        {
+          formId: "botvis_app_source_hosting_and_sandbox_plan",
+          title: "AI 应用源码托管 & 独立验证环境 · 落地确认",
+          values: {
+            rolloutScope: "design_doc_only",
+            r2Strategy: "shared_bucket_private_prefix",
+          },
+        },
+        null,
+        2,
+      ),
+      "```",
+    ].join("\n");
+    expect(stripBotFormSubmissionPayload(legacyJsonMessage)).toBe(
+      "rolloutScope：design_doc_only\nr2Strategy：shared_bucket_private_prefix",
+    );
+    expect(
+      stripBotFormSubmissionPayload("Ordinary message mentioning <botvis_form_submission>"),
+    ).toBe("Ordinary message mentioning <botvis_form_submission>");
   });
 });

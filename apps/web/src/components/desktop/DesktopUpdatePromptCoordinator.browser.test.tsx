@@ -9,6 +9,14 @@ import { UPDATE_PROMPT_SNOOZE_STORAGE_KEY } from "./desktopUpdatePrompt.logic";
 const mockState = vi.hoisted(() => ({
   updateState: null as DesktopUpdateState | null,
   threads: [] as Array<{ readonly runtime?: { readonly status?: string } }>,
+  isRemoteHostActive: false,
+  hasRemoteHosts: false,
+}));
+
+vi.mock("../../state/activeHost", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/activeHost")>()),
+  useIsRemoteHostActive: () => mockState.isRemoteHostActive,
+  useHasRemoteHosts: () => mockState.hasRemoteHosts,
 }));
 
 vi.mock("../../state/desktopUpdate", async (importOriginal) => ({
@@ -54,11 +62,15 @@ function setup(
   overrides: {
     readonly threads?: Array<{ readonly runtime?: { readonly status?: string } }>;
     readonly installUpdate?: DesktopBridge["installUpdate"];
+    readonly isRemoteHostActive?: boolean;
+    readonly hasRemoteHosts?: boolean;
   } = {},
 ) {
   window.localStorage.removeItem(UPDATE_PROMPT_SNOOZE_STORAGE_KEY);
   mockState.updateState = updateState;
   mockState.threads = overrides.threads ?? [];
+  mockState.isRemoteHostActive = overrides.isRemoteHostActive ?? false;
+  mockState.hasRemoteHosts = overrides.hasRemoteHosts ?? false;
 
   const installUpdate =
     overrides.installUpdate ??
@@ -165,4 +177,26 @@ it("offers a manual download fallback action when update download fails", async 
       "https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-darwin-arm64.dmg",
     );
   });
+});
+
+it("labels the local client explicitly in update toasts when a remote host is active", async () => {
+  using _ctx = setup(
+    makeUpdateState({
+      status: "available",
+      autoDownload: false,
+      currentVersion: "26.1228.2",
+      availableVersion: "26.1228.3",
+      downloadedVersion: null,
+      downloadPercent: null,
+    }),
+    { isRemoteHostActive: true, hasRemoteHosts: true },
+  );
+  await using _screen = await render(
+    <ToastProvider>
+      <DesktopUpdatePromptCoordinator />
+    </ToastProvider>,
+  );
+
+  await expect.element(page.getByText(/: update available/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Download client update" })).toBeVisible();
 });

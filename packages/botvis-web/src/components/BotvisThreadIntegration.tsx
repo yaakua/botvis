@@ -2727,6 +2727,7 @@ function ThreadMessageFooterView(
                 res.summary,
                 res.mcpResult ?? values,
                 t("en", "zh") === "zh",
+                values,
               ),
             };
           }}

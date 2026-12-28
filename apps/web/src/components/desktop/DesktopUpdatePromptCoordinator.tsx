@@ -1,6 +1,7 @@
 import { useGT, useLocale, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { useHasRemoteHosts, useIsRemoteHostActive } from "../../state/activeHost";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useVisibleThreadShells } from "../../state/entities";
 import {
@@ -14,6 +15,7 @@ import {
   openDesktopUpdateManualDownload,
   ReleaseNotesLink,
 } from "../desktopUpdate.toast";
+import { resolveLocalClientLabel } from "../sidebar/sidebarVersionBadge.logic";
 import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -48,6 +50,17 @@ export function DesktopUpdatePromptCoordinator() {
   const messages = useMessages();
   const state = useDesktopUpdateState();
   const threads = useVisibleThreadShells(true);
+  const isRemoteHostActive = useIsRemoteHostActive();
+  const hasRemoteHosts = useHasRemoteHosts();
+  const showClientDistinction = isRemoteHostActive || hasRemoteHosts;
+  const localClientLabel = resolveLocalClientLabel(
+    {
+      hasDesktopBridge: typeof window !== "undefined" && Boolean(window.desktopBridge),
+      platform: typeof navigator === "undefined" ? undefined : navigator.platform,
+      userAgent: typeof navigator === "undefined" ? undefined : navigator.userAgent,
+    },
+    messages,
+  );
   const [localInstallingVersion, setLocalInstallingVersion] = useState<string | null>(null);
   const lastActivityReportedRef = useRef<number | null>(null);
   const activeToastRef = useRef<ActiveUpdateToast | null>(null);
@@ -298,7 +311,12 @@ export function DesktopUpdatePromptCoordinator() {
         const toastId = toastManager.add(
           stackedThreadToast({
             type: "info",
-            title: gt("Update {version} ready to install", { version: rawTarget.version }),
+            title: showClientDistinction
+              ? gt("{client}: v{version} ready to install", {
+                  client: localClientLabel,
+                  version: rawTarget.version,
+                })
+              : gt("Update {version} ready to install", { version: rawTarget.version }),
             description: (
               <>
                 {descriptionText}
@@ -307,7 +325,7 @@ export function DesktopUpdatePromptCoordinator() {
             ),
             timeout: 0,
             actionProps: {
-              children: gt("Update now"),
+              children: showClientDistinction ? gt("Update client") : gt("Update now"),
               onClick: () => handleUpdateNow(rawTarget.version),
             },
             data: {
@@ -340,7 +358,13 @@ export function DesktopUpdatePromptCoordinator() {
       const toastId = toastManager.add(
         stackedThreadToast({
           type: rawTarget.failedDownload ? "warning" : "info",
-          title: rawTarget.failedDownload ? gt("Download failed") : gt("Update available"),
+          title: rawTarget.failedDownload
+            ? showClientDistinction
+              ? gt("{client}: download failed", { client: localClientLabel })
+              : gt("Download failed")
+            : showClientDistinction
+              ? gt("{client}: update available", { client: localClientLabel })
+              : gt("Update available"),
           description: (
             <>
               {rawTarget.failedDownload
@@ -355,7 +379,11 @@ export function DesktopUpdatePromptCoordinator() {
           ),
           timeout: 0,
           actionProps: {
-            children: rawTarget.failedDownload ? gt("Retry") : gt("Download update"),
+            children: rawTarget.failedDownload
+              ? gt("Retry")
+              : showClientDistinction
+                ? gt("Download client update")
+                : gt("Download update"),
             onClick: () => handleDownloadNow(),
           },
           data: {

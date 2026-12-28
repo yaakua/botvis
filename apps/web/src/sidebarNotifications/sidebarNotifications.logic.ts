@@ -210,11 +210,13 @@ export function describeAppUpdateCard(
   state: DesktopUpdateState,
   action: DesktopUpdateButtonAction,
   gt: ReturnType<typeof useGT>,
+  clientLabel?: string | null,
 ): AppUpdateCard | null {
   if (getDesktopUpdateDisabledReason(state)) return null;
   const downloadedVersion = getDesktopUpdateDownloadedVersion(state);
   const version =
     downloadedVersion ?? gt("update", { $context: "stands in for an unknown version number" });
+  const targetName = clientLabel ?? APP_BASE_NAME;
   const failed = (title: string, cardAction: AppUpdateCard["action"]): AppUpdateCard => ({
     kind: "failed",
     title,
@@ -236,7 +238,7 @@ export function describeAppUpdateCard(
   if (state.status === "downloading") {
     return {
       kind: "downloading",
-      title: gt("Downloading {appName} {version}", { appName: APP_BASE_NAME, version }),
+      title: gt("Downloading {appName} {version}", { appName: targetName, version }),
       detail: composeDesktopUpdateDownloadDetail(state, {
         starting: gt("Starting the download"),
         percentOnly: (percent) => gt("{percent}% downloaded", { percent }),
@@ -262,7 +264,7 @@ export function describeAppUpdateCard(
     }
     return {
       kind: "ready",
-      title: gt("{appName} {version} is ready", { appName: APP_BASE_NAME, version }),
+      title: gt("{appName} {version} is ready", { appName: targetName, version }),
       detail: gt("Restart to finish updating."),
       action: "install",
     };
@@ -273,7 +275,7 @@ export function describeAppUpdateCard(
     }
     return {
       kind: "available",
-      title: `${APP_BASE_NAME} ${version}`,
+      title: `${targetName} ${version}`,
       detail: gt("You have {currentVersion}", { currentVersion: state.currentVersion }),
       action: "download",
     };

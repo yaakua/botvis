@@ -1,4 +1,5 @@
 import { m } from "../i18n/messages";
+import { stripBotFormSubmissionPayload } from "@t3tools/client-runtime/bot-form-card";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -2881,29 +2882,7 @@ export default function ChatView(props: ChatViewProps) {
       if (runId !== null) {
         autoContinuingLimitRunRef.current = runId;
       }
-      try {
-        // Omit manualContinuationOfRunId so ACP providers start a fresh session with context handoff.
-        const result = await startThreadTurn({
-          environmentId,
-          input: {
-            threadId: activeThreadShell.id,
-            modelSelection: nextSelection,
-            message: {
-              messageId: newMessageId(),
-              role: "user",
-              text: ACCOUNT_SWITCH_CONTINUATION_PROMPT,
-              attachments: [],
-            },
-            runtimeMode: activeThreadShell.runtimeMode,
-            interactionMode: activeThreadShell.interactionMode,
-            dispatchMode: "start",
-          },
-        });
-        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-        useComposerDraftStore
-          .getState()
-          .setModelSelection(routeThreadRef, nextSelection, { explicit: true });
-      } catch (cause) {
+      const handleFailure = (cause: unknown) => {
         if (runId !== null && autoContinuingLimitRunRef.current === runId) {
           autoContinuingLimitRunRef.current = null;
         }
@@ -2916,7 +2895,35 @@ export default function ChatView(props: ChatViewProps) {
           return;
         }
         throw cause;
+      };
+      // Omit manualContinuationOfRunId so ACP providers start a fresh session with context handoff.
+      const result = await startThreadTurn({
+        environmentId,
+        input: {
+          threadId: activeThreadShell.id,
+          modelSelection: nextSelection,
+          message: {
+            messageId: newMessageId(),
+            role: "user",
+            text: ACCOUNT_SWITCH_CONTINUATION_PROMPT,
+            attachments: [],
+          },
+          runtimeMode: activeThreadShell.runtimeMode,
+          interactionMode: activeThreadShell.interactionMode,
+          dispatchMode: "start",
+        },
+      }).catch((cause) => ({ _tag: "Thrown" as const, cause }));
+      if (result._tag === "Thrown") {
+        handleFailure(result.cause);
+        return;
       }
+      if (result._tag === "Failure") {
+        handleFailure(squashAtomCommandFailure(result));
+        return;
+      }
+      useComposerDraftStore
+        .getState()
+        .setModelSelection(routeThreadRef, nextSelection, { explicit: true });
     },
   );
   const usageLimitAutoContinueBlocked = isUsageLimitBlockedThread({
@@ -3532,13 +3539,14 @@ export default function ChatView(props: ChatViewProps) {
     void onSend();
   });
   const sendEmptyStatePromptStable = useStableCallback((text: string) => {
-    promptRef.current = text;
-    useComposerDraftStore.getState().setPrompt(composerDraftTarget, text);
     if (isSendBusy) {
+      const cleanDraftText = stripBotFormSubmissionPayload(text);
+      promptRef.current = cleanDraftText;
+      useComposerDraftStore.getState().setPrompt(composerDraftTarget, cleanDraftText);
       focusComposerStable();
       return;
     }
-    void onSend();
+    void onSend(undefined, "auto", "foreground", undefined, text);
   });
   const insertEmptyStatePromptStable = useStableCallback((text: string) => {
     promptRef.current = text;

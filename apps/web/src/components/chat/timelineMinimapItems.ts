@@ -1,3 +1,4 @@
+import { stripBotFormSubmissionPayload } from "@t3tools/client-runtime/bot-form-card";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import {
@@ -31,7 +32,9 @@ export function deriveTimelineMinimapItems(
     items.push({
       id: row.id,
       rowIndex: index,
-      userText: isAttachmentOnlyBootstrapPrompt(row.message.text) ? "" : row.message.text,
+      userText: isAttachmentOnlyBootstrapPrompt(row.message.text)
+        ? ""
+        : stripBotFormSubmissionPayload(row.message.text),
       assistantText: resolveFinalAssistantTextForTurn(rows, index),
     });
   }

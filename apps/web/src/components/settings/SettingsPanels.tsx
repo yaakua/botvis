@@ -70,8 +70,14 @@ import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
 import { SnoozePresetsRow } from "./SnoozePresetsSettings";
+import {
+  isLocalHostEnvironment,
+  useIsRemoteHostActive,
+  useResolvedActiveHostEnvironmentId,
+} from "../../state/activeHost";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
+import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import {
   getTextGenerationModelOptionsByInstance,
   resolveAppModelSelectionState,
@@ -135,6 +141,10 @@ import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { canUpdateServer } from "../ServerUpdateAction";
+import {
+  compareNormalizedVersions,
+  normalizeVersionString,
+} from "../sidebar/sidebarVersionBadge.logic";
 import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
 import { awaitsTrackSwitch, channelSwitchLabel } from "../sidebar/updateEverything.logic";
@@ -175,6 +185,110 @@ const QUIT_CONFIRMATION_MODE_LABELS: Record<QuitConfirmationMode, string> = {
   "double-click": msg("Double press"),
 };
 
+function AboutRemoteHostRow({
+  environment,
+  isActive,
+  localClientVersion,
+}: {
+  readonly environment: EnvironmentPresentation;
+  readonly isActive: boolean;
+  readonly localClientVersion: string;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const navigate = useNavigate();
+  const serverUpdateState = useAtomValue(
+    serverEnvironment.updateStateAtom(environment.environmentId),
+  );
+  const rawServerVersion = environment.serverConfig?.environment.serverVersion ?? null;
+  const serverVersion = rawServerVersion ? normalizeVersionString(rawServerVersion) : null;
+  const versionMismatch = resolveServerConfigVersionMismatch(environment.serverConfig, messages);
+  const selfUpdate = resolveServerSelfUpdateCapability(environment.serverConfig);
+  const desktopAppUpdate = supportsDesktopAppUpdate(environment.serverConfig);
+  const isUnsupported = environment.connection.phase === "unsupported";
+  const isConnected = environment.connection.phase === "connected";
+  const isUpdating = serverUpdateState.status === "running";
+  const canSelfUpdate =
+    !isUnsupported &&
+    versionMismatch !== null &&
+    selfUpdate === "desktop-managed" &&
+    desktopAppUpdate;
+  const versionCompare = compareNormalizedVersions(serverVersion, localClientVersion);
+  const isRemoteNewer = versionCompare !== null && versionCompare > 0;
+
+  const description = isUpdating
+    ? gt("Updating remote host…")
+    : isUnsupported
+      ? gt("This remote host needs an update before it can reconnect.")
+      : versionMismatch !== null
+        ? serverVersion
+          ? gt("Remote host runs v{serverVersion}; update to v{targetVersion}.", {
+              serverVersion,
+              targetVersion: normalizeVersionString(versionMismatch.clientVersion),
+            })
+          : gt("Remote host update available.")
+        : !isConnected
+          ? environment.connection.phase === "connecting" ||
+            environment.connection.phase === "reconnecting"
+            ? gt("Connecting to remote host…")
+            : gt("Remote host is currently offline.")
+          : isRemoteNewer
+            ? gt("Remote host is running a newer version than this client.")
+            : gt("Connected remote host version matches this client.");
+
+  return (
+    <SettingsRow
+      title={
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <span>{environment.label}</span>
+          <span className="rounded-full bg-info/15 px-1.5 py-0.5 text-2xs leading-none font-semibold text-info-foreground">
+            <T>Remote host</T>
+          </span>
+          {isActive ? (
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-2xs leading-none font-medium text-muted-foreground">
+              <T>Active</T>
+            </span>
+          ) : null}
+          {serverVersion ? (
+            <code className="text-2xs font-medium text-muted-foreground">v{serverVersion}</code>
+          ) : null}
+        </span>
+      }
+      description={description}
+      control={
+        !isUpdating && isUnsupported && environment.entry.serverUpdateRequired === true ? (
+          <OutdatedServerUpdateAction
+            environmentId={environment.environmentId}
+            serverLabel={environment.label}
+            fromVersion={undefined}
+            targetVersion={APP_VERSION}
+            label={gt("Update remote host")}
+          />
+        ) : !isUpdating && canSelfUpdate && versionMismatch ? (
+          <ServerUpdateAction
+            environmentId={environment.environmentId}
+            serverLabel={environment.label}
+            selfUpdate={selfUpdate}
+            installation={environment.serverConfig?.environment.capabilities.serverInstallation}
+            desktopAppUpdate={desktopAppUpdate}
+            targetVersion={versionMismatch.clientVersion}
+            label={gt("Update remote host")}
+            size="sm"
+          />
+        ) : (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => void navigate({ to: "/settings/connections" })}
+          >
+            <T>Connections</T>
+          </Button>
+        )
+      }
+    />
+  );
+}
+
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 function AboutVersionSection() {
   const setting = useSearchableSetting();
@@ -184,6 +298,9 @@ function AboutVersionSection() {
   const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
   const { environments } = useEnvironments();
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const activeHostId = useResolvedActiveHostEnvironmentId();
+  const isRemoteHostActive = useIsRemoteHostActive();
   const sessionStates = useAtomValue(
     environmentSessionStatesAtom(
       environmentIdsKey(environments.map(({ environmentId }) => environmentId)),
@@ -388,6 +505,31 @@ function AboutVersionSection() {
     descriptionContent
   );
 
+  const remoteEnvironments = environments.filter(
+    (environment) =>
+      environment.entry.enabled &&
+      !isLocalHostEnvironment({
+        environmentId: environment.environmentId,
+        localEnvironmentId,
+        target: environment.entry.target,
+      }),
+  );
+  const activeRemoteEnvironment = isRemoteHostActive
+    ? (remoteEnvironments.find((environment) => environment.environmentId === activeHostId) ?? null)
+    : null;
+  const displayedRemoteEnvironments = [
+    ...(activeRemoteEnvironment ? [activeRemoteEnvironment] : []),
+    ...remoteEnvironments.filter(
+      (environment) =>
+        environment.environmentId !== activeRemoteEnvironment?.environmentId &&
+        (environment.connection.phase === "unsupported" ||
+          resolveServerConfigVersionMismatch(environment.serverConfig) !== null),
+    ),
+  ];
+  const localClientVersion = normalizeVersionString(
+    updateState?.webOtaVersion?.trim() || updateState?.currentVersion?.trim() || APP_VERSION,
+  );
+
   return (
     <>
       <SettingsRow
@@ -413,6 +555,14 @@ function AboutVersionSection() {
           </Tooltip>
         }
       />
+      {displayedRemoteEnvironments.map((environment) => (
+        <AboutRemoteHostRow
+          key={environment.environmentId}
+          environment={environment}
+          isActive={environment.environmentId === activeRemoteEnvironment?.environmentId}
+          localClientVersion={localClientVersion}
+        />
+      ))}
       {updateTrackSwitchShown && hasDesktopBridge ? (
         <SettingsRow
           {...setting("update-track")}

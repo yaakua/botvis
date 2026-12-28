@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { useNavigation } from "@react-navigation/native";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as Application from "expo-application";
 import { useGT, useLocale } from "gt-react-native";
@@ -11,7 +13,9 @@ import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { Progress } from "../../components/ui/Progress";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { serverEnvironment } from "../../state/server";
 import { useBotvisMobileLocale } from "../botvis/i18n";
+import { usePrimaryBotvisEnvironment } from "../botvis/state";
 import {
   CN_ICP_FILING_NUMBER,
   CN_ICP_QUERY_URL,
@@ -48,6 +52,7 @@ export function SettingsAboutRouteScreen() {
       >
         <BrandMark compact stageLabel={Application.nativeApplicationVersion ?? gt("Unavailable")} />
         <UpdatesSection />
+        <RemoteHostVersionSection />
         <AppSettingsSection />
         {isChinaAndroidBuild() ? <ChinaComplianceSection /> : null}
       </ScrollView>
@@ -126,7 +131,7 @@ function UpdatesSection() {
   }
 
   return (
-    <SettingsSection title={gt("Updates")}>
+    <SettingsSection title={gt("This mobile app")}>
       <ListRowLayout
         icon="info.circle"
         label={gt("Running version")}
@@ -184,6 +189,41 @@ function UpdatesSection() {
           void Linking.openURL(`https://${changelogAddress}`).catch(() =>
             Dialog.alert(gt("Could not open release notes.")),
           );
+        }}
+      />
+    </SettingsSection>
+  );
+}
+
+function RemoteHostVersionSection() {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const primaryEnv = usePrimaryBotvisEnvironment();
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(primaryEnv.environmentId));
+  if (!primaryEnv.environmentId) return null;
+
+  const hostLabel = primaryEnv.label?.trim() || gt("Remote host");
+  const rawServerVersion = serverConfig?.environment.serverVersion?.trim() ?? "";
+  const versionValue = rawServerVersion
+    ? `v${rawServerVersion.replace(/^[vV]/u, "")}`
+    : primaryEnv.isConnected
+      ? gt("Connected")
+      : primaryEnv.isConnecting
+        ? gt("Connecting…")
+        : gt("Offline");
+
+  return (
+    <SettingsSection title={gt("Remote host")}>
+      <SettingsRow
+        icon="desktopcomputer"
+        label={hostLabel}
+        value={versionValue}
+        onPress={() => {
+          if (primaryEnv.environmentId) {
+            navigation.navigate("SettingsEnvironmentDetail", {
+              environmentId: primaryEnv.environmentId,
+            });
+          }
         }}
       />
     </SettingsSection>

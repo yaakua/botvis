@@ -91,6 +91,23 @@ describe("threadQueueControlPresentation", () => {
     expect(editing.canDismiss).toBe(true);
   });
 
+  it("strips hidden form submission AI payload from queued display text", () => {
+    const controls = resolveThreadQueueRowControls({
+      busy: false,
+      canPromoteToSteer: true,
+      canSendNow: false,
+      text: [
+        "实施范围：仅输出设计文档",
+        "",
+        "<botvis_form_submission>",
+        '{"formId":"plan","values":{"scope":"doc"}}',
+        "</botvis_form_submission>",
+      ].join("\n"),
+    });
+
+    expect(controls.displayText).toBe("实施范围：仅输出设计文档");
+  });
+
   it("lets the owner cancel a guest's queued message but not rewrite it", () => {
     const guest = resolveThreadQueueRowControls({
       busy: false,

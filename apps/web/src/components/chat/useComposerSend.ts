@@ -1,4 +1,5 @@
 import { msg } from "gt-react";
+import { stripBotFormSubmissionPayload } from "@t3tools/client-runtime/bot-form-card";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
@@ -443,48 +444,58 @@ export function useComposerSend(input: ComposerSendInput) {
       annotation: PreviewAnnotationPayload;
       image: ComposerImageAttachment | null;
     },
+    directPrompt?: string,
   ) => {
     e?.preventDefault();
+    const isDirectPrompt = directPrompt !== undefined;
     if (onCustomSend !== undefined) {
-      const customCtx = composerRef.current?.getSendContext();
-      const customText = (customCtx?.prompt ?? promptRef.current).trim();
-      const customImages = customCtx?.images ?? composerImagesRef.current;
+      const customCtx = isDirectPrompt ? undefined : composerRef.current?.getSendContext();
+      const customText = (
+        isDirectPrompt ? directPrompt : (customCtx?.prompt ?? promptRef.current)
+      ).trim();
+      const customImages = isDirectPrompt ? [] : (customCtx?.images ?? composerImagesRef.current);
       if (!customText && customImages.length === 0) {
         return;
       }
       if (sendInFlightRef.current) return;
       sendInFlightRef.current = true;
-      const customSnapshot = snapshotComposerSend({
-        prompt: customCtx?.prompt ?? promptRef.current,
-        images: [...customImages],
-        files: [],
-        terminalContexts: [],
-        sendableTerminalContexts: [],
-        previewAnnotations: [],
-        reviewComments: [],
-        threadContexts: [],
-        environmentContexts: [],
-        replyTo: null,
-      });
-      promptRef.current = "";
-      composerImagesRef.current = [];
-      clearComposerDraftContent(composerDraftTarget);
-      composerRef.current?.resetCursorState({ cursor: 0, prompt: "", detectTrigger: false });
+      const customSnapshot = isDirectPrompt
+        ? null
+        : snapshotComposerSend({
+            prompt: customCtx?.prompt ?? promptRef.current,
+            images: [...customImages],
+            files: [],
+            terminalContexts: [],
+            sendableTerminalContexts: [],
+            previewAnnotations: [],
+            reviewComments: [],
+            threadContexts: [],
+            environmentContexts: [],
+            replyTo: null,
+          });
+      if (!isDirectPrompt) {
+        promptRef.current = "";
+        composerImagesRef.current = [];
+        clearComposerDraftContent(composerDraftTarget);
+        composerRef.current?.resetCursorState({ cursor: 0, prompt: "", detectTrigger: false });
+      }
       try {
         await onCustomSend({ text: customText, images: customImages });
       } catch (err) {
-        const restoredImages = restoreComposerDraft(composerDraftTarget, customSnapshot);
-        if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          promptRef.current = customSnapshot.draftText;
-          composerImagesRef.current = restoredImages;
-          composerRef.current?.resetCursorState({
-            cursor: collapseExpandedComposerCursor(
-              customSnapshot.draftText,
-              customSnapshot.draftText.length,
-            ),
-            prompt: customSnapshot.draftText,
-            detectTrigger: false,
-          });
+        if (customSnapshot !== null) {
+          const restoredImages = restoreComposerDraft(composerDraftTarget, customSnapshot);
+          if (currentRouteThreadKeyRef.current === routeThreadKey) {
+            promptRef.current = customSnapshot.draftText;
+            composerImagesRef.current = restoredImages;
+            composerRef.current?.resetCursorState({
+              cursor: collapseExpandedComposerCursor(
+                customSnapshot.draftText,
+                customSnapshot.draftText.length,
+              ),
+              prompt: customSnapshot.draftText,
+              detectTrigger: false,
+            });
+          }
         }
         toastManager.add(
           stackedThreadToast({
@@ -499,8 +510,9 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
-    const promptAtSend = promptRef.current;
+    const promptAtSend = isDirectPrompt ? directPrompt : promptRef.current;
     if (
+      !isDirectPrompt &&
       usageLimitsOffered &&
       usageLimitsKey !== null &&
       !directAnnotation &&
@@ -518,11 +530,13 @@ export function useComposerSend(input: ComposerSendInput) {
     const sendCtx = composerRef.current?.getSendContext();
     // `/side` beats an open question and a plan follow-up, which would send the text to main.
     const sideChatCommand =
-      sendCtx && !directAnnotation && !queuedRunEdit.isEditing
+      sendCtx && !directAnnotation && !isDirectPrompt && !queuedRunEdit.isEditing
         ? parseSideChatCommand(promptAtSend)
         : null;
     const answeringQuestion =
-      Boolean(activePendingUserInput) && sendCtx?.answeringPendingUserInput !== false;
+      !isDirectPrompt &&
+      Boolean(activePendingUserInput) &&
+      sendCtx?.answeringPendingUserInput !== false;
     const startsSideChat =
       onSideChat !== undefined && sideChatCommand !== null && sideChatDisabledReason === null;
     // An answer responds to the open request rather than starting a turn, so the new-message
@@ -788,7 +802,8 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     const recipientHandled = await trySendComposerRecipient({
       sendContext: sendCtx,
-      blocked: answeringQuestion || Boolean(directAnnotation) || queuedRunEdit.isEditing,
+      blocked:
+        answeringQuestion || Boolean(directAnnotation) || isDirectPrompt || queuedRunEdit.isEditing,
       prompt: promptAtSend,
       environmentId,
       threadId: activeThread.id,
@@ -851,37 +866,47 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     const {
       images: sendContextImages,
-      files: composerFiles,
-      terminalContexts: composerTerminalContexts,
+      files: sendContextFiles,
+      terminalContexts: sendContextTerminalContexts,
       previewAnnotations: sendContextPreviewAnnotations,
-      reviewComments: composerReviewComments,
-      threadContexts: composerThreadContexts,
-      environmentContexts: composerEnvironmentContexts,
+      reviewComments: sendContextReviewComments,
+      threadContexts: sendContextThreadContexts,
+      environmentContexts: sendContextEnvironmentContexts,
       selectedProvider: ctxSelectedProvider,
       selectedModel: ctxSelectedModel,
       selectedProviderModels: ctxSelectedProviderModels,
       selectedPromptEffort: ctxSelectedPromptEffort,
       selectedModelSelection: ctxSelectedModelSelection,
     } = sendCtx;
+    const composerFiles = isDirectPrompt ? [] : sendContextFiles;
+    const composerTerminalContexts = isDirectPrompt ? [] : sendContextTerminalContexts;
+    const composerReviewComments = isDirectPrompt ? [] : sendContextReviewComments;
+    const composerThreadContexts = isDirectPrompt ? [] : sendContextThreadContexts;
+    const composerEnvironmentContexts = isDirectPrompt ? [] : sendContextEnvironmentContexts;
     const { images: composerImages, previewAnnotations: composerPreviewAnnotations } =
-      mergeDirectPreviewAnnotation({
-        images: sendContextImages,
-        fileCount: composerFiles.length,
-        previewAnnotations: sendContextPreviewAnnotations,
-        direct: directAnnotation,
-      });
+      isDirectPrompt
+        ? { images: [], previewAnnotations: [] }
+        : mergeDirectPreviewAnnotation({
+            images: sendContextImages,
+            fileCount: composerFiles.length,
+            previewAnnotations: sendContextPreviewAnnotations,
+            direct: directAnnotation,
+          });
     // A direct "send annotation" writes the draft and sends in the same tick; the reference
     // must be in the text now, not after the next render.
-    const draftPrompt = directAnnotation
-      ? ensureInlineContextReferences(promptRef.current, [
-          previewAnnotationContextReference(directAnnotation.annotation),
-        ])
-      : promptRef.current;
-    const replyTo =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+    const draftPrompt = isDirectPrompt
+      ? directPrompt
+      : directAnnotation
+        ? ensureInlineContextReferences(promptRef.current, [
+            previewAnnotationContextReference(directAnnotation.annotation),
+          ])
+        : promptRef.current;
+    const replyTo = isDirectPrompt
+      ? null
+      : (useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null);
     const promptForSend = withReplyReference(draftPrompt, replyTo);
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
-    if (queuedRunEdit.isEditing) {
+    if (!isDirectPrompt && queuedRunEdit.isEditing) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
       if (!directAnnotation && parseSideChatCommand(promptAtSend)) {
         toastManager.add(
@@ -1139,6 +1164,7 @@ export function useComposerSend(input: ComposerSendInput) {
       .getState()
       .getComposerDraft(composerDraftTarget);
     const draftChangedDuringPreparation = () => {
+      if (isDirectPrompt) return false;
       if (composerRef.current?.hasPendingAttachments() === true) return true;
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       return composerDraftContentChanged(draftBeforePreparation, draft);
@@ -1268,6 +1294,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
         left.length === right.length && left.every((id, index) => id === right[index]);
       const draftChangedSinceSend = () => {
+        if (isDirectPrompt) return false;
         if (composerRef.current?.hasPendingAttachments() === true) return true;
         const sendContext = composerRef.current?.getSendContext();
         const attachmentIds = sendContext
@@ -1472,16 +1499,18 @@ export function useComposerSend(input: ComposerSendInput) {
       isLocalDraftThread && !isBotFirstSend ? scopeThreadRef(environmentId, threadIdForSend) : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    clearComposerDraftContent(composerDraftTarget);
-    // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
-    if (currentRouteThreadKeyRef.current === routeThreadKey) {
-      promptRef.current = "";
-      composerRef.current?.resetCursorState();
+    if (!isDirectPrompt) {
+      clearComposerDraftContent(composerDraftTarget);
+      // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
+      if (currentRouteThreadKeyRef.current === routeThreadKey) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
     }
 
     const title = deriveThreadTitleSeed(
       {
-        text: messageTextForSend,
+        text: stripBotFormSubmissionPayload(messageTextForSend),
         attachments: composerAttachmentsSnapshot,
         fallbackLabels: sendTitleFallbackLabels(sendSnapshot),
       },
@@ -1748,12 +1777,13 @@ export function useComposerSend(input: ComposerSendInput) {
       // A restored draft clones its images, so the sent copies are no longer used.
       optimisticBlobPreviews.release(optimisticMessage);
       if (
+        isDirectPrompt ||
         composerDraftHasUserContent(
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
         )
       ) {
         // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
-        const failedText = sendSnapshot.draftText;
+        const failedText = stripBotFormSubmissionPayload(sendSnapshot.draftText);
         const hasText = failedText.trim().length > 0;
         // An image-only message has nothing to copy, but its failure still needs a notice.
         toastManager.add(

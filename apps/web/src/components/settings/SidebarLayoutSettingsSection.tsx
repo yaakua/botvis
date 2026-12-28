@@ -334,7 +334,7 @@ export function SidebarLayoutSettingsSection() {
       <SettingsRow
         {...searchableSetting("sidebar-host-switcher")}
         description={gt(
-          "Pin the host switcher at the bottom of the sidebar. When off, manage hosts and paired devices from More actions.",
+          "Always pin the host switcher at the bottom of the sidebar. When off, it still appears automatically while operating on a remote host; otherwise manage hosts and paired devices from More actions.",
         )}
         resetAction={
           sidebarHostSwitcherEnabled !== DEFAULT_CLIENT_SETTINGS.sidebarHostSwitcherEnabled ? (

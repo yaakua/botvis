@@ -18,6 +18,7 @@ export interface HostSwitcherSourceEnvironment {
   readonly phase: EnvironmentConnectionPhase;
   readonly displayUrl: string | null;
   readonly machineKind: EnvironmentMachineKind;
+  readonly serverVersion?: string | null;
 }
 
 export interface HostSwitcherItem extends HostSwitcherSourceEnvironment {
@@ -32,6 +33,21 @@ export interface HostSwitcherState {
   readonly onlineCount: number;
   readonly totalCount: number;
   readonly hasMultipleHosts: boolean;
+}
+
+/**
+ * Determines whether the host switcher should be visibly pinned in the sidebar.
+ * When running locally, Botvis keeps it hidden by default unless explicitly opted in;
+ * whenever the active running environment is a remote host, it is always shown so the
+ * user can tell immediately they are operating on a remote machine.
+ */
+export function shouldPinHostSwitcherInSidebar(input: {
+  readonly hasBotvisFeature: boolean;
+  readonly sidebarHostSwitcherEnabled: boolean;
+  readonly isRemoteHostActive: boolean;
+}): boolean {
+  if (!input.hasBotvisFeature) return true;
+  return input.sidebarHostSwitcherEnabled || input.isRemoteHostActive;
 }
 
 export type ConnectedDeviceSource = "upstream" | "gateway";

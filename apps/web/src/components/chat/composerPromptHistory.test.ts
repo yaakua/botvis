@@ -83,6 +83,17 @@ describe("recallableComposerPrompt", () => {
     expect(recallableComposerPrompt(midPrompt + "\n\n" + block)).toBe(midPrompt);
   });
 
+  it("strips hidden form submission AI payloads when recalling history", () => {
+    const sent = [
+      "实施范围：仅输出设计文档",
+      "",
+      "<botvis_form_submission>",
+      '{"formId":"plan","values":{"scope":"doc"}}',
+      "</botvis_form_submission>",
+    ].join("\n");
+    expect(recallableComposerPrompt(sent)).toBe("实施范围：仅输出设计文档");
+  });
+
   it("removes canonical references without restoring dangling chips", () => {
     const sent =
       "Look at [Terminal](t3-context://v1/terminal/term-1) please\n    indented  code\n![image](t3-context://v1/image/img-1)";

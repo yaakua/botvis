@@ -8,12 +8,15 @@ import {
   CopyIcon,
   DownloadIcon,
   InboxIcon,
+  LaptopIcon,
   RefreshCwIcon,
   RotateCwIcon,
   Settings2Icon,
 } from "lucide-react";
 import { memo, useState } from "react";
 
+import { useAtomValue } from "@effect/atom-react";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { APP_BASE_NAME, APP_STAGE_LABEL, APP_VERSION } from "~/branding";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
@@ -21,7 +24,32 @@ import { cn } from "~/lib/utils";
 import { hasBotvisFeature } from "~/product/ProductSlots";
 import { useSidebarUpdates } from "~/sidebarNotifications/useSidebarUpdates";
 import { useSidebarInboxPendingCount } from "~/sidebarViewMode/sidebarViewMode";
+import {
+  isLocalHostEnvironment,
+  useHasRemoteHosts,
+  useIsRemoteHostActive,
+  useResolvedActiveHostEnvironmentId,
+} from "~/state/activeHost";
+import { useEnvironments, type EnvironmentPresentation } from "~/state/environments";
+import { localEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { serverEnvironment } from "~/state/server";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
+import {
+  resolveServerConfigVersionMismatch,
+  resolveServerSelfUpdateCapability,
+  supportsDesktopAppUpdate,
+} from "~/versionSkew";
+import {
+  ConnectionStatusDot,
+  connectionPhaseDotClassName,
+  connectionPhasePingClassName,
+} from "../ConnectionStatusDot";
+import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import {
+  OutdatedServerUpdateAction,
+  ServerUpdateAction,
+  serverUpdateStageLabel,
+} from "../ServerUpdateAction";
 import {
   canCheckForUpdate,
   getDesktopUpdateButtonTooltip,
@@ -32,10 +60,14 @@ import { T3Wordmark } from "../T3Wordmark";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { useSidebar } from "../ui/sidebar";
+import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ReleaseHistoryDialog } from "./ReleaseHistoryDialog";
 import {
+  compareNormalizedVersions,
+  normalizeVersionString,
+  resolveLocalClientLabel,
   resolveVersionBadgePresentation,
   type VersionBadgeTone,
 } from "./sidebarVersionBadge.logic";
@@ -199,6 +231,161 @@ export const SidebarInboxButton = memo(function SidebarInboxButton({
   );
 });
 
+function RemoteHostVersionCard({
+  environment,
+  isActive,
+  localClientVersion,
+  onOpenConnections,
+}: {
+  readonly environment: EnvironmentPresentation;
+  readonly isActive: boolean;
+  readonly localClientVersion: string;
+  readonly onOpenConnections: () => void;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const serverUpdateState = useAtomValue(
+    serverEnvironment.updateStateAtom(environment.environmentId),
+  );
+  const rawServerVersion = environment.serverConfig?.environment.serverVersion ?? null;
+  const serverVersion = rawServerVersion ? normalizeVersionString(rawServerVersion) : null;
+  const versionMismatch = resolveServerConfigVersionMismatch(
+    environment.serverConfig,
+    resolveMessage,
+  );
+  const selfUpdate = resolveServerSelfUpdateCapability(environment.serverConfig);
+  const desktopAppUpdate = supportsDesktopAppUpdate(environment.serverConfig);
+  const isUnsupported = environment.connection.phase === "unsupported";
+  const isConnected = environment.connection.phase === "connected";
+  const isUpdating = serverUpdateState.status === "running";
+  const canSelfUpdate =
+    !isUnsupported &&
+    versionMismatch !== null &&
+    selfUpdate === "desktop-managed" &&
+    desktopAppUpdate;
+  const versionCompare = compareNormalizedVersions(serverVersion, localClientVersion);
+  const isRemoteNewer = versionCompare !== null && versionCompare > 0;
+  const machineKind = environment.serverConfig
+    ? resolveEnvironmentMachineKind(environment.serverConfig)
+    : "server";
+
+  const statusText = isUpdating
+    ? serverUpdateStageLabel(serverUpdateState.stage, resolveMessage)
+    : isUnsupported
+      ? gt("Remote host update required")
+      : versionMismatch !== null
+        ? gt("Remote host update available")
+        : !isConnected
+          ? environment.connection.phase === "connecting" ||
+            environment.connection.phase === "reconnecting"
+            ? gt("Connecting to remote host…")
+            : gt("Remote host offline")
+          : isRemoteNewer
+            ? gt("Newer than this client")
+            : gt("Remote host is up to date");
+
+  return (
+    <div
+      data-testid={`sidebar-version-remote-host-${environment.environmentId}`}
+      className={cn(
+        "mt-2 rounded-lg border p-2.5",
+        isActive ? "border-info/30 bg-info/8" : "border-border/60 bg-muted/35",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="relative flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
+            <EnvironmentMachineIcon aria-hidden kind={machineKind} className="size-3.5" />
+            <span className="absolute -right-0.5 -bottom-0.5">
+              <ConnectionStatusDot
+                dotClassName={connectionPhaseDotClassName(environment.connection.phase)}
+                pingClassName={connectionPhasePingClassName(environment.connection.phase)}
+              />
+            </span>
+          </span>
+          <span className="truncate text-xs font-medium text-foreground">{environment.label}</span>
+          <span className="shrink-0 rounded-full bg-info/15 px-1.5 py-0.5 text-3xs leading-none font-semibold text-info-foreground">
+            <T>Remote</T>
+          </span>
+          {isActive ? (
+            <span className="shrink-0 rounded-full bg-foreground/8 px-1.5 py-0.5 text-3xs leading-none font-medium text-muted-foreground">
+              <T>Active</T>
+            </span>
+          ) : null}
+        </div>
+        {serverVersion ? (
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+            v{serverVersion}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="mt-1.5 flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2 text-2xs">
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              versionMismatch !== null || isUnsupported
+                ? "font-medium text-warning-foreground"
+                : "text-muted-foreground",
+            )}
+          >
+            {isUpdating ? (
+              <span className="inline-flex items-center gap-1.5 text-info-foreground">
+                <Spinner size="xs" />
+                <span>{statusText}</span>
+              </span>
+            ) : (
+              statusText
+            )}
+          </span>
+          {versionMismatch && serverVersion ? (
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+              v{serverVersion} → v{normalizeVersionString(versionMismatch.clientVersion)}
+            </span>
+          ) : null}
+        </div>
+
+        {!isUpdating && isUnsupported && environment.entry.serverUpdateRequired === true ? (
+          <OutdatedServerUpdateAction
+            environmentId={environment.environmentId}
+            serverLabel={environment.label}
+            fromVersion={undefined}
+            targetVersion={APP_VERSION}
+            label={gt("Update remote host")}
+          />
+        ) : !isUpdating && canSelfUpdate && versionMismatch ? (
+          <ServerUpdateAction
+            environmentId={environment.environmentId}
+            serverLabel={environment.label}
+            selfUpdate={selfUpdate}
+            installation={environment.serverConfig?.environment.capabilities.serverInstallation}
+            desktopAppUpdate={desktopAppUpdate}
+            targetVersion={versionMismatch.clientVersion}
+            label={gt("Update remote host")}
+            variant="default"
+            size="xs"
+            className="w-full"
+          />
+        ) : !isUpdating && (versionMismatch !== null || isUnsupported) ? (
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="text-2xs text-muted-foreground">
+              <T>Update Botvis on this remote computer.</T>
+            </span>
+            <button
+              type="button"
+              onClick={onOpenConnections}
+              className="shrink-0 cursor-pointer text-2xs font-medium text-foreground underline-offset-2 hover:underline"
+            >
+              <T>Connections</T>
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export const SidebarVersionBadge = memo(function SidebarVersionBadge({
   onBackdrop = false,
   showInbox = true,
@@ -211,12 +398,51 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const updates = useSidebarUpdates();
+  const { environments } = useEnvironments();
+  const localEnvironmentId = useAtomValue(localEnvironmentIdAtom);
+  const activeHostId = useResolvedActiveHostEnvironmentId();
+  const isRemoteHostActive = useIsRemoteHostActive();
+  const hasRemoteHosts = useHasRemoteHosts();
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
   const hasDesktopBridge = Boolean(bridge);
   const { state, action, everything, run, pending } = updates;
+
+  const remoteEnvironments = environments.filter(
+    (environment) =>
+      environment.entry.enabled &&
+      !isLocalHostEnvironment({
+        environmentId: environment.environmentId,
+        localEnvironmentId,
+        target: environment.entry.target,
+      }),
+  );
+  const activeRemoteEnvironment = isRemoteHostActive
+    ? (remoteEnvironments.find((environment) => environment.environmentId === activeHostId) ?? null)
+    : null;
+  const outdatedRemoteEnvironmentIds = new Set(
+    remoteEnvironments
+      .filter(
+        (environment) =>
+          environment.connection.phase === "unsupported" ||
+          resolveServerConfigVersionMismatch(environment.serverConfig) !== null,
+      )
+      .map((environment) => environment.environmentId),
+  );
+  for (const server of updates.servers) {
+    outdatedRemoteEnvironmentIds.add(server.environmentId);
+  }
+  const displayedRemoteEnvironments: ReadonlyArray<EnvironmentPresentation> = [
+    ...(activeRemoteEnvironment ? [activeRemoteEnvironment] : []),
+    ...remoteEnvironments.filter(
+      (environment) =>
+        environment.environmentId !== activeRemoteEnvironment?.environmentId &&
+        outdatedRemoteEnvironmentIds.has(environment.environmentId),
+    ),
+  ];
+  const remoteServerUpdateCount = outdatedRemoteEnvironmentIds.size;
 
   const presentation = resolveVersionBadgePresentation({
     currentVersion: APP_VERSION,
@@ -226,7 +452,20 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
     otherUpdateCount: everything.rows.length,
     running: run !== null,
     checking: pending,
+    isRemoteHostActive,
+    hasRemoteHosts,
+    remoteServerUpdateCount,
+    providerUpdateCount: updates.providers.length,
   });
+
+  const localClientLabel = resolveLocalClientLabel(
+    {
+      hasDesktopBridge,
+      platform: typeof navigator === "undefined" ? undefined : navigator.platform,
+      userAgent: typeof navigator === "undefined" ? undefined : navigator.userAgent,
+    },
+    resolveMessage,
+  );
 
   const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
     target: {
@@ -287,11 +526,50 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
     void navigate({ to: "/settings/about" });
   };
 
+  const openConnectionsSettings = () => {
+    setOpen(false);
+    if (isMobile) setOpenMobile(false);
+    void navigate({ to: "/settings/connections" });
+  };
+
+  const badgeActionLabel =
+    presentation.tone === "ready"
+      ? presentation.showTargetDistinction
+        ? gt("Restart client")
+        : gt("Restart")
+      : presentation.tone === "available"
+        ? presentation.updateScope === "both"
+          ? gt("Updates")
+          : presentation.updateScope === "remote-host"
+            ? gt("Remote update")
+            : presentation.updateScope === "local-client" && presentation.showTargetDistinction
+              ? gt("Client update")
+              : gt("Update")
+        : null;
+
   const triggerAriaLabel =
     presentation.tone === "ready"
-      ? gt("Botvis {version}, update ready to install", { version: presentation.compactVersion })
+      ? presentation.showTargetDistinction
+        ? gt("{client} {version}, client update ready to install", {
+            client: localClientLabel,
+            version: presentation.compactVersion,
+          })
+        : gt("Botvis {version}, update ready to install", { version: presentation.compactVersion })
       : presentation.tone === "available"
-        ? gt("Botvis {version}, update available", { version: presentation.compactVersion })
+        ? presentation.updateScope === "remote-host"
+          ? gt("Botvis {version}, remote host update available", {
+              version: presentation.compactVersion,
+            })
+          : presentation.updateScope === "both"
+            ? gt("Botvis {version}, client and remote host updates available", {
+                version: presentation.compactVersion,
+              })
+            : presentation.showTargetDistinction && presentation.isAppUpdate
+              ? gt("{client} {version}, client update available", {
+                  client: localClientLabel,
+                  version: presentation.compactVersion,
+                })
+              : gt("Botvis {version}, update available", { version: presentation.compactVersion })
         : presentation.tone === "downloading"
           ? gt("Botvis {version}, downloading update", { version: presentation.compactVersion })
           : gt("Botvis {version}", { version: presentation.compactVersion });
@@ -330,23 +608,12 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
               {presentation.compactVersion}
             </span>
 
-            {presentation.tone === "ready" ? (
+            {badgeActionLabel !== null ? (
               <>
                 <span aria-hidden className="opacity-45">
                   ·
                 </span>
-                <span className="shrink-0">
-                  <T>Restart</T>
-                </span>
-              </>
-            ) : presentation.tone === "available" ? (
-              <>
-                <span aria-hidden className="opacity-45">
-                  ·
-                </span>
-                <span className="shrink-0">
-                  <T>Update</T>
-                </span>
+                <span className="shrink-0">{badgeActionLabel}</span>
               </>
             ) : presentation.tone === "downloading" ? (
               <>
@@ -391,6 +658,25 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
             </div>
 
             <div className="mt-2.5 rounded-lg border border-border/60 bg-muted/35 p-2.5">
+              {presentation.showTargetDistinction ? (
+                <div
+                  data-testid="sidebar-version-local-client-scope"
+                  className="mb-2 flex items-center justify-between gap-2 border-b border-border/50 pb-1.5"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <LaptopIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate text-2xs font-semibold text-foreground">
+                      {localClientLabel}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-3xs leading-none font-medium text-muted-foreground">
+                      <T>Local</T>
+                    </span>
+                  </div>
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                    v{presentation.fullVersion}
+                  </span>
+                </div>
+              ) : null}
               {presentation.tone === "ready" ? (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-start gap-2">
@@ -406,9 +692,13 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                         {state?.installing
                           ? gt("Updating…")
                           : presentation.targetVersion
-                            ? gt("v{version} is ready to install", {
-                                version: presentation.targetVersion,
-                              })
+                            ? presentation.showTargetDistinction
+                              ? gt("Client v{version} is ready to install", {
+                                  version: presentation.targetVersion,
+                                })
+                              : gt("v{version} is ready to install", {
+                                  version: presentation.targetVersion,
+                                })
                             : gt("Update is ready to install")}
                       </p>
                       <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
@@ -437,7 +727,13 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                       aria-hidden
                       className={cn("size-3.5", state?.installing && "animate-spin")}
                     />
-                    {state?.installing ? <T>Updating…</T> : <T>Restart to update</T>}
+                    {state?.installing ? (
+                      <T>Updating…</T>
+                    ) : presentation.showTargetDistinction ? (
+                      <T>Restart to update client</T>
+                    ) : (
+                      <T>Restart to update</T>
+                    )}
                   </Button>
                   {canCheck ? (
                     <Button
@@ -456,7 +752,11 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="truncate font-medium text-foreground">
                       {presentation.targetVersion
-                        ? gt("Downloading v{version}…", { version: presentation.targetVersion })
+                        ? presentation.showTargetDistinction && presentation.isAppUpdate
+                          ? gt("Downloading client v{version}…", {
+                              version: presentation.targetVersion,
+                            })
+                          : gt("Downloading v{version}…", { version: presentation.targetVersion })
                         : gt("Downloading update…")}
                     </span>
                     {presentation.downloadPercent !== null ? (
@@ -515,7 +815,13 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                     )}
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-medium text-foreground">
-                        {isDownloadFailed ? <T>Download failed</T> : <T>New version available</T>}
+                        {isDownloadFailed ? (
+                          <T>Download failed</T>
+                        ) : presentation.showTargetDistinction ? (
+                          <T>Client update available</T>
+                        ) : (
+                          <T>New version available</T>
+                        )}
                       </p>
                       {presentation.targetVersion ? (
                         <p className="mt-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
@@ -555,7 +861,13 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                     }}
                   >
                     <DownloadIcon aria-hidden className="size-3.5" />
-                    {isDownloadFailed ? <T>Retry download</T> : <T>Download update</T>}
+                    {isDownloadFailed ? (
+                      <T>Retry download</T>
+                    ) : presentation.showTargetDistinction ? (
+                      <T>Download client update</T>
+                    ) : (
+                      <T>Download update</T>
+                    )}
                   </Button>
                   <div className="flex flex-col gap-1 border-t border-border/50 pt-2">
                     <div className="flex items-center justify-between gap-2">
@@ -605,40 +917,6 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                     </Tooltip>
                   </div>
                 </div>
-              ) : presentation.tone === "available" ? (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-start gap-2">
-                    <DownloadIcon
-                      aria-hidden
-                      className="mt-0.5 size-3.5 shrink-0 text-info-foreground"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-foreground">
-                        {gt(
-                          "{count, plural, one {# update available} other {# updates available}}",
-                          {
-                            count: Math.max(1, presentation.otherUpdateCount),
-                          },
-                        )}
-                      </p>
-                      <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
-                        <T>Updates are available for connected servers or provider CLIs.</T>
-                      </p>
-                    </div>
-                  </div>
-                  <Button
-                    size="xs"
-                    className="w-full"
-                    disabled={pending}
-                    onClick={() => {
-                      setOpen(false);
-                      updates.updateEverything();
-                    }}
-                  >
-                    <DownloadIcon aria-hidden className="size-3.5" />
-                    <T>Update all</T>
-                  </Button>
-                </div>
               ) : presentation.tone === "error" ? (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-start gap-2">
@@ -648,7 +926,11 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                     />
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-medium text-foreground">
-                        <T>Update issue</T>
+                        {presentation.showTargetDistinction ? (
+                          <T>Client update issue</T>
+                        ) : (
+                          <T>Update issue</T>
+                        )}
                       </p>
                       <p className="mt-0.5 line-clamp-3 text-2xs leading-4 text-muted-foreground">
                         {state?.message ?? gt("Could not check for updates.")}
@@ -738,6 +1020,8 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                           <T>Checking for updates…</T>
                         ) : isTrackMismatch ? (
                           <T>Update track</T>
+                        ) : presentation.showTargetDistinction ? (
+                          <T>This client is up to date</T>
                         ) : (
                           <T>You're up to date</T>
                         )}
@@ -778,6 +1062,47 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                 </div>
               )}
             </div>
+
+            {displayedRemoteEnvironments.map((environment) => (
+              <RemoteHostVersionCard
+                key={environment.environmentId}
+                environment={environment}
+                isActive={environment.environmentId === activeRemoteEnvironment?.environmentId}
+                localClientVersion={presentation.fullVersion}
+                onOpenConnections={openConnectionsSettings}
+              />
+            ))}
+
+            {updates.providers.length > 0 ? (
+              <div className="mt-2 rounded-lg border border-border/60 bg-muted/35 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-foreground">
+                      {gt(
+                        "{count, plural, one {# provider CLI update} other {# provider CLI updates}}",
+                        { count: updates.providers.length },
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
+                      <T>Updates are available for provider CLIs.</T>
+                    </p>
+                  </div>
+                  {updates.runsEverything ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={pending}
+                      onClick={() => {
+                        setOpen(false);
+                        updates.updateEverything();
+                      }}
+                    >
+                      <T>Update all</T>
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
 
             <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/50 pt-2">
               <button

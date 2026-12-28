@@ -17,6 +17,7 @@ import { filePreviewKind } from "@t3tools/shared/filePreview";
 import { imageMimeType } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
 import { msg } from "gt-i18n";
+import { stripBotFormSubmissionPayload } from "./botFormCard.ts";
 
 /** The working row while Botvis's own compaction runs. */
 export const IDLE_COMPACTING_LABELS = {
@@ -107,7 +108,9 @@ export function resolveUserMessagePresentation(message: {
   }
   return {
     // The agent needs words to start a turn; people sent only the attachments.
-    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
+    text: isAttachmentOnlyBootstrapPrompt(message.text)
+      ? ""
+      : stripBotFormSubmissionPayload(message.text),
     attribution:
       message.createdBy !== "agent"
         ? null

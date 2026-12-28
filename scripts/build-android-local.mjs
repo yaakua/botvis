@@ -122,6 +122,14 @@ function hasCommand(cmd) {
   );
 }
 
+function redactArgs(args) {
+  return args.map((arg) =>
+    /^-Pandroid\.injected\.signing\.(?:store|key)\.password=/i.test(arg)
+      ? `${arg.slice(0, arg.indexOf("=") + 1)}<redacted>`
+      : arg,
+  );
+}
+
 function run(cmd, args, options = {}) {
   const result = NodeChildProcess.spawnSync(cmd, args, {
     stdio: "inherit",
@@ -129,7 +137,7 @@ function run(cmd, args, options = {}) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0) {
-    throw new Error(`${cmd} ${args.join(" ")} failed with exit code ${result.status}`);
+    throw new Error(`${cmd} ${redactArgs(args).join(" ")} failed with exit code ${result.status}`);
   }
 }
 
@@ -158,6 +166,8 @@ function loadEnvFile(filePath) {
       (value.startsWith("'") && value.endsWith("'"))
     ) {
       value = value.slice(1, -1);
+    } else if (value.endsWith("'") && !value.includes("'".repeat(2)) && !value.startsWith("'")) {
+      value = value.slice(0, -1);
     }
     vars[match[1]] = value;
   }
@@ -350,9 +360,21 @@ function main() {
     console.log(
       `\n==> [android-local] Uploading APK to GitHub Release ${opts.uploadGithubRelease}...`,
     );
-    run("gh", ["release", "upload", opts.uploadGithubRelease, apkDest, "--clobber"], {
-      cwd: REPO_ROOT,
-    });
+    run(
+      "gh",
+      [
+        "release",
+        "upload",
+        opts.uploadGithubRelease,
+        apkDest,
+        "--repo",
+        "yaakua/botvis",
+        "--clobber",
+      ],
+      {
+        cwd: REPO_ROOT,
+      },
+    );
   }
 
   console.log(`\n[android-local] Done in ${formatDuration(Date.now() - totalStart)}.`);

@@ -16,6 +16,7 @@ import type {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { stripBotFormSubmissionPayload } from "@t3tools/client-runtime/bot-form-card";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import {
@@ -270,7 +271,10 @@ export function QueuedRunsControl({
           const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
             ? ""
             : assistantCitationsToPlainText(
-                replaceComposerContextReferences(item.text, (reference) => reference.label),
+                replaceComposerContextReferences(
+                  stripBotFormSubmissionPayload(item.text),
+                  (reference) => reference.label,
+                ),
               ).trim();
           const isEditing = item.runId !== null && item.runId === props.editingRunId;
           return (

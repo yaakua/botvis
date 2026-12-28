@@ -2,6 +2,8 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  compareNormalizedVersions,
+  detectLocalClientPlatformKind,
   formatCompactVersionLabel,
   normalizeVersionString,
   resolveVersionBadgePresentation,
@@ -178,6 +180,93 @@ describe("sidebarVersionBadge.logic", () => {
       fullVersion: "1.1.5",
       tone: "idle",
       hasUpdateCue: false,
+    });
+  });
+
+  it("distinguishes local client updates from remote host updates and detects platform kind", () => {
+    expect(detectLocalClientPlatformKind({ hasDesktopBridge: true, platform: "Win32" })).toBe(
+      "windows",
+    );
+    expect(detectLocalClientPlatformKind({ hasDesktopBridge: true, platform: "MacIntel" })).toBe(
+      "mac",
+    );
+    expect(
+      detectLocalClientPlatformKind({ hasDesktopBridge: true, platform: "Linux x86_64" }),
+    ).toBe("linux");
+    expect(detectLocalClientPlatformKind({ hasDesktopBridge: false, platform: "Win32" })).toBe(
+      "web",
+    );
+
+    expect(compareNormalizedVersions("26.1228.3", "26.1228.2")).toBeGreaterThan(0);
+    expect(compareNormalizedVersions("v26.1228.2", "26.1228.2")).toBe(0);
+    expect(compareNormalizedVersions("26.1228.1", "26.1228.2")).toBeLessThan(0);
+
+    expect(
+      resolveVersionBadgePresentation({
+        currentVersion: "26.1228.2",
+        state: makeUpdateState({
+          currentVersion: "26.1228.2",
+          status: "available",
+          availableVersion: "26.1228.3",
+        }),
+        action: "download",
+        hasOtherUpdates: false,
+        otherUpdateCount: 0,
+        running: false,
+        checking: false,
+        isRemoteHostActive: true,
+        hasRemoteHosts: true,
+        remoteServerUpdateCount: 0,
+      }),
+    ).toMatchObject({
+      tone: "available",
+      isAppUpdate: true,
+      updateScope: "local-client",
+      showTargetDistinction: true,
+    });
+
+    expect(
+      resolveVersionBadgePresentation({
+        currentVersion: "26.1228.3",
+        state: makeUpdateState({ currentVersion: "26.1228.3" }),
+        action: "none",
+        hasOtherUpdates: true,
+        otherUpdateCount: 1,
+        running: false,
+        checking: false,
+        isRemoteHostActive: true,
+        hasRemoteHosts: true,
+        remoteServerUpdateCount: 1,
+      }),
+    ).toMatchObject({
+      tone: "available",
+      isAppUpdate: false,
+      updateScope: "remote-host",
+      showTargetDistinction: true,
+    });
+
+    expect(
+      resolveVersionBadgePresentation({
+        currentVersion: "26.1228.2",
+        state: makeUpdateState({
+          currentVersion: "26.1228.2",
+          status: "available",
+          availableVersion: "26.1228.3",
+        }),
+        action: "download",
+        hasOtherUpdates: true,
+        otherUpdateCount: 2,
+        running: false,
+        checking: false,
+        isRemoteHostActive: true,
+        hasRemoteHosts: true,
+        remoteServerUpdateCount: 1,
+      }),
+    ).toMatchObject({
+      tone: "available",
+      isAppUpdate: true,
+      updateScope: "both",
+      showTargetDistinction: true,
     });
   });
 });

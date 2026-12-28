@@ -582,18 +582,223 @@ export function normalizeSubmittedValues(
   return normalized;
 }
 
+export interface BotFormSubmissionStructuredField {
+  readonly name: string;
+  readonly label: string;
+  readonly type: BotFormFieldType;
+  readonly value: unknown;
+  readonly displayValue: string;
+}
+
+const BOT_FORM_SUBMISSION_OPEN_TAG = "<botvis_form_submission>";
+const BOT_FORM_SUBMISSION_CLOSE_TAG = "</botvis_form_submission>";
+const FORM_SUBMISSION_BLOCK_RE =
+  /(?:\r?\n)*<botvis_form_submission>\s*([\s\S]*?)\s*<\/botvis_form_submission>\s*$/;
+const LEGACY_FORM_SUBMISSION_RE =
+  /^(已提交表单「([^」]+)」：|Submitted form "([^"]+)":)\r?\n```json\r?\n([\s\S]+?)\r?\n```\s*$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function summarizeTableRowLabel(
+  row: Record<string, unknown>,
+  columns: ReadonlyArray<BotFormTableColumn> | undefined,
+): string {
+  if (columns && columns.length > 0) {
+    for (const col of columns) {
+      const cell = row[col.key];
+      if (typeof cell === "string" && cell.trim().length > 0) return cell.trim();
+      if (typeof cell === "number" && Number.isFinite(cell)) return String(cell);
+    }
+  }
+  for (const key of ["name", "title", "label", "sku", "id"]) {
+    const cell = row[key];
+    if (typeof cell === "string" && cell.trim().length > 0) return cell.trim();
+    if (typeof cell === "number" && Number.isFinite(cell)) return String(cell);
+  }
+  return "";
+}
+
+function formatBooleanAnswer(value: boolean, isZh: boolean): string {
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- bilingual zh/en form submission text chosen via isZh
+  return isZh ? (value ? "是" : "否") : value ? "Yes" : "No";
+}
+
+function formatFallbackSubmittedSummary(title: string, isZh: boolean): string {
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- bilingual zh/en form submission text chosen via isZh
+  return isZh ? `已提交表单「${title}」` : `Submitted form "${title}"`;
+}
+
+function formatFormFieldDisplayValue(
+  field: BotFormField,
+  value: unknown,
+  isZh: boolean,
+): string | null {
+  if (value === undefined || value === null) return null;
+  const listSep = isZh ? "、" : ", ";
+
+  switch (field.type) {
+    case "export_action":
+      return null;
+    case "select": {
+      if (typeof value !== "string") return null;
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      const option = field.options?.find((opt) => opt.value === trimmed);
+      return option?.label ?? trimmed;
+    }
+    case "multi_select": {
+      if (!Array.isArray(value) || value.length === 0) return null;
+      const labels = value
+        .map((item) => {
+          const raw = String(item).trim();
+          if (!raw) return "";
+          const option = field.options?.find((opt) => opt.value === raw);
+          return option?.label ?? raw;
+        })
+        .filter((item) => item.length > 0);
+      return labels.length > 0 ? labels.join(listSep) : null;
+    }
+    case "toggle": {
+      if (typeof value !== "boolean") return null;
+      return formatBooleanAnswer(value, isZh);
+    }
+    case "number": {
+      if (typeof value === "number" && Number.isFinite(value)) return String(value);
+      if (typeof value === "string" && value.trim().length > 0) return value.trim();
+      return null;
+    }
+    case "text":
+    case "date":
+    case "textarea": {
+      if (typeof value !== "string") return null;
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }
+    case "file_upload": {
+      if (!Array.isArray(value) || value.length === 0) return null;
+      const names = value
+        .map((item) =>
+          isPlainRecord(item) && typeof item.name === "string" ? item.name.trim() : "",
+        )
+        .filter((name) => name.length > 0);
+      return names.length > 0 ? names.join(listSep) : null;
+    }
+    case "csv_import": {
+      if (!isPlainRecord(value)) return null;
+      const rows = Array.isArray(value.rows) ? value.rows : [];
+      const totalRows =
+        typeof value.totalRows === "number" && Number.isFinite(value.totalRows)
+          ? value.totalRows
+          : rows.length;
+      if (totalRows <= 0) return null;
+      const fileName =
+        typeof value.fileName === "string" && value.fileName.trim().length > 0
+          ? value.fileName.trim()
+          : null;
+      return isZh
+        ? fileName
+          ? `${fileName}（共 ${totalRows} 行）`
+          : `共 ${totalRows} 行`
+        : fileName
+          ? `${fileName} (${totalRows} rows)`
+          : `${totalRows} rows`;
+    }
+    case "data_table": {
+      const selectedRows =
+        isPlainRecord(value) && Array.isArray(value.selectedRows)
+          ? value.selectedRows.filter(isPlainRecord)
+          : [];
+      const selectedIds = extractSelectedDataTableIds(value);
+      const labels: string[] = [];
+      if (selectedRows.length > 0) {
+        for (const row of selectedRows) {
+          const label = summarizeTableRowLabel(row, field.columns);
+          if (label) labels.push(label);
+        }
+      } else if (selectedIds.length > 0) {
+        const rowById = new Map((field.rows ?? []).map((row) => [String(row.id), row]));
+        for (const id of selectedIds) {
+          const matched = rowById.get(id);
+          const label = matched ? summarizeTableRowLabel(matched, field.columns) : id;
+          if (label) labels.push(label);
+        }
+      }
+      if (labels.length === 0) return null;
+      if (labels.length <= 5) return labels.join(listSep);
+      return isZh
+        ? `${labels.slice(0, 3).join(listSep)} 等共 ${labels.length} 项`
+        : `${labels.slice(0, 3).join(listSep)} and ${labels.length - 3} more (${labels.length} selected)`;
+    }
+  }
+}
+
+function formatFieldAnswerLine(label: string, displayValue: string, isZh: boolean): string {
+  const sep = isZh ? "：" : ": ";
+  return displayValue.includes("\n")
+    ? `${label}${sep}\n${displayValue}`
+    : `${label}${sep}${displayValue}`;
+}
+
+function buildFormSubmissionStructuredFields(
+  card: BotFormCard,
+  submittedValues: Readonly<Record<string, unknown>>,
+  isZh: boolean,
+): BotFormSubmissionStructuredField[] {
+  const entries: BotFormSubmissionStructuredField[] = [];
+  for (const field of card.fields) {
+    if (field.type === "export_action") continue;
+    const value = submittedValues[field.name];
+    const displayValue = formatFormFieldDisplayValue(field, value, isZh);
+    if (displayValue === null) continue;
+    entries.push({
+      name: field.name,
+      label: field.label,
+      type: field.type,
+      value,
+      displayValue,
+    });
+  }
+  return entries;
+}
+
+export function formatFormSubmissionDisplayText(
+  card: BotFormCard,
+  submittedValues: Readonly<Record<string, unknown>>,
+  isZh: boolean,
+): string {
+  const fields = buildFormSubmissionStructuredFields(card, submittedValues, isZh);
+  if (fields.length === 0) {
+    return formatFallbackSubmittedSummary(card.title, isZh);
+  }
+  return fields
+    .map((entry) => formatFieldAnswerLine(entry.label, entry.displayValue, isZh))
+    .join("\n");
+}
+
+function wrapFormSubmissionPayload(displayText: string, payload: Record<string, unknown>): string {
+  return `${displayText}\n\n${BOT_FORM_SUBMISSION_OPEN_TAG}\n${JSON.stringify(payload, null, 2)}\n${BOT_FORM_SUBMISSION_CLOSE_TAG}`;
+}
+
 export function formatFormSubmissionForChat(
   card: BotFormCard,
   submittedValues: Readonly<Record<string, unknown>>,
   isZh: boolean,
 ): string {
-  const header = isZh ? `已提交表单「${card.title}」：` : `Submitted form "${card.title}":`;
-  const payload = {
+  const fields = buildFormSubmissionStructuredFields(card, submittedValues, isZh);
+  const displayText =
+    fields.length > 0
+      ? fields
+          .map((entry) => formatFieldAnswerLine(entry.label, entry.displayValue, isZh))
+          .join("\n")
+      : formatFallbackSubmittedSummary(card.title, isZh);
+  return wrapFormSubmissionPayload(displayText, {
     formId: card.id,
     title: card.title,
+    fields,
     values: submittedValues,
-  };
-  return `${header}\n\`\`\`json\n${JSON.stringify(payload, null, 2)}\n\`\`\``;
+  });
 }
 
 export function formatMcpFormSubmissionForChat(
@@ -601,10 +806,138 @@ export function formatMcpFormSubmissionForChat(
   summary: string | undefined,
   resultPayload: unknown,
   isZh: boolean,
+  submittedValues?: Readonly<Record<string, unknown>>,
 ): string {
   const target = summary ?? "MCP Tool";
-  const header = isZh
-    ? `已通过表单「${card.title}」调用 ${target}：`
-    : `Invoked ${target} via form "${card.title}":`;
-  return `${header}\n\`\`\`json\n${JSON.stringify(resultPayload, null, 2)}\n\`\`\``;
+  const fields = submittedValues
+    ? buildFormSubmissionStructuredFields(card, submittedValues, isZh)
+    : [];
+  const actionLine = isZh
+    ? fields.length > 0
+      ? `执行操作：已调用 ${target}`
+      : `已通过「${card.title}」调用 ${target}`
+    : fields.length > 0
+      ? `Action: Invoked ${target}`
+      : `Invoked ${target} via "${card.title}"`;
+  const displayText =
+    fields.length > 0
+      ? `${fields
+          .map((entry) => formatFieldAnswerLine(entry.label, entry.displayValue, isZh))
+          .join("\n")}\n${actionLine}`
+      : actionLine;
+  return wrapFormSubmissionPayload(displayText, {
+    formId: card.id,
+    title: card.title,
+    target,
+    ...(fields.length > 0 ? { fields } : {}),
+    ...(submittedValues ? { values: submittedValues } : {}),
+    result: resultPayload,
+  });
+}
+
+function formatFallbackJsonValue(value: unknown, isZh: boolean): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === "boolean") return formatBooleanAnswer(value, isZh);
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => formatFallbackJsonValue(item, isZh))
+      .filter((item): item is string => item !== null);
+    return items.length > 0 ? items.join(isZh ? "、" : ", ") : null;
+  }
+  if (isPlainRecord(value)) {
+    if (Array.isArray(value.selectedRows) && value.selectedRows.length > 0) {
+      const labels = value.selectedRows
+        .filter(isPlainRecord)
+        .map((row) => summarizeTableRowLabel(row, undefined))
+        .filter((label) => label.length > 0);
+      if (labels.length > 0) return labels.join(isZh ? "、" : ", ");
+    }
+    if (Array.isArray(value.selectedIds) && value.selectedIds.length > 0) {
+      return value.selectedIds.map(String).join(isZh ? "、" : ", ");
+    }
+    if (Array.isArray(value.rows) && typeof value.totalRows === "number" && value.totalRows > 0) {
+      const fileName =
+        typeof value.fileName === "string" && value.fileName.trim() ? value.fileName.trim() : null;
+      return isZh
+        ? fileName
+          ? `${fileName}（共 ${value.totalRows} 行）`
+          : `共 ${value.totalRows} 行`
+        : fileName
+          ? `${fileName} (${value.totalRows} rows)`
+          : `${value.totalRows} rows`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Strips the structured AI payload from form submission messages so chat bubbles,
+ * queued previews, minimaps, and prompt history render clean plain-text Q&A.
+ */
+export function stripBotFormSubmissionPayload(text: string): string {
+  const blockMatch = FORM_SUBMISSION_BLOCK_RE.exec(text);
+  if (blockMatch && blockMatch[1]) {
+    try {
+      const parsed: unknown = JSON.parse(blockMatch[1]);
+      if (
+        isPlainRecord(parsed) &&
+        typeof parsed.formId === "string" &&
+        (parsed.values !== undefined || parsed.fields !== undefined || parsed.result !== undefined)
+      ) {
+        const leading = text.slice(0, blockMatch.index).trimEnd();
+        if (leading.length > 0) return leading;
+        if (Array.isArray(parsed.fields)) {
+          const lines = parsed.fields
+            .filter(
+              (item): item is Record<string, unknown> =>
+                isPlainRecord(item) &&
+                typeof item.label === "string" &&
+                typeof item.displayValue === "string",
+            )
+            .map((item) => `${item.label}: ${item.displayValue}`);
+          if (lines.length > 0) return lines.join("\n");
+        }
+        if (typeof parsed.title === "string" && parsed.title.trim()) {
+          return parsed.title.trim();
+        }
+      }
+    } catch {
+      // Leave unrelated text untouched.
+    }
+  }
+
+  const legacyMatch = LEGACY_FORM_SUBMISSION_RE.exec(text);
+  if (legacyMatch && legacyMatch[4]) {
+    try {
+      const parsed: unknown = JSON.parse(legacyMatch[4]);
+      if (
+        isPlainRecord(parsed) &&
+        typeof parsed.formId === "string" &&
+        isPlainRecord(parsed.values)
+      ) {
+        const isZh = legacyMatch[1]!.startsWith("已提交表单");
+        const lines: string[] = [];
+        for (const [key, val] of Object.entries(parsed.values)) {
+          const formatted = formatFallbackJsonValue(val, isZh);
+          if (formatted !== null) {
+            lines.push(formatFieldAnswerLine(key, formatted, isZh));
+          }
+        }
+        if (lines.length > 0) return lines.join("\n");
+        const title = legacyMatch[2] ?? legacyMatch[3] ?? parsed.title;
+        if (typeof title === "string" && title.trim()) {
+          return formatFallbackSubmittedSummary(title.trim(), isZh);
+        }
+      }
+    } catch {
+      // Leave unrelated text untouched.
+    }
+  }
+
+  return text;
 }

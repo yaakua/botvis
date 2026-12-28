@@ -8,6 +8,7 @@ import {
   buildHostSwitcherState,
   parseGatewayConnectedDevices,
   resolveHostStatusLabel,
+  shouldPinHostSwitcherInSidebar,
   type HostSwitcherSourceEnvironment,
 } from "./SidebarHostSwitcher.logic";
 
@@ -285,5 +286,41 @@ describe("buildFallbackPhonePairingResult", () => {
       `botvis://pair?pairingUrl=${encodeURIComponent("http://192.168.1.5:3773#token=ABCD1234EFGH5678")}`,
     );
     expect(result.publicUrl).toBe("http://192.168.1.5:3773");
+  });
+});
+
+describe("shouldPinHostSwitcherInSidebar", () => {
+  it("hides host switcher when running locally by default, but shows it automatically on remote hosts", () => {
+    expect(
+      shouldPinHostSwitcherInSidebar({
+        hasBotvisFeature: true,
+        sidebarHostSwitcherEnabled: false,
+        isRemoteHostActive: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldPinHostSwitcherInSidebar({
+        hasBotvisFeature: true,
+        sidebarHostSwitcherEnabled: true,
+        isRemoteHostActive: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldPinHostSwitcherInSidebar({
+        hasBotvisFeature: true,
+        sidebarHostSwitcherEnabled: false,
+        isRemoteHostActive: true,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldPinHostSwitcherInSidebar({
+        hasBotvisFeature: false,
+        sidebarHostSwitcherEnabled: false,
+        isRemoteHostActive: false,
+      }),
+    ).toBe(true);
   });
 });

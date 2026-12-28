@@ -54,7 +54,9 @@ import { BotStoreShortcut } from "./BotStoreShortcut";
 import { BotvisMoreActionsButton } from "./BotvisMoreActionsButton";
 import { SidebarFooterNotices } from "./SidebarFooterNotices.upcomputer";
 import { SidebarHostSwitcher } from "./SidebarHostSwitcher";
+import { shouldPinHostSwitcherInSidebar } from "./SidebarHostSwitcher.logic";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+import { useIsRemoteHostActive } from "../../state/activeHost";
 import { SidebarNotifications } from "~/sidebarNotifications/SidebarNotifications";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
@@ -357,6 +359,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const sidebarHostSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarHostSwitcherEnabled,
   );
+  const isRemoteHostActive = useIsRemoteHostActive();
   const sidebarViewSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarViewSwitcherEnabled,
   );
@@ -370,7 +373,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   };
 
   const showViews = hasBotvisFeature;
-  const showHostSwitcher = !hasBotvisFeature || sidebarHostSwitcherEnabled;
+  const showHostSwitcher = shouldPinHostSwitcherInSidebar({
+    hasBotvisFeature,
+    sidebarHostSwitcherEnabled,
+    isRemoteHostActive,
+  });
   const isUpcomputerBotvis =
     hasBotvisFeature && productSurface("sidebarNotifications") === "upcomputer";
   const showUtilityRow = !isUpcomputerBotvis || compact;

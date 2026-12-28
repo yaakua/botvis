@@ -217,6 +217,25 @@ describe("resolveUserMessagePresentation", () => {
     }
   });
 
+  it("strips hidden form submission AI payload to show plain-text Q&A", () => {
+    const text = [
+      "实施范围与推进方式：仅输出详细技术设计文档（先评审后开发）",
+      "",
+      "<botvis_form_submission>",
+      JSON.stringify({
+        formId: "plan-form",
+        title: "落地确认",
+        values: { rolloutScope: "design_doc_only" },
+      }),
+      "</botvis_form_submission>",
+    ].join("\n");
+    expect(resolveUserMessagePresentation({ role: "user", text })).toEqual({
+      text: "实施范围与推进方式：仅输出详细技术设计文档（先评审后开发）",
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
+
   it("recovers the triggering automation from older scheduler message ids", () => {
     for (const trigger of ["scheduled", "manual"]) {
       expect(

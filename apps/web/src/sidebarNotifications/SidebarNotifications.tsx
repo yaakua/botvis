@@ -36,6 +36,7 @@ import {
   openDesktopUpdateReleaseNotes,
 } from "../components/desktopUpdate.toast";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
+import { resolveLocalClientLabel } from "../components/sidebar/sidebarVersionBadge.logic";
 import { SidebarUpdatePill } from "../components/sidebar/SidebarUpdatePill";
 import { SidebarUpdateReleaseNotes } from "../components/sidebar/SidebarUpdateReleaseNotes";
 import { UpdateEverythingDialog } from "../components/sidebar/UpdateEverythingDialog";
@@ -49,6 +50,7 @@ import { APP_BASE_NAME } from "../branding";
 import { environmentCatalog } from "../connection/catalog";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { computerName } from "../sidebarComputers/useSidebarComputers";
+import { useHasRemoteHosts, useIsRemoteHostActive } from "../state/activeHost";
 import { useServerConfigs } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -622,8 +624,22 @@ function NotificationsPanel({
   readonly onSendFeedback: (() => void) | null;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const navigate = useNavigate();
+  const isRemoteHostActive = useIsRemoteHostActive();
+  const hasRemoteHosts = useHasRemoteHosts();
   const { state, action, run, pending } = updates;
+  const distinguishClient = isRemoteHostActive || hasRemoteHosts || updates.servers.length > 0;
+  const localClientLabel = distinguishClient
+    ? resolveLocalClientLabel(
+        {
+          hasDesktopBridge: typeof window !== "undefined" && Boolean(window.desktopBridge),
+          platform: typeof navigator === "undefined" ? undefined : navigator.platform,
+          userAgent: typeof navigator === "undefined" ? undefined : navigator.userAgent,
+        },
+        resolveMessage,
+      )
+    : null;
   const updateEverything = () => {
     onClose();
     updates.updateEverything();
@@ -692,7 +708,7 @@ function NotificationsPanel({
       ),
     });
   } else {
-    const app = state ? describeAppUpdateCard(state, action, gt) : null;
+    const app = state ? describeAppUpdateCard(state, action, gt, localClientLabel) : null;
     if (state && app) {
       if (action !== "none") pendingUpdates += 1;
       const runAction =
@@ -824,11 +840,11 @@ function NotificationsPanel({
           <NotificationCard
             tone="neutral"
             icon={<ServerIcon />}
-            title={server.label}
+            title={gt("Remote host · {label}", { label: server.label })}
             detail={
               server.version
-                ? gt("Server {version} is behind this app.", { version: server.version })
-                : gt("Its server is behind this app.")
+                ? gt("Remote server {version} is behind this client.", { version: server.version })
+                : gt("Remote server is behind this client.")
             }
             action={
               // Update everything is the one way to update a server from here.

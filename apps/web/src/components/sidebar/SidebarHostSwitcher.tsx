@@ -162,6 +162,7 @@ export function useSidebarHostSwitcherController(options?: {
         machineKind: environment.serverConfig
           ? resolveEnvironmentMachineKind(environment.serverConfig)
           : "desktop",
+        serverVersion: environment.serverConfig?.environment.serverVersion ?? null,
       };
     });
 
@@ -442,6 +443,14 @@ function HostSwitcherPanelContent({
                     pingClassName={connectionPhasePingClassName(host.phase)}
                   />
                   <span>{host.statusLabel}</span>
+                  {host.serverVersion ? (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span className="font-mono tabular-nums">
+                        v{host.serverVersion.replace(/^[vV]/u, "")}
+                      </span>
+                    </>
+                  ) : null}
                 </div>
               </div>
               {host.active ? <CheckIcon className="size-3.5 shrink-0 text-primary" /> : null}
@@ -663,6 +672,8 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
     active: popoverOpen,
   });
   const { switcher, activeHost, activeDotClass, activePingClass, fetchGatewayDevices } = controller;
+  const isRemoteActive = activeHost !== null && !activeHost.isLocal;
+  const isRemoteHealthy = isRemoteActive && activeHost.phase === "connected";
 
   const handlePopoverOpenChange = (nextOpen: boolean) => {
     setPopoverOpen(nextOpen);
@@ -671,8 +682,22 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
     }
   };
 
+  const remoteTriggerClassName = isRemoteActive
+    ? isRemoteHealthy
+      ? "border border-info/35 bg-info/10 text-sidebar-foreground hover:border-info/50 hover:bg-info/15 data-[popup-open]:border-info/50 data-[popup-open]:bg-info/15"
+      : "border border-warning/35 bg-warning-surface text-warning-foreground hover:border-warning/50 data-[popup-open]:border-warning/50"
+    : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-[popup-open]:bg-sidebar-row-hover data-[popup-open]:text-sidebar-foreground";
+
+  const remoteBadgeClassName = isRemoteHealthy
+    ? "bg-info/15 text-info-foreground"
+    : "bg-warning/15 text-warning-foreground";
+
   return (
-    <div data-sidebar-host-switcher="" className="shrink-0">
+    <div
+      data-sidebar-host-switcher=""
+      data-remote-host-active={isRemoteActive ? "true" : undefined}
+      className="shrink-0"
+    >
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpenChange}>
         {/* Full-width or compact-inline sidebar trigger */}
         <div data-sidebar-host-switcher-full="">
@@ -686,12 +711,19 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
                         type="button"
                         data-testid="sidebar-host-switcher-trigger"
                         data-track="sidebar.host_switcher"
-                        aria-label={gt("切换宿主机")}
-                        className="flex h-7 max-w-28 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs text-sidebar-muted-foreground transition-colors outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-[popup-open]:bg-sidebar-row-hover data-[popup-open]:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        aria-label={
+                          isRemoteActive
+                            ? gt("Current remote host: {label}", { label: activeHost.label })
+                            : gt("切换宿主机")
+                        }
+                        className={cn(
+                          "flex h-7 max-w-32 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          remoteTriggerClassName,
+                        )}
                       />
                     }
                   >
-                    <span className="relative flex size-3.5 shrink-0 items-center justify-center text-sidebar-muted-foreground/80">
+                    <span className="relative flex size-3.5 shrink-0 items-center justify-center opacity-85">
                       {activeHost ? (
                         <EnvironmentMachineIcon
                           aria-hidden
@@ -711,75 +743,113 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
                       />
                     </span>
                     <span className="truncate text-xs font-medium">
-                      {switcher.hasMultipleHosts
-                        ? `${switcher.onlineCount}/${switcher.totalCount}`
-                        : activeHost?.isLocal !== false
-                          ? gt("本机")
-                          : activeHost.label}
+                      {isRemoteActive
+                        ? activeHost.label
+                        : switcher.hasMultipleHosts
+                          ? `${switcher.onlineCount}/${switcher.totalCount}`
+                          : gt("本机")}
                     </span>
-                    <ChevronsUpDownIcon
-                      aria-hidden
-                      className="size-3 shrink-0 text-sidebar-muted-foreground/55"
-                    />
+                    {isRemoteActive ? (
+                      <span
+                        className={cn(
+                          "shrink-0 rounded-full px-1 py-0.5 text-3xs leading-none font-semibold",
+                          remoteBadgeClassName,
+                        )}
+                      >
+                        <T>Remote</T>
+                      </span>
+                    ) : null}
+                    <ChevronsUpDownIcon aria-hidden className="size-3 shrink-0 opacity-55" />
                   </PopoverTrigger>
                 }
               />
               <TooltipPopup side="top">
-                {activeHost
-                  ? activeHost.isLocal && !switcher.hasMultipleHosts
-                    ? gt("本机 · {label}", { label: activeHost.label })
-                    : gt("宿主机：{label}", { label: activeHost.label })
-                  : gt("本机（当前宿主机）")}
+                {isRemoteActive
+                  ? gt("Running on remote host: {label}", { label: activeHost.label })
+                  : activeHost
+                    ? activeHost.isLocal && !switcher.hasMultipleHosts
+                      ? gt("本机 · {label}", { label: activeHost.label })
+                      : gt("宿主机：{label}", { label: activeHost.label })
+                    : gt("本机（当前宿主机）")}
               </TooltipPopup>
             </Tooltip>
           ) : (
-            <PopoverTrigger
-              render={
-                <button
-                  type="button"
-                  data-testid="sidebar-host-switcher-trigger"
-                  data-track="sidebar.host_switcher"
-                  aria-label={gt("切换宿主机")}
-                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs text-sidebar-muted-foreground transition-colors outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-[popup-open]:bg-sidebar-row-hover data-[popup-open]:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                />
-              }
-            >
-              <span className="relative flex size-3.5 shrink-0 items-center justify-center text-sidebar-muted-foreground/80">
-                {activeHost ? (
-                  <EnvironmentMachineIcon
-                    aria-hidden
-                    kind={activeHost.machineKind}
-                    className="size-3.5"
-                  />
-                ) : (
-                  <LaptopIcon aria-hidden className="size-3.5" />
-                )}
-                <span
-                  aria-hidden
-                  className={cn(
-                    "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar",
-                    activeDotClass,
-                    activePingClass && "motion-safe:animate-pulse",
-                  )}
-                />
-              </span>
-              <span className="min-w-0 flex-1 truncate font-medium">
-                {activeHost
-                  ? activeHost.isLocal && !switcher.hasMultipleHosts
-                    ? gt("本机 · {label}", { label: activeHost.label })
-                    : activeHost.label
-                  : gt("本机（当前宿主机）")}
-              </span>
-              {switcher.hasMultipleHosts ? (
-                <span className="shrink-0 font-mono text-3xs text-sidebar-muted-foreground/80 tabular-nums">
-                  {switcher.onlineCount}/{switcher.totalCount}
-                </span>
-              ) : null}
-              <ChevronsUpDownIcon
-                aria-hidden
-                className="size-3 shrink-0 text-sidebar-muted-foreground/55"
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <PopoverTrigger
+                    render={
+                      <button
+                        type="button"
+                        data-testid="sidebar-host-switcher-trigger"
+                        data-track="sidebar.host_switcher"
+                        aria-label={
+                          isRemoteActive
+                            ? gt("Current remote host: {label}", { label: activeHost.label })
+                            : gt("切换宿主机")
+                        }
+                        className={cn(
+                          "flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                          remoteTriggerClassName,
+                        )}
+                      />
+                    }
+                  >
+                    <span className="relative flex size-3.5 shrink-0 items-center justify-center opacity-85">
+                      {activeHost ? (
+                        <EnvironmentMachineIcon
+                          aria-hidden
+                          kind={activeHost.machineKind}
+                          className="size-3.5"
+                        />
+                      ) : (
+                        <LaptopIcon aria-hidden className="size-3.5" />
+                      )}
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full ring-2 ring-sidebar",
+                          activeDotClass,
+                          activePingClass && "motion-safe:animate-pulse",
+                        )}
+                      />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {activeHost
+                        ? activeHost.isLocal && !switcher.hasMultipleHosts
+                          ? gt("本机 · {label}", { label: activeHost.label })
+                          : activeHost.label
+                        : gt("本机（当前宿主机）")}
+                    </span>
+                    {isRemoteActive ? (
+                      <span
+                        data-testid="sidebar-host-switcher-remote-badge"
+                        className={cn(
+                          "shrink-0 rounded-full px-1.5 py-0.5 text-3xs leading-none font-semibold",
+                          remoteBadgeClassName,
+                        )}
+                      >
+                        <T>Remote</T>
+                      </span>
+                    ) : switcher.hasMultipleHosts ? (
+                      <span className="shrink-0 font-mono text-3xs opacity-80 tabular-nums">
+                        {switcher.onlineCount}/{switcher.totalCount}
+                      </span>
+                    ) : null}
+                    <ChevronsUpDownIcon aria-hidden className="size-3 shrink-0 opacity-55" />
+                  </PopoverTrigger>
+                }
               />
-            </PopoverTrigger>
+              <TooltipPopup side="top">
+                {isRemoteActive
+                  ? gt("Running on remote host: {label}. Click to switch.", {
+                      label: activeHost.label,
+                    })
+                  : activeHost
+                    ? gt("宿主机：{label}", { label: activeHost.label })
+                    : gt("本机（当前宿主机）")}
+              </TooltipPopup>
+            </Tooltip>
           )}
         </div>
 
@@ -792,8 +862,15 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
                   render={
                     <button
                       type="button"
-                      aria-label={gt("切换宿主机")}
-                      className="flex h-7.5 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1.5 text-2xs font-medium text-sidebar-muted-foreground transition-colors outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-[popup-open]:bg-sidebar-row-hover data-[popup-open]:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      aria-label={
+                        isRemoteActive
+                          ? gt("Current remote host: {label}", { label: activeHost.label })
+                          : gt("切换宿主机")
+                      }
+                      className={cn(
+                        "flex h-7.5 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-1.5 text-2xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        remoteTriggerClassName,
+                      )}
                     />
                   }
                 >
@@ -816,7 +893,11 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
                       )}
                     />
                   </span>
-                  {switcher.hasMultipleHosts ? (
+                  {isRemoteActive ? (
+                    <span className="truncate text-2xs font-semibold">
+                      <T>Remote</T>
+                    </span>
+                  ) : switcher.hasMultipleHosts ? (
                     <span className="truncate font-mono text-3xs tabular-nums">
                       {switcher.onlineCount}/{switcher.totalCount}
                     </span>
@@ -829,7 +910,11 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
               }
             />
             <TooltipPopup side="right">
-              {activeHost ? gt("宿主机：{label}", { label: activeHost.label }) : gt("切换宿主机")}
+              {isRemoteActive
+                ? gt("Running on remote host: {label}", { label: activeHost.label })
+                : activeHost
+                  ? gt("宿主机：{label}", { label: activeHost.label })
+                  : gt("切换宿主机")}
             </TooltipPopup>
           </Tooltip>
         </div>
@@ -843,7 +928,11 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
         >
           <div className="flex items-center justify-between px-1 pb-1.5">
             <span className="text-2xs font-semibold tracking-wide text-muted-foreground">
-              {switcher.hasMultipleHosts ? gt("切换宿主机") : gt("当前宿主机")}
+              {isRemoteActive
+                ? gt("Remote host active")
+                : switcher.hasMultipleHosts
+                  ? gt("切换宿主机")
+                  : gt("当前宿主机")}
             </span>
             {switcher.hasMultipleHosts ? (
               <span className="text-2xs text-muted-foreground">
@@ -853,6 +942,14 @@ export const SidebarHostSwitcher = memo(function SidebarHostSwitcher({
               </span>
             ) : null}
           </div>
+
+          {isRemoteActive ? (
+            <div className="mb-1.5 rounded-md border border-info/30 bg-info/8 px-2 py-1.5 text-2xs leading-4 text-muted-foreground">
+              {gt("You are currently operating on remote host {label}, not this local computer.", {
+                label: activeHost.label,
+              })}
+            </div>
+          ) : null}
 
           <HostSwitcherPanelContent
             controller={controller}

@@ -1196,6 +1196,7 @@ function ThreadRouteContent(
                   res.summary,
                   res.mcpResult ?? values,
                   tBotvis("en", "zh") === "zh",
+                  values,
                 ),
               };
             }}
