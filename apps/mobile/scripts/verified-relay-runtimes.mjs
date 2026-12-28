@@ -4,10 +4,9 @@ import * as NodePath from "node:path";
 import { classifyChangedFiles } from "../../../scripts/detect-release-mode.mjs";
 
 // App Store 1.1.34 (9) and 2.0.0 (10) have distinct embedded EXUpdates fingerprints.
-// v2.0.0 (36ffa119ca) published Botvis-2.0.0-android-universal.apk with runtime a3d847cf93a3d4b857764d624fa1929914fe6c0c;
-// v26.1227.5 (f0536f6a3f) published Botvis-26.1227.5-android-universal.apk with runtime 7dc2936e5aa1e2e61c1c29855a15680097513f86
-// (Android-only measure-cache & CN compliance plugins; no JS-to-native bridge or iOS native changes).
-const reviewedCommit = "f0536f6a3f6c51f1a2b51b3b5bf988d0de45b84c";
+// Android fingerprints come from assets/fingerprint in the v2.0.0, v26.1227.5 and v26.1228.1 APKs.
+// The Android markdown optimizations leave the JS bridge unchanged.
+const reviewedCommit = "f79d22e69d78ee132d5291dbbc47e11468c26ed6";
 const runtimes = {
   "ios-runtime": [
     "fc4b76790a210a098b87589161b14ad532d2b993",
@@ -16,6 +15,7 @@ const runtimes = {
   "android-runtime": [
     "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
     "7dc2936e5aa1e2e61c1c29855a15680097513f86",
+    "7625cb0117a410e2b811d48cfb7e5e5969f48d2c",
   ],
 };
 
