@@ -43,6 +43,7 @@ describe("web client relay nodes", () => {
 
     expect(pickFastestRelayNode(probed)?.region).toBe("hk");
     expect(formatClientRelayLatency({ status: "online", latencyMs: 35 })).toBe("35 ms");
-    expect(formatClientRelayLatency({ status: "probing", latencyMs: null })).toBe("测速中…");
+    expect(formatClientRelayLatency({ status: "probing", latencyMs: null })).toBe("Testing…");
+    expect(formatClientRelayLatency({ status: "offline", latencyMs: null })).toBe("Unreachable");
   });
 });

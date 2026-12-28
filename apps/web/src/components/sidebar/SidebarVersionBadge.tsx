@@ -52,10 +52,13 @@ import {
 } from "../ServerUpdateAction";
 import {
   canCheckForUpdate,
+  desktopOTA,
+  describeDesktopOTA,
+  desktopOTATaskCount,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateManualDownloadUrl,
 } from "../desktopUpdate.logic";
-import { openDesktopUpdateManualDownload } from "../desktopUpdate.toast";
+import { confirmDesktopOTA, openDesktopUpdateManualDownload } from "../desktopUpdate.toast";
 import { T3Wordmark } from "../T3Wordmark";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -502,6 +505,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
       },
     });
 
+  const ota = desktopOTA(state);
   const canCheck = hasDesktopBridge && canCheckForUpdate(state);
   const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(state);
   const isDownloadFailed =
@@ -677,7 +681,41 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                   </span>
                 </div>
               ) : null}
-              {presentation.tone === "ready" ? (
+              {ota ? (
+                <div className="flex flex-col gap-2">
+                  <div role="status" className="space-y-1">
+                    <p className="text-xs font-medium leading-5">
+                      {describeDesktopOTA(ota, resolveMessage)}
+                    </p>
+                    {ota.phase === "waiting" ? (
+                      <p className="text-2xs text-muted-foreground tabular-nums">
+                        {desktopOTATaskCount(ota.runningTasks, resolveMessage)}
+                      </p>
+                    ) : null}
+                  </div>
+                  {ota.phase === "waiting" ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        setOpen(false);
+                        void confirmDesktopOTA(ota.version);
+                      }}
+                    >
+                      <T>Update now</T>
+                    </Button>
+                  ) : ota.phase === "error" ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={pending}
+                      onClick={updates.checkForUpdate}
+                    >
+                      <T>Retry</T>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : presentation.tone === "ready" ? (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-start gap-2">
                     <RotateCwIcon

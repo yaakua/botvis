@@ -70,8 +70,12 @@ import {
   type CloudBotStoreReviewStatus,
   type CloudBotStoreUpdateInput,
   type CloudBotStoreVersion,
+  type DeveloperAppVersionItem,
+  type DeveloperAppVersionsResponse,
+  type DeveloperVersionArtifactSummary,
   type LocalBotStoreLink,
   type PermissionMode,
+  type StoreArtifactKind,
 } from "@botvis/contracts";
 import {
   adoptExistingBotIntoBotPack,
@@ -4508,7 +4512,7 @@ export class BotvisGatewayService {
     });
   }
 
-  private upsertLocalBotStoreLink(link: LocalBotStoreLink): void {
+  upsertLocalBotStoreLink(link: LocalBotStoreLink): void {
     const existing = this.getLocalBotStoreLinks().filter(
       (item) => !(item.botId === link.botId && item.slug === link.slug && item.role === link.role),
     );
@@ -5055,6 +5059,206 @@ export class BotvisGatewayService {
     }
     this.removeLocalBotStoreLinksBySlugOrId(slugOrId);
     return { ok: true };
+  }
+
+  async listDeveloperAppVersionsWithArtifacts(
+    listingId: string,
+  ): Promise<DeveloperAppVersionsResponse> {
+    const normalizedId = listingId.trim();
+    if (!normalizedId) {
+      throw new BotvisGatewayError("VALIDATION_ERROR", "listingId is required", 400);
+    }
+    const { response, payload } = await this.fetchBotStoreAuthenticated(
+      `/v1/bot-store/developer/apps/${encodeURIComponent(normalizedId)}/versions`,
+      { method: "GET" },
+    );
+    if (!response.ok) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "BOT_STORE_VERSIONS_FETCH_FAILED"),
+        String(payload.error ?? `Failed to list developer app versions (HTTP ${response.status})`),
+        response.status,
+        payload,
+      );
+    }
+    const normalizeArtifactSummary = (raw: unknown): DeveloperVersionArtifactSummary => {
+      const rec =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : {};
+      return {
+        available: Boolean(rec.available),
+        sha256: typeof rec.sha256 === "string" && rec.sha256.trim() ? rec.sha256.trim() : null,
+        sizeBytes:
+          typeof rec.sizeBytes === "number" && Number.isFinite(rec.sizeBytes)
+            ? rec.sizeBytes
+            : typeof rec.size_bytes === "number" && Number.isFinite(rec.size_bytes)
+              ? rec.size_bytes
+              : null,
+        fileCount:
+          typeof rec.fileCount === "number" && Number.isFinite(rec.fileCount)
+            ? rec.fileCount
+            : typeof rec.file_count === "number" && Number.isFinite(rec.file_count)
+              ? rec.file_count
+              : null,
+        includedSystems: Array.isArray(rec.includedSystems)
+          ? rec.includedSystems.map((item) => String(item)).filter(Boolean)
+          : [],
+        uploadedAt:
+          typeof rec.uploadedAt === "string" && rec.uploadedAt.trim()
+            ? rec.uploadedAt.trim()
+            : null,
+      };
+    };
+    const rawVersions = Array.isArray(payload.versions) ? payload.versions : [];
+    const versions: DeveloperAppVersionItem[] = rawVersions
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((item) => {
+        const artifactsRaw =
+          item.artifacts && typeof item.artifacts === "object" && !Array.isArray(item.artifacts)
+            ? (item.artifacts as Record<string, unknown>)
+            : {};
+        return {
+          versionId: String(item.versionId ?? item.id ?? ""),
+          version: String(item.version ?? ""),
+          changelog: String(item.changelog ?? ""),
+          reviewStatus: String(item.reviewStatus ?? "approved"),
+          createdAt: String(item.createdAt ?? ""),
+          artifacts: {
+            source: normalizeArtifactSummary(artifactsRaw.source),
+            release: normalizeArtifactSummary(artifactsRaw.release),
+          },
+        };
+      });
+    return {
+      listingId: String(payload.listingId ?? normalizedId),
+      slug: String(payload.slug ?? normalizedId),
+      versions,
+    };
+  }
+
+  async uploadDeveloperVersionArtifact(input: {
+    readonly listingId: string;
+    readonly version: string;
+    readonly kind: StoreArtifactKind;
+    readonly zipBuffer: Buffer;
+    readonly sha256: string;
+    readonly fileCount: number;
+    readonly includedSystems: ReadonlyArray<string>;
+    readonly manifestSummary?: Record<string, unknown> | undefined;
+  }): Promise<{ readonly ok: true; readonly artifact: Record<string, unknown> }> {
+    const path = `/v1/bot-store/developer/apps/${encodeURIComponent(input.listingId)}/versions/${encodeURIComponent(input.version)}/artifacts?kind=${encodeURIComponent(input.kind)}`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/zip",
+      "x-artifact-sha256": input.sha256,
+      "x-artifact-file-count": String(Math.max(0, Math.round(input.fileCount))),
+      "x-artifact-systems": JSON.stringify([...input.includedSystems]),
+      ...(input.manifestSummary
+        ? { "x-artifact-summary": JSON.stringify(input.manifestSummary) }
+        : {}),
+    };
+    const { response, payload } = await this.fetchBotStoreAuthenticated(path, {
+      method: "POST",
+      headers,
+      body: new Uint8Array(input.zipBuffer),
+    });
+    if (!response.ok) {
+      throw new BotvisGatewayError(
+        String(payload.code ?? "ARTIFACT_UPLOAD_FAILED"),
+        String(
+          payload.error ??
+            `Failed to upload ${input.kind} artifact for v${input.version} (HTTP ${response.status})`,
+        ),
+        response.status,
+        payload,
+      );
+    }
+    const artifact =
+      payload.artifact && typeof payload.artifact === "object" && !Array.isArray(payload.artifact)
+        ? (payload.artifact as Record<string, unknown>)
+        : payload;
+    return { ok: true, artifact };
+  }
+
+  async downloadDeveloperVersionArtifact(input: {
+    readonly listingId: string;
+    readonly version: string;
+    readonly kind: StoreArtifactKind;
+  }): Promise<{
+    readonly buffer: Buffer;
+    readonly sha256: string | null;
+    readonly fileName: string;
+  }> {
+    const primaryUrl = this.getBotStoreUrl();
+    const fallbackUrl = this.getGatewayUrl();
+    const stored = this.readStoredSession();
+    const path = `/v1/bot-store/developer/apps/${encodeURIComponent(input.listingId)}/versions/${encodeURIComponent(input.version)}/artifacts/${encodeURIComponent(input.kind)}`;
+    let token = await this.resolveGatewayBearerToken(false);
+
+    const runAt = async (baseUrl: string, bearer: string) => {
+      const response = await this.fetchImpl(`${baseUrl}${path}`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          Accept: "application/zip, application/json",
+        },
+      });
+      return response;
+    };
+
+    const runWithRefresh = async (baseUrl: string) => {
+      let response = await runAt(baseUrl, token);
+      if (response.status === 401 && stored.authType === "desktop_oauth") {
+        token = await this.resolveGatewayBearerToken(true);
+        response = await runAt(baseUrl, token);
+      }
+      return response;
+    };
+
+    let response = await runWithRefresh(primaryUrl);
+    if (primaryUrl !== fallbackUrl && (response.status === 404 || response.status === 501)) {
+      response = await runWithRefresh(fallbackUrl);
+    }
+
+    if (!response.ok) {
+      const payload = parseJsonObject(await response.text().catch(() => ""));
+      throw new BotvisGatewayError(
+        String(payload.code ?? "ARTIFACT_DOWNLOAD_FAILED"),
+        String(
+          payload.error ??
+            `Failed to download ${input.kind} artifact for v${input.version} (HTTP ${response.status})`,
+        ),
+        response.status,
+        payload,
+      );
+    }
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+    const headerShaRaw = response.headers.get("x-artifact-sha256")?.trim() ?? "";
+    const headerSha = headerShaRaw ? headerShaRaw.toLowerCase() : null;
+    if (headerSha) {
+      const actualSha = NodeCrypto.createHash("sha256").update(buffer).digest("hex").toLowerCase();
+      if (actualSha !== headerSha) {
+        throw new BotvisGatewayError(
+          "ARTIFACT_CHECKSUM_MISMATCH",
+          `Downloaded ${input.kind} artifact SHA-256 mismatch (expected ${headerSha}, got ${actualSha})`,
+          422,
+        );
+      }
+    }
+
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const filenameMatch =
+      /filename\*=UTF-8''([^;]+)/iu.exec(disposition) ??
+      /filename="?([^";]+)"?/iu.exec(disposition);
+    const fileName = filenameMatch?.[1]
+      ? decodeURIComponent(filenameMatch[1].trim())
+      : `${input.listingId}-${input.version}-${input.kind}.zip`;
+
+    return {
+      buffer,
+      sha256: headerSha,
+      fileName,
+    };
   }
 
   async pullCloudBotStoreListing(

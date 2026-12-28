@@ -28,6 +28,7 @@ import { revokeChinaPrivacyConsent } from "../compliance/ChinaPrivacyConsentGate
 import { runAppUpdateCheck } from "../updates/app-updates";
 import {
   checkForNativeAppUpdate,
+  isGooglePlayAndroidBuild,
   isNativeAppUpdateCheckSupported,
   openNativeAppUpdate,
 } from "../updates/native-app-updates";
@@ -68,6 +69,7 @@ function UpdatesSection() {
     mobileLocale === "zh" ? "botvis.dev/zh/changelog" : "botvis.dev/changelog";
   const { versionLabel, status, statusLabel, lastChecked, progress } = useAppUpdateStatus();
   const nativeUpdate = useNativeAppUpdate();
+  const googlePlayAndroid = isGooglePlayAndroidBuild();
   const nativeCheckSupported = isNativeAppUpdateCheckSupported();
   const otaBusy = status === "checking" || status === "downloading" || status === "restarting";
   const busy = otaBusy || nativeUpdate.status === "checking";
@@ -80,7 +82,7 @@ function UpdatesSection() {
     ? gt("Version v{version} available", { version: nativeUpdate.available.latestVersion })
     : nativeUpdate.status === "checking"
       ? gt("Checking…")
-      : nativeUpdate.status === "current"
+      : nativeUpdate.status === "current" && (status === "current" || status === "disabled")
         ? gt("Up to date")
         : undefined;
   const effectiveLastChecked =
@@ -147,7 +149,7 @@ function UpdatesSection() {
         detail={nativeLabel}
         description={nativeDescription}
       />
-      {nativeUpdate.available ? (
+      {nativeUpdate.available && !googlePlayAndroid ? (
         <ListActionRow
           icon={nativeUpdate.available.platform === "ios" ? "arrow.up.circle" : "arrow.down.circle"}
           label={

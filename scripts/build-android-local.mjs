@@ -21,16 +21,19 @@ Gradle build cache, and ccache (when installed), avoiding GitHub's slow Linux ru
 
 Options:
   --version <ver>                Mobile version string (default: T3CODE_MOBILE_VERSION or apps/server/package.json)
-  --arch <abi>                   Target ABI(s) (default: arm64-v8a)
-  --out <dir>                    Output directory for the packaged APK (default: release-out)
+  --version-code <int>           Android versionCode integer (overrides T3CODE_ANDROID_VERSION_CODE)
+  --arch <abi>                   Target ABI(s) (default: arm64-v8a; arm64-v8a,armeabi-v7a with --bundle)
+  --bundle                       Build a signed Android App Bundle (.aab) via :app:bundleRelease
+  --distribution <channel>       Distribution channel (e.g. play -> sets BOTVIS_ANDROID_DISTRIBUTION=play, unsets CN)
+  --out <dir>                    Output directory for the packaged artifact (default: release-out)
   --prebuild                     Run expo prebuild --platform android before assembling
   --clean-prebuild               Run expo prebuild --clean --platform android before assembling
   --no-daemon                    Disable Gradle daemon for this run
   --relay-url <url>              Relay URL baked into app config (default: ${DEFAULT_RELAY_URL})
   --keystore-file <path>         Release keystore path (overrides ANDROID_KEYSTORE_PATH)
   --keystore-env-file <path>     0600 env file with ANDROID_KEYSTORE_* or YOUIDIAN_ANDROID_* vars
-  --skip-verify                  Skip apksigner verification after build
-  --upload-github-release <tag>  Upload the built APK to an existing GitHub Release tag (--clobber)
+  --skip-verify                  Skip apksigner / jarsigner verification after build
+  --upload-github-release <tag>  Upload the built artifact to an existing GitHub Release tag (--clobber)
   -h, --help                     Show this help message
 
 Signing environment variables:
@@ -44,9 +47,13 @@ so builds match the signing certificate currently used by GitHub Actions release
 }
 
 function parseArgs(argv) {
+  let explicitArch = false;
   const opts = {
     version: process.env.T3CODE_MOBILE_VERSION || "",
+    versionCode: process.env.T3CODE_ANDROID_VERSION_CODE || "",
     arch: "arm64-v8a",
+    bundle: false,
+    distribution: process.env.BOTVIS_ANDROID_DISTRIBUTION || "",
     outDir: NodePath.join(REPO_ROOT, "release-out"),
     prebuild: false,
     cleanPrebuild: false,
@@ -61,7 +68,13 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--version" && argv[i + 1]) opts.version = argv[++i];
-    else if (arg === "--arch" && argv[i + 1]) opts.arch = argv[++i];
+    else if (arg === "--version-code" && argv[i + 1]) opts.versionCode = argv[++i];
+    else if (arg === "--arch" && argv[i + 1]) {
+      opts.arch = argv[++i];
+      explicitArch = true;
+    } else if (arg === "--bundle") opts.bundle = true;
+    else if (arg === "--distribution" && argv[i + 1])
+      opts.distribution = argv[++i].trim().toLowerCase();
     else if (arg === "--out" && argv[i + 1]) opts.outDir = NodePath.resolve(argv[++i]);
     else if (arg === "--prebuild") opts.prebuild = true;
     else if (arg === "--clean-prebuild") {
@@ -77,7 +90,19 @@ function parseArgs(argv) {
     } else if (arg === "-h" || arg === "--help") opts.help = true;
     else throw new Error(`Unknown option: ${arg}`);
   }
+  if (opts.bundle && !explicitArch) {
+    opts.arch = "arm64-v8a,armeabi-v7a";
+  }
   return opts;
+}
+
+function deriveCalVerVersionCode(version) {
+  const match = version.match(/^(\d{2})\.(\d{2})(\d{2})\.(\d+)/);
+  if (!match) return "";
+  const [, yy, mm, dd, patch] = match;
+  const code = Number.parseInt(`${yy}${mm}${dd}${patch.padStart(2, "0")}`, 10);
+  if (!Number.isSafeInteger(code) || code <= 0 || code > 2_147_483_647) return "";
+  return String(code);
 }
 
 function resolveDefaultVersion() {
@@ -237,6 +262,20 @@ function main() {
     throw new Error(`Invalid Android version: "${version}"`);
   }
 
+  const versionCode = (
+    opts.versionCode || (opts.bundle ? deriveCalVerVersionCode(version) : "")
+  ).trim();
+  if (versionCode) {
+    const parsedCode = Number.parseInt(versionCode, 10);
+    if (!Number.isSafeInteger(parsedCode) || parsedCode <= 0 || parsedCode > 2_147_483_647) {
+      throw new Error(`Invalid Android versionCode: "${versionCode}"`);
+    }
+  }
+
+  if (opts.distribution === "play" && process.env.BOTVIS_ANDROID_CN === "1") {
+    throw new Error("Cannot combine --distribution play with BOTVIS_ANDROID_CN=1.");
+  }
+
   const totalStart = Date.now();
   const sdkRoot = resolveAndroidSdkRoot();
   const hasCcache = hasCommand("ccache");
@@ -249,6 +288,7 @@ function main() {
     ...process.env,
     APP_VARIANT: "production",
     T3CODE_MOBILE_VERSION: version,
+    ...(versionCode ? { T3CODE_ANDROID_VERSION_CODE: versionCode } : {}),
     T3CODE_RELAY_URL: opts.relayUrl,
     ANDROID_HOME: sdkRoot,
     ANDROID_SDK_ROOT: sdkRoot,
@@ -266,11 +306,28 @@ function main() {
       : {}),
   };
 
-  console.log(`[android-local] Version:    ${version}`);
-  console.log(`[android-local] Arch:       ${opts.arch}`);
-  console.log(`[android-local] SDK:        ${sdkRoot}`);
-  console.log(`[android-local] ccache:     ${hasCcache ? `enabled (${ccacheDir})` : "not found"}`);
-  console.log(`[android-local] Daemon:     ${opts.noDaemon ? "disabled" : "enabled (warm)"}`);
+  if (opts.distribution) {
+    env.BOTVIS_ANDROID_DISTRIBUTION = opts.distribution;
+    env.EXPO_PUBLIC_BOTVIS_ANDROID_DISTRIBUTION = opts.distribution;
+    if (opts.distribution === "play") {
+      delete env.BOTVIS_ANDROID_CN;
+      delete env.EXPO_PUBLIC_BOTVIS_ANDROID_CN;
+    }
+  }
+
+  console.log(
+    `[android-local] Version:      ${version}${versionCode ? ` (code ${versionCode})` : ""}`,
+  );
+  console.log(
+    `[android-local] Artifact:     ${opts.bundle ? "AAB (bundleRelease)" : "APK (assembleRelease)"}`,
+  );
+  console.log(`[android-local] Distribution: ${opts.distribution || "direct"}`);
+  console.log(`[android-local] Arch:         ${opts.arch}`);
+  console.log(`[android-local] SDK:          ${sdkRoot}`);
+  console.log(
+    `[android-local] ccache:       ${hasCcache ? `enabled (${ccacheDir})` : "not found"}`,
+  );
+  console.log(`[android-local] Daemon:       ${opts.noDaemon ? "disabled" : "enabled (warm)"}`);
 
   const needsPrebuild = opts.prebuild || !NodeFS.existsSync(NodePath.join(ANDROID_DIR, "gradlew"));
   if (needsPrebuild) {
@@ -289,8 +346,9 @@ function main() {
   }
 
   const signing = resolveSigningConfig(opts);
+  const gradleTask = opts.bundle ? ":app:bundleRelease" : ":app:assembleRelease";
   const gradleArgs = [
-    ":app:assembleRelease",
+    gradleTask,
     "--build-cache",
     "--parallel",
     "-x",
@@ -311,7 +369,7 @@ function main() {
   }
 
   const gradleStart = Date.now();
-  console.log(`\n==> [android-local] Running ./gradlew :app:assembleRelease (${opts.arch})...`);
+  console.log(`\n==> [android-local] Running ./gradlew ${gradleTask} (${opts.arch})...`);
   run("./gradlew", gradleArgs, { cwd: ANDROID_DIR, env });
   console.log(`[android-local] Gradle finished in ${formatDuration(Date.now() - gradleStart)}`);
 
@@ -319,46 +377,74 @@ function main() {
     NodeChildProcess.spawnSync("ccache", ["--show-stats"], { stdio: "inherit", env });
   }
 
-  const apkOutDir = NodePath.join(ANDROID_DIR, "app/build/outputs/apk/release");
-  const apkFiles = NodeFS.readdirSync(apkOutDir)
-    .filter((name) => name.endsWith(".apk"))
-    .toSorted();
-  const apkSrcName =
-    apkFiles.find((name) => name === "app-release.apk") ||
-    apkFiles.find((name) => !name.includes("unsigned")) ||
-    apkFiles[0];
-  if (!apkSrcName) {
-    throw new Error(`No release APK found under ${apkOutDir}`);
-  }
-  const apkSrc = NodePath.join(apkOutDir, apkSrcName);
-  const archSlug = opts.arch === "arm64-v8a" ? "android-arm64" : "android-universal";
   NodeFS.mkdirSync(opts.outDir, { recursive: true });
-  const apkDest = NodePath.join(opts.outDir, `Botvis-${version}-${archSlug}.apk`);
-  NodeFS.copyFileSync(apkSrc, apkDest);
+  let artifactDest;
 
-  const stat = NodeFS.statSync(apkDest);
-  const sha256 = sha256File(apkDest);
-  console.log(`\n==> [android-local] Packaged APK:`);
-  console.log(`  Path:    ${apkDest}`);
+  if (opts.bundle) {
+    const aabOutDir = NodePath.join(ANDROID_DIR, "app/build/outputs/bundle/release");
+    const aabFiles = NodeFS.readdirSync(aabOutDir)
+      .filter((name) => name.endsWith(".aab"))
+      .toSorted();
+    const aabSrcName = aabFiles.find((name) => name === "app-release.aab") || aabFiles[0];
+    if (!aabSrcName) {
+      throw new Error(`No release AAB found under ${aabOutDir}`);
+    }
+    const aabSrc = NodePath.join(aabOutDir, aabSrcName);
+    const distSlug = opts.distribution ? `-${opts.distribution}` : "";
+    artifactDest = NodePath.join(opts.outDir, `Botvis-${version}${distSlug}.aab`);
+    NodeFS.copyFileSync(aabSrc, artifactDest);
+  } else {
+    const apkOutDir = NodePath.join(ANDROID_DIR, "app/build/outputs/apk/release");
+    const apkFiles = NodeFS.readdirSync(apkOutDir)
+      .filter((name) => name.endsWith(".apk"))
+      .toSorted();
+    const apkSrcName =
+      apkFiles.find((name) => name === "app-release.apk") ||
+      apkFiles.find((name) => !name.includes("unsigned")) ||
+      apkFiles[0];
+    if (!apkSrcName) {
+      throw new Error(`No release APK found under ${apkOutDir}`);
+    }
+    const apkSrc = NodePath.join(apkOutDir, apkSrcName);
+    const archSlug = opts.arch === "arm64-v8a" ? "android-arm64" : "android-universal";
+    artifactDest = NodePath.join(opts.outDir, `Botvis-${version}-${archSlug}.apk`);
+    NodeFS.copyFileSync(apkSrc, artifactDest);
+  }
+
+  const stat = NodeFS.statSync(artifactDest);
+  const sha256 = sha256File(artifactDest);
+  console.log(`\n==> [android-local] Packaged ${opts.bundle ? "AAB" : "APK"}:`);
+  console.log(`  Path:    ${artifactDest}`);
   console.log(`  Size:    ${(stat.size / (1024 * 1024)).toFixed(1)} MiB (${stat.size} bytes)`);
   console.log(`  SHA-256: ${sha256}`);
   console.log(`  Signing: ${signing ? signing.mode : "unsigned"}`);
 
   if (!opts.skipVerify) {
-    const apksigner = findApksigner(sdkRoot);
-    if (apksigner) {
-      console.log("\n==> [android-local] Verifying APK signature...");
-      run(apksigner, ["verify", "--print-certs", apkDest]);
+    if (opts.bundle) {
+      if (hasCommand("jarsigner")) {
+        console.log("\n==> [android-local] Verifying AAB signature with jarsigner...");
+        run("jarsigner", ["-verify", artifactDest]);
+      }
+      if (hasCommand("keytool")) {
+        console.log("\n==> [android-local] Signing certificate summary:");
+        run("keytool", ["-printcert", "-jarfile", artifactDest]);
+      }
     } else {
-      console.warn(
-        "[android-local] apksigner not found under Android SDK build-tools; skipping verification.",
-      );
+      const apksigner = findApksigner(sdkRoot);
+      if (apksigner) {
+        console.log("\n==> [android-local] Verifying APK signature...");
+        run(apksigner, ["verify", "--print-certs", artifactDest]);
+      } else {
+        console.warn(
+          "[android-local] apksigner not found under Android SDK build-tools; skipping verification.",
+        );
+      }
     }
   }
 
   if (opts.uploadGithubRelease) {
     console.log(
-      `\n==> [android-local] Uploading APK to GitHub Release ${opts.uploadGithubRelease}...`,
+      `\n==> [android-local] Uploading artifact to GitHub Release ${opts.uploadGithubRelease}...`,
     );
     run(
       "gh",
@@ -366,7 +452,7 @@ function main() {
         "release",
         "upload",
         opts.uploadGithubRelease,
-        apkDest,
+        artifactDest,
         "--repo",
         "yaakua/botvis",
         "--clobber",

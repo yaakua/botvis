@@ -36,19 +36,9 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("keeps the recent session list open while switching between project threads in the Bot sidebar", async () => {
+function installSessionHistory() {
   const first = threadWithQuestion("alpha", "Confirm alpha?");
   const second = threadWithQuestion("beta", "Confirm beta?");
-  const unreadAt = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
-  const makeUnread = (name: string) => {
-    const base = threadWithHistory(name, 1);
-    return {
-      ...base,
-      runs: base.runs.map((entry) => ({ ...entry, completedAt: unreadAt })),
-    };
-  };
-  const unreadOne = makeUnread("gamma");
-  const unreadTwo = makeUnread("delta");
   const historicalRead = Array.from({ length: 24 }, (_, index) => {
     const base = threadWithHistory(`session-${String(index + 1).padStart(2, "0")}`, 1);
     return {
@@ -60,137 +50,20 @@ it("keeps the recent session list open while switching between project threads i
       })),
     };
   });
-  using _environment = installFakeEnvironment(
+  return installFakeEnvironment(
     [
       ...[first, second].map((thread) => ({
         ...thread,
         pendingRuntimeRequest: thread.runtimeRequests![0]!,
       })),
-      unreadOne,
-      unreadTwo,
       ...historicalRead,
     ],
     { acceptCommands: true },
   );
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    sidebarSessionCenterMode: "inline",
-    sidebarViewSwitcherEnabled: true,
-  });
-  await page.viewport(1400, 900);
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
-  );
-  await router.load();
-  await using screen = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  const sessions = screen.getByRole("button", { name: /Recent Sessions/ });
-  await expect.element(sessions).toBeVisible();
+}
 
-  // Header shows a compact mark-all-read icon with the unread count badge next to the title.
-  const markAllRead = screen.getByRole("button", { name: /Mark 2 unread sessions as read/ });
-  await expect.element(markAllRead).toBeVisible();
-  expect(document.querySelector("[data-botvis-recent-sessions-unread-count]")?.textContent).toBe(
-    "2",
-  );
-  await userEvent.click(markAllRead);
-  await expect.element(markAllRead).not.toBeInTheDocument();
-  await expect.element(sessions).toHaveAttribute("aria-expanded", "false");
-
-  await userEvent.click(sessions);
-  const beta = screen.getByRole("button", { name: /Thread beta/ }).first();
-  await expect.element(beta).toBeVisible();
-  await userEvent.click(beta);
-  await expect.element(beta).toHaveAttribute("aria-current", "page");
-  await expect.element(sessions).toHaveAttribute("aria-expanded", "true");
-  const alpha = screen.getByRole("button", { name: /Thread alpha/ }).first();
-  await userEvent.click(alpha);
-  await expect.element(alpha).toHaveAttribute("aria-current", "page");
-
-  // Dragging the divider resizes the recent sessions list while keeping the Bot list scrollable.
-  const divider = screen.getByRole("separator", { name: /Resize recent sessions height/ });
-  await expect.element(divider).toBeVisible();
-  const listEl = document.querySelector<HTMLElement>("[data-botvis-recent-sessions-list]");
-  expect(listEl).not.toBeNull();
-  const dividerEl = divider.element() as HTMLElement;
-  const startRect = dividerEl.getBoundingClientRect();
-  dividerEl.dispatchEvent(
-    new PointerEvent("pointerdown", {
-      bubbles: true,
-      button: 0,
-      pointerId: 1,
-      clientY: startRect.top,
-    }),
-  );
-  dividerEl.dispatchEvent(
-    new PointerEvent("pointermove", {
-      bubbles: true,
-      pointerId: 1,
-      clientY: startRect.top + 900,
-    }),
-  );
-  dividerEl.dispatchEvent(
-    new PointerEvent("pointerup", {
-      bubbles: true,
-      pointerId: 1,
-      clientY: startRect.top + 900,
-    }),
-  );
-  await expect.poll(() => Number.parseFloat(listEl!.style.maxHeight)).toBeGreaterThan(150);
-  // Even with a tall custom maxHeight, the list shrinks to fit its actual rows with no trailing blank gap.
-  expect(listEl!.style.height).toBe("");
-  expect(listEl!.getBoundingClientRect().height).toBeLessThan(150);
-  const botScrollViewport = document.querySelector<HTMLElement>(
-    "[data-botvis-sidebar-bots] [data-slot='scroll-area-viewport']",
-  );
-  expect(botScrollViewport).not.toBeNull();
-  expect(botScrollViewport!.getBoundingClientRect().height).toBeGreaterThanOrEqual(135);
-
-  // Double-clicking the divider resets back to the default maxHeight cap.
-  await userEvent.dblClick(divider);
-  await expect.poll(() => listEl!.style.maxHeight).toContain("18rem");
-
-  // "View session history" is tucked into the header as a hover-reveal icon instead of taking a bottom row in the list.
-  const viewHistory = screen.getByRole("button", { name: "View session history" });
-  const viewHistoryEl = viewHistory.element() as HTMLElement;
-  expect(listEl!.contains(viewHistoryEl)).toBe(false);
-  await userEvent.unhover(divider);
-  await expect.poll(() => Number.parseFloat(getComputedStyle(viewHistoryEl).opacity)).toBe(0);
-
-  await userEvent.hover(sessions);
-  await expect.poll(() => Number.parseFloat(getComputedStyle(viewHistoryEl).opacity)).toBe(1);
-  await userEvent.click(viewHistory);
-  await expect.poll(() => router.state.location.pathname).toBe("/sessions");
-  await expect.element(page.getByRole("dialog", { name: "All Sessions" })).not.toBeInTheDocument();
-  await expect.poll(() => document.querySelector("[data-botvis-all-sessions-page]")).not.toBeNull();
-  await router.navigate({
-    to: "/$environmentId/$threadId",
-    params: { environmentId: ENVIRONMENT_ID, threadId: first.id },
-  });
-
-  await userEvent.click(screen.getByTestId("sidebar-view-mode-projects"));
-  await expect.element(sessions).not.toBeInTheDocument();
-  await userEvent.click(screen.getByTestId("sidebar-view-mode-bots"));
-  await expect.element(sessions).toHaveAttribute("aria-expanded", "true");
-  await userEvent.click(sessions);
-  await expect.element(sessions).toHaveAttribute("aria-expanded", "false");
-
-  // Still reachable from the collapsed header on hover (navigates to real /sessions tab).
-  await userEvent.hover(sessions);
-  await expect
-    .poll(() => Number.parseFloat(getComputedStyle(viewHistory.element() as HTMLElement).opacity))
-    .toBe(1);
-  await userEvent.click(viewHistory);
-  await expect.poll(() => router.state.location.pathname).toBe("/sessions");
-  await expect.element(page.getByRole("dialog", { name: "All Sessions" })).not.toBeInTheDocument();
-});
-
-it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, host switcher, and bottom view tabs", async () => {
-  const first = threadWithQuestion("alpha", "Confirm alpha?");
-  using _environment = installFakeEnvironment([first], { acceptCommands: true });
+it("keeps Session Center accessible with legacy hidden preferences and respects other sidebar settings", async () => {
+  using _environment = installSessionHistory();
   using _reset = {
     [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
   };
@@ -204,16 +77,16 @@ it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, 
     sidebarViewSwitcherEnabled: false,
   });
   await page.viewport(1400, 900);
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
-  );
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/alpha`] }));
   await router.load();
   await using screen = await render(<AppRoot router={router} />, {
     // AppRoot brings its own router.
     router: false,
   });
 
-  // Recent Sessions, host switcher, and bottom view tabs are hidden; pinned Bots stay in list with pin icon.
+  await expect
+    .element(screen.getByRole("button", { name: "Session Center", exact: true }))
+    .toBeVisible();
   await expect.poll(() => document.querySelector("[data-botvis-sidebar-bots]")).not.toBeNull();
   expect(
     document.querySelector("[data-botvis-sidebar-bots]")?.getAttribute("data-botvis-bot-layout"),
@@ -222,6 +95,20 @@ it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, 
   expect(document.querySelector("[data-botvis-pinned-grid]")).toBeNull();
   expect(document.querySelector("[data-sidebar-view-switcher]")).toBeNull();
   expect(document.querySelector("[data-sidebar-host-switcher]")).toBeNull();
+
+  const search = screen.getByTestId("botvis-sidebar-search");
+  const create = screen.getByTestId("botvis-sidebar-new-bot");
+  await expect.element(search).toBeVisible();
+  await expect.element(create).toBeVisible();
+  await persistClientSettingsPatch({ sidebarFooterCreateBotEnabled: false }, async () => undefined);
+  await expect.element(create).not.toBeInTheDocument();
+  await expect.element(search).toBeVisible();
+  await persistClientSettingsPatch({ sidebarFooterSearchEnabled: false }, async () => undefined);
+  await expect.element(search).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("link", { name: "Bot Store" })).toBeVisible();
+  await persistClientSettingsPatch({ sidebarFooterCreateBotEnabled: true }, async () => undefined);
+  await expect.element(create).toBeVisible();
+  await expect.element(search).not.toBeInTheDocument();
 
   // More actions remains visible and surfaces Session Center, Recent sessions, and Environments without a redundant view switcher.
   const moreActions = screen.getByRole("button", { name: /More actions/ });
@@ -251,29 +138,7 @@ it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, 
 });
 
 it("caps Session Center recent list and paginates full history on the real /sessions tab", async () => {
-  const first = threadWithQuestion("alpha", "Confirm alpha?");
-  const second = threadWithQuestion("beta", "Confirm beta?");
-  const historicalRead = Array.from({ length: 24 }, (_, index) => {
-    const base = threadWithHistory(`session-${String(index + 1).padStart(2, "0")}`, 1);
-    return {
-      ...base,
-      lastVisitedAt: DateTime.makeUnsafe("2026-03-17T20:00:00.000Z"),
-      runs: base.runs.map((entry) => ({
-        ...entry,
-        completedAt: DateTime.makeUnsafe("2026-03-17T19:00:00.000Z"),
-      })),
-    };
-  });
-  using _environment = installFakeEnvironment(
-    [
-      ...[first, second].map((thread) => ({
-        ...thread,
-        pendingRuntimeRequest: thread.runtimeRequests![0]!,
-      })),
-      ...historicalRead,
-    ],
-    { acceptCommands: true },
-  );
+  using _environment = installSessionHistory();
   using _reset = {
     [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
   };
@@ -283,9 +148,7 @@ it("caps Session Center recent list and paginates full history on the real /sess
     sidebarSessionCenterMode: "status_bar",
   });
   await page.viewport(1440, 900);
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
-  );
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/alpha`] }));
   await router.load();
   await using screen = await render(<AppRoot router={router} />, {
     router: false,

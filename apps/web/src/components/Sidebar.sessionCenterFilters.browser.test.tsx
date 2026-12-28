@@ -36,7 +36,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("opens Session Center secondary sidebar from Recent and More actions", async () => {
+it("opens Session Center secondary sidebar from the fixed menu and More actions despite legacy inline preferences", async () => {
   const first = threadWithQuestion("alpha", "Confirm alpha?");
   const unreadAt = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
   const base = threadWithHistory("gamma", 1);
@@ -51,7 +51,7 @@ it("opens Session Center secondary sidebar from Recent and More actions", async 
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    sidebarSessionCenterMode: "status_bar",
+    sidebarSessionCenterMode: "inline",
   });
   await page.viewport(1400, 900);
   const router = getRouter(
@@ -62,7 +62,9 @@ it("opens Session Center secondary sidebar from Recent and More actions", async 
     router: false,
   });
 
-  const recent = screen.getByTestId("session-center-recent-count");
+  const menu = screen.getByRole("button", { name: "Session Center", exact: true });
+  await expect.element(menu).toHaveAttribute("aria-expanded", "false");
+  const recent = screen.getByTestId("session-center-menu-count");
   await expect.element(recent).toHaveTextContent("2");
   await userEvent.click(recent);
 
@@ -118,8 +120,11 @@ it("opens Session Center secondary sidebar from Recent and More actions", async 
   await expect.element(screen.getByTestId("session-center-manage-projects")).toBeVisible();
   await expect.element(screen.getByTestId("session-center-add-project")).toBeVisible();
 
-  await userEvent.click(recent);
-  await expect.element(panel).toHaveAttribute("data-grouping", "recent");
+  await userEvent.click(menu);
+  await expect.element(panel).not.toBeInTheDocument();
+  await userEvent.click(menu);
+  await expect.element(menu).toHaveAttribute("aria-expanded", "true");
+  await expect.element(panel).toHaveAttribute("data-grouping", "project");
   await expect.element(panel).toHaveAttribute("data-status-filter", "all");
 
   // Escape closes unpinned panel; pin keeps it open on Escape.

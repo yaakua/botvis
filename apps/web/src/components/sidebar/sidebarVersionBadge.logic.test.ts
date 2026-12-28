@@ -112,6 +112,26 @@ describe("sidebarVersionBadge.logic", () => {
       resolveVersionBadgePresentation({
         currentVersion: "1.1.4",
         state: makeUpdateState({
+          status: "up-to-date",
+          ota: { phase: "waiting", version: "1.2.0", runningTasks: 2 },
+        }),
+        action: "none",
+        hasOtherUpdates: false,
+        otherUpdateCount: 0,
+        running: false,
+        checking: false,
+      }),
+    ).toMatchObject({
+      tone: "ready",
+      targetVersion: "1.2.0",
+      hasUpdateCue: true,
+      isAppUpdate: true,
+    });
+
+    expect(
+      resolveVersionBadgePresentation({
+        currentVersion: "1.1.4",
+        state: makeUpdateState({
           status: "downloaded",
           availableVersion: "1.2.0",
           downloadedVersion: "1.2.0",

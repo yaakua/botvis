@@ -474,7 +474,10 @@ function SidebarShortcuts({ compact }: { compact: boolean }) {
   const [mode] = useSidebarViewMode();
   const gt = useGT();
   const createBot = useSidebarCreateBot();
-  if (compact || mode !== "bots") return <BotStoreShortcut compact={compact} />;
+  const showSearch = useClientSettings((settings) => settings.sidebarFooterSearchEnabled);
+  const showCreateBot = useClientSettings((settings) => settings.sidebarFooterCreateBotEnabled);
+  if (compact || mode !== "bots" || (!showSearch && !showCreateBot))
+    return <BotStoreShortcut compact={compact} />;
 
   return (
     <div
@@ -482,33 +485,37 @@ function SidebarShortcuts({ compact }: { compact: boolean }) {
       className="@container/shortcuts flex shrink-0 items-center gap-1.5 [&>[data-store-shortcut]]:flex-1"
     >
       <BotStoreShortcut compact={false} />
-      <button
-        type="button"
-        data-testid="botvis-sidebar-search"
-        data-track="sidebar.botvis.search"
-        onClick={() => openCommandPalette()}
-        className="flex h-9 min-w-9 cursor-pointer first:grow items-center justify-center gap-1.5 rounded-lg bg-sidebar-row-hover/55 px-2 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <SearchIcon aria-hidden className="size-4 shrink-0" />
-        <span className="sr-only @[232px]/shortcuts:not-sr-only">{gt("Search")}</span>
-      </button>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              type="button"
-              aria-label={gt("Create Bot")}
-              data-testid="botvis-sidebar-new-bot"
-              data-track="sidebar.botvis.new_bot"
-              onClick={createBot}
-              className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-row-hover/55 text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            >
-              <PlusIcon aria-hidden className="size-4" />
-            </button>
-          }
-        />
-        <TooltipPopup side="top">{gt("Create Bot")}</TooltipPopup>
-      </Tooltip>
+      {showSearch ? (
+        <button
+          type="button"
+          data-testid="botvis-sidebar-search"
+          data-track="sidebar.botvis.search"
+          onClick={() => openCommandPalette()}
+          className="flex h-9 min-w-9 cursor-pointer first:grow items-center justify-center gap-1.5 rounded-lg bg-sidebar-row-hover/55 px-2 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <SearchIcon aria-hidden className="size-4 shrink-0" />
+          <span className="sr-only @[232px]/shortcuts:not-sr-only">{gt("Search")}</span>
+        </button>
+      ) : null}
+      {showCreateBot ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={gt("Create Bot")}
+                data-testid="botvis-sidebar-new-bot"
+                data-track="sidebar.botvis.new_bot"
+                onClick={createBot}
+                className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-sidebar-row-hover/55 text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <PlusIcon aria-hidden className="size-4" />
+              </button>
+            }
+          />
+          <TooltipPopup side="top">{gt("Create Bot")}</TooltipPopup>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }

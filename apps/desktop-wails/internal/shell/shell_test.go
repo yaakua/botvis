@@ -1587,6 +1587,21 @@ func TestDesktopServerOTADefersRestartWhileTasksRunAndAppliesWhenIdle(t *testing
 	default:
 	}
 
+	snap := h.Updater().State()
+	if snap.OTA == nil || snap.OTA.Phase != "waiting" || snap.OTA.Version != ver || snap.OTA.RunningTasks != 1 || snap.WebOTAVersion != nil {
+		t.Fatalf("missing pending OTA while busy: %+v", snap.OTA)
+	}
+	h.Updater().SetRunningTasksCount(2)
+	if snap.OTA.RunningTasks != 1 || h.Updater().State().OTA.RunningTasks != 2 {
+		t.Fatal("expected immutable task counts")
+	}
+	if h.applyPendingOTA("old") {
+		t.Fatal("stale action applied a different version")
+	}
+	if _, _, err := h.CheckWebOTA(context.Background()); err != nil || h.Updater().State().OTA.Phase != "waiting" {
+		t.Fatal("recheck lost pending version")
+	}
+
 	// Report 0 running tasks via IPC -> deferred server + web OTA applies immediately.
 	req := httptest.NewRequest(http.MethodPost, IPCPrefix+"setRunningTasksState", strings.NewReader(`{"tasks":[]}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -1606,13 +1621,20 @@ func TestDesktopServerOTADefersRestartWhileTasksRunAndAppliesWhenIdle(t *testing
 		t.Fatal("timed out waiting for deferred ApplyServerOTA after tasks finished")
 	}
 
-	select {
-	case snap := <-subCh:
-		if snap.WebOTAVersion == nil || *snap.WebOTAVersion != "26.1227.5" {
-			t.Fatalf("expected WebOTAVersion=26.1227.5 after server OTA applied, got %+v", snap.WebOTAVersion)
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case snap := <-subCh:
+			if snap.OTA != nil {
+				continue
+			}
+			if snap.WebOTAVersion == nil || *snap.WebOTAVersion != ver {
+				t.Fatalf("wrong active web version: %+v", snap)
+			}
+			return
+		case <-deadline:
+			t.Fatal("timed out waiting for WebOTAVersion broadcast after idle server OTA apply")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for WebOTAVersion broadcast after idle server OTA apply")
 	}
 }
 

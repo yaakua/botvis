@@ -1,3 +1,7 @@
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
+
 export type ClientRelayRegion = "cn" | "hk" | "global";
 
 export interface ClientRelayNode {
@@ -16,19 +20,19 @@ export const DEFAULT_CLIENT_RELAY_NODES: ReadonlyArray<ClientRelayNode> = [
   {
     id: "cn",
     region: "cn",
-    label: "中国",
+    label: msg("Mainland China"),
     url: "https://botvis.youidian.com",
   },
   {
     id: "hk",
     region: "hk",
-    label: "香港",
+    label: msg("Hong Kong"),
     url: "https://hk-relay.botvis.dev",
   },
   {
     id: "global",
     region: "global",
-    label: "海外",
+    label: msg("Global"),
     url: "https://global-relay.botvis.dev",
   },
 ];
@@ -97,9 +101,10 @@ export function pickFastestRelayNode(
 
 export function formatClientRelayLatency(
   item: Pick<ClientRelayNodeProbeResult, "status" | "latencyMs">,
+  resolve: MessageResolver = m,
 ): string {
-  if (item.status === "probing") return "测速中…";
-  if (item.status === "offline" || item.latencyMs === null) return "不可达";
+  if (item.status === "probing") return resolve(msg("Testing…"));
+  if (item.status === "offline" || item.latencyMs === null) return resolve(msg("Unreachable"));
   return `${Math.max(1, Math.round(item.latencyMs))} ms`;
 }
 

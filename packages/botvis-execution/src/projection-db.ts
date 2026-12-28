@@ -992,6 +992,9 @@ export class BotvisDatabase {
     this.ensureColumn("bots", "protection_mode", "TEXT NOT NULL DEFAULT 'local_share'");
     this.ensureColumn("bots", "publisher_type", "TEXT");
     this.ensureColumn("bots", "license_type", "TEXT");
+    this.ensureColumn("bots", "app_install_channel", "TEXT");
+    this.ensureColumn("bots", "dev_source_slug", "TEXT");
+    this.ensureColumn("bots", "dev_build_version", "TEXT");
 
     this.ensureColumn("schedules", "project_scope_mode", "TEXT NOT NULL DEFAULT 'inherit_bot'");
     this.ensureColumn("schedules", "filter_tags", "TEXT NOT NULL DEFAULT '[]'");

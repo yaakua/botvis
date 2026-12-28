@@ -23,7 +23,6 @@ import {
   queryAllSessionsPage,
   resolveBotScopedProjects,
   resolveSessionCenterBotDefaultExpanded,
-  resolveSessionCenterDisplayMode,
   resolveSessionCenterProjectDefaultExpanded,
   resolveSessionCenterProjectExpandKey,
   resolveSessionCenterStatusFilterUpdate,
@@ -139,18 +138,6 @@ describe("sessionCenter", () => {
       ),
     ).toBeNull();
   });
-  it("resolves display mode with legacy fallback to hidden when recentSessionsEnabled is false", () => {
-    expect(resolveSessionCenterDisplayMode({})).toBe("status_bar");
-    expect(resolveSessionCenterDisplayMode({ recentSessionsEnabled: false })).toBe("hidden");
-    expect(
-      resolveSessionCenterDisplayMode({
-        sessionCenterMode: "inline",
-        recentSessionsEnabled: false,
-      }),
-    ).toBe("inline");
-    expect(resolveSessionCenterDisplayMode({ sessionCenterMode: "hidden" })).toBe("hidden");
-  });
-
   it("handles zero reminders with empty projects surfaced on search and hidden by default", () => {
     const groupedBrowse = groupSessionCenterByProject({
       items: [],

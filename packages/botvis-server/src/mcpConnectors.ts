@@ -30,6 +30,101 @@ import { toManagedConnectorSummary } from "./mcpGateway/migration.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
 const CUSTOM_MCP_CONNECTORS_FILE = "mcp-connectors.json";
+export const SANDBOX_MCP_OVERLAY_FILE = "mcp-sandbox-overlay.json";
+
+export interface SandboxMcpEnv {
+  readonly isSandbox: boolean;
+  readonly inheritHostMcp: boolean;
+  readonly hostDataDir: string | null;
+}
+
+export function getSandboxMcpEnv(): SandboxMcpEnv {
+  const isSandbox = process.env.BOTVIS_SANDBOX_MODE === "1";
+  const inheritHostMcp = process.env.BOTVIS_SANDBOX_INHERIT_HOST_MCP !== "0";
+  const rawHost = process.env.BOTVIS_SANDBOX_HOST_DATA_DIR?.trim() || "";
+  return {
+    isSandbox,
+    inheritHostMcp,
+    hostDataDir: rawHost ? NodePath.resolve(rawHost) : null,
+  };
+}
+
+export function isPathInsideDir(targetPath: string, rootDir: string): boolean {
+  const resolvedTarget = NodePath.resolve(targetPath);
+  const resolvedRoot = NodePath.resolve(rootDir);
+  if (resolvedTarget === resolvedRoot) return true;
+  const withSep = resolvedRoot.endsWith(NodePath.sep)
+    ? resolvedRoot
+    : `${resolvedRoot}${NodePath.sep}`;
+  return resolvedTarget.startsWith(withSep);
+}
+
+export interface SandboxMcpOverlay {
+  version: 1;
+  disabledKeys: Record<string, boolean>;
+  overrides: Record<string, Record<string, unknown>>;
+}
+
+export function sandboxMcpOverlayPath(sandboxDataDir: string): string {
+  return NodePath.join(sandboxDataDir, SANDBOX_MCP_OVERLAY_FILE);
+}
+
+export function sandboxMcpOverlayKey(target: {
+  readonly serverName: string;
+  readonly client: McpConnectorSourceClient;
+  readonly configPath: string;
+  readonly projectPath: string | null;
+}): string {
+  return `${target.client}::${NodePath.resolve(target.configPath)}::${target.projectPath ?? ""}::${target.serverName}`;
+}
+
+export function readSandboxMcpOverlay(sandboxDataDir: string): SandboxMcpOverlay {
+  const filePath = sandboxMcpOverlayPath(sandboxDataDir);
+  try {
+    if (!NodeFS.existsSync(filePath)) {
+      return { version: 1, disabledKeys: {}, overrides: {} };
+    }
+    const parsed = JSON.parse(NodeFS.readFileSync(filePath, "utf8")) as Partial<SandboxMcpOverlay>;
+    return {
+      version: 1,
+      disabledKeys:
+        parsed.disabledKeys &&
+        typeof parsed.disabledKeys === "object" &&
+        !Array.isArray(parsed.disabledKeys)
+          ? { ...(parsed.disabledKeys as Record<string, boolean>) }
+          : {},
+      overrides:
+        parsed.overrides && typeof parsed.overrides === "object" && !Array.isArray(parsed.overrides)
+          ? { ...(parsed.overrides as Record<string, Record<string, unknown>>) }
+          : {},
+    };
+  } catch {
+    return { version: 1, disabledKeys: {}, overrides: {} };
+  }
+}
+
+export function writeSandboxMcpOverlay(sandboxDataDir: string, overlay: SandboxMcpOverlay): void {
+  const filePath = sandboxMcpOverlayPath(sandboxDataDir);
+  NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
+  const payload: SandboxMcpOverlay = {
+    version: 1,
+    disabledKeys: overlay.disabledKeys,
+    overrides: overlay.overrides,
+  };
+  const tmpPath = `${filePath}.${NodeCrypto.randomUUID()}.tmp`;
+  NodeFS.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  NodeFS.renameSync(tmpPath, filePath);
+}
+
+export type SandboxAwareMcpSourceRef = McpConnectorSourceRef & {
+  sourceOrigin?: "inherited_host_readonly" | undefined;
+  readOnlyHost?: boolean | undefined;
+};
+
+export type SandboxAwareMcpConnectorItem = McpConnectorItem & {
+  sourceOrigin?: "inherited_host_readonly" | undefined;
+  readOnlyHost?: boolean | undefined;
+};
 
 interface CustomMcpConnectorRecord {
   id: string;
@@ -1220,6 +1315,10 @@ export interface DiscoverLocalMcpOptions {
   readonly extraClaudeConfigDirs?: ReadonlyArray<string> | undefined;
   readonly extraCodexHomes?: ReadonlyArray<string> | undefined;
   readonly stashedEntries?: ReadonlyArray<StashedLocalMcpEntry> | undefined;
+  readonly sandboxDataDir?: string | undefined;
+  readonly isSandbox?: boolean | undefined;
+  readonly inheritHostMcp?: boolean | undefined;
+  readonly hostDataDir?: string | null | undefined;
 }
 
 export interface DiscoveredExternalMcpResult {
@@ -1230,9 +1329,20 @@ export interface DiscoveredExternalMcpResult {
 export function discoverLocalMcpServers(
   options: DiscoverLocalMcpOptions = {},
 ): DiscoveredExternalMcpResult {
+  const sandboxEnv = getSandboxMcpEnv();
+  const isSandbox = options.isSandbox ?? sandboxEnv.isSandbox;
+  const inheritHostMcp = options.inheritHostMcp ?? sandboxEnv.inheritHostMcp;
+  const hostDataDir =
+    options.hostDataDir !== undefined ? options.hostDataDir : sandboxEnv.hostDataDir;
+  const sandboxDataDir = options.sandboxDataDir ? NodePath.resolve(options.sandboxDataDir) : null;
+  const overlay = isSandbox && sandboxDataDir ? readSandboxMcpOverlay(sandboxDataDir) : null;
+  const skipHostConfigs = isSandbox && !inheritHostMcp;
+
   const homeDir = options.homeDir ?? NodeOS.homedir();
   const detectedAt = new Date().toISOString();
-  const cachedToolsByServer = readCachedAntigravityTools(homeDir);
+  const cachedToolsByServer = skipHostConfigs
+    ? new Map<string, string[]>()
+    : readCachedAntigravityTools(homeDir);
 
   interface AggregatedExternal {
     name: string;
@@ -1241,16 +1351,51 @@ export function discoverLocalMcpServers(
     envKeys: Set<string>;
     headerKeys: Set<string>;
     toolNames: Set<string>;
-    sources: McpConnectorSourceRef[];
+    sources: SandboxAwareMcpSourceRef[];
   }
 
   const aggregated = new Map<string, AggregatedExternal>();
   const seenFiles = new Set<string>();
   let scannedSources = 0;
 
-  const recordServer = (parsed: ParsedExternalMcpServer, source: McpConnectorSourceRef): void => {
+  const applySandboxSourceMetadata = (
+    source: SandboxAwareMcpSourceRef,
+  ): SandboxAwareMcpSourceRef => {
+    if (!isSandbox || !source.configPath || !sandboxDataDir) return source;
+    if (isPathInsideDir(source.configPath, sandboxDataDir)) return source;
+    return {
+      ...source,
+      sourceOrigin: "inherited_host_readonly",
+      readOnlyHost: true,
+    };
+  };
+
+  const recordServer = (
+    parsed: ParsedExternalMcpServer,
+    rawSource: McpConnectorSourceRef,
+  ): void => {
     const key = parsed.name.trim();
     if (!key) return;
+    let source: SandboxAwareMcpSourceRef = applySandboxSourceMetadata(rawSource);
+    if (
+      overlay &&
+      source.configPath &&
+      sandboxDataDir &&
+      !isPathInsideDir(source.configPath, sandboxDataDir)
+    ) {
+      const ovKey = sandboxMcpOverlayKey({
+        serverName: key,
+        client: source.client,
+        configPath: source.configPath,
+        projectPath: source.projectPath,
+      });
+      if (Object.hasOwn(overlay.disabledKeys, ovKey)) {
+        source = {
+          ...source,
+          enabled: !overlay.disabledKeys[ovKey],
+        };
+      }
+    }
     let agg = aggregated.get(key);
     if (!agg) {
       agg = {
@@ -1376,72 +1521,89 @@ export function discoverLocalMcpServers(
     }
   };
 
-  // 1. User-level provider configs
-  scanJsonFile(NodePath.join(homeDir, ".claude.json"), "claude", "user", "mcpServers", null, true);
-  for (const dir of options.extraClaudeConfigDirs ?? []) {
-    if (dir.trim()) {
-      scanJsonFile(
-        NodePath.join(dir.trim(), ".claude.json"),
-        "claude",
-        "user",
-        "mcpServers",
-        null,
-        true,
-      );
+  // 1. User-level provider configs (skipped when sandbox disables host MCP inheritance)
+  if (!skipHostConfigs) {
+    scanJsonFile(
+      NodePath.join(homeDir, ".claude.json"),
+      "claude",
+      "user",
+      "mcpServers",
+      null,
+      true,
+    );
+    for (const dir of options.extraClaudeConfigDirs ?? []) {
+      if (dir.trim()) {
+        scanJsonFile(
+          NodePath.join(dir.trim(), ".claude.json"),
+          "claude",
+          "user",
+          "mcpServers",
+          null,
+          true,
+        );
+      }
     }
+
+    const scanCodexHome = (codexHome: string) => {
+      scanCodexToml(NodePath.join(codexHome, "config.toml"));
+      for (const pluginMcpPath of discoverCodexPluginMcpFiles(codexHome)) {
+        scanJsonFile(pluginMcpPath, "codex", "user", "mcpServers");
+      }
+    };
+
+    scanCodexHome(NodePath.join(homeDir, ".codex"));
+    for (const dir of options.extraCodexHomes ?? []) {
+      if (dir.trim()) {
+        scanCodexHome(dir.trim());
+      }
+    }
+
+    scanJsonFile(NodePath.join(homeDir, ".cursor", "mcp.json"), "cursor", "user", "mcpServers");
+    scanJsonFile(
+      NodePath.join(homeDir, ".gemini", "config", "mcp_config.json"),
+      "antigravity",
+      "user",
+      "mcpServers",
+    );
+    scanJsonFile(
+      NodePath.join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
+      "antigravity",
+      "user",
+      "mcpServers",
+    );
+    scanJsonFile(
+      NodePath.join(homeDir, ".gemini", "settings.json"),
+      "gemini",
+      "user",
+      "mcpServers",
+    );
+    scanJsonFile(
+      NodePath.join(homeDir, ".config", "opencode", "opencode.json"),
+      "opencode",
+      "user",
+      "mcp",
+    );
+    scanJsonFile(
+      NodePath.join(homeDir, ".config", "opencode", "opencode.jsonc"),
+      "opencode",
+      "user",
+      "mcp",
+    );
+    scanJsonFile(
+      NodePath.join(homeDir, ".kiro", "settings", "mcp.json"),
+      "kiro",
+      "user",
+      "mcpServers",
+    );
   }
-
-  const scanCodexHome = (codexHome: string) => {
-    scanCodexToml(NodePath.join(codexHome, "config.toml"));
-    for (const pluginMcpPath of discoverCodexPluginMcpFiles(codexHome)) {
-      scanJsonFile(pluginMcpPath, "codex", "user", "mcpServers");
-    }
-  };
-
-  scanCodexHome(NodePath.join(homeDir, ".codex"));
-  for (const dir of options.extraCodexHomes ?? []) {
-    if (dir.trim()) {
-      scanCodexHome(dir.trim());
-    }
-  }
-
-  scanJsonFile(NodePath.join(homeDir, ".cursor", "mcp.json"), "cursor", "user", "mcpServers");
-  scanJsonFile(
-    NodePath.join(homeDir, ".gemini", "config", "mcp_config.json"),
-    "antigravity",
-    "user",
-    "mcpServers",
-  );
-  scanJsonFile(
-    NodePath.join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
-    "antigravity",
-    "user",
-    "mcpServers",
-  );
-  scanJsonFile(NodePath.join(homeDir, ".gemini", "settings.json"), "gemini", "user", "mcpServers");
-  scanJsonFile(
-    NodePath.join(homeDir, ".config", "opencode", "opencode.json"),
-    "opencode",
-    "user",
-    "mcp",
-  );
-  scanJsonFile(
-    NodePath.join(homeDir, ".config", "opencode", "opencode.jsonc"),
-    "opencode",
-    "user",
-    "mcp",
-  );
-  scanJsonFile(
-    NodePath.join(homeDir, ".kiro", "settings", "mcp.json"),
-    "kiro",
-    "user",
-    "mcpServers",
-  );
 
   // 2. Project-level MCP configs for registered workspaces
   const uniqueProjectRoots = [
     ...new Set((options.projectRoots ?? []).map((p) => p.trim()).filter(Boolean)),
-  ];
+  ].filter(
+    (root) =>
+      !skipHostConfigs || (sandboxDataDir !== null && isPathInsideDir(root, sandboxDataDir)),
+  );
   for (const root of uniqueProjectRoots) {
     scanJsonFile(NodePath.join(root, ".mcp.json"), "claude", "project", "mcpServers", root);
     scanJsonFile(
@@ -1464,6 +1626,9 @@ export function discoverLocalMcpServers(
 
   // 3. Merge temporarily stashed entries (e.g. Claude Code servers disabled via Botvis)
   for (const st of options.stashedEntries ?? []) {
+    if (skipHostConfigs && (!sandboxDataDir || !isPathInsideDir(st.configPath, sandboxDataDir))) {
+      continue;
+    }
     recordServer(
       {
         name: st.serverName,
@@ -1488,6 +1653,7 @@ export function discoverLocalMcpServers(
       },
     );
   }
+  void hostDataDir;
 
   const items: McpConnectorItem[] = [...aggregated.values()]
     .toSorted((a, b) => a.name.localeCompare(b.name))
@@ -1505,7 +1671,13 @@ export function discoverLocalMcpServers(
         endpointOrCommand: agg.endpointOrCommand,
         toolNames: toolList,
       });
-      return {
+      const anyInheritedHost = agg.sources.some(
+        (s) => s.sourceOrigin === "inherited_host_readonly",
+      );
+      const allInheritedHost =
+        agg.sources.length > 0 &&
+        agg.sources.every((s) => s.sourceOrigin === "inherited_host_readonly");
+      const item: SandboxAwareMcpConnectorItem = {
         id: `external:${agg.name}`,
         name: agg.name,
         titleEn: agg.name,
@@ -1540,7 +1712,10 @@ export function discoverLocalMcpServers(
         referencedByBots: [],
         editable: false,
         detectedAt,
+        ...(anyInheritedHost ? { sourceOrigin: "inherited_host_readonly" as const } : {}),
+        ...(allInheritedHost ? { readOnlyHost: true } : {}),
       };
+      return item;
     });
 
   return { items, scannedSources };
@@ -2194,18 +2369,65 @@ export function buildMcpConnectorsInventory(
   } catch {
     stashedEntries = [];
   }
+  const sandboxEnv = getSandboxMcpEnv();
   const discovered = discoverLocalMcpServers({
     homeDir: options?.homeDir,
     projectRoots,
     extraClaudeConfigDirs: options?.extraClaudeConfigDirs,
     extraCodexHomes: options?.extraCodexHomes,
     stashedEntries,
+    sandboxDataDir: cp.dataDirLayout.dataDir,
+    isSandbox: sandboxEnv.isSandbox,
+    inheritHostMcp: sandboxEnv.inheritHostMcp,
+    hostDataDir: sandboxEnv.hostDataDir,
   });
 
-  // 7. Custom User MCP Connectors persisted in Botvis
+  // 7. Custom User MCP Connectors persisted in Botvis (plus read-only host inheritance in sandbox)
   const customFile = customConnectorsPath(cp.dataDirLayout.dataDir);
   const customRecords = readCustomConnectorsFile(cp.dataDirLayout.dataDir);
-  const customItems = customRecords.map((rec) => toCustomConnectorItem(rec, customFile));
+  const customItems: McpConnectorItem[] = customRecords.map((rec) =>
+    toCustomConnectorItem(rec, customFile),
+  );
+  if (
+    sandboxEnv.isSandbox &&
+    sandboxEnv.inheritHostMcp &&
+    sandboxEnv.hostDataDir &&
+    !isPathInsideDir(sandboxEnv.hostDataDir, cp.dataDirLayout.dataDir)
+  ) {
+    const hostCustomFile = customConnectorsPath(sandboxEnv.hostDataDir);
+    const hostCustomRecords = readCustomConnectorsFile(sandboxEnv.hostDataDir);
+    const localNames = new Set(customRecords.map((rec) => rec.name.toLowerCase()));
+    const overlay = readSandboxMcpOverlay(cp.dataDirLayout.dataDir);
+    for (const rec of hostCustomRecords) {
+      if (localNames.has(rec.name.toLowerCase())) continue;
+      const ovKey = sandboxMcpOverlayKey({
+        serverName: rec.name,
+        client: "botvis_custom",
+        configPath: hostCustomFile,
+        projectPath: null,
+      });
+      const effectiveEnabled = Object.hasOwn(overlay.disabledKeys, ovKey)
+        ? !overlay.disabledKeys[ovKey]
+        : rec.enabled;
+      const baseItem = toCustomConnectorItem(
+        { ...rec, enabled: effectiveEnabled },
+        hostCustomFile,
+      ) as SandboxAwareMcpConnectorItem;
+      const inheritedSource: SandboxAwareMcpSourceRef = {
+        ...baseItem.sources[0]!,
+        sourceOrigin: "inherited_host_readonly",
+        readOnlyHost: true,
+      };
+      const hostItem: SandboxAwareMcpConnectorItem = {
+        ...baseItem,
+        editable: false,
+        sourceOrigin: "inherited_host_readonly",
+        readOnlyHost: true,
+        sources: [inheritedSource],
+      };
+      customItems.push(hostItem);
+    }
+  }
 
   const rawConnectors: McpConnectorItem[] = [
     ...officialConnectors,

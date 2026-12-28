@@ -274,6 +274,11 @@ function rowToBot(row: Record<string, unknown>): BotProfile {
         ? row.publisher_type
         : null,
     licenseType: row.license_type ? String(row.license_type) : null,
+    ...(row.app_install_channel === "store_prod" || row.app_install_channel === "dev_local"
+      ? { appInstallChannel: row.app_install_channel }
+      : {}),
+    ...(row.dev_source_slug ? { devSourceSlug: String(row.dev_source_slug) } : {}),
+    ...(row.dev_build_version ? { devBuildVersion: String(row.dev_build_version) } : {}),
     ...(enabledConnectorSlots !== undefined ? { enabledConnectorSlots } : {}),
     ...(connectorBindings !== undefined ? { connectorBindings } : {}),
     ...(capabilityModelOverrides !== undefined ? { capabilityModelOverrides } : {}),
@@ -677,8 +682,8 @@ export class BotvisProjectionsStore {
     this.sqliteHandle
       .prepare(
         `INSERT INTO bots
-          (id, name, role, enabled, avatar, description, instructions, local_override, pack_instance_id, pack_logical_key, pack_upstream_removed, protection_mode, publisher_type, license_type, enabled_connector_slots_json, connector_bindings_json, capability_model_overrides_json, guardrails_json, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, tap_first_interactive, ui_surface_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, role, enabled, avatar, description, instructions, local_override, pack_instance_id, pack_logical_key, pack_upstream_removed, protection_mode, publisher_type, license_type, app_install_channel, dev_source_slug, dev_build_version, enabled_connector_slots_json, connector_bindings_json, capability_model_overrides_json, guardrails_json, chat_intro, starter_prompts, custom_role_label, project_scope_json, skill_ids, memory_policy_json, default_instance_id, default_provider, default_model, default_model_options_json, policy_ref, tags, capabilities, provider, model, allowed_root_group_ids, allowed_tags, tool_whitelist, skills, permission_mode, trigger_statuses, fallback_bot_id, tap_first_interactive, ui_surface_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           role = excluded.role,
@@ -693,6 +698,9 @@ export class BotvisProjectionsStore {
           protection_mode = excluded.protection_mode,
           publisher_type = excluded.publisher_type,
           license_type = excluded.license_type,
+          app_install_channel = excluded.app_install_channel,
+          dev_source_slug = excluded.dev_source_slug,
+          dev_build_version = excluded.dev_build_version,
           enabled_connector_slots_json = excluded.enabled_connector_slots_json,
           connector_bindings_json = excluded.connector_bindings_json,
           capability_model_overrides_json = excluded.capability_model_overrides_json,
@@ -738,6 +746,9 @@ export class BotvisProjectionsStore {
         stored.protectionMode === "store_protected" ? "store_protected" : "local_share",
         stored.publisherType ?? null,
         stored.licenseType ?? null,
+        stored.appInstallChannel ?? null,
+        stored.devSourceSlug ?? null,
+        stored.devBuildVersion ?? null,
         stored.enabledConnectorSlots !== undefined
           ? JSON.stringify(stored.enabledConnectorSlots)
           : null,

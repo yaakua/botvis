@@ -29,3 +29,5 @@ export * from "./feishuSync.ts";
 export * from "./codexAudioGen.ts";
 export * from "./officialCodexSetup.ts";
 export * from "./officialClaudeSetup.ts";
+export * from "./appSourceWorkspace.ts";
+export * from "./sandboxManager.ts";

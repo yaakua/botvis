@@ -6,8 +6,36 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateReleaseUrl,
 } from "./desktopUpdate.logic";
+import { ensureLocalApi } from "../localApi";
 import { m } from "../i18n/messages";
 import { toastManager } from "./ui/toast";
+
+export async function confirmDesktopOTA(version: string) {
+  const bridge = window.desktopBridge;
+  if (!bridge?.applyPendingOTA) return;
+  try {
+    const confirmed = await ensureLocalApi().dialogs.confirm(
+      m(
+        msg(
+          "Apply {version} now? Restarting the local server may interrupt active tasks. Cancel to wait until they finish.",
+          { version },
+        ),
+      ),
+      { initialFocus: "cancel" },
+    );
+    if (!confirmed) return;
+    if (await bridge.applyPendingOTA(version)) return;
+    const current = await bridge.getUpdateState();
+    if (current.webOtaVersion === version || current.ota?.phase === "error") return;
+  } catch {
+    toastManager.add({
+      type: "error",
+      title: m(msg("Update failed. Check for updates to retry.")),
+    });
+    return;
+  }
+  toastManager.add({ type: "info", title: m(msg("Check for updates")) });
+}
 
 type DesktopUpdateShell = Pick<DesktopBridge, "openExternal">;
 

@@ -12,6 +12,8 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isChinaAndroidBuild = process.env.BOTVIS_ANDROID_CN === "1";
+const androidDistribution = process.env.BOTVIS_ANDROID_DISTRIBUTION?.trim().toLowerCase();
+const isGooglePlayAndroidBuild = !isChinaAndroidBuild && androidDistribution === "play";
 const parsedAndroidVersionCode = Number.parseInt(
   process.env.T3CODE_ANDROID_VERSION_CODE?.trim() ?? "",
   10,
@@ -569,6 +571,7 @@ const config: ExpoConfig = {
   extra: {
     appVariant: APP_VARIANT,
     ...(isChinaAndroidBuild ? { androidCnBuild: true } : {}),
+    ...(isGooglePlayAndroidBuild ? { androidDistribution: "play" } : {}),
     secretsFeatureEnabled: ["1", "true"].includes(
       process.env.T3CODE_FEATURE_SECRETS?.trim().toLowerCase() ?? "",
     ),

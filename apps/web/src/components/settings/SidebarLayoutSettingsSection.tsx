@@ -1,9 +1,7 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SIDEBAR_BOT_LAYOUT,
-  DEFAULT_SIDEBAR_SESSION_CENTER_MODE,
   type SidebarBotLayout,
-  type SidebarSessionCenterMode,
 } from "@t3tools/contracts/settings";
 import { msg, useGT, useMessages } from "gt-react";
 import { CheckIcon, PinIcon } from "lucide-react";
@@ -15,32 +13,6 @@ import { getSidebarViewMode, setSidebarViewMode } from "../../sidebarViewMode/si
 import { Switch } from "../ui/switch";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
-
-const SESSION_CENTER_MODE_OPTIONS: ReadonlyArray<{
-  readonly value: SidebarSessionCenterMode;
-  readonly label: string;
-  readonly description: string;
-}> = [
-  {
-    value: "status_bar",
-    label: msg("Top shortcuts"),
-    description: msg(
-      "Show Recent, Projects, and Tasks shortcuts at the top of the Bot sidebar, with an active count badge on Recent.",
-    ),
-  },
-  {
-    value: "inline",
-    label: msg("Inline list"),
-    description: msg("Keep the expandable Recent Sessions list inside the primary sidebar."),
-  },
-  {
-    value: "hidden",
-    label: msg("Hidden"),
-    description: msg(
-      "Hide the sidebar shortcuts. Open Session Center from More actions when needed.",
-    ),
-  },
-];
 
 const BOT_LAYOUT_OPTIONS: ReadonlyArray<{
   readonly value: SidebarBotLayout;
@@ -173,18 +145,8 @@ export function SidebarLayoutSettingsSection() {
   const searchableSetting = useSearchableSetting();
 
   const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
-  const sidebarSessionCenterMode = useClientSettings(
-    (settings) => settings.sidebarSessionCenterMode,
-  );
-  const sidebarRecentSessionsEnabled = useClientSettings(
-    (settings) => settings.sidebarRecentSessionsEnabled,
-  );
-  const effectiveSessionCenterMode: SidebarSessionCenterMode =
-    sidebarSessionCenterMode === "inline" || sidebarSessionCenterMode === "hidden"
-      ? sidebarSessionCenterMode
-      : sidebarRecentSessionsEnabled === false
-        ? "hidden"
-        : "status_bar";
+  const showSearch = useClientSettings((settings) => settings.sidebarFooterSearchEnabled);
+  const showCreateBot = useClientSettings((settings) => settings.sidebarFooterCreateBotEnabled);
   const sidebarHostSwitcherEnabled = useClientSettings(
     (settings) => settings.sidebarHostSwitcherEnabled,
   );
@@ -269,69 +231,6 @@ export function SidebarLayoutSettingsSection() {
       </SettingsRow>
 
       <SettingsRow
-        {...searchableSetting("sidebar-recent-sessions")}
-        description={gt(
-          "Choose how Session Center appears at the top of the Bot sidebar. You can always open it from More actions.",
-        )}
-        resetAction={
-          effectiveSessionCenterMode !== DEFAULT_SIDEBAR_SESSION_CENTER_MODE ? (
-            <SettingResetButton
-              ariaLabel={gt("Reset Session Center display mode to default")}
-              onClick={() =>
-                void updateClientSettings({
-                  sidebarSessionCenterMode: DEFAULT_SIDEBAR_SESSION_CENTER_MODE,
-                  sidebarRecentSessionsEnabled: true,
-                })
-              }
-            />
-          ) : null
-        }
-      >
-        <div
-          role="radiogroup"
-          aria-label={gt("Session Center reminders")}
-          className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3"
-        >
-          {SESSION_CENTER_MODE_OPTIONS.map((option) => {
-            const selected = effectiveSessionCenterMode === option.value;
-            const label = m(option.label);
-            const description = m(option.description);
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-testid={`sidebar-session-center-mode-${option.value}`}
-                onClick={() =>
-                  void updateClientSettings({
-                    sidebarSessionCenterMode: option.value,
-                    sidebarRecentSessionsEnabled: option.value !== "hidden",
-                  })
-                }
-                className={cn(
-                  "flex cursor-pointer flex-col gap-1 rounded-xl border p-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  selected
-                    ? "border-primary/60 bg-primary/[0.05] shadow-2xs"
-                    : "border-border/75 bg-card/40 hover:border-border hover:bg-muted/40",
-                )}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-xs font-semibold text-foreground">{label}</span>
-                  {selected ? (
-                    <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                      <CheckIcon aria-hidden className="size-2.5" />
-                    </span>
-                  ) : null}
-                </div>
-                <p className="text-2xs leading-snug text-muted-foreground">{description}</p>
-              </button>
-            );
-          })}
-        </div>
-      </SettingsRow>
-
-      <SettingsRow
         {...searchableSetting("sidebar-host-switcher")}
         description={gt(
           "Always pin the host switcher at the bottom of the sidebar. When off, it still appears automatically while operating on a remote host; otherwise manage hosts and paired devices from More actions.",
@@ -362,7 +261,7 @@ export function SidebarLayoutSettingsSection() {
       <SettingsRow
         {...searchableSetting("sidebar-view-tabs")}
         description={gt(
-          "Show the classic Bot, Projects, and Tasks switcher at the bottom of the sidebar. When off, access Recent, Projects, and Tasks from the top Session Center bar.",
+          "Show the Bot, Projects, and Tasks tabs at the bottom of the sidebar. Projects and tasks are also available in Session Center.",
         )}
         resetAction={
           sidebarViewSwitcherEnabled !== DEFAULT_CLIENT_SETTINGS.sidebarViewSwitcherEnabled ? (
@@ -391,6 +290,35 @@ export function SidebarLayoutSettingsSection() {
           />
         }
       />
+      {(
+        [
+          ["sidebar-footer-search", "sidebarFooterSearchEnabled", showSearch],
+          ["sidebar-footer-create-bot", "sidebarFooterCreateBotEnabled", showCreateBot],
+        ] as const
+      ).map(([id, key, checked]) => {
+        const setting = searchableSetting(id);
+        return (
+          <SettingsRow
+            key={id}
+            {...setting}
+            resetAction={
+              checked !== DEFAULT_CLIENT_SETTINGS[key] ? (
+                <SettingResetButton
+                  ariaLabel={gt("Reset {label} to default", { label: setting.title })}
+                  onClick={() => void updateClientSettings({ [key]: DEFAULT_CLIENT_SETTINGS[key] })}
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                aria-label={setting.title}
+                checked={checked}
+                onCheckedChange={(value) => void updateClientSettings({ [key]: Boolean(value) })}
+              />
+            }
+          />
+        );
+      })}
     </SettingsSection>
   );
 }

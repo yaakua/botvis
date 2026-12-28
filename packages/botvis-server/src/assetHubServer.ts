@@ -161,6 +161,32 @@ export interface LocalAssetHubManagerOptions {
   readonly onMutated?: ((eventName: string, payload?: Record<string, unknown>) => void) | undefined;
 }
 
+function isAssetHubSandboxMode(): boolean {
+  return process.env.BOTVIS_SANDBOX_MODE === "1";
+}
+
+function resolveSandboxAssetHubPort(candidatePort?: number): number {
+  const envPort = Number(process.env.BOTVIS_ASSET_HUB_PORT);
+  if (
+    Number.isInteger(envPort) &&
+    envPort >= 1024 &&
+    envPort <= 65535 &&
+    envPort !== DEFAULT_ASSET_HUB_PORT
+  ) {
+    return envPort;
+  }
+  if (
+    typeof candidatePort === "number" &&
+    Number.isInteger(candidatePort) &&
+    candidatePort >= 1024 &&
+    candidatePort <= 65535 &&
+    candidatePort !== DEFAULT_ASSET_HUB_PORT
+  ) {
+    return candidatePort;
+  }
+  return 0;
+}
+
 export class LocalAssetHubManager {
   private readonly botvisDataDir: string;
   private readonly disableHttpServer: boolean;
@@ -184,6 +210,15 @@ export class LocalAssetHubManager {
     this.settings = loadLocalAssetHubSettings(this.botvisDataDir);
     if (options.initialPort !== undefined) {
       this.settings = { ...this.settings, apiPort: options.initialPort };
+    }
+    if (isAssetHubSandboxMode()) {
+      const sandboxStorageDir = NodePath.join(this.botvisDataDir, "AssetHub");
+      this.settings = {
+        ...this.settings,
+        customStorageDir: sandboxStorageDir,
+        apiPort: resolveSandboxAssetHubPort(this.settings.apiPort),
+        allowRemoteAccess: false,
+      };
     }
     if (this.settings.enabled && !this.disableHttpServer) {
       this.ensureStoreOpen();
@@ -252,10 +287,19 @@ export class LocalAssetHubManager {
     this.store?.close();
     this.store = null;
   }
+  private resolveEffectiveStorage() {
+    if (isAssetHubSandboxMode()) {
+      return {
+        effectiveStorageDir: NodePath.join(this.botvisDataDir, "AssetHub"),
+        storageSource: "custom" as const,
+        diskCandidates: [],
+      };
+    }
+    return resolveAssetHubStorage(this.settings.customStorageDir ?? this.defaultStorageDir ?? null);
+  }
+
   private ensureStoreOpen(): LocalAssetHubStore {
-    const resolved = resolveAssetHubStorage(
-      this.settings.customStorageDir ?? this.defaultStorageDir ?? null,
-    );
+    const resolved = this.resolveEffectiveStorage();
     if (this.store && this.store.storageDir === resolved.effectiveStorageDir) {
       return this.store;
     }
@@ -265,23 +309,28 @@ export class LocalAssetHubManager {
   }
 
   getStatus(): LocalAssetHubStatus {
-    const resolved = resolveAssetHubStorage(
-      this.settings.customStorageDir ?? this.defaultStorageDir ?? null,
-    );
-    const effectivePort = this.actualBoundPort ?? this.settings.apiPort;
+    const resolved = this.resolveEffectiveStorage();
+    const effectivePort =
+      this.actualBoundPort ??
+      (isAssetHubSandboxMode()
+        ? resolveSandboxAssetHubPort(this.settings.apiPort)
+        : this.settings.apiPort);
     const localApiUrl = `http://127.0.0.1:${effectivePort}`;
-    const lanApiUrls = this.settings.allowRemoteAccess
-      ? listLanIpv4Addresses().map((ip) => `http://${ip}:${effectivePort}`)
-      : [];
+    const lanApiUrls =
+      !isAssetHubSandboxMode() && this.settings.allowRemoteAccess
+        ? listLanIpv4Addresses().map((ip) => `http://${ip}:${effectivePort}`)
+        : [];
     const stats = this.settings.enabled ? this.ensureStoreOpen().getStorageStats() : null;
     return {
       enabled: this.settings.enabled,
-      customStorageDir: this.settings.customStorageDir,
+      customStorageDir: isAssetHubSandboxMode()
+        ? resolved.effectiveStorageDir
+        : this.settings.customStorageDir,
       effectiveStorageDir: resolved.effectiveStorageDir,
       storageSource: resolved.storageSource,
       stagingRetentionDays: this.settings.stagingRetentionDays,
       apiPort: effectivePort,
-      allowRemoteAccess: this.settings.allowRemoteAccess,
+      allowRemoteAccess: isAssetHubSandboxMode() ? false : this.settings.allowRemoteAccess,
       allowLocalNoAuth: this.settings.allowLocalNoAuth,
       apiToken: this.settings.apiToken,
       serverListening: this.serverListening,
@@ -295,16 +344,18 @@ export class LocalAssetHubManager {
 
   async updateSettings(patch: UpdateLocalAssetHubSettingsInput): Promise<LocalAssetHubStatus> {
     const prev = this.settings;
+    const sandbox = isAssetHubSandboxMode();
     let nextPort = prev.apiPort;
     if (patch.apiPort !== undefined) {
       const parsed = Math.floor(Number(patch.apiPort));
       if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
         throw new Error("apiPort must be an integer between 1024 and 65535");
       }
-      nextPort = parsed;
+      nextPort = sandbox && parsed === DEFAULT_ASSET_HUB_PORT ? 0 : parsed;
     }
-    const nextCustomDir =
-      patch.customStorageDir !== undefined
+    const nextCustomDir = sandbox
+      ? NodePath.join(this.botvisDataDir, "AssetHub")
+      : patch.customStorageDir !== undefined
         ? patch.customStorageDir && patch.customStorageDir.trim().length > 0
           ? patch.customStorageDir.trim()
           : null
@@ -319,9 +370,10 @@ export class LocalAssetHubManager {
       enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prev.enabled,
       customStorageDir: nextCustomDir,
       stagingRetentionDays: nextRetentionDays,
-      apiPort: nextPort,
-      allowRemoteAccess:
-        patch.allowRemoteAccess !== undefined
+      apiPort: sandbox ? resolveSandboxAssetHubPort(nextPort) : nextPort,
+      allowRemoteAccess: sandbox
+        ? false
+        : patch.allowRemoteAccess !== undefined
           ? Boolean(patch.allowRemoteAccess)
           : prev.allowRemoteAccess,
       allowLocalNoAuth:
@@ -363,38 +415,54 @@ export class LocalAssetHubManager {
 
     await this.stopHttpServer();
 
-    const host = this.settings.allowRemoteAccess ? "0.0.0.0" : "127.0.0.1";
-    const port =
-      typeof this.settings.apiPort === "number" ? this.settings.apiPort : DEFAULT_ASSET_HUB_PORT;
-    const server = NodeHttp.createServer((req, res) => {
-      void this.handleHttpRequest(req, res);
-    });
-    this.server = server;
+    const sandbox = isAssetHubSandboxMode();
+    const host = !sandbox && this.settings.allowRemoteAccess ? "0.0.0.0" : "127.0.0.1";
+    const port = sandbox
+      ? resolveSandboxAssetHubPort(this.settings.apiPort)
+      : typeof this.settings.apiPort === "number"
+        ? this.settings.apiPort
+        : DEFAULT_ASSET_HUB_PORT;
 
-    await new Promise<void>((resolve) => {
-      const onError = (err: NodeJS.ErrnoException) => {
-        this.serverListening = false;
-        this.actualBoundPort = null;
-        this.serverError =
-          err.code === "EADDRINUSE"
-            ? `Port ${port} is already in use`
-            : err.message || "Failed to start Local Data Hub server";
-        if (this.server === server) {
-          this.server = null;
-        }
-        resolve();
-      };
-      server.once("error", onError);
-      server.listen(port, host, () => {
-        server.off("error", onError);
-        const addr = server.address();
-        this.actualBoundPort =
-          addr && typeof addr === "object" && typeof addr.port === "number" ? addr.port : port;
-        this.serverListening = true;
-        this.serverError = null;
-        resolve();
+    const maxAttempts = sandbox && port === 0 ? 3 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const server = NodeHttp.createServer((req, res) => {
+        void this.handleHttpRequest(req, res);
       });
-    });
+      this.server = server;
+
+      const boundPort = await new Promise<number | null>((resolve) => {
+        const onError = (err: NodeJS.ErrnoException) => {
+          this.serverListening = false;
+          this.actualBoundPort = null;
+          this.serverError =
+            err.code === "EADDRINUSE"
+              ? `Port ${port} is already in use`
+              : err.message || "Failed to start Local Data Hub server";
+          if (this.server === server) {
+            this.server = null;
+          }
+          resolve(null);
+        };
+        server.once("error", onError);
+        server.listen(port, host, () => {
+          server.off("error", onError);
+          const addr = server.address();
+          const resolved =
+            addr && typeof addr === "object" && typeof addr.port === "number" ? addr.port : port;
+          resolve(resolved);
+        });
+      });
+
+      if (boundPort === null) return;
+      if (sandbox && boundPort === DEFAULT_ASSET_HUB_PORT && attempt + 1 < maxAttempts) {
+        await this.stopHttpServer();
+        continue;
+      }
+      this.actualBoundPort = boundPort;
+      this.serverListening = true;
+      this.serverError = null;
+      return;
+    }
   }
 
   async stopHttpServer(): Promise<void> {

@@ -183,8 +183,8 @@ describe("latency classification and formatting", () => {
     [140, "online", "fair", "140 ms"],
     [280, "online", "slow", "280 ms"],
     [null, "unknown", "offline", "--"],
-    [40, "offline", "offline", "离线"],
-    [null, "error", "offline", "离线"],
+    [40, "offline", "offline", "Offline"],
+    [null, "error", "offline", "Offline"],
   ] as const)("maps (%j, %s) -> (%s, %s)", (latencyMs, status, expectedTone, expectedLabel) => {
     expect(classifyRelayLatency(latencyMs, status)).toBe(expectedTone);
     expect(formatRelayLatency(latencyMs, status)).toBe(expectedLabel);
@@ -193,7 +193,7 @@ describe("latency classification and formatting", () => {
 
 describe("resolveRelayConnectionBadge", () => {
   it("maps relay status states to badge tones", () => {
-    expect(resolveRelayConnectionBadge(null)).toEqual({ tone: "idle", label: "未启用" });
+    expect(resolveRelayConnectionBadge(null)).toEqual({ tone: "idle", label: "Disabled" });
     expect(
       resolveRelayConnectionBadge({
         enabled: true,
@@ -206,7 +206,7 @@ describe("resolveRelayConnectionBadge", () => {
         connected: true,
         error: null,
       }),
-    ).toEqual({ tone: "connected", label: "已连接" });
+    ).toEqual({ tone: "connected", label: "Connected" });
     expect(
       resolveRelayConnectionBadge({
         enabled: true,
@@ -219,7 +219,7 @@ describe("resolveRelayConnectionBadge", () => {
         connected: false,
         error: "dial timeout",
       }),
-    ).toEqual({ tone: "error", label: "连接异常" });
+    ).toEqual({ tone: "error", label: "Connection error" });
     expect(
       resolveRelayConnectionBadge({
         enabled: true,
@@ -232,7 +232,7 @@ describe("resolveRelayConnectionBadge", () => {
         connected: false,
         error: null,
       }),
-    ).toEqual({ tone: "connecting", label: "连接中" });
+    ).toEqual({ tone: "connecting", label: "Connecting" });
   });
 });
 
@@ -263,9 +263,9 @@ describe("pairing helpers and region labels", () => {
   });
 
   it("resolves region labels and API URLs", () => {
-    expect(resolveRelayRegionLabel("cn")).toBe("中国 (CN)");
-    expect(resolveRelayRegionLabel("hk")).toBe("香港 (HK)");
-    expect(resolveRelayRegionLabel("global")).toBe("海外 (Global)");
+    expect(resolveRelayRegionLabel("cn")).toBe("Mainland China (CN)");
+    expect(resolveRelayRegionLabel("hk")).toBe("Hong Kong (HK)");
+    expect(resolveRelayRegionLabel("global")).toBe("Global");
     expect(resolveRelayRegionLabel("cn", "上海节点")).toBe("上海节点");
 
     expect(resolveRelayApiUrl(null, "/api/botvis/v1/remote/status")).toBe(

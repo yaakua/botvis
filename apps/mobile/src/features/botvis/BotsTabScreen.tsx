@@ -1,3 +1,4 @@
+import { useGT } from "gt-react-native";
 import { StoreShortcutIcon } from "./StoreShortcutIcon";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
@@ -90,10 +91,7 @@ import {
   setPersistedMobileSessionCenterState,
   useMobileSessionCenter,
 } from "./useMobileSessionCenter";
-import {
-  resolveSessionCenterDisplayMode,
-  type SessionCenterStatusFilter,
-} from "@t3tools/client-runtime/state/session-center";
+import { type SessionCenterStatusFilter } from "@t3tools/client-runtime/state/session-center";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
   createDemoConversation,
@@ -1179,6 +1177,7 @@ export function BotsTabScreen(
 ) {
   const navigation = useNavigation();
   const locale = useBotvisMobileLocale();
+  const gt = useGT();
   const t = useBotvisMobileText();
   const insets = useSafeAreaInsets();
   const barOverlap = useBarOverlap();
@@ -1199,10 +1198,6 @@ export function BotsTabScreen(
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
   const showBottomTabs = resolveMobileSidebarViewPlacement(syncedAppearance).showBottomBar;
-  const effectiveSessionCenterMode = resolveSessionCenterDisplayMode({
-    sessionCenterMode: syncedAppearance.sessionCenterMode,
-    recentSessionsEnabled: syncedAppearance.recentSessionsEnabled,
-  });
   const openSessionsTabWithFilter = (statusFilter: SessionCenterStatusFilter) => {
     void Haptics.selectionAsync().catch(() => {});
     if (showBottomTabs && workspace) {
@@ -1225,8 +1220,11 @@ export function BotsTabScreen(
   const homeVisible = useHomeRouteVisible();
   const sessionCenterModel = useMobileSessionCenter({
     active: homeVisible,
-    enabled: effectiveSessionCenterMode !== "hidden",
   });
+  const hasSessionReminders =
+    sessionCenterModel.counts.attentionCount > 0 ||
+    sessionCenterModel.counts.runningCount > 0 ||
+    sessionCenterModel.counts.unreadCount > 0;
   const threadShells = useAtomValueWhileVisible(
     environmentThreadShells.threadShellsAtom,
     homeVisible,
@@ -1931,31 +1929,30 @@ export function BotsTabScreen(
                   <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3.5">
                     <View className="gap-0.5">
                       <Text textRole="headline" className="font-t3-bold text-foreground">
-                        {t("Bots · {count}", "Bot · {count}").replace(
-                          "{count}",
-                          String(filteredEntries.length),
-                        )}
+                        {gt("My Bots")}
                       </Text>
-                      <Text textRole="caption" className="text-foreground-tertiary">
-                        {totalAttentionCount > 0
-                          ? t("{count} pending", "待确认 {count}").replace(
-                              "{count}",
-                              String(totalAttentionCount),
-                            )
-                          : totalRunningCount > 0
-                            ? t("Running {count}", "处理中 {count}").replace(
+                      {unreadFilterOnly || !hasSessionReminders ? (
+                        <Text textRole="caption" className="text-foreground-tertiary">
+                          {totalAttentionCount > 0
+                            ? t("{count} pending", "待确认 {count}").replace(
                                 "{count}",
-                                String(totalRunningCount),
+                                String(totalAttentionCount),
                               )
-                            : totalUnreadCount === 0
-                              ? t("All read", "全部已读")
-                              : unreadFilterOnly
-                                ? t("Unread only", "仅看未读")
-                                : t("{count} unread", "未读 {count}").replace(
-                                    "{count}",
-                                    String(totalUnreadCount),
-                                  )}
-                      </Text>
+                            : totalRunningCount > 0
+                              ? t("Running {count}", "处理中 {count}").replace(
+                                  "{count}",
+                                  String(totalRunningCount),
+                                )
+                              : totalUnreadCount === 0
+                                ? t("All read", "全部已读")
+                                : unreadFilterOnly
+                                  ? t("Unread only", "仅看未读")
+                                  : t("{count} unread", "未读 {count}").replace(
+                                      "{count}",
+                                      String(totalUnreadCount),
+                                    )}
+                        </Text>
+                      ) : null}
                     </View>
                     <View className="flex-row flex-wrap items-center gap-1.5">
                       <ActionPillButton
@@ -1982,11 +1979,7 @@ export function BotsTabScreen(
                     </View>
                   </View>
 
-                  {/* Dynamic reminder strip (status_bar mode) or inline card (inline mode); hidden mode hides only this row */}
-                  {effectiveSessionCenterMode === "status_bar" &&
-                  (sessionCenterModel.counts.attentionCount > 0 ||
-                    sessionCenterModel.counts.runningCount > 0 ||
-                    sessionCenterModel.counts.unreadCount > 0) ? (
+                  {hasSessionReminders ? (
                     <View className="flex-row flex-wrap items-center gap-1.5 px-4 pb-2.5">
                       {sessionCenterModel.counts.attentionCount > 0 ? (
                         <Pressable
@@ -2046,36 +2039,6 @@ export function BotsTabScreen(
                         </Pressable>
                       ) : null}
                     </View>
-                  ) : effectiveSessionCenterMode === "inline" ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => openSessionsTabWithFilter("all")}
-                      style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
-                      className="mx-3.5 mb-2 flex-row items-center justify-between rounded-2xl border border-border-subtle bg-card px-3.5 active:opacity-75"
-                    >
-                      <View className="flex-row items-center gap-2">
-                        <SymbolView
-                          name="bubble.left.and.bubble.right"
-                          size={15}
-                          tintColorClassName="accent-icon"
-                        />
-                        <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                          {t("Recent Sessions", "最近会话")}
-                        </Text>
-                      </View>
-                      <View className="flex-row items-center gap-2">
-                        <Text textRole="micro" className="tabular-nums text-foreground-muted">
-                          {sessionCenterModel.counts.attentionCount +
-                            sessionCenterModel.counts.runningCount +
-                            sessionCenterModel.counts.unreadCount}
-                        </Text>
-                        <SymbolView
-                          name="chevron.right"
-                          size={12}
-                          tintColorClassName="accent-icon-muted"
-                        />
-                      </View>
-                    </Pressable>
                   ) : null}
 
                   {/* Pinned Bots: follows synced PC sidebarBotLayout (hybrid / list / cards) */}
@@ -2604,7 +2567,7 @@ function MobileNewUserGuide(props: {
       <View className="gap-2">
         <View className="flex-row items-center justify-between gap-2">
           <View className="flex-row items-center gap-1.5">
-            <SymbolView name="storefront" size={16} tintColorClassName="accent-primary-text" />
+            <SymbolView name="storefront" size={16} tintColorClassName="accent-icon-muted" />
             <Text textRole="footnote" className="font-t3-semibold text-foreground">
               {t("Ready-to-Use Apps", "应用商城 · 开箱即用")}
             </Text>

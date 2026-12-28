@@ -183,6 +183,8 @@ export interface BotStarterPrompt {
   prompt: string;
 }
 
+export type BotAppInstallChannel = "store_prod" | "dev_local";
+
 export interface BotProfile {
   id: string;
   name: string;
@@ -198,6 +200,10 @@ export interface BotProfile {
   packUpstreamRemoved?: boolean | undefined;
   /** C1/C2: Protection mode for closed-source store packages ("store_protected" vs "local_share"). */
   protectionMode?: "local_share" | "store_protected" | undefined;
+  /** Install channel distinguishing store production apps from local dev sideloads. */
+  readonly appInstallChannel?: BotAppInstallChannel | undefined;
+  readonly devSourceSlug?: string | undefined;
+  readonly devBuildVersion?: string | undefined;
   publisherType?: "official" | "developer" | null | undefined;
   licenseType?: string | null | undefined;
   /** B5: Explicit connector/capability slots checked for this Bot (used for dynamic tool schema pruning). */

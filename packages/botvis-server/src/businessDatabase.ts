@@ -75,12 +75,43 @@ export function toSqlIdentifierSlug(slug: string): string {
   return clean;
 }
 
+export function sandboxSchemaPrefix(): string {
+  if (process.env.BOTVIS_SANDBOX_MODE !== "1") return "";
+  const rawProfile = process.env.BOTVIS_SANDBOX_PROFILE_ID?.trim() || "default";
+  const sanitized = rawProfile
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 16)
+    .replace(/_+$/g, "");
+  return `sbx_${sanitized || "default"}_`;
+}
+
+export function assertSandboxSafeSchemaName(schemaName: string): void {
+  if (process.env.BOTVIS_SANDBOX_MODE === "1" && !schemaName.startsWith("sbx_")) {
+    throw new ValidationError(
+      `Sandbox safety violation: refusing to execute PostgreSQL DDL on non-sandbox schema "${schemaName}" (must start with "sbx_")`,
+    );
+  }
+}
+
+function fitSandboxSlugIdentifier(prefix: string, slugId: string): string {
+  if (!prefix) return slugId;
+  // PostgreSQL identifiers are capped at 63 bytes; role name adds "role_" (5) + prefix + "app_" (4).
+  const maxSlugLen = Math.max(8, 63 - 5 - prefix.length - 4);
+  if (slugId.length <= maxSlugLen) return slugId;
+  const hash = NodeCrypto.createHash("sha256").update(slugId).digest("hex").slice(0, 6);
+  return `${slugId.slice(0, maxSlugLen - 7)}_${hash}`;
+}
+
 export function schemaNameForSlug(slug: string): string {
-  return `app_${toSqlIdentifierSlug(slug)}`;
+  const prefix = sandboxSchemaPrefix();
+  return `${prefix}app_${fitSandboxSlugIdentifier(prefix, toSqlIdentifierSlug(slug))}`;
 }
 
 export function roleNameForSlug(slug: string): string {
-  return `role_app_${toSqlIdentifierSlug(slug)}`;
+  const prefix = sandboxSchemaPrefix();
+  return `role_${prefix}app_${fitSandboxSlugIdentifier(prefix, toSqlIdentifierSlug(slug))}`;
 }
 
 export function secretKeyForAppDatabase(slug: string): string {
@@ -170,10 +201,11 @@ export function buildProvisionSchemaSql(input: {
   const schema = input.schemaName;
   const role = input.roleName;
   const dbName = input.databaseName.replace(/[^a-zA-Z0-9_]/g, "");
-  if (!/^app_[a-z0-9_]{2,40}$/.test(schema)) {
+  if (!/^(?:sbx_[a-z0-9_]{1,16}_)?app_[a-z0-9_]{2,40}$/.test(schema)) {
     throw new ValidationError(`Unsafe schema identifier "${schema}"`);
   }
-  if (!/^role_app_[a-z0-9_]{2,40}$/.test(role)) {
+  assertSandboxSafeSchemaName(schema);
+  if (!/^role_(?:sbx_[a-z0-9_]{1,16}_)?app_[a-z0-9_]{2,40}$/.test(role)) {
     throw new ValidationError(`Unsafe role identifier "${role}"`);
   }
   if (!dbName) {
@@ -337,6 +369,7 @@ export class BusinessDatabaseService {
     let localSchemaDbPath: string | null = null;
 
     if (driver === "postgresql" && this.postgresAdminUrl && this.postgresBinary) {
+      assertSandboxSafeSchemaName(schemaName);
       const urls = buildPostgresUrls({
         adminUrl: this.postgresAdminUrl,
         roleName,
@@ -349,6 +382,7 @@ export class BusinessDatabaseService {
         password,
         databaseName: urls.databaseName,
       });
+      assertSandboxSafeSchemaName(schemaName);
       this.execSync(
         this.postgresBinary,
         [this.postgresAdminUrl, "-v", "ON_ERROR_STOP=1", "-c", ddlStatements.join(" ")],
@@ -453,6 +487,7 @@ export class BusinessDatabaseService {
     const nowIso = this.now().toISOString();
 
     if (this.getDriver() === "postgresql" && this.postgresAdminUrl && this.postgresBinary) {
+      assertSandboxSafeSchemaName(schema.schemaName);
       this.execSync(
         this.postgresBinary,
         [
@@ -564,6 +599,7 @@ export class BusinessDatabaseService {
     }
 
     if (this.getDriver() === "postgresql" && this.postgresAdminUrl && this.pgDumpBinary) {
+      assertSandboxSafeSchemaName(schema.schemaName);
       return this.execSync(
         this.pgDumpBinary,
         [this.postgresAdminUrl, "-n", schema.schemaName, "--no-owner", "--no-privileges"],
@@ -758,6 +794,7 @@ export class BusinessDatabaseService {
     let compressedBuf: Buffer;
 
     if (driver === "postgresql" && this.postgresAdminUrl && this.pgDumpBinary) {
+      assertSandboxSafeSchemaName(schema.schemaName);
       fileName = `${schema.schemaName}-${stamp}.sql.gz`;
       filePath = NodePath.join(this.backupsDir, fileName);
       const sqlOut = this.execSync(
@@ -800,17 +837,17 @@ export class BusinessDatabaseService {
     let compressedBuf: Buffer;
 
     if (driver === "postgresql" && this.postgresAdminUrl && this.pgDumpBinary) {
+      const prefix = sandboxSchemaPrefix();
       fileName = `full-business-db-${stamp}.sql.gz`;
       filePath = NodePath.join(this.backupsDir, fileName);
-      const sqlOut = this.execSync(
-        this.pgDumpBinary,
-        [this.postgresAdminUrl, "--clean", "--if-exists"],
-        {
-          encoding: "utf8",
-          timeout: 120_000,
-          maxBuffer: 128 * 1024 * 1024,
-        },
-      );
+      const dumpArgs = prefix
+        ? [this.postgresAdminUrl, "-n", `${prefix}*`, "--clean", "--if-exists"]
+        : [this.postgresAdminUrl, "--clean", "--if-exists"];
+      const sqlOut = this.execSync(this.pgDumpBinary, dumpArgs, {
+        encoding: "utf8",
+        timeout: 120_000,
+        maxBuffer: 128 * 1024 * 1024,
+      });
       compressedBuf = NodeZlib.gzipSync(Buffer.from(sqlOut, "utf8"));
     } else {
       fileName = `full-business-db-${stamp}.json.gz`;

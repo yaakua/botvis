@@ -176,5 +176,66 @@ describe("BotvisBrandCharacter", () => {
       />,
     );
     expect(builtInBrandHtml).not.toContain("data-botvis-store-app-badge");
+    expect(builtInBrandHtml).not.toContain("data-botvis-dev-app-badge");
+  });
+
+  it("renders the high-contrast amber DEV badge for devApp and lets it take precedence over storeApp", () => {
+    const devHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="star:teal"
+        botId="dev_demo_main"
+        state="idle"
+        size={40}
+        devApp
+        storeApp
+        devBadgeLabel="DEV build"
+        decorative
+      />,
+    );
+    expect(devHtml).toContain("data-botvis-dev-app-badge");
+    expect(devHtml).toContain("bg-amber-500");
+    expect(devHtml).toContain(">DEV</span>");
+    expect(devHtml).toContain('aria-label="DEV build"');
+    expect(devHtml).not.toContain("data-botvis-store-app-badge");
+
+    const compactDevHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="star:teal"
+        botId="dev_demo_main"
+        state="idle"
+        size={20}
+        devApp
+        storeApp
+        decorative
+      />,
+    );
+    expect(compactDevHtml).toContain("data-botvis-dev-app-badge");
+    expect(compactDevHtml).toContain(">D</span>");
+    expect(compactDevHtml).not.toContain("data-botvis-store-app-badge");
+
+    const storeOnlyHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="star:teal"
+        botId="store_demo_main"
+        state="idle"
+        size={40}
+        storeApp
+        decorative
+      />,
+    );
+    expect(storeOnlyHtml).toContain("data-botvis-store-app-badge");
+    expect(storeOnlyHtml).not.toContain("data-botvis-dev-app-badge");
+
+    const builtInBrandDevHtml = renderToStaticMarkup(
+      <BotvisBotAvatar
+        avatar="brand:botvis"
+        botId="bot-default"
+        state="idle"
+        size={40}
+        devApp
+        decorative
+      />,
+    );
+    expect(builtInBrandDevHtml).not.toContain("data-botvis-dev-app-badge");
   });
 });

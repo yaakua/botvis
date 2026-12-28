@@ -61,9 +61,12 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarBotLayout !== DEFAULT_UNIFIED_SETTINGS.sidebarBotLayout
       ? [gt("Bot list layout")]
       : []),
-    ...(settings.sidebarSessionCenterMode !== DEFAULT_UNIFIED_SETTINGS.sidebarSessionCenterMode ||
-    settings.sidebarRecentSessionsEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarRecentSessionsEnabled
-      ? [gt("Session Center")]
+    ...(settings.sidebarFooterSearchEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarFooterSearchEnabled
+      ? [gt("Show search at the bottom of the sidebar")]
+      : []),
+    ...(settings.sidebarFooterCreateBotEnabled !==
+    DEFAULT_UNIFIED_SETTINGS.sidebarFooterCreateBotEnabled
+      ? [gt("Show the Create Bot button at the bottom of the sidebar")]
       : []),
     ...(settings.sidebarHostSwitcherEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarHostSwitcherEnabled
       ? [gt("Host switcher")]
@@ -286,8 +289,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       chatWidth: DEFAULT_UNIFIED_SETTINGS.chatWidth,
       sidebarThreadList: DEFAULT_UNIFIED_SETTINGS.sidebarThreadList,
       sidebarBotLayout: DEFAULT_UNIFIED_SETTINGS.sidebarBotLayout,
-      sidebarSessionCenterMode: DEFAULT_UNIFIED_SETTINGS.sidebarSessionCenterMode,
-      sidebarRecentSessionsEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarRecentSessionsEnabled,
+      sidebarFooterSearchEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarFooterSearchEnabled,
+      sidebarFooterCreateBotEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarFooterCreateBotEnabled,
       sidebarHostSwitcherEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarHostSwitcherEnabled,
       sidebarViewSwitcherEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarViewSwitcherEnabled,
       sidebarHiddenViewModes: DEFAULT_UNIFIED_SETTINGS.sidebarHiddenViewModes,

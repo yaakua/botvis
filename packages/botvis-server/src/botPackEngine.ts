@@ -79,7 +79,14 @@ import {
 } from "./botPackProtection.ts";
 import { installCloudEmbeddedSystem } from "./botvisOsPackEngine.ts";
 import { inferModelTier, modelTierRank } from "./botPackSanitizer.ts";
+import { normalizeAppSlug } from "./businessDatabase.ts";
 import { getFeishuConnectorConfig } from "./feishuSync.ts";
+import {
+  GOLDEN_STACK_ID,
+  RELEASE_METADATA_FILE,
+  setTreeReadOnly,
+  switchCurrentReleaseSlot,
+} from "./goldenAppScaffold.ts";
 import {
   buildMcpConnectorsInventory,
   evaluateConnectorCompatibility,
@@ -88,6 +95,7 @@ import {
 import type { BotvisControlPlane } from "./runtime.ts";
 import { BOT_TEMPLATES } from "./seed.ts";
 import { checkTemplateDependencies, type DependencyCheckOptions } from "./templateDependencies.ts";
+import { parseZipBuffer } from "./zipArchive.ts";
 
 const META_PACK_LOCKS_INDEX_KEY = "botvis.packs.locks.v2";
 
@@ -1532,6 +1540,8 @@ export function installBotPack(
       Object.assign(memberConnectorBindings, finalSlotBindings);
     }
 
+    const storeChannelFields =
+      effectiveSource === "cloud" ? { appInstallChannel: "store_prod" as const } : {};
     const createdBot = cp.createBot({
       id: botId,
       name: member.name,
@@ -1549,6 +1559,7 @@ export function installBotPack(
       protectionMode: effectiveProtectionMode,
       publisherType: effectivePublisherType,
       licenseType: effectiveLicenseType,
+      ...storeChannelFields,
       enabledConnectorSlots,
       ...(Object.keys(memberConnectorBindings).length > 0
         ? { connectorBindings: memberConnectorBindings }
@@ -1575,6 +1586,7 @@ export function installBotPack(
           ...(member.suggestedTags ?? []),
           `pack:${manifest.slug}`,
           `pack-instance:${packInstanceId}`,
+          ...(effectiveSource === "cloud" ? ["channel:store_prod"] : []),
           ...(isProtected ? ["pack:store-protected"] : []),
         ]),
       ],
@@ -1582,7 +1594,7 @@ export function installBotPack(
       autoOnboard: false,
       ...(member.uiSurface ? { uiSurface: member.uiSurface } : {}),
       locale: options.locale,
-    });
+    } as Parameters<BotvisControlPlane["createBot"]>[0]);
     createdBots.push(createdBot);
 
     // Save skills & hash them (C1: protected pack skills live exclusively inside AES-256-GCM protected.bvpack)
@@ -1799,6 +1811,7 @@ export function installBotPack(
     installedAt: nowIso,
     updatedAt: nowIso,
     detached: false,
+    ...(effectiveSource === "cloud" ? { installChannel: "store_prod" as const } : {}),
     protectionMode: effectiveProtectionMode,
     publisherType: effectivePublisherType,
     licenseType: effectiveLicenseType,
@@ -1900,6 +1913,14 @@ export function adoptExistingBotIntoBotPack(
     throw new Error(`Existing Bot "${existingBotId}" not found.`);
   }
   const existingLock = findPackLockForBotFast(cp, existingBot.id, existingBot.packInstanceId);
+  if (
+    existingBot.packInstanceId?.startsWith("dev:") ||
+    existingLock?.installChannel === "dev_local"
+  ) {
+    throw new ValidationError(
+      `Cannot adopt dev_local Bot "${existingBot.id}" into a store_prod pack.`,
+    );
+  }
   if (existingLock?.detached) {
     throw new Error(
       `Bot Pack "${existingLock.name}" is detached from upstream and maintained locally.`,
@@ -2138,6 +2159,7 @@ export function adoptExistingBotIntoBotPack(
     installedAt: nowIso,
     updatedAt: nowIso,
     detached: false,
+    ...(effectiveSource === "cloud" ? { installChannel: "store_prod" as const } : {}),
     protectionMode: effectiveProtectionMode,
     publisherType: effectivePublisherType,
     licenseType: effectiveLicenseType,
@@ -2158,6 +2180,8 @@ export function adoptExistingBotIntoBotPack(
   // Persist lock BEFORE updateBot so protection guards immediately classify this Bot as store_protected.
   saveInstalledBotPackLock(cp, lock);
 
+  const storeChannelUpdate =
+    effectiveSource === "cloud" ? { appInstallChannel: "store_prod" as const } : {};
   const updatedBot = cp.updateBot(existingBot.id, {
     name: manifest.name || existingBot.name,
     customRoleLabel:
@@ -2172,6 +2196,7 @@ export function adoptExistingBotIntoBotPack(
     protectionMode: effectiveProtectionMode,
     publisherType: effectivePublisherType,
     licenseType: effectiveLicenseType,
+    ...storeChannelUpdate,
     chatIntro: resolvedChatIntro ?? existingBot.chatIntro,
     starterPrompts:
       resolvedStarterPrompts.length > 0 ? resolvedStarterPrompts : existingBot.starterPrompts,
@@ -2182,10 +2207,11 @@ export function adoptExistingBotIntoBotPack(
         `store:${manifest.slug}`,
         `pack:${manifest.slug}`,
         `pack-instance:${packInstanceId}`,
+        ...(effectiveSource === "cloud" ? ["channel:store_prod"] : []),
         ...(isProtected ? ["pack:store-protected"] : []),
       ]),
     ],
-  });
+  } as Parameters<BotvisControlPlane["updateBot"]>[1]);
 
   cp.publishDomainEvent("pack", packInstanceId, "pack.installed", {
     packInstanceId,
@@ -3678,5 +3704,596 @@ export function uninstallBotPack(
     backupDir,
     purgedDataDir,
     purgedMemoryCount,
+  };
+}
+
+// Dev-local dual-version coexistence (`dev:<slug>`, isolated from `store_prod`).
+
+export interface DevLocalBotPackInput {
+  readonly slug: string;
+  readonly manifest: BotPackManifestV2;
+  readonly versionLabel?: string | undefined;
+  readonly managedSystems?: ReadonlyArray<BotPackCloudEmbeddedSystemSpec> | undefined;
+  readonly dataModels?: ReadonlyArray<DataModel> | undefined;
+  readonly autoStartSystems?: boolean | undefined;
+  readonly locale?: "zh" | "en" | undefined;
+}
+
+export interface DevLocalBotPackResult {
+  readonly pack: BotPackLockRecord;
+  readonly bots: ReadonlyArray<BotProfile>;
+  readonly primaryBotId: string;
+  readonly packInstanceId: string;
+  readonly devBuildVersion: string;
+  readonly systemSlugs: ReadonlyArray<string>;
+  readonly updated: boolean;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+function toDevIdentifierPart(raw: string): string {
+  const cleaned = raw.replace(/[^a-z0-9_]/gi, "_").replace(/^_+|_+$/g, "");
+  return cleaned || "app";
+}
+
+function toDevSystemSlug(rawSlug: string): string {
+  const base = normalizeAppSlug(rawSlug);
+  if (base.endsWith("-dev")) return base;
+  return `${base.slice(0, 36).replace(/-+$/g, "")}-dev`;
+}
+
+function writeZipEntriesWithPrefix(
+  entries: Map<string, Buffer>,
+  prefix: string,
+  targetDir: string,
+): number {
+  NodeFS.mkdirSync(targetDir, { recursive: true });
+  let count = 0;
+  for (const [entryPath, data] of entries.entries()) {
+    if (!entryPath.startsWith(prefix)) continue;
+    const rel = entryPath.slice(prefix.length);
+    if (!rel || rel.startsWith("/") || rel.includes("..")) continue;
+    const abs = NodePath.join(targetDir, rel);
+    NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+    NodeFS.writeFileSync(abs, data);
+    count += 1;
+  }
+  return count;
+}
+
+async function installOrUpdateDevEmbeddedSystem(
+  cp: BotvisControlPlane,
+  ownerBotId: string,
+  spec: BotPackCloudEmbeddedSystemSpec,
+  autoStartNow: boolean,
+): Promise<string> {
+  const devSysSlug = toDevSystemSlug(spec.slug);
+  const rootDir = NodePath.join(cp.managedSystems.appsBaseDir, devSysSlug);
+  const releasesDir = NodePath.join(rootDir, "releases");
+  const dataDir = NodePath.join(rootDir, ".data");
+  NodeFS.mkdirSync(releasesDir, { recursive: true });
+  NodeFS.mkdirSync(dataDir, { recursive: true });
+
+  const provisionedDb = cp.businessDb.provisionSchema({ slug: devSysSlug, botId: ownerBotId });
+
+  const rawBase64 = spec.archiveBase64?.trim() ?? "";
+  let healthPath = spec.healthPath || "/health";
+  let mcpPath = spec.mcpPath || "/mcp";
+  let startCommand = spec.startCommand || "node runtime/boot.mjs";
+  let buildCommand = spec.buildCommand || "npm run build";
+  let stack: "botvis-golden-v1" | "custom" = spec.stack === "custom" ? "custom" : GOLDEN_STACK_ID;
+
+  if (rawBase64) {
+    const entries = parseZipBuffer(Buffer.from(rawBase64, "base64"));
+    const migPrefix = `systems/${spec.slug}/migrations/`;
+    const migrations: Array<{ fileName: string; sql: string }> = [];
+    for (const [entryPath, data] of entries.entries()) {
+      if (!entryPath.startsWith(migPrefix) || !entryPath.toLowerCase().endsWith(".sql")) continue;
+      const fileName = entryPath.slice(migPrefix.length);
+      if (!fileName || fileName.includes("/")) continue;
+      migrations.push({ fileName, sql: data.toString("utf8") });
+    }
+    if (migrations.length > 0) {
+      cp.businessDb.applyMigrations(devSysSlug, migrations, {});
+    }
+
+    const distPrefix = `systems/${spec.slug}/dist/`;
+    const releaseId = `rel_dev_${Date.now().toString(36)}_${NodeCrypto.randomUUID().slice(0, 6)}`;
+    const releaseDir = NodePath.join(releasesDir, releaseId);
+    writeZipEntriesWithPrefix(entries, distPrefix, releaseDir);
+
+    const appManifestEntry = entries.get(`systems/${spec.slug}/botvis-app.json`);
+    if (appManifestEntry) {
+      NodeFS.mkdirSync(releaseDir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(releaseDir, "botvis-app.json"), appManifestEntry);
+      try {
+        const parsed = JSON.parse(appManifestEntry.toString("utf8")) as Record<string, unknown>;
+        if (typeof parsed.healthPath === "string" && parsed.healthPath)
+          healthPath = parsed.healthPath;
+        if (typeof parsed.mcpPath === "string" && parsed.mcpPath) mcpPath = parsed.mcpPath;
+        if (typeof parsed.startCommand === "string" && parsed.startCommand)
+          startCommand = parsed.startCommand;
+        if (typeof parsed.buildCommand === "string" && parsed.buildCommand)
+          buildCommand = parsed.buildCommand;
+        if (parsed.stack === "custom") stack = "custom";
+      } catch {
+        // Keep defaults.
+      }
+    }
+
+    if (NodeFS.existsSync(releaseDir) && NodeFS.readdirSync(releaseDir).length > 0) {
+      NodeFS.writeFileSync(
+        NodePath.join(releaseDir, RELEASE_METADATA_FILE),
+        `${JSON.stringify(
+          {
+            releaseId,
+            commitSha: "",
+            releasedAt: cp.nowDate().toISOString(),
+            previousReleaseId: null,
+            slug: devSysSlug,
+            healthPath,
+            upstreamVersion: spec.version || "dev",
+            distributionMode: "forkable_source",
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      setTreeReadOnly(releaseDir, true);
+      switchCurrentReleaseSlot(releasesDir, releaseId);
+    }
+  }
+
+  const existingRow = cp.store.osPlatform.getManagedSystemBySlug(devSysSlug);
+  const allocatedPort = existingRow?.port ?? (await cp.managedSystems.allocatePort());
+  const mcpTokenKey = `botvis/apps/${devSysSlug}/mcp-token`;
+  if (!cp.vault.getSecretMetadata(mcpTokenKey)) {
+    cp.vault.upsertSecret({
+      key: mcpTokenKey,
+      label: `Managed System MCP Token (${devSysSlug})`,
+      value: `bvmcp_${NodeCrypto.randomBytes(24).toString("base64url")}`,
+      kind: "token",
+      scope: "global",
+      botId: ownerBotId,
+      actor: "dev-sideload-installer",
+      overwrite: true,
+    });
+  }
+
+  const savedRow = cp.store.osPlatform.saveManagedSystem({
+    ...(existingRow ? { id: existingRow.id } : {}),
+    botId: ownerBotId,
+    slug: devSysSlug,
+    name: `${spec.name || spec.slug} (DEV)`,
+    description: spec.description ?? null,
+    stack,
+    rootDir,
+    schemaName: provisionedDb.record.schemaName,
+    databaseSecretKey: provisionedDb.secretKey,
+    mcpTokenSecretKey: mcpTokenKey,
+    buildCommand,
+    startCommand,
+    healthPath,
+    mcpPath,
+    port: allocatedPort,
+    status: existingRow?.status ?? "stopped",
+    reattached: false,
+    embeddable: spec.embeddable !== false,
+    autoStart: spec.autoStart !== false,
+    lanExposed: false,
+    mcpAccessPolicy: "workspace",
+    mcpAllowedBotIds: [],
+    proxyBasePath: `/api/extensions/botvis.core/apps/${devSysSlug}`,
+    distributionMode: "forkable_source",
+    upstreamVersion: spec.version || "dev",
+    detachedFromUpstream: false,
+  });
+  cp.store.osPlatform.saveBusinessDbSchema({
+    ...provisionedDb.record,
+    appId: savedRow.id,
+  });
+
+  if (autoStartNow && rawBase64) {
+    if (existingRow?.pid) {
+      await cp.managedSystems.restartSystem(savedRow.id);
+    } else {
+      await cp.managedSystems.startSystem(savedRow.id);
+    }
+  }
+  return devSysSlug;
+}
+
+/**
+ * Installs or hot-updates a local development build under `dev:<slug>` without touching
+ * any `store_prod` (`store:<slug>` / `pack_<slug>_*`) Bot Pack, Bot, Managed System, or Data Hub space.
+ */
+export async function installOrUpdateDevLocalBotPack(
+  cp: BotvisControlPlane,
+  input: DevLocalBotPackInput,
+): Promise<DevLocalBotPackResult> {
+  const normalizedSlug = safeSlug(input.slug || input.manifest.slug);
+  const manifest = input.manifest;
+  if (!manifest.bots || manifest.bots.length === 0) {
+    throw new ValidationError("Dev Bot Pack manifest must declare at least one bot member.");
+  }
+
+  const nowIso = new Date().toISOString();
+  const packInstanceId = `dev:${normalizedSlug}`;
+  const packDirName = `dev_${toDevIdentifierPart(normalizedSlug)}`;
+  const existingLock = getInstalledBotPack(cp, packInstanceId);
+  const isUpdate = Boolean(existingLock);
+
+  const versionHash = NodeCrypto.createHash("sha256")
+    .update(JSON.stringify(manifest))
+    .digest("hex")
+    .slice(0, 7);
+  const devBuildVersion =
+    input.versionLabel?.trim() || `${manifest.version || "0.0.0"}-dev+${versionHash}`;
+
+  const packRootDir = NodePath.join(cp.dataDirLayout.packsDir, packDirName);
+  const dataDir = NodePath.join(packRootDir, "data");
+  const baseSnapshotDir = NodePath.join(packRootDir, "base-snapshot");
+  const managedRootDir = NodePath.join(packRootDir, "managed");
+
+  NodeFS.mkdirSync(dataDir, { recursive: true });
+  NodeFS.mkdirSync(baseSnapshotDir, { recursive: true });
+  NodeFS.rmSync(managedRootDir, { recursive: true, force: true });
+  NodeFS.mkdirSync(managedRootDir, { recursive: true });
+
+  // Clean up previous dev-owned schedules and quick commands on hot-update (never touches store_prod!)
+  if (existingLock) {
+    for (const schedId of existingLock.scheduleIds) {
+      try {
+        cp.store.schedules.deleteSchedule(schedId);
+      } catch {
+        // Ignore already removed.
+      }
+    }
+    for (const qcId of existingLock.quickCommandIds) {
+      try {
+        cp.store.quickCommands.deleteCommand(qcId);
+      } catch {
+        // Ignore already removed.
+      }
+    }
+  }
+
+  const logicalToBotId = new Map<string, string>();
+  for (const member of manifest.bots) {
+    const devBotId = `dev_${toDevIdentifierPart(normalizedSlug)}_${toDevIdentifierPart(member.logicalKey)}`;
+    logicalToBotId.set(member.logicalKey, devBotId);
+  }
+
+  const bots: BotProfile[] = [];
+  const memberMap: Record<string, BotPackMemberLockEntry> = {};
+  const snapshotMembers: Record<string, BaseSnapshotMemberFiles> = {};
+  const scheduleIds: string[] = [];
+  const quickCommandIds: string[] = [];
+  const warnings: string[] = [];
+
+  for (const member of manifest.bots) {
+    const botId = logicalToBotId.get(member.logicalKey)!;
+    const resolvedInstructions = resolvePackLogicalAliases(member.instructions, logicalToBotId);
+    const resolvedHandoff = member.handoffTo
+      ? resolvePackLogicalAliases(member.handoffTo, logicalToBotId)
+      : undefined;
+    const finalInstructions =
+      resolvedHandoff && !resolvedInstructions.includes(resolvedHandoff)
+        ? `${resolvedInstructions}\n\n## 集群交接约定\n${resolvedHandoff}`
+        : resolvedInstructions;
+    const resolvedChatIntro = member.chatIntro
+      ? resolvePackLogicalAliases(member.chatIntro, logicalToBotId)
+      : null;
+    const resolvedStarterPrompts = (member.starterPrompts ?? []).map((sp) => ({
+      label: sp.label,
+      prompt: resolvePackLogicalAliases(sp.prompt, logicalToBotId),
+    }));
+    const enabledConnectorSlots = [
+      ...new Set([...(member.capabilitySlotKeys ?? []), ...(member.linkedCapabilities ?? [])]),
+    ];
+    const tags = [
+      ...new Set([
+        ...(member.suggestedTags ?? []).filter(
+          (t) =>
+            !t.startsWith("store:") && t !== "channel:store_prod" && t !== "pack:store-protected",
+        ),
+        "channel:dev_local",
+        "pack:dev-local",
+        `dev-slug:${normalizedSlug}`,
+        `pack-instance:${packInstanceId}`,
+      ]),
+    ];
+
+    const devChannelFields = {
+      appInstallChannel: "dev_local" as const,
+      devSourceSlug: normalizedSlug,
+      devBuildVersion,
+    };
+
+    const existingBot = cp.store.getBot(botId);
+    const botRecord = existingBot
+      ? cp.updateBot(botId, {
+          name: member.name,
+          customRoleLabel:
+            member.customRoleLabel ?? (manifest.kind === "cluster" ? "Cluster Member" : "Bot"),
+          avatar: member.avatar ?? manifest.avatar ?? "sparkles",
+          description: member.description ?? manifest.description,
+          instructions: finalInstructions,
+          packInstanceId,
+          packLogicalKey: member.logicalKey,
+          packUpstreamRemoved: false,
+          protectionMode: "local_share",
+          publisherType: "developer",
+          licenseType: null,
+          ...devChannelFields,
+          enabledConnectorSlots,
+          chatIntro: resolvedChatIntro,
+          starterPrompts: resolvedStarterPrompts,
+          permissionMode:
+            member.permissionMode ?? existingBot.permissionMode ?? "approval_required",
+          toolWhitelist:
+            member.toolWhitelist && member.toolWhitelist.length > 0
+              ? [...member.toolWhitelist]
+              : [...BOT_TOOL_NAMES],
+          tags,
+          ...(member.uiSurface ? { uiSurface: member.uiSurface } : {}),
+        } as Parameters<BotvisControlPlane["updateBot"]>[1])
+      : cp.createBot({
+          id: botId,
+          name: member.name,
+          defaultModel: manifest.recommendedModelHint,
+          customRoleLabel:
+            member.customRoleLabel ?? (manifest.kind === "cluster" ? "Cluster Member" : "Bot"),
+          avatar: member.avatar ?? manifest.avatar ?? "sparkles",
+          description: member.description ?? manifest.description,
+          instructions: finalInstructions,
+          localOverride: "",
+          packInstanceId,
+          packLogicalKey: member.logicalKey,
+          packUpstreamRemoved: false,
+          protectionMode: "local_share",
+          publisherType: "developer",
+          licenseType: null,
+          ...devChannelFields,
+          enabledConnectorSlots,
+          guardrails: { ...DEFAULT_BOT_PACK_GUARDRAILS, ...member.guardrails },
+          chatIntro: resolvedChatIntro,
+          starterPrompts: resolvedStarterPrompts,
+          role: member.role,
+          projectScope: { mode: "all" },
+          permissionMode: member.permissionMode ?? "approval_required",
+          toolWhitelist:
+            member.toolWhitelist && member.toolWhitelist.length > 0
+              ? [...member.toolWhitelist]
+              : [...BOT_TOOL_NAMES],
+          tags,
+          enabled: true,
+          autoOnboard: false,
+          ...(member.uiSurface ? { uiSurface: member.uiSurface } : {}),
+          locale: input.locale,
+        } as Parameters<BotvisControlPlane["createBot"]>[0]);
+    bots.push(botRecord);
+
+    // Hot-update skills: clear previous skills owned by this dev bot before writing updated ones.
+    for (const oldSkill of cp.store.governance.listBotSkills(botId)) {
+      cp.store.governance.deleteBotSkill(oldSkill.id);
+    }
+    const skillHashes: Record<string, string> = {};
+    const skillSnapshots: Record<string, string> = {};
+    for (const sk of member.skills ?? []) {
+      const resolvedSkillContent = resolvePackLogicalAliases(sk.content, logicalToBotId);
+      const skillKey = sk.slug || safeSlug(sk.name);
+      cp.store.governance.saveBotSkill({
+        botId,
+        name: sk.name,
+        description: sk.description ?? "",
+        content: resolvedSkillContent,
+        enabled: true,
+      });
+      skillHashes[skillKey] = sha256Text(resolvedSkillContent);
+      skillSnapshots[skillKey] = resolvedSkillContent;
+    }
+
+    // Rewrite managed files
+    const managedHashes: Record<string, string> = {};
+    const managedSnapshots: Record<string, string> = {};
+    const memberManagedDir = NodePath.join(managedRootDir, member.logicalKey);
+    for (const mf of member.managedFiles ?? []) {
+      const rel = safeRelativeFilePath(mf.path);
+      const abs = NodePath.join(memberManagedDir, rel);
+      NodeFS.mkdirSync(NodePath.dirname(abs), { recursive: true });
+      NodeFS.writeFileSync(abs, mf.content, "utf8");
+      if (mf.executable) {
+        try {
+          NodeFS.chmodSync(abs, 0o755);
+        } catch {
+          // ignore
+        }
+      }
+      managedHashes[rel] = sha256Text(mf.content);
+      managedSnapshots[rel] = mf.content;
+    }
+
+    // Recreate schedules (paused by default)
+    const schedulePromptHashes: Record<string, string> = {};
+    const schedulePromptSnapshots: Record<string, string> = {};
+    for (const sched of member.schedules ?? []) {
+      const resolvedPrompt = resolvePackLogicalAliases(sched.promptTemplate, logicalToBotId);
+      const createdSchedule = cp.store.schedules.createSchedule({
+        name: sched.name,
+        promptTemplate: resolvedPrompt,
+        cron: sched.cron,
+        timezone: sched.timezone ?? "Asia/Shanghai",
+        enabled: false,
+        targetScope: "bot",
+        projectScopeMode: "inherit_bot",
+        targetProjectIds: [],
+        botId,
+        concurrencyPolicy: "skip",
+        misfirePolicy: "skip",
+        notifyPolicy: sched.notifyPolicy ?? "on_failure",
+        maxActiveOccurrences: 1,
+      });
+      scheduleIds.push(createdSchedule.id);
+      schedulePromptHashes[sched.logicalKey] = sha256Text(resolvedPrompt);
+      schedulePromptSnapshots[sched.logicalKey] = resolvedPrompt;
+    }
+
+    // Recreate quick commands
+    for (const qc of member.quickCommands ?? []) {
+      const createdQc = cp.store.quickCommands.createCommand({
+        scope: "bot",
+        botId,
+        name: qc.name,
+        description: qc.description ?? null,
+        command: qc.command,
+        category: qc.category ?? "ops",
+        confirmBeforeRun: qc.confirmBeforeRun ?? true,
+        source: "manual",
+      });
+      quickCommandIds.push(createdQc.id);
+    }
+
+    memberMap[member.logicalKey] = {
+      logicalKey: member.logicalKey,
+      botId,
+      installedName: member.name,
+      baseHashes: {
+        instructions: sha256Text(finalInstructions),
+        starterPrompts: sha256Text(JSON.stringify(resolvedStarterPrompts)),
+        skills: skillHashes,
+        managedFiles: managedHashes,
+        schedulePrompts: schedulePromptHashes,
+      },
+    };
+
+    snapshotMembers[member.logicalKey] = {
+      logicalKey: member.logicalKey,
+      instructions: finalInstructions,
+      starterPrompts: resolvedStarterPrompts,
+      skills: skillSnapshots,
+      managedFiles: managedSnapshots,
+      schedulePrompts: schedulePromptSnapshots,
+    };
+  }
+
+  writeBaseSnapshot(baseSnapshotDir, { ...manifest, version: devBuildVersion }, snapshotMembers);
+
+  const primaryBotId = bots[0]!.id;
+
+  // Data Hub isolation: suffix space key/id with `-dev` and display name with ` (DEV)`.
+  const effectiveModels =
+    input.dataModels !== undefined ? [...input.dataModels] : [...(manifest.dataModels ?? [])];
+  let dataBindings: BotPackLockRecord["dataBindings"];
+  let dataBotId: string | undefined;
+  let persistedDataModels: DataModel[] | undefined;
+  if (effectiveModels.length > 0) {
+    if (!cp.assetHub.isEnabled()) {
+      warnings.push("Local Data Hub is disabled; skipped dev Data Hub model provisioning.");
+    } else {
+      const devSpaceId = `${normalizedSlug}-dev`;
+      const devSpaceName = `${manifest.name || normalizedSlug} (DEV)`;
+      const { spaces } = cp.assetHub.executeData("list_spaces", {}) as {
+        spaces: Array<{ id: string; name: string }>;
+      };
+      if (!spaces.some((sp) => sp.id === devSpaceId)) {
+        cp.assetHub.executeData("create_space", { id: devSpaceId, name: devSpaceName });
+      }
+      const bindings = Object.fromEntries(
+        effectiveModels.map((m) => [m.id, { spaceId: devSpaceId }] as const),
+      );
+      const applied = applyDataModels(
+        { models: effectiveModels, botId: primaryBotId, bindings, confirm: true },
+        (action, args) => cp.assetHub.executeData(action, args),
+      );
+      dataBindings = applied.bindings;
+      dataBotId = primaryBotId;
+      persistedDataModels = effectiveModels;
+    }
+  }
+
+  // Embedded Managed Systems isolation: derive `<sysSlug>-dev` with isolated port/dir/DB schema.
+  const embeddedSpecs =
+    input.managedSystems !== undefined ? input.managedSystems : (manifest.embeddedSystems ?? []);
+  const systemSlugs: string[] = [];
+  for (const spec of embeddedSpecs) {
+    const ownerBotId =
+      (spec.ownerLogicalKey ? memberMap[spec.ownerLogicalKey]?.botId : undefined) ?? primaryBotId;
+    const devSysSlug = await installOrUpdateDevEmbeddedSystem(
+      cp,
+      ownerBotId,
+      spec,
+      Boolean(input.autoStartSystems && spec.autoStart !== false),
+    );
+    systemSlugs.push(devSysSlug);
+    const ownerBot = cp.store.getBot(ownerBotId);
+    if (ownerBot && !ownerBot.uiSurface) {
+      cp.updateBot(ownerBotId, {
+        uiSurface: {
+          defaultView: "workspace_app",
+          kind: "embedded_app",
+          embeddedAppSlug: devSysSlug,
+          allowViewSwitch: true,
+        },
+      });
+    }
+  }
+
+  const lock: BotPackLockRecord = {
+    packInstanceId,
+    slug: normalizedSlug,
+    listingId: existingLock?.listingId ?? null,
+    source: "file",
+    name: manifest.name,
+    kind: manifest.kind,
+    version: devBuildVersion,
+    installedAt: existingLock?.installedAt ?? nowIso,
+    updatedAt: nowIso,
+    detached: false,
+    installChannel: "dev_local",
+    protectionMode: "local_share",
+    publisherType: "developer",
+    licenseType: null,
+    protectedContainerPath: null,
+    dataDir,
+    baseSnapshotDir,
+    memberMap,
+    scheduleIds,
+    webhookIds: [],
+    quickCommandIds,
+    connectorRefs: [
+      ...new Set([
+        ...manifest.permissions.connectors,
+        ...manifest.capabilitySlots.map((s) => s.slotKey),
+      ]),
+    ],
+    slotBindings: existingLock?.slotBindings ?? {},
+    ...(dataBindings ? { dataBindings } : {}),
+    ...(persistedDataModels ? { dataModels: persistedDataModels } : {}),
+    ...(dataBotId ? { dataBotId } : {}),
+    permissionsAccepted: manifest.permissions,
+    guardrails: { ...DEFAULT_BOT_PACK_GUARDRAILS },
+    rollbackSnapshots: [],
+  };
+
+  saveInstalledBotPackLock(cp, lock);
+  cp.publishDomainEvent("pack", packInstanceId, isUpdate ? "pack.updated" : "pack.installed", {
+    packInstanceId,
+    slug: normalizedSlug,
+    version: devBuildVersion,
+    installChannel: "dev_local",
+    botIds: bots.map((b) => b.id),
+    systemSlugs,
+  });
+
+  return {
+    pack: lock,
+    bots,
+    primaryBotId,
+    packInstanceId,
+    devBuildVersion,
+    systemSlugs,
+    updated: isUpdate,
+    warnings,
   };
 }

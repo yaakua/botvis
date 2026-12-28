@@ -15,7 +15,7 @@ export function BotStoreShortcut({ compact }: { compact: boolean }) {
   return (
     <div
       data-store-shortcut=""
-      className="group/store relative flex min-w-0 shrink-0 items-center rounded-lg bg-primary/5 text-primary"
+      className="group/store relative flex min-w-0 shrink-0 items-center rounded-lg bg-sidebar-row-hover/55 text-sidebar-foreground hover:bg-sidebar-row-hover"
     >
       <Link
         to="/$"
@@ -23,7 +23,7 @@ export function BotStoreShortcut({ compact }: { compact: boolean }) {
         onClick={() => {
           if (isMobile) setOpenMobile(false);
         }}
-        className="flex h-9 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-2 text-xs font-medium hover:bg-primary/10"
+        className="flex h-9 min-w-0 flex-1 items-center justify-center gap-2 rounded-lg px-2 text-xs font-medium"
       >
         <BotStoreIcon />
         <span className={compact ? "sr-only" : "flex-1 truncate"}>

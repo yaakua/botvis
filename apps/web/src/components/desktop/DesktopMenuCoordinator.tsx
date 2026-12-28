@@ -91,7 +91,7 @@ export function DesktopMenuCoordinator() {
               );
               return;
             }
-            if (result.state.status === "up-to-date") {
+            if (result.state.status === "up-to-date" && !result.state.ota) {
               toastManager.add(
                 stackedThreadToast({
                   type: "info",
@@ -99,7 +99,7 @@ export function DesktopMenuCoordinator() {
                   description: resolveMessage(
                     msg("{appName} v{version} is the latest version.", {
                       appName: APP_BASE_NAME,
-                      version: result.state.currentVersion,
+                      version: result.state.webOtaVersion || result.state.currentVersion,
                     }),
                   ),
                 }),

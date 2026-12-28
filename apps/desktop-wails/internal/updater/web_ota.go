@@ -234,6 +234,10 @@ func (m *WebOTAManager) CheckAndApply(ctx context.Context) (bool, string, error)
 // CheckAndApplyBundle checks the remote Desktop OTA manifest and atomically stages newer
 // Web UI and optional Node server bundles together before flipping their active pointers.
 func (m *WebOTAManager) CheckAndApplyBundle(ctx context.Context) (DesktopOTAResult, error) {
+	return m.CheckAndApplyBundleWithProgress(ctx, nil)
+}
+
+func (m *WebOTAManager) CheckAndApplyBundleWithProgress(ctx context.Context, downloading func(string)) (DesktopOTAResult, error) {
 	m.checkMu.Lock()
 	defer m.checkMu.Unlock()
 
@@ -364,6 +368,9 @@ func (m *WebOTAManager) CheckAndApplyBundle(ctx context.Context) (DesktopOTAResu
 		}, nil
 	}
 
+	if downloading != nil {
+		downloading(manifest.Version)
+	}
 	var stagedServer *ActiveServerOTA
 	if hasServerBundle && !serverAlreadyActive {
 		activeSrv, err := stageServerOTABundle(ctx, client, serverRoot, shellVersion, manifest.Version, manifest.ServerURL, manifest.ServerSHA256)

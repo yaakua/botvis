@@ -30,7 +30,18 @@ describe("isLegalDocumentUrl", () => {
       platform: "android",
       chinaAndroidBuild: false,
     });
+    expect(globalAndroid.privacyPolicyUrl).toBe("https://botvis.dev/privacy");
     expect(globalAndroid.termsOfServiceUrl).toBe("https://botvis.dev/terms");
     expect(globalAndroid.termsOfServiceUrl).not.toContain("apple.com");
+    expect(isLegalDocumentUrl(globalAndroid.privacyPolicyUrl)).toBe(true);
+    expect(isLegalDocumentUrl(globalAndroid.termsOfServiceUrl)).toBe(true);
+    expect(isLegalDocumentUrl("https://7c99a98423.htmlurl.page")).toBe(false);
+
+    const ios = resolveLegalDocumentUrls({
+      platform: "ios",
+      chinaAndroidBuild: false,
+    });
+    expect(ios.privacyPolicyUrl).toBe("https://botvis.dev/privacy");
+    expect(ios.termsOfServiceUrl).toContain("apple.com");
   });
 });

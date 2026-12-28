@@ -148,6 +148,48 @@ describe("botStoreInstall.logic", () => {
     });
   });
 
+  it("ignores dev_local and dev:-prefixed sideloaded packs so store_prod can install side-by-side", () => {
+    const cloudTpl = makeTemplate({
+      id: "cloud:demo-cloud-bot",
+      source: "cloud",
+      storeSlug: "demo-cloud-bot",
+      storeListingId: "listing_1",
+      version: "1.2.0",
+    });
+    const devByChannel = makePackLock({
+      packInstanceId: "pack_local_sideload_1",
+      slug: "demo-cloud-bot",
+      listingId: "listing_1",
+      installChannel: "dev_local",
+      detached: false,
+    });
+    const devByPrefix = makePackLock({
+      packInstanceId: "dev:demo-cloud-bot",
+      slug: "demo-cloud-bot",
+      listingId: "listing_1",
+      detached: false,
+    });
+    const prodPack = makePackLock({
+      packInstanceId: "store:demo-cloud-bot",
+      slug: "demo-cloud-bot",
+      listingId: "listing_1",
+      installChannel: "store_prod",
+      detached: false,
+    });
+
+    expect(findMatchingInstalledPack(cloudTpl, [devByChannel, devByPrefix])).toBeNull();
+    expect(resolveBotStoreCardAction(cloudTpl, [devByChannel, devByPrefix])).toEqual({
+      kind: "open_detail_modal",
+    });
+    expect(findMatchingInstalledPack(cloudTpl, [devByChannel, devByPrefix, prodPack])).toEqual(
+      prodPack,
+    );
+    expect(resolveBotStoreCardAction(cloudTpl, [devByChannel, devByPrefix, prodPack])).toEqual({
+      kind: "open_update_merge",
+      pack: prodPack,
+    });
+  });
+
   it("enforces OS compatibility override and permission acceptance before confirming install", () => {
     const compatiblePf = makePreflight({ osCompatible: true });
     const incompatiblePf = makePreflight({

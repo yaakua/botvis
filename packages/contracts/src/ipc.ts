@@ -287,7 +287,14 @@ export const DesktopUpdateInstallPhaseSchema = Schema.Literals([
 ]);
 export type DesktopUpdateInstallPhase = typeof DesktopUpdateInstallPhaseSchema.Type;
 
+const DesktopOTAStateSchema = Schema.Struct({
+  phase: Schema.Literals(["checking", "downloading", "waiting", "applying", "error"]),
+  version: Schema.String,
+  runningTasks: Schema.Number,
+});
+
 export interface DesktopUpdateState {
+  ota?: typeof DesktopOTAStateSchema.Type;
   enabled: boolean;
   status: DesktopUpdateStatus;
   channel: DesktopUpdateChannel;
@@ -353,6 +360,7 @@ export const DesktopUpdateReleaseNoteSchema = Schema.Struct({
 });
 
 export const DesktopUpdateStateSchema = Schema.Struct({
+  ota: Schema.optionalKey(DesktopOTAStateSchema),
   enabled: Schema.Boolean,
   status: DesktopUpdateStatusSchema,
   channel: DesktopUpdateChannelSchema,
@@ -1438,6 +1446,7 @@ export interface DesktopBridge {
   checkForUpdate: () => Promise<DesktopUpdateCheckResult>;
   downloadUpdate: () => Promise<DesktopUpdateActionResult>;
   /** With a version, installs only that downloaded build. */
+  applyPendingOTA?: (expectedVersion: string) => Promise<boolean>;
   installUpdate: (expectedVersion?: string) => Promise<DesktopUpdateActionResult>;
   setUpdatePreferences?: (preferences: {
     autoDownload?: boolean;

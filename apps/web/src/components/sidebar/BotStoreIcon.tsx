@@ -5,7 +5,7 @@ import {
   subscribeStoreUpdates,
 } from "@t3tools/client-runtime/bot-store";
 import { useGT } from "gt-react";
-import { StoreIcon, ZapIcon } from "lucide-react";
+import { StoreIcon } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
 
@@ -28,11 +28,7 @@ export function BotStoreIcon() {
 
   return (
     <span className="relative inline-flex size-4 shrink-0">
-      <StoreIcon aria-hidden className="size-4" />
-      <ZapIcon
-        aria-hidden
-        className="absolute -right-1 -bottom-1 size-3 fill-warning text-warning-foreground"
-      />
+      <StoreIcon aria-hidden className="size-4 text-muted-foreground" />
       {count > 0 && (
         <span className="absolute -top-2 -right-2 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-destructive px-0.5 text-4xs font-bold text-white ring-1 ring-sidebar">
           <span className="sr-only">{gt("Update available")} </span>

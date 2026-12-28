@@ -4,9 +4,16 @@ import type {
   AppErrorSource,
   AppIssueSeverity,
   AppIssueStatus,
+  BotProfile,
   DeveloperAppOverviewItem,
+  DeveloperAppVersionItem,
+  DeveloperAppWorkspaceStatus,
   DeveloperIssueSummary,
+  SandboxEnvironmentMode,
+  SandboxEnvironmentStatus,
+  StartSandboxEnvironmentInput,
 } from "@botvis/contracts";
+import { isDevLocalAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   formatMetricPercent,
   formatMetricRatio,
@@ -119,4 +126,103 @@ export function failureCodeLabel(code: AppErrorCode, locale: "zh" | "en"): strin
     /^[^：:]+[：:]\s*/u,
     "",
   );
+}
+
+export function formatArtifactBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
+    return "-";
+  }
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatSha256Prefix(sha256: string | null | undefined, length = 8): string {
+  if (!sha256) return "-";
+  const trimmed = sha256.trim();
+  if (!trimmed) return "-";
+  return trimmed.slice(0, Math.max(4, length));
+}
+
+export function filterRelinkableBots<
+  T extends Pick<
+    BotProfile,
+    "id" | "name" | "protectionMode" | "appInstallChannel" | "packInstanceId" | "tags"
+  >,
+>(bots: ReadonlyArray<T>): T[] {
+  return bots.filter((bot) => bot.protectionMode !== "store_protected" && !isDevLocalAiApp(bot));
+}
+
+export function resolveSelectedAppWorkspace(
+  workspaces: ReadonlyArray<DeveloperAppWorkspaceStatus>,
+  app: Pick<DeveloperAppOverviewItem, "listingId" | "slug"> | null,
+): DeveloperAppWorkspaceStatus | null {
+  if (!app) return null;
+  const byListing = workspaces.find((ws) => ws.listingId && ws.listingId === app.listingId);
+  if (byListing) return byListing;
+  return workspaces.find((ws) => ws.slug === app.slug) ?? null;
+}
+
+export function isWorkspaceLocallyLinked(
+  workspace: DeveloperAppWorkspaceStatus | null | undefined,
+): boolean {
+  return Boolean(workspace && workspace.linked && workspace.linkedBotIds.length > 0);
+}
+
+export function resolveDefaultCheckoutVersion(
+  versions: ReadonlyArray<DeveloperAppVersionItem>,
+): string | null {
+  const withSource = versions.find((v) => v.artifacts.source.available);
+  return withSource?.version ?? null;
+}
+
+export function buildStartSandboxInput(params: {
+  readonly mode: SandboxEnvironmentMode;
+  readonly inheritHostMcp: boolean;
+  readonly autoSideload: boolean;
+  readonly slug?: string | undefined;
+  readonly label?: string | undefined;
+  readonly profileId?: string | undefined;
+}): StartSandboxEnvironmentInput {
+  const trimmedSlug = params.slug?.trim();
+  return {
+    mode: params.mode,
+    inheritHostMcp: params.inheritHostMcp,
+    ...(params.profileId?.trim() ? { profileId: params.profileId.trim() } : {}),
+    ...(params.label?.trim() ? { label: params.label.trim() } : {}),
+    ...(params.autoSideload && trimmedSlug ? { autoSideloadSlug: trimmedSlug } : {}),
+  };
+}
+
+export function sandboxModeLabel(
+  mode: SandboxEnvironmentMode | null | undefined,
+  locale: "zh" | "en",
+): string {
+  if (mode === "fresh") return locale === "zh" ? "全新模式" : "Fresh";
+  return locale === "zh" ? "复用模式" : "Persistent";
+}
+
+export function sandboxStatusLabel(status: SandboxEnvironmentStatus, locale: "zh" | "en"): string {
+  if (locale === "zh") {
+    switch (status) {
+      case "running":
+        return "运行中";
+      case "starting":
+        return "启动中";
+      case "error":
+        return "异常";
+      default:
+        return "已停止";
+    }
+  }
+  switch (status) {
+    case "running":
+      return "Running";
+    case "starting":
+      return "Starting";
+    case "error":
+      return "Error";
+    default:
+      return "Stopped";
+  }
 }

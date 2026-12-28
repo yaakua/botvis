@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { Conversation } from "@botvis/contracts";
-import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   ALL_SESSIONS_DEFAULT_PAGE_SIZE,
   ALL_SESSIONS_PAGE_SIZE_OPTIONS,
@@ -198,6 +198,7 @@ function AllSessionListRow({
             state="idle"
             size={28}
             decorative
+            devApp={isDevLocalAiApp(identity.bot)}
             storeApp={isStoreInstalledAiApp(identity.bot)}
           />
         ) : identity?.project?.rawEnvironmentProject ? (

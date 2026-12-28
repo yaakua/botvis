@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
 import { useGT } from "gt-react";
 import {
@@ -129,11 +129,9 @@ import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
-import { RecentSessions } from "./RecentSessions.tsx";
-import { SessionCenterStatusStrip } from "./SessionCenterStatusStrip.tsx";
+import { SessionCenterMenu } from "./SessionCenterMenu.tsx";
 import { handlePrimaryBotSwitched, openSessionCenter } from "./sessionCenterStore.ts";
 import { BreathingStatusDot, SidebarStatusPill } from "./StatusBadges.tsx";
-import { useAllUnifiedSessions } from "./useAllUnifiedSessions.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const DEFAULT_BOT_ID = "bot-default";
@@ -259,31 +257,6 @@ function BotvisBotsSidebarSection() {
   } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
   const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
-  const sidebarSessionCenterMode = useClientSettings(
-    (settings) => settings.sidebarSessionCenterMode,
-  );
-  const sidebarRecentSessionsEnabled = useClientSettings(
-    (settings) => settings.sidebarRecentSessionsEnabled,
-  );
-  const effectiveSessionCenterMode =
-    sidebarSessionCenterMode === "inline" || sidebarSessionCenterMode === "hidden"
-      ? sidebarSessionCenterMode
-      : sidebarRecentSessionsEnabled === false
-        ? "hidden"
-        : "status_bar";
-  const { model, pinnedStatus, markAllRead, selectSession } = useAllUnifiedSessions("sidebar");
-  const recentSessions =
-    effectiveSessionCenterMode === "inline" ? (
-      <RecentSessions
-        compact={compact}
-        model={model}
-        pinnedStatus={pinnedStatus}
-        onSelect={(item) => void selectSession(item)}
-        onMarkAllRead={() => void markAllRead()}
-      />
-    ) : effectiveSessionCenterMode === "status_bar" ? (
-      <SessionCenterStatusStrip compact={compact} />
-    ) : null;
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const gt = useGT();
   const t = useBotvisText();
@@ -1020,6 +993,8 @@ function BotvisBotsSidebarSection() {
                 state={resolveBotCharacterState(bot)}
                 active={active}
                 size={hero ? 30 : 26}
+                devApp={isDevLocalAiApp(bot)}
+                devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
                 storeApp={isStoreInstalledAiApp(bot)}
                 storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
                 storeBadgeRingClassName="ring-sidebar"
@@ -1100,7 +1075,6 @@ function BotvisBotsSidebarSection() {
                 <MessageSquareTextIcon className="size-3.5" />
               </button>
             </SidebarCompactTooltip>
-            {effectiveSessionCenterMode === "inline" ? recentSessions : null}
             <SidebarInboxButton variant="compact-tile" />
           </div>
         </div>
@@ -1278,6 +1252,8 @@ function BotvisBotsSidebarSection() {
               state={resolveBotCharacterState(bot)}
               active={active}
               size={40}
+              devApp={isDevLocalAiApp(bot)}
+              devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isStoreInstalledAiApp(bot)}
               storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               storeBadgeRingClassName="ring-sidebar"
@@ -1326,6 +1302,14 @@ function BotvisBotsSidebarSection() {
                 >
                   {bot.name}
                 </span>
+                {isDevLocalAiApp(bot) ? (
+                  <span
+                    data-botvis-dev-app-pill=""
+                    className="inline-flex shrink-0 items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] leading-none font-bold tracking-tight text-amber-800 dark:text-amber-200"
+                  >
+                    {t("DEV", "开发版")}
+                  </span>
+                ) : null}
               </span>
               {status.kind !== "idle" && status.compactLabel ? (
                 <span className="inline-flex shrink-0 transition-opacity group-hover/bot-row:opacity-0">
@@ -1509,6 +1493,8 @@ function BotvisBotsSidebarSection() {
               state={resolveBotCharacterState(bot)}
               active={active}
               size={42}
+              devApp={isDevLocalAiApp(bot)}
+              devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isStoreInstalledAiApp(bot)}
               storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               storeBadgeRingClassName="ring-sidebar"
@@ -1551,6 +1537,14 @@ function BotvisBotsSidebarSection() {
           >
             {bot.name}
           </span>
+          {isDevLocalAiApp(bot) ? (
+            <span
+              data-botvis-dev-app-pill=""
+              className="inline-flex max-w-full items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] leading-none font-bold tracking-tight text-amber-800 dark:text-amber-200"
+            >
+              {t("DEV", "开发版")}
+            </span>
+          ) : null}
           {status.kind === "running" ? (
             <span
               ref={observeVisibleAnimation}
@@ -1863,7 +1857,10 @@ function BotvisBotsSidebarSection() {
           </div>
         </div>
 
-        {recentSessions}
+        <SessionCenterMenu />
+        <h2 className="mt-3 mb-1 px-5 text-xs font-semibold text-sidebar-muted-foreground">
+          {gt("My Bots")}
+        </h2>
 
         {/* Adaptive Pinned Bots Grid (hybrid layout: fixed above the scrollable bot list) */}
         {sidebarBotLayout === "hybrid" && pinnedBots.length > 0 ? (
@@ -2006,8 +2003,11 @@ function BotvisBotsSidebarSection() {
           ) : null}
 
           {bots.length === 0 ? (
-            <div className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-              {t("No Bots yet. Click + to create one.", "还没有 Bot，点击 + 创建一个。")}
+            <div className="flex justify-center px-2 py-6">
+              <Button type="button" size="sm" variant="outline" onClick={createBot}>
+                <PlusIcon aria-hidden />
+                {gt("Create Bot")}
+              </Button>
             </div>
           ) : null}
         </div>
@@ -2060,7 +2060,7 @@ function SidebarNewUserGuide(props: {
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-sidebar-foreground">
-            <StoreIcon className="size-3.5 shrink-0 text-primary" />
+            <StoreIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
             <span className="truncate">{gt("Ready-to-Use Apps")}</span>
           </div>
           <button

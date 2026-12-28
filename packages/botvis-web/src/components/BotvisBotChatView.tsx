@@ -29,7 +29,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
-import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { resolveBotEmptyWelcomeState } from "@t3tools/client-runtime/bot-welcome";
 import type {
   BotProjectExecutionMode,
@@ -800,6 +800,7 @@ export function BotvisBotChatView({
     [applyStarterPrompt, navigate],
   );
 
+  const isActiveBotDevApp = isDevLocalAiApp(activeBot);
   const isActiveBotStoreApp = isStoreInstalledAiApp(activeBot);
   const activeDeclarativeSchema = activeBot.uiSurface?.declarativeSchema ?? null;
 
@@ -835,6 +836,8 @@ export function BotvisBotChatView({
                 state={activeBotCharacterState}
                 active
                 size={80}
+                devApp={isActiveBotDevApp}
+                devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
                 storeApp={isActiveBotStoreApp}
                 storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               />
@@ -963,14 +966,28 @@ export function BotvisBotChatView({
               state={activeBotCharacterState}
               active
               size={80}
+              devApp={isActiveBotDevApp}
+              devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isActiveBotStoreApp}
               storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
             />
           </div>
           <div className="max-w-md space-y-2 break-words">
-            <h2 className="text-xl font-semibold tracking-tight text-foreground">
-              {activeBot.name}
-            </h2>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <h2 className="text-xl font-semibold tracking-tight text-foreground">
+                {activeBot.name}
+              </h2>
+              {isActiveBotDevApp ? (
+                <span
+                  data-botvis-dev-app-pill=""
+                  className="inline-flex shrink-0 items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10.5px] leading-none font-bold tracking-tight text-amber-800 dark:text-amber-200"
+                >
+                  {activeBot.devBuildVersion
+                    ? `${t("DEV", "开发版")} · v${activeBot.devBuildVersion}`
+                    : t("DEV", "开发版")}
+                </span>
+              ) : null}
+            </div>
             {emptyWelcomeState.showIntroText && emptyWelcomeState.introText ? (
               <p className="text-sm leading-relaxed text-muted-foreground">
                 {emptyWelcomeState.introText}
@@ -1118,6 +1135,7 @@ export function BotvisBotChatView({
     );
   }, [
     activeBot.avatar,
+    activeBot.devBuildVersion,
     activeBot.id,
     activeBot.name,
     activeDeclarativeSchema,
@@ -1130,6 +1148,7 @@ export function BotvisBotChatView({
     emptySystemStartError,
     emptyWelcomeState,
     handleDefaultBotGuidedEntryClick,
+    isActiveBotDevApp,
     isActiveBotStoreApp,
     isBuiltInDefaultBot,
     loadBotSystems,
@@ -1395,6 +1414,29 @@ export function BotvisBotChatView({
               </div>
             ) : null}
           </>
+        ) : null}
+        {isActiveBotDevApp ? (
+          <div
+            data-botvis-dev-app-banner=""
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500 px-2 py-0.5 text-[10px] leading-none font-bold tracking-tight text-white">
+                {t("DEV", "开发版")}
+              </span>
+              <span className="font-medium">
+                {activeBot.devBuildVersion
+                  ? t(
+                      `Local dev build · v${activeBot.devBuildVersion}`,
+                      `本地开发版 · v${activeBot.devBuildVersion}`,
+                    )
+                  : t("Local dev build (from source workspace)", "本地开发版（来自本机源码）")}
+              </span>
+              {activeBot.devSourceSlug ? (
+                <span className="font-mono text-[11px] opacity-80">{activeBot.devSourceSlug}</span>
+              ) : null}
+            </div>
+          </div>
         ) : null}
         <BotConnectorGapBanner
           bot={activeBot}

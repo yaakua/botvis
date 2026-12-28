@@ -20,7 +20,6 @@ import {
 import type {
   BotSidebarAppearancePatch,
   BotSidebarBotLayoutMode,
-  BotSidebarSessionCenterMode,
   BotSidebarViewTab,
 } from "../../../botvis/types";
 import { SettingsSection } from "../../components/SettingsSection";
@@ -53,36 +52,6 @@ const BOT_LAYOUT_OPTIONS: ReadonlyArray<{
     labelZh: "纯卡片网格",
     detailEn: "Show all Bots as compact grid cards.",
     detailZh: "全部 Bot 以紧凑网格卡片展示。",
-  },
-];
-
-const SESSION_CENTER_MODE_OPTIONS: ReadonlyArray<{
-  readonly value: BotSidebarSessionCenterMode;
-  readonly labelEn: string;
-  readonly labelZh: string;
-  readonly detailEn: string;
-  readonly detailZh: string;
-}> = [
-  {
-    value: "status_bar",
-    labelEn: "Status reminders",
-    labelZh: "状态提醒",
-    detailEn: "Show compact reminder pills that open Session Center.",
-    detailZh: "顶部显示紧凑动态提醒，点击打开会话中心。",
-  },
-  {
-    value: "inline",
-    labelEn: "Inline list",
-    labelZh: "原地列表",
-    detailEn: "Keep the Recent Sessions card inside the Bot list.",
-    detailZh: "在 Bot 列表顶部保留最近会话卡片。",
-  },
-  {
-    value: "hidden",
-    labelEn: "Hide reminders",
-    labelZh: "隐藏提醒",
-    detailEn: "Hide the dynamic reminder row.",
-    detailZh: "隐藏动态提醒行。",
   },
 ];
 
@@ -133,30 +102,6 @@ export function WorkspaceLayoutAppearanceSection() {
             onPress={() => patchAppearance({ botLayout: option.value })}
           />
         ))}
-      </SettingsSection>
-
-      <SettingsSection title={t("Session Center reminders", "会话中心提醒方式")}>
-        {SESSION_CENTER_MODE_OPTIONS.map((option, index) => {
-          const currentMode: BotSidebarSessionCenterMode =
-            appearance.sessionCenterMode ??
-            (appearance.recentSessionsEnabled ? "status_bar" : "hidden");
-          return (
-            <ListChoiceRow
-              key={option.value}
-              label={t(option.labelEn, option.labelZh)}
-              description={t(option.detailEn, option.detailZh)}
-              selected={currentMode === option.value}
-              separated={index > 0}
-              disabled={disabled}
-              onPress={() =>
-                patchAppearance({
-                  sessionCenterMode: option.value,
-                  recentSessionsEnabled: option.value !== "hidden",
-                })
-              }
-            />
-          );
-        })}
       </SettingsSection>
 
       <SettingsSection title={t("Feature visibility", "功能显示与隐藏")}>

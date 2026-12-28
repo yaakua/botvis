@@ -117,8 +117,26 @@ type ReleaseNote struct {
 	Footer     string   `json:"footer,omitempty"`
 }
 
+type OTAState struct {
+	Phase        string `json:"phase"`
+	Version      string `json:"version"`
+	RunningTasks int    `json:"runningTasks"`
+}
+
+func (m *Manager) SetOTA(phase, version string) {
+	m.mu.Lock()
+	m.state.OTA = nil
+	if phase != "" {
+		m.state.OTA = &OTAState{Phase: phase, Version: version, RunningTasks: m.runningTasksCount}
+	}
+	snap := cloneState(m.state)
+	m.mu.Unlock()
+	m.publish(snap)
+}
+
 // State matches @t3tools/contracts DesktopUpdateState JSON fields 100%.
 type State struct {
+	OTA                          *OTAState     `json:"ota,omitempty"`
 	Enabled                      bool          `json:"enabled"`
 	Status                       string        `json:"status"`
 	Channel                      string        `json:"channel"`
@@ -670,11 +688,20 @@ func (m *Manager) SetRunningTasksCount(count int) {
 	m.mu.Lock()
 	prev := m.runningTasksCount
 	m.runningTasksCount = count
+	var pending *State
+	if ota := m.state.OTA; ota != nil && ota.Phase == "waiting" && count != prev && count > 0 {
+		ota.RunningTasks = count
+		snap := cloneState(m.state)
+		pending = &snap
+	}
 	if count == 0 && prev > 0 {
 		m.tasksBecameIdleAt = now
 	}
 	m.mu.Unlock()
 
+	if pending != nil {
+		m.publish(*pending)
+	}
 	if count == 0 {
 		m.wakeIdleLoop()
 	}
@@ -744,7 +771,8 @@ func (m *Manager) SetWebOTAVersion(version string) State {
 	if m.state.WebOTAVersion != nil {
 		current = *m.state.WebOTAVersion
 	}
-	changed := current != trimmed
+	changed := current != trimmed || m.state.OTA != nil
+	m.state.OTA = nil
 	if changed {
 		if trimmed == "" {
 			m.state.WebOTAVersion = nil
@@ -1859,6 +1887,11 @@ func cloneInt64Ptr(p *int64) *int64 {
 }
 
 func cloneState(s State) State {
+	var ota *OTAState
+	if s.OTA != nil {
+		copy := *s.OTA
+		ota = &copy
+	}
 	notes := make([]ReleaseNote, len(s.ReleaseNotes))
 	for i, n := range s.ReleaseNotes {
 		items := make([]string, len(n.Items))
@@ -1902,6 +1935,7 @@ func cloneState(s State) State {
 		InstallPercent:               cloneFloatPtr(s.InstallPercent),
 		InstallPhase:                 cloneStrPtr(s.InstallPhase),
 		WebOTAVersion:                cloneStrPtr(s.WebOTAVersion),
+		OTA:                          ota,
 	}
 }
 

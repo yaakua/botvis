@@ -598,9 +598,9 @@ function QuickSettingsDrawerContent(props: {
                       void Haptics.selectionAsync();
                       onDismissForNavigation(() => (navigation as any).navigate("BotStore"));
                     }}
-                    className="flex-row items-center gap-3 rounded-[18px] border border-primary/25 bg-primary/[0.06] px-3.5 py-3.5 active:opacity-75"
+                    className="flex-row items-center gap-3 rounded-[18px] border border-border-subtle bg-card px-3.5 py-3.5 active:opacity-75"
                   >
-                    <View className="size-9 items-center justify-center rounded-xl bg-primary/15">
+                    <View className="size-9 items-center justify-center rounded-xl bg-subtle">
                       <StoreShortcutIcon size={18} />
                     </View>
                     <View className="min-w-0 flex-1 gap-0.5">

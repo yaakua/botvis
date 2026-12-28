@@ -117,6 +117,8 @@ export function findMatchingInstalledPack(
     installedPacks.find(
       (pack) =>
         !pack.detached &&
+        pack.installChannel !== "dev_local" &&
+        !pack.packInstanceId.trim().startsWith("dev:") &&
         ((Boolean(slug) && pack.slug === slug) ||
           (Boolean(listingId) && pack.listingId === listingId)),
     ) ?? null

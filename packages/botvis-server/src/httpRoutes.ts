@@ -5,6 +5,8 @@ import { BOTVIS_ASSET_ROUTES } from "./routes-assets.ts";
 import { BOTVIS_CHATGPT_DOT_ROUTES } from "./routes-chatgpt-dot.ts";
 import { BOTVIS_CONNECTOR_ROUTES } from "./routes-connectors.ts";
 import { BOTVIS_DEVELOPER_CENTER_ROUTES } from "./routes-developer-center.ts";
+import { BOTVIS_DEVELOPER_SANDBOX_ROUTES } from "./routes-developer-sandbox.ts";
+import { BOTVIS_DEVELOPER_WORKSPACE_ROUTES } from "./routes-developer-workspace.ts";
 import { BOTVIS_DISCOVERY_ROUTES } from "./routes-discovery.ts";
 import { BOTVIS_FEEDBACK_ROUTES } from "./routes-feedback.ts";
 import { BOTVIS_GATEWAY_ROUTES } from "./routes-gateway.ts";
@@ -39,6 +41,8 @@ export { BOTVIS_ASSET_ROUTES } from "./routes-assets.ts";
 export { BOTVIS_CHATGPT_DOT_ROUTES } from "./routes-chatgpt-dot.ts";
 export { BOTVIS_CONNECTOR_ROUTES } from "./routes-connectors.ts";
 export { BOTVIS_DEVELOPER_CENTER_ROUTES } from "./routes-developer-center.ts";
+export { BOTVIS_DEVELOPER_WORKSPACE_ROUTES } from "./routes-developer-workspace.ts";
+export { BOTVIS_DEVELOPER_SANDBOX_ROUTES } from "./routes-developer-sandbox.ts";
 
 export const BOTVIS_HTTP_ROUTE_CONTRIBUTIONS: ReadonlyArray<HttpRouteContribution> = [
   ...BOTVIS_DISCOVERY_ROUTES,
@@ -60,5 +64,7 @@ export const BOTVIS_HTTP_ROUTE_CONTRIBUTIONS: ReadonlyArray<HttpRouteContributio
   ...BOTVIS_CHATGPT_DOT_ROUTES,
   ...BOTVIS_CONNECTOR_ROUTES,
   ...BOTVIS_DEVELOPER_CENTER_ROUTES,
+  ...BOTVIS_DEVELOPER_WORKSPACE_ROUTES,
+  ...BOTVIS_DEVELOPER_SANDBOX_ROUTES,
   THREAD_DIAGNOSE_MEMORY_ROUTE,
 ];

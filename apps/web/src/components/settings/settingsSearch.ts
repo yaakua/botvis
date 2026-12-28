@@ -430,12 +430,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("sidebar bots layout cards list hybrid pinned grid view")],
   },
   {
-    id: "sidebar-recent-sessions",
-    title: msg("Session Center"),
-    to: "/settings/appearance",
-    searchTerms: [msg("sidebar session center recent projects tasks shortcuts inline hide panel")],
-  },
-  {
     id: "sidebar-host-switcher",
     title: msg("Host switcher"),
     to: "/settings/appearance",
@@ -446,6 +440,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Bottom view tabs"),
     to: "/settings/appearance",
     searchTerms: [msg("sidebar bottom tabs classic bot projects tasks switcher footer show hide")],
+  },
+  {
+    id: "sidebar-footer-search",
+    title: msg("Show search at the bottom of the sidebar"),
+    to: "/settings/appearance",
+    searchTerms: [msg("Search")],
+  },
+  {
+    id: "sidebar-footer-create-bot",
+    title: msg("Show the Create Bot button at the bottom of the sidebar"),
+    to: "/settings/appearance",
+    searchTerms: [msg("Create Bot")],
   },
   {
     id: "panel-menu-tasks",

@@ -27,17 +27,32 @@ import {
 } from "./mcpConfigRepair.ts";
 import {
   discoverCodexPluginMcpFiles,
+  getSandboxMcpEnv,
+  isPathInsideDir,
   parseCodexMcpServersFromToml,
+  readSandboxMcpOverlay,
   sanitizeCommandLine,
   sanitizeEndpointUrl,
+  sandboxMcpOverlayKey,
+  sandboxMcpOverlayPath,
   stripJsonCommentsAndTrailingCommas,
+  writeSandboxMcpOverlay,
+  type SandboxMcpEnv,
+  type SandboxMcpOverlay,
 } from "./mcpConnectors.ts";
 
 export {
   detectMcpConfigRepairIssues,
+  getSandboxMcpEnv,
   readMcpRepairSettings,
+  readSandboxMcpOverlay,
   repairCodexTomlServerPaths,
+  sandboxMcpOverlayKey,
+  sandboxMcpOverlayPath,
   writeMcpRepairSettings,
+  writeSandboxMcpOverlay,
+  type SandboxMcpEnv,
+  type SandboxMcpOverlay,
 };
 
 const STASH_FILE = "mcp-stashed-servers.json";
@@ -92,6 +107,42 @@ export interface DiscoveredSourceDetail {
   readonly envKeys: string[];
   readonly headerKeys: string[];
   readonly toolNames: string[];
+  readonly sourceOrigin?: "inherited_host_readonly" | undefined;
+  readonly readOnlyHost?: boolean | undefined;
+}
+
+function isHostReadOnlyInSandbox(configPath: string, sandboxDataDir: string): boolean {
+  const env = getSandboxMcpEnv();
+  if (!env.isSandbox) return false;
+  return !isPathInsideDir(configPath, sandboxDataDir);
+}
+
+function applySandboxOverlayToggle(
+  sandboxDataDir: string,
+  target: McpConnectorSourceTarget,
+  resolvedPath: string,
+  enabled: boolean,
+): { changed: boolean; backupFile: null; overlayApplied: true } {
+  const overlay = readSandboxMcpOverlay(sandboxDataDir);
+  const key = sandboxMcpOverlayKey({ ...target, configPath: resolvedPath });
+  const nextDisabled = !enabled;
+  const changed = overlay.disabledKeys[key] !== nextDisabled;
+  overlay.disabledKeys[key] = nextDisabled;
+  writeSandboxMcpOverlay(sandboxDataDir, overlay);
+  return { changed, backupFile: null, overlayApplied: true };
+}
+
+function applySandboxOverlayOverride(
+  sandboxDataDir: string,
+  target: McpConnectorSourceTarget,
+  resolvedPath: string,
+  patch: Record<string, unknown>,
+): { changed: boolean; backupFile: null; overlayApplied: true } {
+  const overlay = readSandboxMcpOverlay(sandboxDataDir);
+  const key = sandboxMcpOverlayKey({ ...target, configPath: resolvedPath });
+  overlay.overrides[key] = { ...overlay.overrides[key], ...patch };
+  writeSandboxMcpOverlay(sandboxDataDir, overlay);
+  return { changed: true, backupFile: null, overlayApplied: true };
 }
 
 const CLIENT_LABELS: Readonly<Record<McpConnectorSourceClient, string>> = {
@@ -199,9 +250,29 @@ export function atomicWriteFile(filePath: string, content: string): void {
  * Prevents arbitrary filesystem mutation via HTTP API payloads.
  */
 export function collectAllowedMcpConfigPaths(options: McpConfigScopeOptions): Set<string> {
+  const sandboxEnv = getSandboxMcpEnv();
   const homeDir = options.homeDir ?? NodeOS.homedir();
   const allowed = new Set<string>();
   const add = (p: string) => allowed.add(NodePath.resolve(p));
+
+  if (sandboxEnv.isSandbox && !sandboxEnv.inheritHostMcp) {
+    add(NodePath.join(options.dataDir, "mcp-connectors.json"));
+    for (const root of options.projectRoots ?? []) {
+      const trimmed = root.trim();
+      if (!trimmed || !isPathInsideDir(trimmed, options.dataDir)) continue;
+      add(NodePath.join(trimmed, ".mcp.json"));
+      add(NodePath.join(trimmed, ".cursor", "mcp.json"));
+      add(NodePath.join(trimmed, "opencode.json"));
+      add(NodePath.join(trimmed, "opencode.jsonc"));
+      add(NodePath.join(trimmed, ".kiro", "settings", "mcp.json"));
+    }
+    return allowed;
+  }
+
+  add(NodePath.join(options.dataDir, "mcp-connectors.json"));
+  if (sandboxEnv.isSandbox && sandboxEnv.hostDataDir) {
+    add(NodePath.join(sandboxEnv.hostDataDir, "mcp-connectors.json"));
+  }
 
   add(NodePath.join(homeDir, ".claude.json"));
   for (const dir of options.extraClaudeConfigDirs ?? []) {
@@ -580,8 +651,12 @@ function applyToggleSource(
   options: McpConfigScopeOptions,
   allowedPaths: ReadonlySet<string>,
   backedUp: Set<string>,
-): { changed: boolean; backupFile: string | null } {
+): { changed: boolean; backupFile: string | null; overlayApplied?: boolean } {
   const resolved = assertAllowedConfigPath(target.configPath, allowedPaths);
+
+  if (isHostReadOnlyInSandbox(resolved, options.dataDir)) {
+    return applySandboxOverlayToggle(options.dataDir, target, resolved, enabled);
+  }
 
   if (target.client === "codex" && isTomlConfigPath(resolved)) {
     if (!NodeFS.existsSync(resolved)) return { changed: false, backupFile: null };
@@ -692,8 +767,11 @@ function applyDeleteSource(
   options: McpConfigScopeOptions,
   allowedPaths: ReadonlySet<string>,
   backedUp: Set<string>,
-): { changed: boolean; backupFile: string | null } {
+): { changed: boolean; backupFile: string | null; overlayApplied?: boolean } {
   const resolved = assertAllowedConfigPath(target.configPath, allowedPaths);
+  if (isHostReadOnlyInSandbox(resolved, options.dataDir)) {
+    return applySandboxOverlayToggle(options.dataDir, target, resolved, false);
+  }
   let changed = false;
   let backupFile: string | null = null;
 
@@ -795,9 +873,31 @@ function applyUnifyEndpoint(
   options: McpConfigScopeOptions,
   allowedPaths: ReadonlySet<string>,
   backedUp: Set<string>,
-): { changed: boolean; backupFile: string | null } {
+): { changed: boolean; backupFile: string | null; overlayApplied?: boolean } {
   const sourcePath = assertAllowedConfigPath(op.sourceConfigPath, allowedPaths);
   const targetPath = assertAllowedConfigPath(op.targetConfigPath, allowedPaths);
+  if (isHostReadOnlyInSandbox(targetPath, options.dataDir)) {
+    const canonical = readRawEndpointForUnify(
+      {
+        serverName: op.serverName,
+        client: op.sourceClient,
+        configPath: sourcePath,
+        projectPath: op.sourceProjectPath,
+      },
+      options.dataDir,
+    );
+    return applySandboxOverlayOverride(
+      options.dataDir,
+      {
+        serverName: op.serverName,
+        client: op.targetClient,
+        configPath: targetPath,
+        projectPath: op.targetProjectPath,
+      },
+      targetPath,
+      { unifiedFrom: sourcePath, endpoint: canonical },
+    );
+  }
 
   const canonical = readRawEndpointForUnify(
     {
@@ -903,19 +1003,21 @@ export function toggleMcpConnectorSources(
   options: McpConfigScopeOptions,
   sources: ReadonlyArray<McpConnectorSourceTarget>,
   enabled: boolean,
-): McpConnectorSourceActionResult {
+): McpConnectorSourceActionResult & { readonly note?: string } {
   const allowedPaths = collectAllowedMcpConfigPaths(options);
   const backedUp = new Set<string>();
   const backupFiles: string[] = [];
   const errors: Array<{ target: string; message: string }> = [];
   let modifiedCount = 0;
   let skippedCount = 0;
+  let overlayAppliedCount = 0;
 
   for (const target of sources) {
     try {
       const res = applyToggleSource(target, enabled, options, allowedPaths, backedUp);
       if (res.changed) modifiedCount += 1;
       else skippedCount += 1;
+      if (res.overlayApplied) overlayAppliedCount += 1;
       if (res.backupFile) backupFiles.push(res.backupFile);
     } catch (err) {
       errors.push({
@@ -931,25 +1033,32 @@ export function toggleMcpConnectorSources(
     skippedCount,
     backupFiles,
     errors,
+    ...(overlayAppliedCount > 0
+      ? {
+          note: "Applied via sandbox MCP overlay; host configuration files were left untouched.",
+        }
+      : {}),
   };
 }
 
 export function deleteMcpConnectorSources(
   options: McpConfigScopeOptions,
   sources: ReadonlyArray<McpConnectorSourceTarget>,
-): McpConnectorSourceActionResult {
+): McpConnectorSourceActionResult & { readonly note?: string } {
   const allowedPaths = collectAllowedMcpConfigPaths(options);
   const backedUp = new Set<string>();
   const backupFiles: string[] = [];
   const errors: Array<{ target: string; message: string }> = [];
   let modifiedCount = 0;
   let skippedCount = 0;
+  let overlayAppliedCount = 0;
 
   for (const target of sources) {
     try {
       const res = applyDeleteSource(target, options, allowedPaths, backedUp);
       if (res.changed) modifiedCount += 1;
       else skippedCount += 1;
+      if (res.overlayApplied) overlayAppliedCount += 1;
       if (res.backupFile) backupFiles.push(res.backupFile);
     } catch (err) {
       errors.push({
@@ -965,6 +1074,11 @@ export function deleteMcpConnectorSources(
     skippedCount,
     backupFiles,
     errors,
+    ...(overlayAppliedCount > 0
+      ? {
+          note: "Applied via sandbox MCP overlay; host configuration files were left untouched.",
+        }
+      : {}),
   };
 }
 
@@ -982,15 +1096,38 @@ function normalizeEndpointForDedup(endpoint: string | null | undefined): string 
 }
 
 function readAllSourceDetails(options: McpConfigScopeOptions): DiscoveredSourceDetail[] {
+  const sandboxEnv = getSandboxMcpEnv();
+  const skipHostConfigs = sandboxEnv.isSandbox && !sandboxEnv.inheritHostMcp;
+  const overlay = sandboxEnv.isSandbox ? readSandboxMcpOverlay(options.dataDir) : null;
   const homeDir = options.homeDir ?? NodeOS.homedir();
   const details: DiscoveredSourceDetail[] = [];
   const seenKeys = new Set<string>();
 
   const pushDetail = (d: DiscoveredSourceDetail) => {
-    const key = `${d.client}::${NodePath.resolve(d.configPath)}::${d.projectPath ?? ""}::${d.serverName}`;
+    const resolvedConfigPath = NodePath.resolve(d.configPath);
+    const key = `${d.client}::${resolvedConfigPath}::${d.projectPath ?? ""}::${d.serverName}`;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
-    details.push({ ...d, configPath: NodePath.resolve(d.configPath) });
+    const isInheritedHost =
+      sandboxEnv.isSandbox && !isPathInsideDir(resolvedConfigPath, options.dataDir);
+    const ovKey = sandboxMcpOverlayKey({
+      serverName: d.serverName,
+      client: d.client,
+      configPath: resolvedConfigPath,
+      projectPath: d.projectPath,
+    });
+    const enabled =
+      isInheritedHost && overlay && Object.hasOwn(overlay.disabledKeys, ovKey)
+        ? !overlay.disabledKeys[ovKey]
+        : d.enabled;
+    details.push({
+      ...d,
+      enabled,
+      configPath: resolvedConfigPath,
+      ...(isInheritedHost
+        ? { sourceOrigin: "inherited_host_readonly" as const, readOnlyHost: true }
+        : {}),
+    });
   };
 
   const scanJson = (
@@ -1083,58 +1220,61 @@ function readAllSourceDetails(options: McpConfigScopeOptions): DiscoveredSourceD
     }
   };
 
-  scanJson(NodePath.join(homeDir, ".claude.json"), "claude", "user", "mcpServers", null, true);
-  for (const dir of options.extraClaudeConfigDirs ?? []) {
-    if (dir.trim()) {
-      scanJson(
-        NodePath.join(dir.trim(), ".claude.json"),
-        "claude",
-        "user",
-        "mcpServers",
-        null,
-        true,
-      );
+  if (!skipHostConfigs) {
+    scanJson(NodePath.join(homeDir, ".claude.json"), "claude", "user", "mcpServers", null, true);
+    for (const dir of options.extraClaudeConfigDirs ?? []) {
+      if (dir.trim()) {
+        scanJson(
+          NodePath.join(dir.trim(), ".claude.json"),
+          "claude",
+          "user",
+          "mcpServers",
+          null,
+          true,
+        );
+      }
     }
-  }
-  const scanCodexHome = (codexHome: string) => {
-    scanToml(NodePath.join(codexHome, "config.toml"));
-    for (const pluginMcpPath of discoverCodexPluginMcpFiles(codexHome)) {
-      scanJson(pluginMcpPath, "codex", "user", "mcpServers");
+    const scanCodexHome = (codexHome: string) => {
+      scanToml(NodePath.join(codexHome, "config.toml"));
+      for (const pluginMcpPath of discoverCodexPluginMcpFiles(codexHome)) {
+        scanJson(pluginMcpPath, "codex", "user", "mcpServers");
+      }
+    };
+    scanCodexHome(NodePath.join(homeDir, ".codex"));
+    for (const dir of options.extraCodexHomes ?? []) {
+      if (dir.trim()) scanCodexHome(dir.trim());
     }
-  };
-  scanCodexHome(NodePath.join(homeDir, ".codex"));
-  for (const dir of options.extraCodexHomes ?? []) {
-    if (dir.trim()) scanCodexHome(dir.trim());
+    scanJson(NodePath.join(homeDir, ".cursor", "mcp.json"), "cursor", "user", "mcpServers");
+    scanJson(
+      NodePath.join(homeDir, ".gemini", "config", "mcp_config.json"),
+      "antigravity",
+      "user",
+      "mcpServers",
+    );
+    scanJson(
+      NodePath.join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
+      "antigravity",
+      "user",
+      "mcpServers",
+    );
+    scanJson(NodePath.join(homeDir, ".gemini", "settings.json"), "gemini", "user", "mcpServers");
+    scanJson(
+      NodePath.join(homeDir, ".config", "opencode", "opencode.json"),
+      "opencode",
+      "user",
+      "mcp",
+    );
+    scanJson(
+      NodePath.join(homeDir, ".config", "opencode", "opencode.jsonc"),
+      "opencode",
+      "user",
+      "mcp",
+    );
+    scanJson(NodePath.join(homeDir, ".kiro", "settings", "mcp.json"), "kiro", "user", "mcpServers");
   }
-  scanJson(NodePath.join(homeDir, ".cursor", "mcp.json"), "cursor", "user", "mcpServers");
-  scanJson(
-    NodePath.join(homeDir, ".gemini", "config", "mcp_config.json"),
-    "antigravity",
-    "user",
-    "mcpServers",
-  );
-  scanJson(
-    NodePath.join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
-    "antigravity",
-    "user",
-    "mcpServers",
-  );
-  scanJson(NodePath.join(homeDir, ".gemini", "settings.json"), "gemini", "user", "mcpServers");
-  scanJson(
-    NodePath.join(homeDir, ".config", "opencode", "opencode.json"),
-    "opencode",
-    "user",
-    "mcp",
-  );
-  scanJson(
-    NodePath.join(homeDir, ".config", "opencode", "opencode.jsonc"),
-    "opencode",
-    "user",
-    "mcp",
-  );
-  scanJson(NodePath.join(homeDir, ".kiro", "settings", "mcp.json"), "kiro", "user", "mcpServers");
 
   for (const root of new Set((options.projectRoots ?? []).map((r) => r.trim()).filter(Boolean))) {
+    if (skipHostConfigs && !isPathInsideDir(root, options.dataDir)) continue;
     scanJson(NodePath.join(root, ".mcp.json"), "claude", "project", "mcpServers", root);
     scanJson(NodePath.join(root, ".cursor", "mcp.json"), "cursor", "project", "mcpServers", root);
     scanJson(NodePath.join(root, "opencode.json"), "opencode", "project", "mcp", root);
@@ -1403,8 +1543,25 @@ function applyRepairPath(
   options: McpConfigScopeOptions,
   allowedPaths: ReadonlySet<string>,
   backedUp: Set<string>,
-): { changed: boolean; backupFile: string | null } {
+): { changed: boolean; backupFile: string | null; overlayApplied?: boolean } {
   const resolved = assertAllowedConfigPath(op.configPath, allowedPaths);
+  if (isHostReadOnlyInSandbox(resolved, options.dataDir)) {
+    return applySandboxOverlayOverride(
+      options.dataDir,
+      {
+        serverName: op.serverName,
+        client: op.client,
+        configPath: resolved,
+        projectPath: op.projectPath,
+      },
+      resolved,
+      {
+        repairedCommand: op.newCommand.trim(),
+        ...(op.newCwd ? { repairedCwd: op.newCwd } : {}),
+        ...(op.envUpdates ? { envUpdates: op.envUpdates } : {}),
+      },
+    );
+  }
   const newCommand = op.newCommand.trim();
   if (!newCommand) {
     throw new ValidationError(`Missing replacement command for "${op.serverName}"`);
@@ -1565,7 +1722,15 @@ export interface AutoRepairMcpConfigsResult {
 export function autoRepairBrokenMcpConfigs(
   options: McpConfigScopeOptions,
 ): AutoRepairMcpConfigsResult {
+  const sandboxEnv = getSandboxMcpEnv();
   const settings = readMcpRepairSettings(options.dataDir);
+  if (sandboxEnv.isSandbox) {
+    return {
+      settings,
+      repaired: [],
+      remainingIssues: sandboxEnv.inheritHostMcp ? detectMcpConfigRepairIssues(options) : [],
+    };
+  }
   const detected = detectMcpConfigRepairIssues(options);
   if (!settings.autoRepairBrokenPaths) {
     return { settings, repaired: [], remainingIssues: detected };

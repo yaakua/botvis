@@ -90,6 +90,45 @@ export function getDesktopUpdateReleaseHistoryUrl(locale?: string | null): strin
   return getBotvisChangelogBaseUrl(locale);
 }
 
+export function desktopOTA(state: DesktopUpdateState | null | undefined) {
+  // A native installer may be required for this version. Never replace its actions with a bundle restart.
+  if (
+    !state?.enabled ||
+    state.installing ||
+    state.status === "downloading" ||
+    state.availableVersion ||
+    state.downloadedVersion
+  )
+    return undefined;
+  return state.ota;
+}
+
+export function describeDesktopOTA(
+  ota: NonNullable<DesktopUpdateState["ota"]>,
+  resolve: MessageResolver = m,
+) {
+  switch (ota.phase) {
+    case "checking":
+      return resolve(msg("Checking for updates…"));
+    case "downloading":
+      return resolve(msg("Downloading client v{version}…", { version: ota.version }));
+    case "applying":
+      return resolve(msg("Applying update {version}…", { version: ota.version }));
+    case "waiting":
+      return resolve(
+        msg("Update {version} downloaded. Will install automatically when tasks finish.", {
+          version: ota.version,
+        }),
+      );
+    case "error":
+      return resolve(msg("Update failed. Check for updates to retry."));
+  }
+}
+
+export function desktopOTATaskCount(count: number, resolve: MessageResolver = m) {
+  return resolve(msg("Active tasks: {count}", { count }));
+}
+
 export function resolveDesktopUpdateButtonAction(
   state: DesktopUpdateState,
 ): DesktopUpdateButtonAction {
@@ -288,6 +327,8 @@ export function getDesktopUpdateButtonTooltip(
   state: DesktopUpdateState,
   resolve: MessageResolver = m,
 ): string {
+  const ota = desktopOTA(state);
+  if (ota) return describeDesktopOTA(ota, resolve);
   if (
     state.notAppliedVersion !== undefined &&
     (state.status === "available" || state.status === "downloaded") &&
@@ -453,10 +494,13 @@ export function resolveDesktopInstallOutcome(
 }
 
 export function isDesktopUpdateCheckBusy(
-  state: Pick<DesktopUpdateState, "status" | "installing"> | null | undefined,
+  state: Pick<DesktopUpdateState, "status" | "installing" | "ota"> | null | undefined,
 ): boolean {
   return (
-    state?.status === "checking" || state?.status === "downloading" || Boolean(state?.installing)
+    Boolean(state?.ota && state.ota.phase !== "error") ||
+    state?.status === "checking" ||
+    state?.status === "downloading" ||
+    Boolean(state?.installing)
   );
 }
 

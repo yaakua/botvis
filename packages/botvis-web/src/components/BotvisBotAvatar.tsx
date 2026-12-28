@@ -18,6 +18,51 @@ export interface BotvisBotAvatarProps {
   readonly storeApp?: boolean | undefined;
   readonly storeBadgeLabel?: string | undefined;
   readonly storeBadgeRingClassName?: string | undefined;
+  /** Render a high-contrast bottom-right DEV badge for locally sideloaded developer builds. */
+  readonly devApp?: boolean | undefined;
+  readonly devBadgeLabel?: string | undefined;
+}
+
+function DevAppCornerBadge({
+  size,
+  label,
+  ringClassName,
+}: {
+  readonly size: number;
+  readonly label?: string | undefined;
+  readonly ringClassName?: string | undefined;
+}) {
+  const isCompact = size < 26;
+  const ring = ringClassName ?? "ring-background";
+  if (isCompact) {
+    const badgeSize = Math.round(Math.max(12, Math.min(14, size * 0.52)));
+    return (
+      <span
+        data-botvis-dev-app-badge=""
+        aria-hidden={label ? undefined : true}
+        aria-label={label}
+        style={{ width: badgeSize, height: badgeSize }}
+        className={`pointer-events-none absolute -right-0.5 -bottom-0.5 inline-flex items-center justify-center rounded-full bg-amber-500 text-[8px] leading-none font-bold text-white ring-2 ${ring}`}
+      >
+        D
+      </span>
+    );
+  }
+
+  return (
+    <span
+      data-botvis-dev-app-badge=""
+      aria-hidden={label ? undefined : true}
+      aria-label={label}
+      className={`pointer-events-none absolute -right-1 -bottom-0.5 inline-flex items-center justify-center rounded-full bg-amber-500 font-bold tracking-tight text-white shadow-xs ring-2 ${
+        size >= 48
+          ? "px-1.5 py-0.5 text-[10px] leading-none"
+          : "px-1 py-[1px] text-[8.5px] leading-none"
+      } ${ring}`}
+    >
+      DEV
+    </span>
+  );
 }
 
 function StoreAppCornerBadge({
@@ -72,6 +117,8 @@ export function BotvisBotAvatar({
   storeApp = false,
   storeBadgeLabel,
   storeBadgeRingClassName,
+  devApp = false,
+  devBadgeLabel,
 }: BotvisBotAvatarProps) {
   const isBrand = isBotvisBrandAvatar(avatar, botId);
   const avatarNode = isCustomBotAvatar(avatar) ? (
@@ -109,18 +156,28 @@ export function BotvisBotAvatar({
   );
 
   const pixels = Number.isFinite(size) ? size : 40;
-  if (!storeApp || isBrand || pixels < 22) {
+  const showDevBadge = devApp && !isBrand && pixels >= 18;
+  const showStoreBadge = !showDevBadge && storeApp && !isBrand && pixels >= 22;
+  if (!showDevBadge && !showStoreBadge) {
     return avatarNode;
   }
 
   return (
     <span className="relative inline-flex shrink-0 items-center justify-center">
       {avatarNode}
-      <StoreAppCornerBadge
-        size={pixels}
-        label={storeBadgeLabel}
-        ringClassName={storeBadgeRingClassName}
-      />
+      {showDevBadge ? (
+        <DevAppCornerBadge
+          size={pixels}
+          label={devBadgeLabel}
+          ringClassName={storeBadgeRingClassName}
+        />
+      ) : (
+        <StoreAppCornerBadge
+          size={pixels}
+          label={storeBadgeLabel}
+          ringClassName={storeBadgeRingClassName}
+        />
+      )}
     </span>
   );
 }

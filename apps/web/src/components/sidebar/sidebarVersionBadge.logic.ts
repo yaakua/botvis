@@ -4,6 +4,7 @@ import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import {
+  desktopOTA,
   getDesktopUpdateDownloadedVersion,
   type DesktopUpdateButtonAction,
 } from "../desktopUpdate.logic";
@@ -145,7 +146,9 @@ export function resolveVersionBadgePresentation(input: {
       input.currentVersion,
   );
   const compactVersion = formatCompactVersionLabel(fullVersion);
-  const rawTarget = input.state ? getDesktopUpdateDownloadedVersion(input.state) : null;
+  const ota = desktopOTA(input.state);
+  const rawTarget =
+    ota?.version || (input.state ? getDesktopUpdateDownloadedVersion(input.state) : null);
   const targetVersion = rawTarget ? normalizeVersionString(rawTarget) : null;
   const downloadPercent = clampPercent(input.state?.downloadPercent);
   const remoteServerUpdateCount = Math.max(0, input.remoteServerUpdateCount ?? 0);
@@ -157,7 +160,17 @@ export function resolveVersionBadgePresentation(input: {
   let tone: VersionBadgeTone = "idle";
   let isAppUpdate = false;
 
-  if (input.action === "install") {
+  if (ota) {
+    tone =
+      ota.phase === "waiting"
+        ? "ready"
+        : ota.phase === "checking"
+          ? "checking"
+          : ota.phase === "error"
+            ? "error"
+            : "downloading";
+    isAppUpdate = ota.phase !== "checking";
+  } else if (input.action === "install") {
     tone = "ready";
     isAppUpdate = true;
   } else if (input.state?.status === "downloading" || input.running) {

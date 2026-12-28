@@ -12,6 +12,7 @@ import { msg, useGT, useMessages } from "gt-react";
 import { APP_BASE_NAME } from "../branding";
 import {
   getDesktopUpdateButtonTooltip,
+  desktopOTA,
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateInstallConfirmationMessage,
   isDesktopUpdateCheckBusy,
@@ -19,6 +20,7 @@ import {
 } from "../components/desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../components/desktopUpdate.toast";
 import { errorToastDescription } from "../components/errors/ErrorDetails";
+import { confirmDesktopOTA } from "../components/desktopUpdate.toast";
 import { downloadLocalUpdate, installLocalUpdate } from "../components/sidebar/SidebarUpdatePill";
 import { runningThreadCountAtom } from "../components/sidebar/UpdateEverythingDialog";
 import { useUpdateEverythingRun } from "../components/sidebar/updateEverythingRun";
@@ -48,6 +50,8 @@ export async function confirmAndInstallLocalUpdate(
   state: DesktopUpdateState,
   gt: ReturnType<typeof useGT>,
 ) {
+  const ota = desktopOTA(state);
+  if (ota?.phase === "waiting") return confirmDesktopOTA(ota.version);
   try {
     const confirmed = await ensureLocalApi().dialogs.confirm(
       getDesktopUpdateInstallConfirmationMessage(state),
@@ -175,7 +179,7 @@ export function useSidebarUpdates() {
           );
           return;
         }
-        if (result.state.status === "up-to-date") {
+        if (result.state.status === "up-to-date" && !result.state.ota) {
           const buildChannel = desktopUpdateChannelOf(result.state.currentVersion);
           if (buildChannel !== result.state.channel) {
             toastManager.add(
@@ -194,7 +198,7 @@ export function useSidebarUpdates() {
               description: resolveMessage(
                 msg("{appName} v{version} is the latest version.", {
                   appName: APP_BASE_NAME,
-                  version: result.state.currentVersion,
+                  version: result.state.webOtaVersion || result.state.currentVersion,
                 }),
               ),
             }),

@@ -15,8 +15,10 @@ export const MOBILE_NATIVE_MANIFEST_URL = "https://downloads.botvis.dev/mobile/l
 export const FALLBACK_RELEASE_MANIFEST_URL = "https://downloads.botvis.dev/latest.json";
 export const IOS_APP_STORE_ID = "6844818601";
 export const IOS_BUNDLE_ID = "dev.botvis.mobile";
+export const ANDROID_PACKAGE_NAME = "dev.botvis.mobile";
 export const IOS_APP_STORE_URL = `https://apps.apple.com/app/botvis/id${IOS_APP_STORE_ID}`;
 export const IOS_ITUNES_LOOKUP_URL = `https://itunes.apple.com/lookup?id=${IOS_APP_STORE_ID}`;
+export const GOOGLE_PLAY_STORE_URL = `https://play.google.com/store/apps/details?id=${ANDROID_PACKAGE_NAME}`;
 export const MOBILE_RELEASES_PAGE_URL = "https://botvis.dev/changelog";
 
 const DISMISSED_VERSION_STORAGE_KEY = "botvis.native-update-dismissed.v1";
@@ -30,6 +32,7 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   "apps.apple.com",
   "itunes.apple.com",
   "testflight.apple.com",
+  "play.google.com",
 ]);
 
 export type NativeAppPlatform = "android" | "ios";
@@ -67,6 +70,29 @@ interface ResolvedPlatformRelease {
   readonly minSupportedVersion: string | null;
 }
 
+export interface AndroidDistributionInput {
+  readonly platform?: string;
+  readonly extra?: Readonly<Record<string, unknown>> | null;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+export function isGooglePlayAndroidBuild(input?: AndroidDistributionInput): boolean {
+  const platform = input?.platform ?? Platform.OS;
+  if (platform !== "android") return false;
+
+  const extra =
+    input && "extra" in input
+      ? input.extra
+      : (Constants.expoConfig?.extra as Readonly<Record<string, unknown>> | null | undefined);
+  if (extra?.androidDistribution === "play") return true;
+
+  const env = input?.env ?? process.env;
+  const raw = (env.EXPO_PUBLIC_BOTVIS_ANDROID_DISTRIBUTION ?? env.BOTVIS_ANDROID_DISTRIBUTION)
+    ?.trim()
+    .toLowerCase();
+  return raw === "play";
+}
+
 export interface NativeAppUpdateDependencies {
   readonly platform: string;
   readonly installedVersion: string | null;
@@ -74,6 +100,7 @@ export interface NativeAppUpdateDependencies {
   readonly isDev: boolean;
   readonly isShowcase: boolean;
   readonly isChinaAndroid?: boolean;
+  readonly isGooglePlayAndroid?: boolean;
   readonly fetchImpl: typeof fetch;
   readonly openUrl: (url: string) => Promise<unknown>;
   readonly getDismissedVersion: () => Promise<string | null>;
@@ -385,6 +412,7 @@ function getDefaultDependencies(): NativeAppUpdateDependencies {
     isDev: typeof __DEV__ !== "undefined" && __DEV__,
     isShowcase: process.env.EXPO_PUBLIC_SHOWCASE === "1",
     isChinaAndroid: isChinaAndroidBuild(),
+    isGooglePlayAndroid: isGooglePlayAndroidBuild(),
     fetchImpl: fetch,
     openUrl: (url) => Linking.openURL(url),
     getDismissedVersion: async () => {
@@ -445,13 +473,22 @@ function getDefaultDependencies(): NativeAppUpdateDependencies {
 export function isNativeAppUpdateCheckSupported(
   deps: Pick<
     NativeAppUpdateDependencies,
-    "platform" | "installedVersion" | "appVariant" | "isDev" | "isShowcase" | "isChinaAndroid"
+    | "platform"
+    | "installedVersion"
+    | "appVariant"
+    | "isDev"
+    | "isShowcase"
+    | "isChinaAndroid"
+    | "isGooglePlayAndroid"
   > = getDefaultDependencies(),
 ): boolean {
   if (deps.platform !== "android" && deps.platform !== "ios") return false;
   if (deps.isDev || deps.isShowcase) return false;
-  // Domestic Chinese Android stores reject external APK self-update download prompts.
-  if (deps.platform === "android" && deps.isChinaAndroid) return false;
+  // Google Play and domestic Chinese Android stores prohibit external APK self-update prompts.
+  // Expo JS OTA updates remain enabled independently via app-updates.ts.
+  if (deps.platform === "android" && (deps.isChinaAndroid || deps.isGooglePlayAndroid)) {
+    return false;
+  }
   if (deps.appVariant && deps.appVariant !== "production") return false;
   return parseVersion(deps.installedVersion) !== null;
 }

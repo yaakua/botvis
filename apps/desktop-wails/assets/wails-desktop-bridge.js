@@ -677,6 +677,7 @@
       }
       return res;
     },
+    applyPendingOTA: (expectedVersion) => ipcPost("applyPendingOTA", { expectedVersion }),
     installUpdate: async (expectedVersion) => {
       const res = await ipcPost("installUpdate", { expectedVersion });
       if (res && res.state && typeof res.state === "object") {

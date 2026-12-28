@@ -603,6 +603,10 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarRecentSessionsEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
+  sidebarFooterSearchEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  sidebarFooterCreateBotEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   sidebarHostSwitcherEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -2315,6 +2319,8 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarBotLayout: Schema.optionalKey(SidebarBotLayout),
   sidebarSessionCenterMode: Schema.optionalKey(SidebarSessionCenterMode),
   sidebarRecentSessionsEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarFooterSearchEnabled: Schema.optionalKey(Schema.Boolean),
+  sidebarFooterCreateBotEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarHostSwitcherEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarViewSwitcherEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarHiddenViewModes: Schema.optionalKey(Schema.Array(SidebarViewTab)),

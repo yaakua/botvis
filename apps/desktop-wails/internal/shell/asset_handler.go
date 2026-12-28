@@ -705,88 +705,83 @@ type pendingDesktopOTA struct {
 // Node server bundle). Web-only updates hot-swap immediately; bundles with a server update
 // restart the managed Node server immediately when idle or defer cleanly until running tasks finish.
 func (h *AssetHandler) CheckWebOTA(ctx context.Context) (bool, string, error) {
-	if h == nil || h.webOTA == nil || h.devURL != "" {
+	if !h.beginOTACheck() {
 		return false, "", nil
 	}
-	res, err := h.webOTA.CheckAndApplyBundle(ctx)
-	if err != nil || (!res.WebApplied && !res.ServerApplied) {
-		return false, res.Version, err
+	return h.finishOTACheck(ctx)
+}
+
+// Mark the check before returning a native installer result to the WebView.
+func (h *AssetHandler) beginOTACheck() bool {
+	if h == nil || h.webOTA == nil || h.devURL != "" || !h.otaApplyMu.TryLock() {
+		return false
 	}
-	activeWebDir := res.WebDir
-	if activeWebDir == "" {
-		activeWebDir = updater.ResolveActiveWebOTADir(h.webOTA.BaseDir, h.webOTA.ShellVersion)
+	if h.pendingOTA == nil {
+		h.updater.SetOTA("checking", "")
 	}
-	if activeWebDir == "" {
+	return true
+}
+
+func (h *AssetHandler) finishOTACheck(ctx context.Context) (bool, string, error) {
+	defer h.otaApplyMu.Unlock()
+	if h.pendingOTA != nil {
+		version := h.pendingOTA.version
+		return false, version, h.applyPendingLocked(ctx, false)
+	}
+	res, err := h.webOTA.CheckAndApplyBundleWithProgress(ctx, func(version string) { h.updater.SetOTA("downloading", version) })
+	if err != nil {
+		h.updater.SetOTA("error", "")
+		return false, "", err
+	}
+	if !res.WebApplied && !res.ServerApplied {
+		h.updater.SetOTA("", "")
+		return false, res.Version, nil
+	}
+	if res.WebDir == "" {
+		h.updater.SetOTA("error", res.Version)
 		return false, res.Version, errors.New("staged web OTA directory missing index.html")
 	}
-
 	if res.ServerApplied && h.applyServerOTA != nil {
-		pending := &pendingDesktopOTA{
-			version:     res.Version,
-			webDir:      activeWebDir,
-			serverDir:   res.ServerDir,
-			serverEntry: res.ServerEntry,
-		}
-		if h.updater != nil && h.updater.RunningTasksCount() > 0 {
-			h.mu.Lock()
-			h.pendingOTA = pending
-			h.mu.Unlock()
-			return true, res.Version, nil
-		}
-		if err := h.applyDesktopOTABundle(ctx, pending); err != nil {
+		h.pendingOTA = &pendingDesktopOTA{version: res.Version, webDir: res.WebDir, serverDir: res.ServerDir, serverEntry: res.ServerEntry}
+		if err := h.applyPendingLocked(ctx, false); err != nil {
 			return false, res.Version, err
 		}
-		return true, res.Version, nil
+	} else if !h.ApplyWebOTA(res.WebDir, res.Version) {
+		h.updater.SetOTA("error", res.Version)
+		return false, res.Version, errors.New("cannot activate web OTA")
 	}
-
-	h.mu.Lock()
-	h.pendingOTA = nil
-	h.mu.Unlock()
-	h.ApplyWebOTA(activeWebDir, res.Version)
 	return true, res.Version, nil
 }
 
-func (h *AssetHandler) applyDesktopOTABundle(ctx context.Context, pending *pendingDesktopOTA) error {
+func (h *AssetHandler) applyPendingLocked(ctx context.Context, force bool) error {
+	pending := h.pendingOTA
 	if pending == nil {
 		return nil
 	}
-	h.otaApplyMu.Lock()
-	defer h.otaApplyMu.Unlock()
-
-	if h.applyServerOTA != nil && strings.TrimSpace(pending.serverEntry) != "" {
-		if err := h.applyServerOTA(ctx, pending.serverDir, pending.serverEntry, pending.version); err != nil {
-			return err
-		}
+	if !force && h.updater.RunningTasksCount() > 0 {
+		h.updater.SetOTA("waiting", pending.version)
+		return nil
 	}
-	h.mu.Lock()
-	if h.pendingOTA == pending {
-		h.pendingOTA = nil
+	h.updater.SetOTA("applying", pending.version)
+	if err := h.applyServerOTA(ctx, pending.serverDir, pending.serverEntry, pending.version); err != nil {
+		h.updater.SetOTA("error", pending.version)
+		return err
 	}
-	h.mu.Unlock()
-	h.ApplyWebOTA(pending.webDir, pending.version)
+	if !h.ApplyWebOTA(pending.webDir, pending.version) {
+		h.updater.SetOTA("error", pending.version)
+		return errors.New("cannot activate web OTA")
+	}
+	h.pendingOTA = nil
 	return nil
 }
 
-func (h *AssetHandler) hasPendingDesktopOTA() bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return h.pendingOTA != nil
-}
-
-func (h *AssetHandler) tryApplyPendingDesktopOTA() {
-	if h == nil {
-		return
+func (h *AssetHandler) applyPendingOTA(expected string) bool {
+	h.otaApplyMu.Lock()
+	defer h.otaApplyMu.Unlock()
+	if h.pendingOTA == nil || (expected != "" && h.pendingOTA.version != expected) {
+		return false
 	}
-	if h.updater != nil && h.updater.RunningTasksCount() > 0 {
-		return
-	}
-	h.mu.RLock()
-	pending := h.pendingOTA
-	h.mu.RUnlock()
-	if pending == nil {
-		return
-	}
-	_ = h.applyDesktopOTABundle(h.updaterCtx, pending)
+	return h.applyPendingLocked(h.updaterCtx, expected != "") == nil
 }
 
 func (h *AssetHandler) runWebOTALoop(ctx context.Context, initialDelay time.Duration, checkInterval time.Duration) {
@@ -1442,8 +1437,8 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		if h.updater != nil {
 			h.updater.SetRunningTasksCount(len(req.Tasks))
 		}
-		if len(req.Tasks) == 0 && h.hasPendingDesktopOTA() {
-			go h.tryApplyPendingDesktopOTA()
+		if len(req.Tasks) == 0 && h.webOTA != nil {
+			go h.applyPendingOTA("")
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
@@ -1783,12 +1778,22 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, h.updater.SetChannel(r.Context(), "latest"))
 
 	case "checkForUpdate":
-		if h.webOTA != nil && h.devURL == "" {
-			go func() {
-				_, _, _ = h.CheckWebOTA(h.updaterCtx)
-			}()
+		if h.beginOTACheck() {
+			go func() { _, _, _ = h.finishOTACheck(h.updaterCtx) }()
 		}
-		writeJSON(w, http.StatusOK, h.updater.CheckForUpdate(r.Context()))
+		result := h.updater.CheckForUpdate(r.Context())
+		result.State = h.updater.State()
+		writeJSON(w, http.StatusOK, result)
+
+	case "applyPendingOTA":
+		var req struct {
+			ExpectedVersion string `json:"expectedVersion"`
+		}
+		if decodeOptionalJSON(body, &req) != nil || req.ExpectedVersion == "" {
+			writeJSONError(w, http.StatusBadRequest, "expected OTA version required")
+			return
+		}
+		writeJSON(w, http.StatusOK, h.applyPendingOTA(req.ExpectedVersion))
 
 	case "downloadUpdate":
 		writeJSON(w, http.StatusOK, h.updater.DownloadUpdate(r.Context()))

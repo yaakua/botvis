@@ -13,7 +13,6 @@ import { resolveThreadAttentionPriorityRank } from "./threadAttentionBadge.ts";
 export type SessionTimeRange = OrchestrationV2SessionTimeRange;
 
 export const DEFAULT_SESSION_TIME_RANGE: SessionTimeRange = "3d";
-export const DEFAULT_SESSION_PAGE_SIZE = 25;
 
 export const SESSION_TIME_RANGE_OPTIONS: ReadonlyArray<{
   readonly value: SessionTimeRange;

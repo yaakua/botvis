@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
   CopyIcon,
@@ -70,6 +70,7 @@ export function RemoteRelayCard({
   readonly environmentId?: EnvironmentId | null | undefined;
 } = {}) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const activeHostEnvironmentId = useResolvedActiveHostEnvironmentId();
   const targetEnvironmentId =
@@ -304,7 +305,7 @@ export function RemoteRelayCard({
     }
   };
 
-  const badge = resolveRelayConnectionBadge(status);
+  const badge = resolveRelayConnectionBadge(status, resolveMessage);
   const sortedNodes = sortRelayNodes(status?.nodes ?? [], status?.activeNode?.id);
   const activeRegion = status?.selectedRegion ?? status?.activeNode?.region ?? null;
   const qrValue = pairing?.qrPayload || pairing?.pairingUrl || "";
@@ -487,7 +488,7 @@ export function RemoteRelayCard({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate text-xs font-medium text-foreground">
-                          {resolveRelayRegionLabel(node.region, node.label)}
+                          {resolveRelayRegionLabel(node.region, node.label, resolveMessage)}
                         </span>
                         {isSelected ? <CheckIcon className="size-3 shrink-0 text-primary" /> : null}
                       </div>
@@ -501,7 +502,7 @@ export function RemoteRelayCard({
                         latencyToneClassName(tone),
                       )}
                     >
-                      {formatRelayLatency(node.latencyMs, node.status)}
+                      {formatRelayLatency(node.latencyMs, node.status, resolveMessage)}
                     </span>
                   </button>
                 );

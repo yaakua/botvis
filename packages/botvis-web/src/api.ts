@@ -28,6 +28,7 @@ import {
   BotAssetRelayInput,
   BotAssetRelayResult,
   BotAssetUpdatePatch,
+  BotAppInstallChannel,
   BotChoiceSelectionMode,
   ChatGptDotBindingWithRuntime,
   ChatGptDotMessagesResponse,
@@ -254,11 +255,25 @@ import {
   AppIssueStatus,
   AppTelemetryPrivacyState,
   DeveloperAppAnalyticsResponse,
+  DeveloperAppVersionsResponse,
+  DeveloperAppWorkspaceStatus,
   DeveloperErrorReportSample,
   DeveloperIssueDetailResponse,
   DeveloperIssuePatchInput,
   DeveloperIssuesListResponse,
   DeveloperOverviewResponse,
+  DeveloperWorkspaceBundlePreview,
+  DeveloperWorkspaceCheckoutInput,
+  DeveloperWorkspaceCheckoutResult,
+  DeveloperWorkspaceRelinkInput,
+  DeveloperWorkspaceRelinkResult,
+  DeveloperWorkspaceSyncInput,
+  DeveloperWorkspaceSyncResult,
+  SandboxEnvironmentInstance,
+  SandboxRuntimeBannerInfo,
+  SideloadSandboxAppInput,
+  SideloadSandboxAppResult,
+  StartSandboxEnvironmentInput,
   VaultImportStrategy,
 } from "@botvis/contracts";
 
@@ -982,6 +997,15 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     packLogicalKey: typeof raw.packLogicalKey === "string" ? raw.packLogicalKey : null,
     packUpstreamRemoved: Boolean(raw.packUpstreamRemoved),
     protectionMode: raw.protectionMode === "store_protected" ? "store_protected" : "local_share",
+    ...(raw.appInstallChannel === "store_prod" || raw.appInstallChannel === "dev_local"
+      ? { appInstallChannel: raw.appInstallChannel as BotAppInstallChannel }
+      : {}),
+    ...(typeof raw.devSourceSlug === "string" && raw.devSourceSlug.trim()
+      ? { devSourceSlug: raw.devSourceSlug.trim() }
+      : {}),
+    ...(typeof raw.devBuildVersion === "string" && raw.devBuildVersion.trim()
+      ? { devBuildVersion: raw.devBuildVersion.trim() }
+      : {}),
     publisherType:
       raw.publisherType === "official" || raw.publisherType === "developer"
         ? raw.publisherType
@@ -4302,6 +4326,141 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         { method: "PATCH", body: patch },
       );
       return res.issue;
+    },
+
+    async listDeveloperAppVersions(listingId: string): Promise<DeveloperAppVersionsResponse> {
+      return request<DeveloperAppVersionsResponse>(
+        fillRoute(BOTVIS_HTTP_ROUTES.botStoreDeveloperAppVersions, { listingId }),
+      );
+    },
+
+    async listDeveloperWorkspaces(): Promise<DeveloperAppWorkspaceStatus[]> {
+      const raw = await request<unknown>(BOTVIS_HTTP_ROUTES.developerWorkspaces);
+      return unwrapArray<DeveloperAppWorkspaceStatus>(raw, "workspaces");
+    },
+
+    async getDeveloperWorkspace(slug: string): Promise<DeveloperAppWorkspaceStatus> {
+      const raw = await request<
+        { workspace?: DeveloperAppWorkspaceStatus } & Record<string, unknown>
+      >(fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceBySlug, { slug }));
+      return (raw.workspace ?? raw) as DeveloperAppWorkspaceStatus;
+    },
+
+    async syncDeveloperWorkspace(
+      slug: string,
+      input?: DeveloperWorkspaceSyncInput,
+    ): Promise<DeveloperWorkspaceSyncResult> {
+      return request<DeveloperWorkspaceSyncResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceSync, { slug }),
+        { method: "POST", body: input ?? {} },
+      );
+    },
+
+    async relinkDeveloperWorkspace(
+      slug: string,
+      input: Omit<DeveloperWorkspaceRelinkInput, "slug"> & { readonly slug?: string | undefined },
+    ): Promise<DeveloperWorkspaceRelinkResult> {
+      return request<DeveloperWorkspaceRelinkResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceRelink, { slug }),
+        { method: "POST", body: { ...input, slug: input.slug ?? slug } },
+      );
+    },
+
+    async checkoutDeveloperWorkspace(
+      slug: string,
+      input: Omit<DeveloperWorkspaceCheckoutInput, "slug"> & { readonly slug?: string | undefined },
+    ): Promise<DeveloperWorkspaceCheckoutResult> {
+      return request<DeveloperWorkspaceCheckoutResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceCheckout, { slug }),
+        { method: "POST", body: { ...input, slug: input.slug ?? slug } },
+      );
+    },
+
+    async previewDeveloperWorkspaceBundles(
+      slug: string,
+      version?: string,
+    ): Promise<DeveloperWorkspaceBundlePreview> {
+      const raw = await request<
+        { preview?: DeveloperWorkspaceBundlePreview } & Record<string, unknown>
+      >(fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceBundlePreview, { slug }), {
+        method: "POST",
+        body: version ? { version } : {},
+      });
+      return (raw.preview ?? raw) as DeveloperWorkspaceBundlePreview;
+    },
+
+    async retryDeveloperWorkspaceArtifacts(slug: string): Promise<{
+      readonly ok: boolean;
+      readonly workspace?: DeveloperAppWorkspaceStatus | undefined;
+      readonly error?: string | undefined;
+      readonly pendingRetry?: boolean | undefined;
+      readonly secretFindings?: DeveloperWorkspaceBundlePreview["secretFindings"] | undefined;
+    }> {
+      return request(fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceRetryArtifacts, { slug }), {
+        method: "POST",
+        body: {},
+      });
+    },
+
+    async listDeveloperSandboxes(): Promise<SandboxEnvironmentInstance[]> {
+      const raw = await request<unknown>(BOTVIS_HTTP_ROUTES.developerSandboxes);
+      return unwrapArray<SandboxEnvironmentInstance>(raw, "sandboxes");
+    },
+
+    async startDeveloperSandbox(
+      input: StartSandboxEnvironmentInput,
+    ): Promise<SandboxEnvironmentInstance> {
+      const raw = await request<{ sandbox?: SandboxEnvironmentInstance } & Record<string, unknown>>(
+        BOTVIS_HTTP_ROUTES.developerSandboxes,
+        { method: "POST", body: input },
+      );
+      return (raw.sandbox ?? raw) as SandboxEnvironmentInstance;
+    },
+
+    async stopDeveloperSandbox(sandboxId: string): Promise<SandboxEnvironmentInstance> {
+      const raw = await request<{ sandbox?: SandboxEnvironmentInstance } & Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerSandboxStop, { sandboxId }),
+        { method: "POST", body: {} },
+      );
+      return (raw.sandbox ?? raw) as SandboxEnvironmentInstance;
+    },
+
+    async resetDeveloperSandbox(sandboxId: string): Promise<SandboxEnvironmentInstance> {
+      const raw = await request<{ sandbox?: SandboxEnvironmentInstance } & Record<string, unknown>>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerSandboxReset, { sandboxId }),
+        { method: "POST", body: {} },
+      );
+      return (raw.sandbox ?? raw) as SandboxEnvironmentInstance;
+    },
+
+    async destroyDeveloperSandbox(sandboxId: string): Promise<{ readonly ok: boolean }> {
+      return request<{ readonly ok: boolean }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerSandboxById, { sandboxId }),
+        { method: "DELETE" },
+      );
+    },
+
+    async issueDeveloperSandboxOpenUrl(
+      sandboxId: string,
+    ): Promise<{ readonly url: string; readonly expiresAt?: string | null | undefined }> {
+      return request<{ readonly url: string; readonly expiresAt?: string | null | undefined }>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerSandboxOpenUrl, { sandboxId }),
+        { method: "POST", body: {} },
+      );
+    },
+
+    async sideloadDeveloperSandboxApp(
+      sandboxId: string,
+      input: SideloadSandboxAppInput,
+    ): Promise<SideloadSandboxAppResult> {
+      return request<SideloadSandboxAppResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerSandboxSideload, { sandboxId }),
+        { method: "POST", body: input },
+      );
+    },
+
+    async getSandboxRuntimeInfo(): Promise<SandboxRuntimeBannerInfo> {
+      return request<SandboxRuntimeBannerInfo>(BOTVIS_HTTP_ROUTES.developerSandboxRuntimeInfo);
     },
 
     async submitFeedback(input: BotvisFeedbackCreateInput): Promise<BotvisFeedbackItem> {

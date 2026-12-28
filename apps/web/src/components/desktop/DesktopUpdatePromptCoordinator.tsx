@@ -6,12 +6,16 @@ import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { useVisibleThreadShells } from "../../state/entities";
 import {
   formatDesktopUpdateInstallDetail,
+  desktopOTA,
+  describeDesktopOTA,
+  desktopOTATaskCount,
   getDesktopUpdateManualDownloadUrl,
   getDesktopUpdateReleaseUrl,
   normalizeDesktopUpdateProgressPercent,
 } from "../desktopUpdate.logic";
 import {
   ManualDownloadLink,
+  confirmDesktopOTA,
   openDesktopUpdateManualDownload,
   ReleaseNotesLink,
 } from "../desktopUpdate.toast";
@@ -26,7 +30,7 @@ import {
   writeUpdatePromptSnooze,
 } from "./desktopUpdatePrompt.logic";
 
-type UpdateToastKind = "installing" | "install" | "download" | "download-failed";
+type UpdateToastKind = "ota" | "installing" | "install" | "download" | "download-failed";
 
 interface ActiveUpdateToast {
   readonly toastId: ReturnType<typeof toastManager.add>;
@@ -165,6 +169,51 @@ export function DesktopUpdatePromptCoordinator() {
               downloadedVersion: currentState.downloadedVersion ?? installingVersion,
             }
           : currentState;
+
+      const ota = desktopOTA(effectiveState);
+      if (ota?.phase === "waiting" || ota?.phase === "error") {
+        const key = "ota:" + ota.phase + ":" + ota.version;
+        const active = activeToastRef.current;
+        const description =
+          ota.phase === "waiting" ? desktopOTATaskCount(ota.runningTasks, messages) : undefined;
+        if (active?.progressKey === key) {
+          toastManager.update(active.toastId, { description });
+          return;
+        }
+        closeActiveToast(activeToastRef);
+        if (notifiedKeysRef.current.has(key)) return;
+        notifiedKeysRef.current.add(key);
+        const toastId = toastManager.add(
+          stackedThreadToast({
+            type: ota.phase === "waiting" ? "info" : "warning",
+            title: describeDesktopOTA(ota, messages),
+            description,
+            timeout: 0,
+            actionProps: {
+              children: ota.phase === "waiting" ? gt("Update now") : gt("Retry"),
+              onClick: () => {
+                closeActiveToast(activeToastRef);
+                if (ota.phase === "waiting") void confirmDesktopOTA(ota.version);
+                else
+                  void window.desktopBridge
+                    ?.checkForUpdate()
+                    .catch(() =>
+                      toastManager.add({ type: "error", title: gt("Could not check for updates") }),
+                    );
+              },
+            },
+            data: {
+              dismissAfterVisibleMs: UPDATE_NOTICE_VISIBLE_MS,
+              hideCopyButton: true,
+              onClose: () => {
+                if (activeToastRef.current?.toastId === toastId) activeToastRef.current = null;
+              },
+            },
+          }),
+        );
+        activeToastRef.current = { toastId, kind: "ota", version: ota.version, progressKey: key };
+        return;
+      }
 
       const rawTarget = resolveDesktopUpdatePrompt({
         state: effectiveState,

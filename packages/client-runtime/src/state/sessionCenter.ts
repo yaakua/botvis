@@ -1,9 +1,7 @@
 import * as DateTime from "effect/DateTime";
 
-export type SessionCenterDisplayMode = "status_bar" | "inline" | "hidden";
 export type SessionCenterStatusFilter = "all" | "attention" | "running" | "unread";
-export const sessionCenterShortcuts = ["recent", "project", "tasks"] as const;
-export const sessionCenterGroups = [...sessionCenterShortcuts, "bot"] as const;
+export const sessionCenterGroups = ["recent", "project", "tasks", "bot"] as const;
 export type SessionCenterGroupingMode = (typeof sessionCenterGroups)[number];
 
 export function sessionCenterLabels(t: (en: string, zh: string) => string) {
@@ -146,23 +144,6 @@ export const SESSION_CENTER_GROUP_MAX_LIMIT = 15;
 export const ALL_SESSIONS_DEFAULT_PAGE_SIZE = 20;
 export const ALL_SESSIONS_PAGE_SIZE_OPTIONS = [20, 50, 100] as const;
 const DEFAULT_READ_LIMIT = SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT;
-
-export function resolveSessionCenterDisplayMode(input: {
-  readonly sessionCenterMode?: string | null | undefined;
-  readonly recentSessionsEnabled?: boolean | null | undefined;
-}): SessionCenterDisplayMode {
-  if (
-    input.sessionCenterMode === "status_bar" ||
-    input.sessionCenterMode === "inline" ||
-    input.sessionCenterMode === "hidden"
-  ) {
-    return input.sessionCenterMode;
-  }
-  if (input.recentSessionsEnabled === false) {
-    return "hidden";
-  }
-  return "status_bar";
-}
 
 function isInternalBotvisProject(project: SessionCenterProjectLike): boolean {
   if (project.id === BOTVIS_CHAT_PROJECT_ID) return true;

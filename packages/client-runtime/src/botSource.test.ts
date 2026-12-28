@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_BOT_PROFILE_ID,
+  isDevLocalAiApp,
   isStoreInstalledAiApp,
   resolveBotOriginKind,
 } from "./botSource.ts";
@@ -66,5 +67,62 @@ describe("botSource", () => {
         tags: ["pack:video-studio"],
       }),
     ).toBe(true);
+  });
+
+  it("classifies locally sideloaded dev builds and excludes them from store badges", () => {
+    expect(isDevLocalAiApp(null)).toBe(false);
+    expect(isDevLocalAiApp({ id: "bot-ops", appInstallChannel: "store_prod" })).toBe(false);
+    expect(isDevLocalAiApp({ id: "bot-ops", packInstanceId: "store:my-app" })).toBe(false);
+    expect(isDevLocalAiApp({ id: "bot-ops", tags: ["channel:store_prod"] })).toBe(false);
+
+    // Built-in default Botvis Bot is never classified as a dev-local AI app.
+    expect(
+      isDevLocalAiApp({
+        id: DEFAULT_BOT_PROFILE_ID,
+        appInstallChannel: "dev_local",
+        packInstanceId: "dev:my-app",
+        tags: ["channel:dev_local"],
+      }),
+    ).toBe(false);
+    expect(
+      isDevLocalAiApp({
+        id: `  ${DEFAULT_BOT_PROFILE_ID}  `,
+        appInstallChannel: "dev_local",
+      }),
+    ).toBe(false);
+    expect(
+      isStoreInstalledAiApp({
+        id: DEFAULT_BOT_PROFILE_ID,
+        appInstallChannel: "dev_local",
+      }),
+    ).toBe(false);
+
+    // appInstallChannel === "dev_local" takes precedence over store markers.
+    const byChannel = {
+      id: "dev_my-app_main",
+      appInstallChannel: "dev_local",
+      protectionMode: "store_protected",
+      publisherType: "developer",
+      tags: ["store:my-app"],
+    };
+    expect(isDevLocalAiApp(byChannel)).toBe(true);
+    expect(isStoreInstalledAiApp(byChannel)).toBe(false);
+
+    // packInstanceId prefix "dev:" (trimmed) marks dev-local and suppresses store badge.
+    const byPackInstance = {
+      id: "dev_my-app_worker",
+      packInstanceId: "  dev:my-app  ",
+    };
+    expect(isDevLocalAiApp(byPackInstance)).toBe(true);
+    expect(isStoreInstalledAiApp(byPackInstance)).toBe(false);
+
+    // Tag "channel:dev_local" (trimmed, case-insensitive) marks dev-local and suppresses store badge.
+    const byTag = {
+      id: "dev_my-app_reviewer",
+      tags: ["pack:my-app", "  Channel:Dev_Local  "],
+      publisherType: "official",
+    };
+    expect(isDevLocalAiApp(byTag)).toBe(true);
+    expect(isStoreInstalledAiApp(byTag)).toBe(false);
   });
 });

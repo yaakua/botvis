@@ -6,6 +6,9 @@ import { APP_BASE_NAME } from "../branding";
 import type { UpdateEverythingRun } from "../components/sidebar/updateEverything.logic";
 import {
   composeDesktopUpdateDownloadDetail,
+  desktopOTA,
+  describeDesktopOTA,
+  desktopOTATaskCount,
   getDesktopUpdateDisabledReason,
   getDesktopUpdateDownloadedVersion,
   type DesktopUpdateButtonAction,
@@ -111,14 +114,15 @@ export function resolveSidebarUpdateSignal({
   hasOtherUpdates,
   running,
 }: {
-  readonly state: Pick<DesktopUpdateState, "status" | "downloadPercent"> | null;
+  readonly state: Pick<DesktopUpdateState, "status" | "downloadPercent" | "ota"> | null;
   readonly action: DesktopUpdateButtonAction;
   /** Servers or provider CLIs that Update everything would update. */
   readonly hasOtherUpdates: boolean;
   readonly running: boolean;
 }): SidebarUpdateSignal {
   if (running) return { kind: "none" };
-  if (state?.status === "downloading") {
+  if (action === "none" && state?.ota?.phase === "waiting") return { kind: "ready" };
+  if (state?.status === "downloading" || state?.ota?.phase === "downloading") {
     return { kind: "downloading", percent: state.downloadPercent };
   }
   if (action === "install") return { kind: "ready" };
@@ -213,6 +217,28 @@ export function describeAppUpdateCard(
   clientLabel?: string | null,
 ): AppUpdateCard | null {
   if (getDesktopUpdateDisabledReason(state)) return null;
+  const ota = desktopOTA(state);
+  if (ota?.phase === "waiting")
+    return {
+      kind: "ready",
+      title: describeDesktopOTA(ota),
+      detail: desktopOTATaskCount(ota.runningTasks),
+      action: "install",
+    };
+  if (ota?.phase === "error")
+    return {
+      kind: "failed",
+      title: gt("Update failed"),
+      detail: describeDesktopOTA(ota),
+      action: "check",
+    };
+  if (ota?.phase === "downloading" || ota?.phase === "applying")
+    return {
+      kind: "downloading",
+      title: describeDesktopOTA(ota),
+      detail: clientLabel ?? APP_BASE_NAME,
+      action: null,
+    };
   const downloadedVersion = getDesktopUpdateDownloadedVersion(state);
   const version =
     downloadedVersion ?? gt("update", { $context: "stands in for an unknown version number" });

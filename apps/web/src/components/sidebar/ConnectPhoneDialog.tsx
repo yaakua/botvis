@@ -1,5 +1,5 @@
 import { type EnvironmentId } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
   CopyIcon,
@@ -84,6 +84,7 @@ function ConnectPhoneDialogContent({
   onOpenRelaySettings,
 }: ConnectPhoneDialogProps) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const [lastCopiedKind, setLastCopiedKind] = useState<"code" | "url" | null>(null);
 
   const {
@@ -118,7 +119,7 @@ function ConnectPhoneDialogContent({
   };
 
   const qrValue = pairing?.qrPayload || pairing?.pairingUrl || "";
-  const relayBadge = relayStatus ? resolveRelayConnectionBadge(relayStatus) : null;
+  const relayBadge = relayStatus ? resolveRelayConnectionBadge(relayStatus, resolveMessage) : null;
 
   return (
     <DialogPopup className="max-w-md" data-testid="connect-phone-dialog">

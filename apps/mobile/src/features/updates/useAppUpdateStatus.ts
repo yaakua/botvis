@@ -12,13 +12,19 @@ export function useAppUpdateStatus() {
   const status = getAppUpdateStatus(isAppUpdateCheckAvailable(), update);
   const progress = clampProgress(update.downloadProgress);
   const percent = progress === undefined ? null : Math.round(progress * 100);
+  const manifest = update.downloadedUpdate?.manifest;
+  const targetVersion =
+    manifest && "extra" in manifest ? manifest.extra?.expoClient?.version : undefined;
   const labels = {
     disabled: gt("Updates unavailable"),
     idle: gt("Not checked yet"),
     checking: gt("Checking…"),
     downloading: percent === null ? gt("Downloading…") : gt("Downloading {percent}%", { percent }),
     restarting: gt("Restarting…"),
-    ready: gt("Update ready"),
+    ready:
+      typeof targetVersion === "string" && targetVersion.trim()
+        ? gt("Update {version} ready to install", { version: targetVersion })
+        : gt("Update ready"),
     failed: gt("Update failed"),
     available: gt("Update available"),
     current: gt("OTA updates are current"),

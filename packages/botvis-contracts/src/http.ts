@@ -76,6 +76,24 @@ export const BOTVIS_HTTP_ROUTES = {
   botStoreDeveloperAppIssues: `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/:listingId/issues`,
   botStoreDeveloperAppIssueDetail: `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/:listingId/issues/:groupId`,
   botStoreDeveloperAppIssueReportSample: `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/:listingId/issues/:groupId/reports/:reportId`,
+  botStoreDeveloperAppVersions: `${BOTVIS_HTTP_BASE_PATH}/bot-store/developer/apps/:listingId/versions`,
+
+  // Developer Source Workspaces & Isolated Sandbox Environments
+  developerWorkspaces: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces`,
+  developerWorkspaceBySlug: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug`,
+  developerWorkspaceSync: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/sync`,
+  developerWorkspaceRelink: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/relink`,
+  developerWorkspaceCheckout: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/checkout`,
+  developerWorkspaceBundlePreview: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/bundle-preview`,
+  developerWorkspaceRetryArtifacts: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/retry-artifacts`,
+  developerSandboxes: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes`,
+  developerSandboxById: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/:sandboxId`,
+  developerSandboxOpenUrl: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/:sandboxId/open-url`,
+  developerSandboxStop: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/:sandboxId/stop`,
+  developerSandboxReset: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/:sandboxId/reset`,
+  developerSandboxSideload: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/:sandboxId/sideload`,
+  developerSandboxReceiveSideload: `${BOTVIS_HTTP_BASE_PATH}/developer/sandbox-runtime/receive-sideload`,
+  developerSandboxRuntimeInfo: `${BOTVIS_HTTP_BASE_PATH}/developer/sandbox-runtime/info`,
 
   // Bot Pack v2 Engine (B1-B5): Preflight, Install, 3-Way Semantic Update, Rollback, Detach, Smoke Test, Uninstall, Export/Import
   botPacks: `${BOTVIS_HTTP_BASE_PATH}/packs`,

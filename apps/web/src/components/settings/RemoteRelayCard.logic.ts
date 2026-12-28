@@ -1,3 +1,7 @@
+import { msg } from "gt-react";
+
+import { m, type MessageResolver } from "../../i18n/messages";
+
 export type RemoteRelayMode = "auto" | "manual";
 
 export type RemoteRelayNodeStatus =
@@ -51,9 +55,9 @@ const REGION_PRIORITY: Readonly<Record<string, number>> = {
 };
 
 const DEFAULT_REGION_LABELS: Readonly<Record<string, string>> = {
-  cn: "中国 (CN)",
-  hk: "香港 (HK)",
-  global: "海外 (Global)",
+  cn: msg("Mainland China (CN)"),
+  hk: msg("Hong Kong (HK)"),
+  global: msg("Global"),
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -92,11 +96,17 @@ function parseRelayNode(raw: unknown): RemoteRelayNode | null {
   };
 }
 
-export function resolveRelayRegionLabel(region: string, fallbackLabel?: string | null): string {
+export function resolveRelayRegionLabel(
+  region: string,
+  fallbackLabel?: string | null,
+  resolve: MessageResolver = m,
+): string {
   const trimmedFallback = fallbackLabel?.trim();
   if (trimmedFallback) return trimmedFallback;
   const normalized = region.trim().toLowerCase();
-  return DEFAULT_REGION_LABELS[normalized] ?? (region.trim() || "Custom");
+  const defaultLabel = DEFAULT_REGION_LABELS[normalized];
+  if (defaultLabel) return resolve(defaultLabel);
+  return region.trim() || resolve(msg("Custom"));
 }
 
 export function parseRemoteRelayStatus(raw: unknown): RemoteRelayStatus | null {
@@ -201,10 +211,7 @@ export function sortRelayNodes(
   });
 }
 
-export function classifyRelayLatency(
-  latencyMs: number | null,
-  status: string,
-): RelayLatencyTone {
+export function classifyRelayLatency(latencyMs: number | null, status: string): RelayLatencyTone {
   const normalized = status.toLowerCase();
   if (
     normalized === "offline" ||
@@ -220,10 +227,14 @@ export function classifyRelayLatency(
   return "slow";
 }
 
-export function formatRelayLatency(latencyMs: number | null, status: string): string {
+export function formatRelayLatency(
+  latencyMs: number | null,
+  status: string,
+  resolve: MessageResolver = m,
+): string {
   const normalized = status.toLowerCase();
   if (normalized === "offline" || normalized === "error" || normalized === "unreachable") {
-    return "离线";
+    return resolve(msg("Offline"));
   }
   if (latencyMs === null || latencyMs < 0) {
     return "--";
@@ -233,17 +244,18 @@ export function formatRelayLatency(latencyMs: number | null, status: string): st
 
 export function resolveRelayConnectionBadge(
   status: RemoteRelayStatus | null,
+  resolve: MessageResolver = m,
 ): RelayConnectionBadge {
   if (!status || !status.enabled) {
-    return { tone: "idle", label: "未启用" };
+    return { tone: "idle", label: resolve(msg("Disabled")) };
   }
   if (status.error && !status.connected) {
-    return { tone: "error", label: "连接异常" };
+    return { tone: "error", label: resolve(msg("Connection error")) };
   }
   if (status.connected) {
-    return { tone: "connected", label: "已连接" };
+    return { tone: "connected", label: resolve(msg("Connected")) };
   }
-  return { tone: "connecting", label: "连接中" };
+  return { tone: "connecting", label: resolve(msg("Connecting")) };
 }
 
 export function formatPairingCodeDisplay(code: string): string {

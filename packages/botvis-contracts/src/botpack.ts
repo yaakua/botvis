@@ -1,6 +1,7 @@
 import type { DataModel, DataBindings } from "./data-hub.ts";
 import type { BotUiSurfaceConfig, ManagedSystem } from "./os-platform.ts";
 import type {
+  BotAppInstallChannel,
   BotCapabilityModelOverrides,
   BotMemoryCategory,
   BotProfile,
@@ -329,6 +330,7 @@ export interface BotPackLockRecord {
   readonly installedAt: string;
   readonly updatedAt: string;
   readonly detached: boolean;
+  readonly installChannel?: BotAppInstallChannel | undefined;
   readonly protectionMode?: BotPackProtectionMode | undefined;
   readonly publisherType?: BotPackPublisherType | null | undefined;
   readonly licenseType?: string | null | undefined;

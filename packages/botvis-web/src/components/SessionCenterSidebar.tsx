@@ -1,6 +1,6 @@
 import { ProjectFavicon } from "~/components/ProjectFavicon";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
-import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -247,6 +247,7 @@ function SessionRowItem({
               state="idle"
               size={20}
               decorative
+              devApp={isDevLocalAiApp(identity.bot)}
               storeApp={isStoreInstalledAiApp(identity.bot)}
             />
           ) : identity?.project?.rawEnvironmentProject ? (
@@ -372,7 +373,6 @@ export function SessionCenterSidebar() {
     readViewportWidth,
   );
   const sidebarViewSwitcherEnabled = useClientSettings((s) => s.sidebarViewSwitcherEnabled);
-  const sidebarSessionCenterMode = useClientSettings((s) => s.sidebarSessionCenterMode);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -399,16 +399,13 @@ export function SessionCenterSidebar() {
         viewSwitcherEnabled: sidebarViewSwitcherEnabled,
       });
       const projectsTabHidden = !placement.bottomModes.includes("projects");
-      if (!projectsTabHidden && sidebarSessionCenterMode === "inline") {
-        return false;
-      }
       if (!projectsTabHidden && !state.open) {
         return false;
       }
       locateProjectInSessionCenter(`${target.environmentId}:${target.projectId}`);
       return true;
     });
-  }, [sidebarSessionCenterMode, sidebarViewSwitcherEnabled, state.open]);
+  }, [sidebarViewSwitcherEnabled, state.open]);
 
   // Escape clears search first; otherwise closes a temporary (unpinned) panel.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles Escape dismissal for the Session Center panel
@@ -888,6 +885,7 @@ export function SessionCenterSidebar() {
               state="idle"
               size={20}
               decorative
+              devApp={isDevLocalAiApp(bucket.bot)}
               storeApp={isStoreInstalledAiApp(bucket.bot)}
             />
             <span className="truncate text-[12.5px] font-semibold text-sidebar-foreground">

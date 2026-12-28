@@ -710,7 +710,7 @@ function NotificationsPanel({
   } else {
     const app = state ? describeAppUpdateCard(state, action, gt, localClientLabel) : null;
     if (state && app) {
-      if (action !== "none") pendingUpdates += 1;
+      if (app.action === "install" || action !== "none") pendingUpdates += 1;
       const runAction =
         app.action === "download"
           ? updates.download
@@ -742,13 +742,15 @@ function NotificationsPanel({
                   {app.kind === "failed"
                     ? gt("Retry")
                     : app.action === "install"
-                      ? gt("Restart")
+                      ? state.ota?.phase === "waiting"
+                        ? gt("Update now")
+                        : gt("Restart")
                       : gt("Download")}
                 </NotificationButton>
               ) : null
             }
             links={
-              app.action === "check" ? (
+              state.ota && action === "none" ? null : app.action === "check" ? (
                 <ManualDownloadButton state={state} />
               ) : (
                 <>

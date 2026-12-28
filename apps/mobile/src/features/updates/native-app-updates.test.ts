@@ -6,9 +6,11 @@ import {
   checkForNativeAppUpdate,
   compareNativeVersions,
   FALLBACK_RELEASE_MANIFEST_URL,
+  GOOGLE_PLAY_STORE_URL,
   installNativeAppUpdateChecks,
   IOS_APP_STORE_URL,
   IOS_ITUNES_LOOKUP_URL,
+  isGooglePlayAndroidBuild,
   MOBILE_NATIVE_MANIFEST_URL,
   nativeAppUpdateAtom,
   openNativeAppUpdate,
@@ -379,6 +381,51 @@ describe("installNativeAppUpdateChecks", () => {
       dependencies: makeDependencies({
         platform: "android",
         isChinaAndroid: true,
+        fetchImpl,
+      }),
+    });
+    expect(state.status).toBe("idle");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("disables external APK self-update checks on Google Play Android builds", async () => {
+    expect(
+      isGooglePlayAndroidBuild({
+        platform: "android",
+        extra: { androidDistribution: "play" },
+        env: {},
+      }),
+    ).toBe(true);
+    expect(
+      isGooglePlayAndroidBuild({
+        platform: "android",
+        extra: {},
+        env: { BOTVIS_ANDROID_DISTRIBUTION: "play" },
+      }),
+    ).toBe(true);
+    expect(
+      isGooglePlayAndroidBuild({
+        platform: "ios",
+        extra: { androidDistribution: "play" },
+        env: {},
+      }),
+    ).toBe(false);
+    expect(
+      isGooglePlayAndroidBuild({
+        platform: "android",
+        extra: {},
+        env: {},
+      }),
+    ).toBe(false);
+    expect(sanitizeTrustedUpdateUrl(GOOGLE_PLAY_STORE_URL)).toBe(GOOGLE_PLAY_STORE_URL);
+
+    const fetchImpl = vi.fn(async () => makeJsonResponse(200, {}));
+    const state = await checkForNativeAppUpdate({
+      force: true,
+      prompt: "always",
+      dependencies: makeDependencies({
+        platform: "android",
+        isGooglePlayAndroid: true,
         fetchImpl,
       }),
     });

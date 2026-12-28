@@ -115,6 +115,8 @@ describe("restoring V2 settings", () => {
       sidebarBotLayout: "list",
       sidebarSessionCenterMode: "hidden",
       sidebarRecentSessionsEnabled: false,
+      sidebarFooterSearchEnabled: false,
+      sidebarFooterCreateBotEnabled: false,
       sidebarHostSwitcherEnabled: true,
       sidebarViewSwitcherEnabled: true,
       sidebarHiddenViewModes: ["projects", "tasks"],
@@ -124,7 +126,8 @@ describe("restoring V2 settings", () => {
 
     expect(restore.changedSettingLabels).toEqual([
       "Bot list layout",
-      "Session Center",
+      "Show search at the bottom of the sidebar",
+      "Show the Create Bot button at the bottom of the sidebar",
       "Host switcher",
       "Bottom view tabs",
     ]);
@@ -132,8 +135,8 @@ describe("restoring V2 settings", () => {
 
     expect(state.update.mock.calls[0]?.[0]).toMatchObject({
       sidebarBotLayout: "hybrid",
-      sidebarSessionCenterMode: "status_bar",
-      sidebarRecentSessionsEnabled: true,
+      sidebarFooterSearchEnabled: true,
+      sidebarFooterCreateBotEnabled: true,
       sidebarHostSwitcherEnabled: false,
       sidebarViewSwitcherEnabled: false,
       sidebarHiddenViewModes: [],

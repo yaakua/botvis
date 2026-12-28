@@ -131,6 +131,7 @@ export function AddEnvironmentDialog({
   readonly showTrigger?: boolean;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const desktopBridge = window.desktopBridge;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -247,7 +248,7 @@ export function AddEnvironmentDialog({
     desktopBridge !== undefined && isConnectDirectionActive && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
-    useMessages(),
+    resolveMessage,
   );
   // The discovery atom is kept alive across dialog opens, so re-read SSH config
   // each time the SSH tab is shown; stale hosts stay visible while it refreshes.
@@ -715,7 +716,7 @@ export function AddEnvironmentDialog({
                 )}
               >
                 <div className="flex w-full items-center justify-between gap-1">
-                  <span className="text-xs font-medium">{node.label}</span>
+                  <span className="text-xs font-medium">{resolveMessage(node.label)}</span>
                   {isFastest ? (
                     <span className="rounded bg-primary/15 px-1 py-0.5 text-3xs font-medium text-primary">
                       {gt("Fastest")}
@@ -732,7 +733,7 @@ export function AddEnvironmentDialog({
                         : "text-destructive",
                   )}
                 >
-                  {formatClientRelayLatency(node)}
+                  {formatClientRelayLatency(node, resolveMessage)}
                 </span>
               </button>
             );
@@ -1048,7 +1049,7 @@ export function AddEnvironmentDialog({
   );
 
   const shareRelayBadge = sharePairingSession.relayStatus
-    ? resolveRelayConnectionBadge(sharePairingSession.relayStatus)
+    ? resolveRelayConnectionBadge(sharePairingSession.relayStatus, resolveMessage)
     : null;
 
   const renderShareThisComputerBody = () => {

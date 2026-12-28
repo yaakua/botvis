@@ -568,6 +568,9 @@ export interface BotProfile {
   protectionMode?: "local_share" | "store_protected" | undefined;
   publisherType?: "official" | "developer" | null | undefined;
   licenseType?: string | null | undefined;
+  appInstallChannel?: "store_prod" | "dev_local" | undefined;
+  devSourceSlug?: string | undefined;
+  devBuildVersion?: string | undefined;
   enabledConnectorSlots?: string[] | undefined;
   connectorBindings?: Record<string, BotConnectorSlotBinding> | undefined;
   capabilityModelOverrides?: BotCapabilityModelOverrides | undefined;

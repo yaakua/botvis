@@ -7,7 +7,6 @@ import {
 } from "../../compliance/cnCompliance";
 
 const DEFAULT_MARKETING_SITE_URL = "https://botvis.dev";
-const DEFAULT_PRIVACY_POLICY_URL = "https://7c99a98423.htmlurl.page";
 const APPLE_STANDARD_EULA_URL = "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
 
 function resolveMarketingSiteUrl(override: string | undefined): URL {
@@ -56,14 +55,14 @@ export function resolveLegalDocumentUrls(options?: {
   }
   if (platform === "android") {
     return {
-      legalUrl: DEFAULT_PRIVACY_POLICY_URL,
-      privacyPolicyUrl: DEFAULT_PRIVACY_POLICY_URL,
+      legalUrl: WEB_PRIVACY_POLICY_URL,
+      privacyPolicyUrl: WEB_PRIVACY_POLICY_URL,
       termsOfServiceUrl: WEB_TERMS_OF_SERVICE_URL,
     };
   }
   return {
-    legalUrl: DEFAULT_PRIVACY_POLICY_URL,
-    privacyPolicyUrl: DEFAULT_PRIVACY_POLICY_URL,
+    legalUrl: WEB_PRIVACY_POLICY_URL,
+    privacyPolicyUrl: WEB_PRIVACY_POLICY_URL,
     termsOfServiceUrl: APPLE_STANDARD_EULA_URL,
   };
 }
@@ -74,7 +73,6 @@ export const TERMS_OF_SERVICE_URL = resolvedLegalUrls.termsOfServiceUrl;
 export const LEGAL_URL = resolvedLegalUrls.legalUrl;
 
 const ALLOWED_LEGAL_DOCUMENT_URLS = [
-  DEFAULT_PRIVACY_POLICY_URL,
   APPLE_STANDARD_EULA_URL,
   WEB_PRIVACY_POLICY_URL,
   WEB_TERMS_OF_SERVICE_URL,

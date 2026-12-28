@@ -33,14 +33,7 @@ export function StoreShortcutIcon({ size }: { size: number }) {
   }, [id, isConnected]);
   return (
     <View pointerEvents="none">
-      <SymbolView name="storefront" size={size} tintColorClassName="accent-primary-text" />
-      <View className="absolute -bottom-1 -right-1">
-        <SymbolView
-          name={{ ios: "bolt.fill", android: "bolt" }}
-          size={11}
-          tintColorClassName="accent-amber-500"
-        />
-      </View>
+      <SymbolView name="storefront" size={size} tintColorClassName="accent-icon-muted" />
       {count > 0 ? (
         <View className="absolute -right-2 -top-2 min-w-3.5 items-center rounded-full bg-red-500 px-0.5">
           <Text className="text-[9px] font-t3-bold leading-[14px] text-white">

@@ -135,12 +135,19 @@ import {
   executeTaskHandoff,
 } from "./runtime-routing.ts";
 import { LocalAssetHubManager } from "./assetHubServer.ts";
+import { AppSourceWorkspaceService } from "./appSourceWorkspace.ts";
+import { packSingleSystemForCloudStore } from "./botvisOsPackEngine.ts";
 import { BusinessDatabaseService } from "./businessDatabase.ts";
 import { ChatGptDotService } from "./chatgptDotService.ts";
 import { CodexAudioGenService, type CodexAudioGenServiceDeps } from "./codexAudioGen.ts";
 import { ManagedSystemService } from "./managedSystems.ts";
 import { checkManagedSystemCommandGuard } from "./managedSystemGuard.ts";
 import { BotvisExternalMcpGateway } from "./mcpGateway/gatewayService.ts";
+import {
+  SandboxEnvironmentManager,
+  buildSideloadPayloadFromWorkspace,
+  type DevSideloadPayload,
+} from "./sandboxManager.ts";
 import { UiBundleManager } from "./uiBundleManager.ts";
 import { BOT_TEMPLATES, DEFAULT_BOT_ID, seedControlPlaneDefaults } from "./seed.ts";
 import { checkTemplateDependencies, installTemplateDependency } from "./templateDependencies.ts";
@@ -200,6 +207,8 @@ export class BotvisControlPlane {
   readonly feedback: BotvisFeedbackService;
   readonly appTelemetry: BotvisAppTelemetryService;
   readonly appDiagnostics: BotvisAppDiagnosticsService;
+  readonly appSourceWorkspace: AppSourceWorkspaceService;
+  readonly sandboxes: SandboxEnvironmentManager;
   readonly uiBundles: UiBundleManager;
   readonly businessDb: BusinessDatabaseService;
   readonly chatGptDot: ChatGptDotService;
@@ -287,6 +296,122 @@ export class BotvisControlPlane {
     this.feedback = new BotvisFeedbackService(this);
     this.appTelemetry = new BotvisAppTelemetryService(this);
     this.appDiagnostics = new BotvisAppDiagnosticsService(this);
+    this.appSourceWorkspace = new AppSourceWorkspaceService(this);
+    this.sandboxes = new SandboxEnvironmentManager({
+      hostDataDir: this.dataDirLayout.dataDir,
+      now: options.now,
+      buildSideloadPayload: (input): DevSideloadPayload => {
+        const ws = (() => {
+          try {
+            return this.appSourceWorkspace.getWorkspace(input.slug);
+          } catch {
+            return null;
+          }
+        })();
+        const candidateBotIds =
+          input.botIds && input.botIds.length > 0
+            ? [...input.botIds]
+            : ws?.linked
+              ? [...ws.linkedBotIds]
+              : [];
+        const liveBots = candidateBotIds
+          .map((botId) => this.store.getBot(botId))
+          .filter((b): b is BotProfile => Boolean(b));
+        if (liveBots.length === 0) {
+          return buildSideloadPayloadFromWorkspace(this.dataDirLayout.dataDir, input);
+        }
+        const versionLabel = input.versionLabel?.trim() || `${ws?.latestVersion || "0.1.0"}-dev`;
+        const managedSystems = liveBots.flatMap((bot) =>
+          this.managedSystems.listSystems({ botId: bot.id }).map((sys) =>
+            packSingleSystemForCloudStore(sys, {
+              ownerLogicalKey:
+                bot.packLogicalKey ||
+                (liveBots.length === 1 ? "primary" : bot.id.replace(/[^a-z0-9_]/gi, "_")),
+              version: versionLabel,
+            }),
+          ),
+        );
+        const members = liveBots.map((bot, idx) => {
+          const logicalKey =
+            bot.packLogicalKey || (liveBots.length === 1 ? "primary" : `member_${idx + 1}`);
+          const skills = this.store.governance.listBotSkills(bot.id).map((s) => ({
+            slug:
+              s.name
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]+/g, "-")
+                .replace(/^-+|-+$/g, "") || "skill",
+            name: s.name,
+            description: s.description || undefined,
+            content: s.content,
+          }));
+          const schedules = this.store.schedules.listSchedules(bot.id).map((sc) => ({
+            logicalKey: sc.id,
+            name: sc.name,
+            cron: sc.cron,
+            timezone: sc.timezone,
+            promptTemplate: sc.promptTemplate,
+          }));
+          const quickCommands = this.store.quickCommands
+            .listCommands({ botId: bot.id, scope: "bot" })
+            .map((qc) => ({
+              logicalKey: qc.id,
+              name: qc.name,
+              description: qc.description ?? undefined,
+              command: qc.command,
+              category: qc.category,
+              confirmBeforeRun: qc.confirmBeforeRun,
+            }));
+          return {
+            logicalKey,
+            name: bot.name,
+            customRoleLabel: bot.customRoleLabel ?? undefined,
+            avatar: bot.avatar ?? undefined,
+            description: bot.description ?? undefined,
+            instructions: bot.instructions ?? "",
+            chatIntro: bot.chatIntro ?? null,
+            starterPrompts: bot.starterPrompts ?? [],
+            skills,
+            schedules,
+            quickCommands,
+            capabilitySlotKeys: bot.enabledConnectorSlots ?? [],
+            toolWhitelist: bot.toolWhitelist ?? [],
+            suggestedTags: bot.tags ?? [],
+            ...(bot.uiSurface ? { uiSurface: bot.uiSurface } : {}),
+          };
+        });
+        return {
+          slug: input.slug,
+          versionLabel,
+          ...(managedSystems.length > 0 ? { managedSystems } : {}),
+          manifest: {
+            schemaVersion: 2,
+            slug: input.slug,
+            name: liveBots[0]!.name,
+            version: versionLabel,
+            description: liveBots[0]!.description || input.slug,
+            category: "general",
+            kind: members.length > 1 ? "cluster" : "single",
+            avatar: liveBots[0]!.avatar ?? "sparkles",
+            os: ["darwin", "win32", "linux"],
+            recommendedModelTier: "coding",
+            permissions: {
+              directories: [],
+              outboundDomains: [],
+              secrets: [],
+              connectors: [],
+              defaultPermissionMode: "approval_required",
+            },
+            capabilitySlots: [],
+            dependencies: [],
+            bots: members,
+            ...(managedSystems.length > 0 ? { embeddedSystems: managedSystems } : {}),
+            protectionMode: "local_share",
+            publisherType: "developer",
+          },
+        };
+      },
+    });
     this.uiBundles = new UiBundleManager({
       bundlesDir: this.dataDirLayout.uiBundlesDir,
       now: options.now,
@@ -908,6 +1033,9 @@ export class BotvisControlPlane {
     protectionMode?: BotProfile["protectionMode"] | undefined;
     publisherType?: BotProfile["publisherType"] | undefined;
     licenseType?: string | null | undefined;
+    appInstallChannel?: BotProfile["appInstallChannel"] | undefined;
+    devSourceSlug?: string | undefined;
+    devBuildVersion?: string | undefined;
     enabledConnectorSlots?: string[] | undefined;
     connectorBindings?: BotProfile["connectorBindings"] | undefined;
     capabilityModelOverrides?: BotProfile["capabilityModelOverrides"] | undefined;
@@ -964,6 +1092,11 @@ export class BotvisControlPlane {
       ...(input.protectionMode !== undefined ? { protectionMode: input.protectionMode } : {}),
       ...(input.publisherType !== undefined ? { publisherType: input.publisherType } : {}),
       ...(input.licenseType !== undefined ? { licenseType: input.licenseType } : {}),
+      ...(input.appInstallChannel !== undefined
+        ? { appInstallChannel: input.appInstallChannel }
+        : {}),
+      ...(input.devSourceSlug !== undefined ? { devSourceSlug: input.devSourceSlug } : {}),
+      ...(input.devBuildVersion !== undefined ? { devBuildVersion: input.devBuildVersion } : {}),
       ...(input.enabledConnectorSlots !== undefined
         ? { enabledConnectorSlots: input.enabledConnectorSlots }
         : {}),
@@ -2549,6 +2682,7 @@ export class BotvisControlPlane {
 
   close(): void {
     this.chatGptDot.dispose();
+    void this.sandboxes.closeAll().catch(() => undefined);
     void this.mcpGateway.dispose().catch(() => undefined);
     this.managedSystems.dispose();
     this.businessDb.stopAutoBackupScheduler();

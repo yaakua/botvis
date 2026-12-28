@@ -43,6 +43,9 @@ import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
   canCheckForUpdate,
+  desktopOTA,
+  describeDesktopOTA,
+  desktopOTATaskCount,
   formatDesktopUpdateDownloadDetail,
   formatDesktopUpdateInstallDetail,
   getDesktopUpdateButtonTooltip,
@@ -54,7 +57,10 @@ import {
   normalizeDesktopUpdateProgressPercent,
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
-import { openDesktopUpdateManualDownload } from "../../components/desktopUpdate.toast";
+import {
+  confirmDesktopOTA,
+  openDesktopUpdateManualDownload,
+} from "../../components/desktopUpdate.toast";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { isElectron } from "../../env";
@@ -295,6 +301,7 @@ function AboutVersionSection() {
   const gt = useGT();
   const messages = useMessages();
   const updateState = useDesktopUpdateState();
+  const ota = desktopOTA(updateState);
   const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
   const { environments } = useEnvironments();
@@ -349,6 +356,15 @@ function AboutVersionSection() {
     const bridge = window.desktopBridge;
     if (!bridge) return;
 
+    if (ota?.phase === "waiting") {
+      setIsUpdateActionPending(true);
+      try {
+        await confirmDesktopOTA(ota.version);
+      } finally {
+        setIsUpdateActionPending(false);
+      }
+      return;
+    }
     const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
 
     if (action === "download") {
@@ -423,8 +439,9 @@ function AboutVersionSection() {
 
   const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
   const buttonTooltip = updateState ? getDesktopUpdateButtonTooltip(updateState, messages) : null;
-  const buttonDisabled =
-    action === "none"
+  const buttonDisabled = ota
+    ? ota.phase !== "waiting" && ota.phase !== "error"
+    : action === "none"
       ? !canCheckForUpdate(updateState)
       : isDesktopUpdateButtonDisabled(updateState);
 
@@ -435,9 +452,17 @@ function AboutVersionSection() {
     // Off its track, "up to date" only means no switch is pending; Review moves it.
     ...(appOffTrack ? {} : { "up-to-date": gt("Up to Date") }),
   };
-  const buttonLabel = updateState?.installing
-    ? gt("Updating…")
-    : (actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt("Check for Updates"));
+  const buttonLabel = ota
+    ? {
+        checking: gt("Checking…"),
+        downloading: gt("Downloading…"),
+        waiting: gt("Update now"),
+        applying: gt("Updating…"),
+        error: gt("Retry"),
+      }[ota.phase]
+    : updateState?.installing
+      ? gt("Updating…")
+      : (actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt("Check for Updates"));
   const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(updateState);
   const showManualDownloadLink =
     hasDesktopBridge &&
@@ -535,7 +560,20 @@ function AboutVersionSection() {
       <SettingsRow
         id={setting("app-version").id}
         title={<AboutVersionTitle />}
-        description={description}
+        description={
+          ota ? (
+            <span role="status">
+              {describeDesktopOTA(ota, messages)}
+              {ota.phase === "waiting" ? (
+                <span className="block tabular-nums">
+                  {desktopOTATaskCount(ota.runningTasks, messages)}
+                </span>
+              ) : null}
+            </span>
+          ) : (
+            description
+          )
+        }
         managed={updatesDenial}
         control={
           <Tooltip>

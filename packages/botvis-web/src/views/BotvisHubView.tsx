@@ -11,7 +11,7 @@ import {
 } from "react";
 import { useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
-import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   getSilentScheduleConversationIds,
   subscribeSilentScheduleTargets,
@@ -1120,6 +1120,8 @@ function BotvisHubViewContent() {
               state={resolveBotCharacterState(activeBot)}
               active
               size={22}
+              devApp={isDevLocalAiApp(activeBot)}
+              devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isStoreInstalledAiApp(activeBot)}
               storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               decorative
@@ -1127,6 +1129,16 @@ function BotvisHubViewContent() {
             <span className="truncate text-[13px] font-semibold text-foreground">
               {activeBot.name}
             </span>
+            {isDevLocalAiApp(activeBot) ? (
+              <span
+                data-botvis-dev-app-pill=""
+                className="inline-flex shrink-0 items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] leading-none font-bold tracking-tight text-amber-800 dark:text-amber-200"
+              >
+                {activeBot.devBuildVersion
+                  ? `${t("DEV", "开发版")} · v${activeBot.devBuildVersion}`
+                  : t("DEV", "开发版")}
+              </span>
+            ) : null}
             {activeBotRoleLabel ? (
               <span className="hidden text-xs text-muted-foreground sm:inline">
                 {activeBotRoleLabel}

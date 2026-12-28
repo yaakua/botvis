@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -7,6 +8,7 @@ import {
   BoxesIcon,
   CheckCircle2Icon,
   ClockIcon,
+  Code2Icon,
   CpuIcon,
   DatabaseIcon,
   DownloadIcon,
@@ -201,6 +203,7 @@ export function BotStoreDetailPageView({
   onOpenGatewaySettings,
 }: BotStoreDetailPageViewProps) {
   const api = useBotvisApi();
+  const navigate = useNavigate();
   const locale = useBotvisLocale();
   const t = useBotvisText();
 
@@ -698,6 +701,34 @@ export function BotStoreDetailPageView({
           </Button>
         </div>
       </div>
+
+      {detailListing?.isOwner === true ? (
+        <div
+          data-bot-store-owner-banner=""
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-foreground"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Code2Icon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              {t(
+                "You are the developer of this app · Go to Developer Center to manage source code, launch a verification sandbox, or publish a new version.",
+                "你是该应用的开发者 · 前往开发者中心管理源码、启动验证环境或发布新版",
+              )}
+            </span>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            className="shrink-0 border-amber-500/40 bg-background/80"
+            onClick={() => {
+              void navigate({ to: "/$", params: { _splat: "developer-center" } });
+            }}
+          >
+            <span>{t("Open Developer Center", "前往开发者中心")}</span>
+            <ArrowRightIcon className="size-3.5" />
+          </Button>
+        </div>
+      ) : null}
 
       {models?.length ? (
         <DataModelPicker key={JSON.stringify(models)} models={models} onChange={setDataApproval} />
