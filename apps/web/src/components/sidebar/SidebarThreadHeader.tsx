@@ -33,6 +33,7 @@ export interface SidebarThreadHeaderProps {
   searchResultCount: number;
   activeSearchResultIndex: number;
   onClearSearch: () => void;
+  endAction?: ReactNode;
 }
 
 export function SidebarThreadHeader({
@@ -52,6 +53,7 @@ export function SidebarThreadHeader({
   searchResultCount,
   activeSearchResultIndex,
   onClearSearch,
+  endAction,
 }: SidebarThreadHeaderProps) {
   const gt = useGT();
   const resultsVisible = isSearching && searchResultCount > 0;
@@ -107,6 +109,7 @@ export function SidebarThreadHeader({
           </Button>
         ) : null}
       </div>
+      {endAction ? <div className="flex shrink-0 items-center">{endAction}</div> : null}
       {/* The UpComputer surface moves these actions into its sidebar sections. */}
       {productSurface("sidebarProjects") === "upstream" ? (
         <div className="flex shrink-0 items-center">

@@ -117,13 +117,18 @@ export function SidebarDragBoundary(props: {
  */
 export function SidebarListSectionMarker(props: {
   marker: "pinned-header" | "pinned-divider";
-  children: ReactNode;
+  compact?: boolean;
+  children?: ReactNode;
 }) {
   return (
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
-      className={cn("relative", SIDEBAR_SECTION_GAP, SIDEBAR_LIST_ROW_SPACING)}
+      className={
+        props.compact
+          ? "relative h-0"
+          : cn("relative", SIDEBAR_SECTION_GAP, SIDEBAR_LIST_ROW_SPACING)
+      }
     >
       {props.children}
     </SortableSidebarMarker>

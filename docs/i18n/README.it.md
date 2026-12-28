@@ -2,14 +2,13 @@
   <img src="../../assets/prod/botvis-icon.svg" alt="Botvis" width="76" height="76" />
   <h1>Botvis</h1>
   <p>
-    <strong>Un control plane multi-agente local-first e Bot-first con app desktop nativa per coding agent.</strong>
+    <strong>Uno spazio di lavoro che privilegia i dati locali per agenti di programmazione, Bot personali e attività pianificate.</strong>
   </p>
 
   <p>
     <a href="https://github.com/yaakua/botvis/releases"><img src="https://img.shields.io/github/v/release/yaakua/botvis?label=release" alt="Ultima release" /></a>
     <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="Licenza MIT" /></a>
     <img src="https://img.shields.io/badge/desktop-Go%20%2B%20Wails%20v3-00ADD8" alt="Desktop: Go + Wails v3" />
-    <img src="https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity%20%7C%20Cursor%20%7C%20OpenCode%20%7C%20ACP-6E56CF" alt="Supporto multi-agente" />
   </p>
 
   <p>
@@ -26,195 +25,139 @@
   </p>
 
   <p>
+    <strong><a href="https://github.com/yaakua/botvis/releases/latest">Scarica</a></strong> ·
     <a href="https://botvis.dev">Sito web</a> ·
-    <a href="https://github.com/yaakua/botvis/releases">Release</a> ·
-    <a href="../PROJECT_REQUIREMENTS_AND_TECHNICAL_PLAN.md">Requisiti &amp; Architettura</a> ·
-    <a href="../WAILS_DESKTOP_ARCHITECTURE.md">Desktop Wails</a> ·
-    <a href="../RELAY_AND_MOBILE_PROTOCOL.md">Protocollo Relay &amp; Mobile</a> ·
     <a href="../README.md">Documentazione</a>
   </p>
 
-  <br />
-
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/botvis-hero-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="../../assets/readme/botvis-hero-light.png" />
-    <img src="../../assets/readme/botvis-hero-dark.png" alt="Workspace multi-agente Bot-first di Botvis con citazioni live della memoria a 5 livelli e dell'ontologia" width="100%" />
-  </picture>
-  <p>
-    <sub>Control plane Bot-first con Bot specializzati, citazioni live della memoria a 5 livelli e temi chiaro/scuro automatici.</sub>
-  </p>
+<a href="../../assets/readme/sessions-en.webp"><img src="../../assets/readme/sessions-en.webp" alt="Centro sessioni" width="100%" /></a>
+  <p><strong>Centro sessioni</strong> · Le schermate mostrano dati di esempio. Seleziona un’immagine per ingrandirla.</p>
 </div>
 
----
+## Dalla chat al progetto
 
-Botvis è un control plane open source, local-first, e un'app desktop nativa per orchestrare Claude Code, Codex, Antigravity, Cursor, OpenCode, Grok Build, Pi, Kiro, Muse Code, fx e agenti ACP su decine o centinaia di repository.
+**[Bot](../user/bots.md)** · Configura istruzioni, competenze e memoria di un Bot per più progetti. Apri un repository per usare il terminale e controllare le modifiche.
 
-Costruito sulle fondamenta open source di [T3 Code](https://github.com/pingdotgg/t3code), Botvis ripensa il lavoro con i coding agent su larga scala: invece di gestire thread isolati un repository alla volta, si parte da **Bot evolutivi indipendenti dal singolo repo** che comprendono l'intero portfolio, sviluppano una memoria a strati e un grafo di ontologia della conoscenza, avviano sotto-esecutori dinamici su richiesta, trasferiscono sessioni tra provider e applicano approvazioni di sicurezza in locale.
+<table>
+  <tr>
+    <th width="50%">Pagina iniziale del Bot</th>
+    <th width="50%">Agente e modello predefiniti</th>
+  </tr>
+  <tr>
+    <td><a href="../../assets/readme/welcome-en.webp"><img src="../../assets/readme/welcome-en.webp" alt="Pagina iniziale del Bot" width="100%" /></a></td>
+    <td><a href="../../assets/readme/providers-en.webp"><img src="../../assets/readme/providers-en.webp" alt="Agente e modello predefiniti" width="100%" /></a></td>
+  </tr>
+</table>
 
-## Tour del prodotto
+**[Fleet](../user/bots.md#run-parallel-tasks-with-fleet)** · Prova `/fleet Aggiungi l’esportazione CSV all’API e un pulsante di download alla dashboard`. Gli agenti lavorano in parallelo in worktree Git separati. Verifica i risultati in Fleet.
 
-Panoramica rapida del flusso principale: **Hub Bot-First e memoria a 5 livelli** -> **Scoperta progetti su 3 livelli** -> **Ontologia e proposte di memoria** -> **Pianificazioni Cron per Bot** -> **Secret Vault cifrato**.
+<table>
+  <tr>
+    <th width="50%">Chat del progetto</th>
+    <th width="50%">Attività parallele in Fleet</th>
+  </tr>
+  <tr>
+    <td><a href="../../assets/readme/project-en.webp"><img src="../../assets/readme/project-en.webp" alt="Chat del progetto" width="100%" /></a></td>
+    <td><a href="../../assets/readme/fleet-en.webp"><img src="../../assets/readme/fleet-en.webp" alt="Attività parallele in Fleet" width="100%" /></a></td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="../../assets/readme/botvis-demo.gif" alt="Demo di Botvis con Bot Hub, scoperta progetti, grafo di ontologia, pianificazioni Cron e Secret Vault" width="100%" />
-</p>
+### Strumenti del Bot
 
-## Filosofia di design: come Botvis si differenzia da T3 Code
+**[Memory](../user/en/memory-and-ontology.md)** · Salva preferenze e decisioni in memoria e consulta le dipendenze nel grafo della conoscenza.
 
-Le GUI tradizionali per agenti di codice (incluso T3 Code originale) sono **centrate su progetto e thread**: scegli un singolo repository, apri un thread legato a un solo provider e segui il lavoro finestra per finestra. Questo approccio si rompe quando gestisci decine di siti web, app mobili, software desktop, servizi e repository infrastrutturali.
+<table>
+  <tr>
+    <th width="50%">Gestione della memoria</th>
+    <th width="50%">Grafo della conoscenza</th>
+  </tr>
+  <tr>
+    <td><a href="../../assets/readme/memory-en.webp"><img src="../../assets/readme/memory-en.webp" alt="Gestione della memoria" width="100%" /></a></td>
+    <td><a href="../../assets/readme/graph-en.webp"><img src="../../assets/readme/graph-en.webp" alt="Grafo della conoscenza" width="100%" /></a></td>
+  </tr>
+</table>
 
-Botvis sposta il punto di ingresso verso un'**orchestrazione Bot-first sull'intero portfolio**, mantenendo confini di esecuzione rigorosi per ogni progetto:
+**[Secret Vault](../user/en/security-vault-and-approvals.md)** · Autorizza i singoli Bot a usare le credenziali cifrate sul dispositivo.
 
-```text
-Utente ──▶ Bot (Istruzioni + Skill + Memoria a 5 livelli + Ontologia + Ambito progetti)
-             │
-             ├──▶ Chat diretta senza vincoli (architettura, triage, pianificazione)
-             ├──▶ Esecuzione mirata @Project (lease worktree + memoria progetto + permessi)
-             └──▶ Fan-out su portfolio (creazione dinamica di Run / Sub-agent per repo)
-```
+**[Botvis Connect](../user/en/mobile-and-relay.md)** · Cerca le conversazioni per progetto, attività o Bot nel centro sessioni. Dal telefono associato puoi rispondere o approvare le richieste degli agenti in esecuzione sul computer.
 
-### Principali differenze architetturali
+<table>
+  <tr>
+    <th width="50%">Archivio delle credenziali</th>
+    <th width="50%">Associazione del telefono</th>
+  </tr>
+  <tr>
+    <td><a href="../../assets/readme/vault-en.webp"><img src="../../assets/readme/vault-en.webp" alt="Archivio delle credenziali" width="100%" /></a></td>
+    <td><a href="../../assets/readme/connections-en.webp"><img src="../../assets/readme/connections-en.webp" alt="Associazione del telefono" width="100%" /></a></td>
+  </tr>
+</table>
 
-| Dimensione                                | T3 Code (upstream)                                                                | Botvis                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ----------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Paradigma primario**                    | Project-first e thread-first: apri un repo, avvia un thread legato a un provider. | **Control plane Bot-first**: parti dal Bot Hub. I Bot esistono indipendentemente da un singolo repo, supportano routing `@Bot` / `@Project`, chat libera e fan-out su portfolio, creando esecutori temporanei senza organigrammi rigidi imposti.                                                                                                                                                                                                              |
-| **Runtime Desktop**                       | Electron + Chromium incluso (~200-350 MB, memoria multi-processo Chromium).       | **Go nativo + Wails v3** (`apps/desktop-wails`) con WebView di sistema (`WKWebView`, `WebView2`, `WebKitGTK`) + control plane pure-Go integrato + SQLite WAL. Modalità `--standalone` pure-Go, federazione Node completa e server headless `botvis-server`.                                                                                                                                                                                                   |
-| **Scoperta e registro progetti**          | Aggiunta manuale dei workspace.                                                   | **Scanner limitato a 3 livelli** (`packages/botvis-discovery`) con punteggio di confidenza basato su evidenze, importazione da IDE/CLI esterni (VS Code, Cursor, Codex, Claude Code, OpenCode, T3 Code, Paseo, Orca), probe di salute e separazione netta tra `derivedTags` automatici e `userTags`/alias/loghi dell'utente.                                                                                                                                  |
-| **Memoria e Ontologia**                   | Contesto limitato al thread o al bot.                                             | **Modello di memoria a 5 livelli** (`Global Shared`, `Bot`, `Project Shared`, `Conversation`, `Task`) con proposte governate (acquisizione silenziosa dei fatti di routine; conferma su conflitti, oblio e promozione) + **Grafo di ontologia della conoscenza** (`product_line`, `project`, `environment`, `conversation`, `decision`, `bot`, `concept` e relazioni `depends_on`, `deploys_to`, `consumes_api`, `shares_infra`, `decided_in`, `supersedes`). |
-| **Continuità cross-provider e account**   | Sessione vincolata a un singolo provider.                                         | `conversationId` visibile disaccoppiato dalle sessioni dei provider tramite **Context Bundle** strutturati, lease git worktree, rilevamento locale degli account, quote in tempo reale e failover automatico (`AccountAutoSwitchService`).                                                                                                                                                                                                                    |
-| **Segreti e governance**                  | Credenziali dei provider e modalità di permesso.                                  | **Secret Vault locale cifrato** (`AES-256-GCM` + `scrypt`, archivio `0600`) con ACL per Bot/Skill, iniezione effimera a runtime, mascheramento automatico dell'output, approvazioni per azioni ad alto rischio e audit log immutabili.                                                                                                                                                                                                                        |
-| **Unica fonte di verità, viste multiple** | Liste di thread e task per workspace.                                             | SQLite WAL + stream di eventi append-only proiettati in Bot Hub, Global Inbox (priorità Needs-Action, ricevute di lettura indipendenti, batch idempotenti), Attention Drawer, Cron Schedules, Portfolio, Ontologia, Vault e Approvazioni.                                                                                                                                                                                                                     |
-| **Disaccoppiamento remoto &amp; mobile**  | Accoppiato al relay upstream.                                                     | **Relay &amp; Mobile Protocol v1** senza porte in ingresso (`apps/desktop-wails/internal/{auth,relay,gateway}`): token HMAC rotanti ogni 12h, codici di pairing monouso (`XXXX-XXXX-XXXX-XXXX`) e token Device Bearer SHA-256 con scope limitato (`bv_dev_*`).                                                                                                                                                                                                |
-
-## Funzionalità principali
-
-- **Bot Hub e dispatch dinamico degli esecutori**: Inizia con un solo Bot personale modificabile ed eliminabile (`Botvis`) al posto di una gerarchia prefissata, oppure crea Bot specializzati su misura. Ogni Bot possiede istruzioni, skill, ambito progetti (`all`, `filter`, `explicit`) e pianificazioni Cron dedicate che ereditano dinamicamente memoria e skill aggiornate.
-- **Memoria a 5 livelli e grafo di ontologia**: Isola la memoria tra `Global Shared`, `Bot`, `Project Shared`, `Conversation` e `Task`, analizzando inoltre repository e configurazioni di deploy (Docker, Kubernetes, Vercel, Cloudflare Workers, Fly.io, GitHub Actions, CNB CI) per costruire un grafo visuale tra progetti, ambienti, decisioni e conversazioni.
-- **Scoperta automatica dei progetti e salute del portfolio**: Scansiona le directory radice fino a 3 livelli di profondità con regole di esclusione, rilevamento di framework e loghi e importazione da VS Code, Cursor, Codex, Claude Code, OpenCode, T3 Code, Paseo e Orca senza sovrascrivere tag e icone personali.
-- **Handoff cross-provider e broker multi-account**: Mantieni un'unica conversazione continua passando l'esecuzione tra Claude Code, Codex, Antigravity, OpenCode, Cursor, Grok Build, Pi, Kiro, Muse Code, fx e ACP mediante pacchetti `HandoffContext` versionati (obiettivi, decisioni, commit base, artefatti diff/test e segreti oscurati).
-- **Secret Vault cifrato, approvazioni e audit trail**: Proteggi API key, token, password e chiavi SSH in locale con AES-256-GCM e permessi per Bot e Skill. Le azioni critiche (`modify_code`, `git_push`, `deploy`, `delete_resource`, `outbound_message`, `policy_change`) passano da policy di approvazione e log immutabili.
-- **Desktop nativo Go + Wails v3**: Avvio rapido e basso consumo di memoria senza Chromium integrato. L'IPC privilegiata usa iniezione pre-`<head>` protetta da nonce casuale a 256 bit per processo (`X-Botvis-Bridge-Nonce`).
-
-## Panoramica visiva
-
-### 1. Scoperta automatica multi-progetto e portfolio protetto
-
-Scansiona le directory radice locali fino a 3 livelli con rilevamento di framework e Git, mantenendo tag personalizzati, alias e loghi protetti in modo permanente.
-
-<p align="center">
-  <img src="../../assets/readme/feature-portfolio.png" alt="Schermata Progetti e Scoperta di Botvis con scansione su 3 livelli, tag protetti e attività collegate" width="100%" />
-</p>
-
-### 2. Grafo di ontologia della conoscenza e memoria governata a 5 livelli
-
-Visualizza le relazioni tra linee di prodotto, Bot, repository, ambienti di deploy e decisioni architetturali, approvando le proposte di promozione della memoria prima dell'applicazione globale.
+<details>
+<summary>Android · Conversazioni recenti e per Bot · Interfaccia precedente (2026-12-27)</summary>
 
 <p align="center">
-  <img src="../../assets/readme/feature-ontology.png" alt="Schermata Ontologia e Memoria condivisa di Botvis con proposte in attesa e grafo interattivo" width="100%" />
+  <a href="../../assets/readme/mobilerecent-zh.webp"><img src="../../assets/readme/mobilerecent-zh.webp" alt="Android · Conversazioni recenti e per Bot (1)" width="32%" /></a>
+  <a href="../../assets/readme/mobilebot-zh.webp"><img src="../../assets/readme/mobilebot-zh.webp" alt="Android · Conversazioni recenti e per Bot (2)" width="32%" /></a>
 </p>
 
-### 3. Pianificazioni Cron per Bot e cronologia delle esecuzioni
+</details>
 
-Collega job Cron ricorrenti e webhook direttamente a Bot specializzati in modo che ogni esecuzione erediti automaticamente memoria aggiornata, skill, ambito e policy di notifica.
+**AI App Store** · Installa app per le attività ricorrenti da AI App Store.
 
-<p align="center">
-  <img src="../../assets/readme/feature-schedules.png" alt="Schermata Pianificazioni di Botvis con automazioni Cron per Bot e cronologia delle esecuzioni" width="100%" />
-</p>
+<table>
+  <tr>
+    <th width="50%">Negozio di app IA</th>
+    <th width="50%">Connettori MCP</th>
+  </tr>
+  <tr>
+    <td><a href="../../assets/readme/store-en.webp"><img src="../../assets/readme/store-en.webp" alt="Negozio di app IA" width="100%" /></a></td>
+    <td><a href="../../assets/readme/mcp-en.webp"><img src="../../assets/readme/mcp-en.webp" alt="Connettori MCP" width="100%" /></a></td>
+  </tr>
+</table>
 
-### 4. Secret Vault locale cifrato (AES-256-GCM) e migrazione tra dispositivi
+## Il riepilogo editoriale del mattino
 
-Conserva le credenziali localmente in un vault `AES-256-GCM` (`0600`) fuori dal bundle, inietta riferimenti `secret://` con ACL per Bot e gate di approvazione, esportando bundle senza segreti in chiaro.
+Crea un calendario editoriale in Data Hub, autorizza il Bot ad accedere alla tabella e pianifica un riepilogo per i giorni feriali.
 
-<p align="center">
-  <img src="../../assets/readme/feature-vault.png" alt="Schermata Secret Vault di Botvis con cifratura AES-256-GCM, ACL per Bot e gate di approvazione" width="100%" />
-</p>
+> Dal lunedì al venerdì alle 9, raggruppa per responsabile gli articoli da rivedere e segnala i materiali mancanti.
 
-## Architettura di sistema
-
-```text
-+-----------------------------------------------------------------------------+
-|  Desktop nativo (Wails v3 + OS WebView) |  UI Web / Remota / Mobile         |
-|  apps/desktop-wails (Go)                |  apps/web (React 19 + TanStack)   |
-+------------------------------------+----------------------------------------+
-                                     | HTTP / SSE / WebSocket / Nonce IPC
-+------------------------------------v----------------------------------------+
-|  Control Plane &amp; Runtime di estensione                                      |
-|  - Control Plane pure-Go (apps/desktop-wails/internal/*):                   |
-|    gateway, auth, relay, discovery, router, inbox, scheduler, execution,    |
-|    governance, vault, sqlite WAL store                                      |
-|  - Server Node Effect (apps/server + packages/botvis-server):               |
-|    orchestration-v2, Event Sink, CheckpointStore, MCP toolkits, SQLite WAL  |
-|  - Motori di dominio Botvis (packages/botvis-{contracts,discovery,          |
-|    execution,web})                                                          |
-+------------------------------------+----------------------------------------+
-                                     | Adattatori provider + Worktree Lease
-+------------------------------------v----------------------------------------+
-|  Claude Code · Codex · Antigravity · Cursor · OpenCode · Grok · Pi · ACP    |
-|  Stato locale (~/.botvis / BOTVIS_HOME): SQLite WAL, Vault, Artifacts       |
-+-----------------------------------------------------------------------------+
-```
-
-## Struttura del repository
-
-- `apps/desktop-wails`: App desktop nativa Go + Wails v3 (`dev.botvis.desktop`), control plane pure-Go, server headless `botvis-server` e implementazione Relay &amp; Mobile Protocol v1.
-- `apps/web`: Interfaccia web e desktop in React 19 + TanStack Router + Tailwind CSS 4.
-- `apps/server`: Server Node.js Effect per orchestrazione event-sourced, driver multi-provider, checkpoint git e toolkit MCP.
-- `packages/botvis-contracts`: Schemi Effect e tipi di dominio per progetti, bot, memoria a 5 livelli, ontologia, task, handoff, account, approvazioni, vault e backup.
-- `packages/botvis-discovery`: Scanner progetti a 3 livelli, probe di salute, scoperta ontologica e router `@Bot` / `@Project`.
-- `packages/botvis-execution`: DB di proiezione SQLite, orchestratore, assemblatore di contesto, servizio handoff, broker account, lease worktree, store ontologia, governance, scheduler, vault AES-256-GCM e motore di backup/migrazione.
-- `packages/botvis-server`: `BOTVIS_SERVER_FEATURE` con migrazioni `botvis.core`, rotte HTTP/RPC, onboarding e bridge chat per Bot.
-- `packages/botvis-web`: `BOTVIS_WEB_FEATURE` con viste Bot Hub, Portfolio, Global Inbox, Schedules, Accounts, Approvals, Knowledge Ontology Graph e Secret Vault.
-- `packages/provider-*`, `packages/tasks-*`, `packages/computer-use-*`, `packages/contracts`, `packages/shared`, `packages/client-runtime`: Schemi condivisi, adattatori provider, task in background, automazione browser e client runtime.
-- `docs`: Piano tecnico e requisiti, architettura Wails, specifica Relay &amp; Mobile, linee guida sul brand, guide utente e runbook operativi.
+<table>
+  <tr>
+    <th width="50%">Calendario in Data Hub</th>
+    <th width="50%">Attività pianificate</th>
+  </tr>
+  <tr>
+    <td><a href="../../assets/readme/data-hub-en.webp"><img src="../../assets/readme/data-hub-en.webp" alt="Calendario in Data Hub" width="100%" /></a></td>
+    <td><a href="../../assets/readme/schedule-en.webp"><img src="../../assets/readme/schedule-en.webp" alt="Attività pianificate" width="100%" /></a></td>
+  </tr>
+</table>
 
 ## Guida introduttiva
 
-### Opzione 1: Release desktop precompilate
-
 Scarica le build native da [GitHub Releases](https://github.com/yaakua/botvis/releases) o [botvis.dev](https://botvis.dev) (macOS Apple Silicon/Intel, Windows x64, Linux x64).
 
-Collega i tuoi coding agent in **Settings -> Providers**:
+Collega i tuoi coding agent in **Settings → Model Setup** · [Codex · Claude Code · Cursor · OpenCode · Grok Build · Antigravity · Pi · Kiro · Muse Code · fx · ACP](../user/install.md#providers)
 
-- **Codex**: Accedi con ChatGPT in **Settings -> Providers**, oppure installa la [Codex CLI](https://developers.openai.com/codex/cli) ed esegui `codex login`.
-- **Claude Code**: Installa [Claude Code](https://claude.com/product/claude-code) ed esegui `claude auth login`.
-- **Cursor**: Accedi da **Settings -> Providers -> Cursor**, oppure imposta `CURSOR_API_KEY`.
-- **OpenCode**: Installa [OpenCode](https://opencode.ai) ed esegui `opencode auth login`.
-- **Grok Build**: Installa la [Grok Build CLI](https://x.ai/cli) ed esegui `grok login`.
-- **Antigravity, Pi, Kiro, Muse Code, fx e ACP Registry**: Configura da **Settings -> Providers** (vedi [configurazione provider](../user/install.md#providers)).
-
-### Opzione 2: Esecuzione dal codice sorgente
+<details>
+<summary>Esecuzione dal codice sorgente</summary>
 
 **Prerequisiti**: Node.js `24.13.1` o superiore, `pnpm` (`pnpm@12.14.0` tramite Corepack), Go `1.26+` (per build desktop Wails v3), Git e almeno una CLI di coding agent.
 
 ```bash
-# 1. Installa le dipendenze del monorepo
+git clone https://github.com/yaakua/botvis.git
+cd botvis
 pnpm install
-
-# 2. Avvia web + server Node in modalità sviluppo
 pnpm run dev
-
-# 3. Oppure avvia l'app desktop nativa Go + Wails v3 in modalità sviluppo
-pnpm run dev:desktop
-
-# 4. Oppure esegui Wails in modalità standalone pure-Go (senza Node)
-node scripts/build-wails-desktop.mjs --dev --standalone
 ```
 
-Altri comandi di build e test:
-
 ```bash
-# Compila il bundle desktop Wails nativo per il sistema host (macOS -> dist/wails/Botvis.app)
-pnpm run build:desktop
-
-# Esegui i test Go di control plane e desktop con race detector
-pnpm run test:desktop:wails
-
-# Verifica i controlli di identità del brand Botvis
-node scripts/check-branding.ts
+# Oppure avvia l'app desktop nativa Go + Wails v3 in modalità sviluppo
+pnpm run dev:desktop
 ```
 
 I dati locali risiedono per impostazione predefinita in `~/.botvis` (`BOTVIS_HOME`, con alias retrocompatibili `T3CODE_*`). Consulta [docs/operations/development.md](../operations/development.md) e [docs/WAILS_DESKTOP_ARCHITECTURE.md](../WAILS_DESKTOP_ARCHITECTURE.md).
+
+</details>
 
 ## Attribuzione e ringraziamenti
 

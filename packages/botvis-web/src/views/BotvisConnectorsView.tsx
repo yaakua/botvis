@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
@@ -70,6 +71,14 @@ import {
 import { Textarea } from "~/components/ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 
+import {
+  connectorRepairIssue,
+  gatewayRepairIssues,
+  gatewayIssuesLabel,
+  startupRepairIssues,
+  type McpRepairIssue,
+} from "@t3tools/client-runtime/configuration-repair";
+import { McpRepairButton } from "../components/McpRepairButton.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { resolveCapabilityDefaultDisplaySummary } from "../components/capabilityModelDisplay.logic.ts";
 import { McpConnectorCredentialDialog } from "../components/McpConnectorCredentialDialog.tsx";
@@ -234,6 +243,7 @@ export function BotvisConnectorsContent({
   inModal = false,
 }: BotvisConnectorsContentProps) {
   const api = useBotvisApi();
+  const m = useMessages();
   const t = useBotvisText();
   const locale = useBotvisLocale();
 
@@ -244,7 +254,11 @@ export function BotvisConnectorsContent({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{
+    kind: "ok" | "error";
+    text: string;
+    migrationFailures?: ReadonlyArray<McpRepairIssue>;
+  } | null>(null);
 
   // Filters
   const [query, setQuery] = useState(initialQuery);
@@ -255,6 +269,7 @@ export function BotvisConnectorsContent({
 
   // Detail modal
   const [selectedConnector, setSelectedConnector] = useState<McpConnectorItem | null>(null);
+  const selectedIssue = selectedConnector && connectorRepairIssue(selectedConnector);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [copiedConfigPath, setCopiedConfigPath] = useState<string | null>(null);
 
@@ -332,6 +347,10 @@ export function BotvisConnectorsContent({
   useBotvisRefreshEffect(refreshLoader);
 
   const connectors = inventory?.connectors ?? [];
+  const gatewayIssues = useMemo(
+    () => gatewayRepairIssues(inventory?.connectors ?? []),
+    [inventory],
+  );
   const repairIssues = useMemo(() => inventory?.repairIssues ?? [], [inventory?.repairIssues]);
   const autoFixableIssues = useMemo(
     () => repairIssues.filter((issue) => issue.autoFixable && Boolean(issue.suggestedCommand)),
@@ -706,6 +725,7 @@ export function BotvisConnectorsContent({
       });
       await loadInventory({ silent: true });
     } catch (err) {
+      await loadInventory({ silent: true });
       setNotice({ kind: "error", text: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusyId(null);
@@ -1027,6 +1047,7 @@ export function BotvisConnectorsContent({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <McpRepairButton issues={startupRepairIssues(repairIssues)} disabled={repairingAll} />
               {autoFixableIssues.length > 0 ? (
                 <Button
                   size="xs"
@@ -1156,6 +1177,12 @@ export function BotvisConnectorsContent({
               })}
             </div>
           </div>
+          <McpRepairButton
+            issues={normalizedUnavailableList.map((serverName) => ({
+              serverName,
+              code: "offline",
+            }))}
+          />
           {matchedUnavailableCount > 0 ? (
             <Button
               size="xs"
@@ -1174,6 +1201,16 @@ export function BotvisConnectorsContent({
         </div>
       ) : null}
 
+      {gatewayIssues.length > 0 && !notice?.migrationFailures?.length ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/8 px-3.5 py-2.5 text-xs">
+          <span className="min-w-0 flex-1 break-words text-amber-800 dark:text-amber-300">
+            {m(gatewayIssuesLabel)} ({gatewayIssues.length}) ·{" "}
+            {gatewayIssues.map((issue) => issue.serverName).join(", ")}
+          </span>
+          <McpRepairButton migration issues={gatewayIssues} disabled={busyId !== null} />
+        </div>
+      ) : null}
+
       {/* Notice / Error Banner */}
       {notice ? (
         <div
@@ -1183,7 +1220,10 @@ export function BotvisConnectorsContent({
               : "border-destructive/30 bg-destructive/8 text-destructive"
           }`}
         >
-          <span>{notice.text}</span>
+          <span className="flex-1">{notice.text}</span>
+          {notice.migrationFailures?.length ? (
+            <McpRepairButton migration issues={notice.migrationFailures} />
+          ) : null}
           <button
             type="button"
             onClick={() => setNotice(null)}
@@ -1921,6 +1961,12 @@ export function BotvisConnectorsContent({
                   </div>
                 ) : null}
 
+                {selectedIssue ? (
+                  <McpRepairButton
+                    issues={[selectedIssue]}
+                    disabled={busyId === selectedConnector.id}
+                  />
+                ) : null}
                 <div className="grid grid-cols-2 gap-3 rounded-lg border border-border/70 bg-muted/25 p-3 text-xs">
                   <div>
                     <div className="text-[11px] text-muted-foreground">
@@ -2728,8 +2774,12 @@ export function BotvisConnectorsContent({
       <McpGatewayMigrationDialog
         open={migrationOpen}
         onOpenChange={setMigrationOpen}
-        onApplied={(message) => {
-          setNotice({ kind: "ok", text: message });
+        onApplied={(message, migrationFailures) => {
+          setNotice({
+            kind: migrationFailures.length ? "error" : "ok",
+            text: message,
+            migrationFailures,
+          });
           void loadInventory({ silent: true });
         }}
       />

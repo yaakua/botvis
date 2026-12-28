@@ -591,6 +591,7 @@ func TestBackgroundCheckWorkingHoursAndAutoDownload(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	shaHex := hex.EncodeToString(sum[:])
 
+	var newer atomic.Bool
 	var checkCount atomic.Int32
 	var downloadCount atomic.Int32
 	var srv *httptest.Server
@@ -598,19 +599,23 @@ func TestBackgroundCheckWorkingHoursAndAutoDownload(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/updates/latest":
 			checkCount.Add(1)
+			version := "0.3.0"
+			if newer.Load() {
+				version = "0.4.0"
+			}
 			_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
 				UpdateAvailable: true,
 				CurrentVersion:  "0.1.0",
-				LatestVersion:   "0.3.0",
+				LatestVersion:   version,
 				Channel:         "latest",
 				Artifact: &Artifact{
-					URL:      srv.URL + "/Botvis-0.3.0.zip",
+					URL:      srv.URL + "/Botvis-" + version + ".zip",
 					SHA256:   shaHex,
 					Size:     int64(len(payload)),
-					Filename: "Botvis-0.3.0.zip",
+					Filename: "Botvis-" + version + ".zip",
 				},
 			})
-		case "/Botvis-0.3.0.zip":
+		case "/Botvis-0.3.0.zip", "/Botvis-0.4.0.zip":
 			downloadCount.Add(1)
 			_, _ = w.Write(payload)
 		default:
@@ -656,6 +661,25 @@ func TestBackgroundCheckWorkingHoursAndAutoDownload(t *testing.T) {
 	st := mgr.State()
 	if st.Status != "downloaded" || st.DownloadedVersion == nil || *st.DownloadedVersion != "0.3.0" {
 		t.Fatalf("expected downloaded state 0.3.0, got %+v", st)
+	}
+	mgr.runBackgroundCheck(context.Background(), true)
+	if checkCount.Load() != 2 || downloadCount.Load() != 1 || mgr.State().Status != "downloaded" {
+		t.Fatalf("expected recheck without another download, checks=%d downloads=%d", checkCount.Load(), downloadCount.Load())
+	}
+	if failed := mgr.failCheck("offline"); failed.Checked || failed.State.Status != "downloaded" {
+		t.Fatalf("valid installer lost after failed check: %+v", failed)
+	}
+	newer.Store(true)
+	mgr.runBackgroundCheck(context.Background(), true)
+	if st := mgr.State(); st.DownloadedVersion == nil || *st.DownloadedVersion != "0.4.0" || downloadCount.Load() != 2 {
+		t.Fatalf("expected replacement installer: %+v", st)
+	}
+	if st := mgr.SetWebOTAVersion("0.4.1"); st.DownloadedVersion != nil {
+		t.Fatalf("old installer still ready after OTA: %+v", st)
+	}
+	res := mgr.CheckForUpdate(context.Background())
+	if res.State.Status != "up-to-date" || res.State.DownloadedVersion != nil || mgr.downloadedPath != "" {
+		t.Fatalf("stale installer after OTA: %+v", res.State)
 	}
 }
 

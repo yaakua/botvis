@@ -7,6 +7,20 @@ import {
   getMcpDomainLabel,
   type McpConnectorDomain,
 } from "@t3tools/client-runtime/mcp-connectors";
+import { useMessages } from "gt-react-native";
+import {
+  buildMcpRepair,
+  connectorRepairIssue,
+  gatewayRepairIssues,
+  gatewayIssuesLabel,
+  startupRepairIssues,
+  mcpRepairReason,
+  repairAction,
+  repairHint,
+  repairFailed,
+  repairBotUnavailable,
+  type McpRepairIssue,
+} from "@t3tools/client-runtime/configuration-repair";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -42,7 +56,7 @@ import type {
 } from "./connectors.types";
 import { HostConnectionState } from "./HostConnectionState";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
-import { usePrimaryBotvisEnvironment } from "./state";
+import { startMobileConfigurationRepair, usePrimaryBotvisEnvironment } from "./state";
 
 function transportLabel(
   transport: MobileMcpConnectorTransport,
@@ -100,6 +114,7 @@ function ConnectorListSeparator() {
 
 export function ConnectorsScreen() {
   const navigation = useNavigation();
+  const m = useMessages();
   const insets = useSafeAreaInsets();
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
@@ -163,6 +178,7 @@ export function ConnectorsScreen() {
 
   const connectors = useMemo(() => inventory?.connectors ?? [], [inventory]);
 
+  const gatewayIssues = useMemo(() => gatewayRepairIssues(connectors), [connectors]);
   const domainCounts = useMemo(() => collectDomainCounts(connectors), [connectors]);
 
   const filtered = useMemo(
@@ -174,6 +190,45 @@ export function ConnectorsScreen() {
         domainFilter,
       }),
     [connectors, domainFilter, providerFilter, query],
+  );
+
+  const [repairError, setRepairError] = useState<{ id: string; message: string } | null>(null);
+  const handleRepair = async (id: string, issues: ReadonlyArray<McpRepairIssue>) => {
+    if (!environmentId || busyId !== null) return;
+    setBusyId(id);
+    setRepairError(null);
+    try {
+      const opened = await startMobileConfigurationRepair(
+        environmentId,
+        buildMcpRepair(issues, m, id === "repair-gateway"),
+      );
+      if (!opened) {
+        setRepairError({ id, message: m(repairBotUnavailable) });
+      } else {
+        navigation.dispatch(StackActions.push("Thread", opened));
+      }
+    } catch {
+      setRepairError({ id, message: m(repairFailed) });
+    }
+    setBusyId(null);
+  };
+
+  const renderRepair = (id: string, issues: ReadonlyArray<McpRepairIssue>) => (
+    <View className="gap-1.5">
+      <Button
+        size="compact"
+        label={m(repairAction)}
+        accessibilityHint={m(repairHint)}
+        loading={busyId === id}
+        disabled={busyId !== null}
+        onPress={() => void handleRepair(id, issues)}
+      />
+      {repairError?.id === id ? (
+        <Text textRole="caption" className="text-red-500">
+          {repairError.message}
+        </Text>
+      ) : null}
+    </View>
   );
 
   const handleToggleSource = async (
@@ -216,6 +271,7 @@ export function ConnectorsScreen() {
         t(`Refreshed "${connector.name}" tool index.`, `已刷新「${connector.name}」工具索引。`),
       );
     } catch (err) {
+      await loadInventory({ silent: true });
       setError(err instanceof Error ? err.message : String(err));
     }
     setBusyId(null);
@@ -549,14 +605,24 @@ export function ConnectorsScreen() {
                   </View>
                 ) : null}
 
-                {(inventory?.repairIssues?.length ?? 0) > 0 ? (
-                  <View className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5">
+                {gatewayIssues.length > 0 ? (
+                  <View className="gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5">
+                    <Text textRole="caption" className="font-t3-medium text-adaptive-amber-700-300">
+                      {m(gatewayIssuesLabel)} ({gatewayIssues.length}) ·{" "}
+                      {gatewayIssues.map((issue) => issue.serverName).join(", ")}
+                    </Text>
+                    {renderRepair("repair-gateway", gatewayIssues)}
+                  </View>
+                ) : null}
+                {inventory?.repairIssues?.length ? (
+                  <View className="gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5">
                     <Text textRole="caption" className="font-t3-medium text-adaptive-amber-700-300">
                       {t(
-                        `${inventory?.repairIssues?.length} host MCP config issue(s) detected (missing binary or stale path).`,
-                        `检测到主机有 ${inventory?.repairIssues?.length} 项 MCP 配置异常（缺失可执行文件或过期路径）。`,
+                        `${inventory.repairIssues.length} host MCP config issue(s) detected (missing binary or stale path).`,
+                        `检测到主机有 ${inventory.repairIssues.length} 项 MCP 配置异常（缺失可执行文件或过期路径）。`,
                       )}
                     </Text>
+                    {renderRepair("repair-paths", startupRepairIssues(inventory.repairIssues))}
                   </View>
                 ) : null}
               </View>
@@ -590,6 +656,7 @@ export function ConnectorsScreen() {
                   ? item.descriptionZh || item.descriptionEn || ""
                   : item.descriptionEn || item.descriptionZh || "";
               const st = statusMeta(item.status, t);
+              const issue = connectorRepairIssue(item);
               const toolsExpanded = expandedToolsId === item.id;
               const toolCount = item.indexedToolCount ?? item.toolNames.length;
 
@@ -683,10 +750,15 @@ export function ConnectorsScreen() {
                     </View>
                   ) : null}
 
-                  {item.lastError ? (
-                    <Text textRole="micro" className="text-red-500">
-                      {item.lastError}
-                    </Text>
+                  {issue ? (
+                    <View className="gap-2">
+                      {item.lastError ? (
+                        <Text textRole="caption" className="text-adaptive-amber-700-300">
+                          {m(mcpRepairReason(issue))}
+                        </Text>
+                      ) : null}
+                      {renderRepair(`repair:${item.id}`, [issue])}
+                    </View>
                   ) : null}
 
                   {/* Expandable Tools List */}

@@ -46,6 +46,7 @@ export interface MobileBotPackCapabilitySlotCandidate {
 
 export interface MobileBotPackCapabilitySlotProbe {
   readonly slotKey: string;
+  readonly preferredCapabilityCode?: string | undefined;
   readonly label: string;
   readonly required: boolean;
   readonly description: string;

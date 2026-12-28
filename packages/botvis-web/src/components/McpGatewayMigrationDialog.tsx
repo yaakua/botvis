@@ -1,6 +1,13 @@
+import { useGT, useMessages } from "gt-react";
+import {
+  migrationRepairIssues,
+  mcpRepairReason,
+  repairHint,
+  type McpRepairIssue,
+} from "@t3tools/client-runtime/configuration-repair";
 import { useEffect, useState } from "react";
 import { AlertTriangleIcon, CheckCircle2Icon, LayersIcon, ShieldCheckIcon } from "lucide-react";
-import type { McpMigrationApplyResponse, McpMigrationPreviewItem } from "@botvis/contracts";
+import type { McpMigrationApplyItemResult, McpMigrationPreviewItem } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
@@ -17,11 +24,12 @@ import { Switch } from "~/components/ui/switch";
 
 import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { McpRepairButton } from "./McpRepairButton.tsx";
 
 export interface McpGatewayMigrationDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onApplied: (message: string) => void;
+  readonly onApplied: (message: string, failures: ReadonlyArray<McpRepairIssue>) => void;
 }
 
 function itemKey(item: McpMigrationPreviewItem): string {
@@ -48,13 +56,21 @@ function McpGatewayMigrationDialogBody({
 }: Omit<McpGatewayMigrationDialogProps, "open">) {
   const api = useBotvisApi();
   const t = useBotvisText();
+  const gt = useGT();
+  const m = useMessages();
 
   const [items, setItems] = useState<McpMigrationPreviewItem[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [stashOriginal, setStashOriginal] = useState(false);
   const [applying, setApplying] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<McpMigrationApplyResponse | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    issues: ReadonlyArray<McpRepairIssue>;
+  } | null>(null);
+  const [result, setResult] = useState<{
+    rows: ReadonlyArray<McpMigrationApplyItemResult & { key: string }>;
+    failures: ReadonlyArray<McpRepairIssue>;
+  } | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads latest migration preview when the dialog opens
   useEffect(() => {
@@ -68,7 +84,8 @@ function McpGatewayMigrationDialogBody({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
+        const message = err instanceof Error ? err.message : String(err);
+        setError({ message, issues: [{ serverName: "MCP gateway preview", error: message }] });
       });
     return () => {
       cancelled = true;
@@ -101,9 +118,16 @@ function McpGatewayMigrationDialogBody({
           stashOriginal,
         })),
       );
-      setResult(resp);
-      const okCount = resp.results.filter((r) => r.ok).length;
-      const failCount = resp.results.length - okCount;
+      const failures = migrationRepairIssues(resp.results);
+      const rows = resp.results
+        .map((row, i) => ({
+          ...row,
+          key: itemKey(chosen[i]!),
+        }))
+        .sort((a, b) => Number(a.ok) - Number(b.ok));
+      setResult({ rows, failures });
+      const failCount = failures.length;
+      const okCount = resp.results.length - failCount;
       onApplied(
         failCount === 0
           ? t(
@@ -114,14 +138,25 @@ function McpGatewayMigrationDialogBody({
               `Migrated ${okCount} connector(s); ${failCount} failed (direct config preserved).`,
               `已迁移 ${okCount} 个，${failCount} 个失败（已保留原有直连配置）。`,
             ),
+        failures,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setError({
+        message,
+        issues: chosen.map(({ serverName, client }) => ({ serverName, client, error: message })),
+      });
     } finally {
       setApplying(false);
     }
   };
 
+  const repairTargets =
+    result?.failures ??
+    error?.issues ??
+    (items ?? [])
+      .filter((item) => !item.eligible && !item.reason?.includes("Loopback"))
+      .map(({ serverName, client, reason }) => ({ serverName, client, error: reason }));
   const loading = items === null && error === null;
 
   return (
@@ -129,13 +164,24 @@ function McpGatewayMigrationDialogBody({
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <LayersIcon className="size-4 text-primary" />
-          <span>{t("Gateway Migration Preview", "统一网关托管迁移预览")}</span>
+          <span>
+            {result
+              ? gt("Gateway migration results")
+              : t("Gateway Migration Preview", "统一网关托管迁移预览")}
+          </span>
         </DialogTitle>
         <DialogDescription>
-          {t(
-            "Index external MCP servers behind on-demand tool_search and tool_call. Plaintext credentials are moved to Botvis Secret Vault before storing metadata. Local stdio indexing runs the configured command.",
-            "将外部 MCP 服务接入统一懒加载网关（通过 tool_search 与 tool_call 按需发现和执行）。明文凭据会先迁入 Botvis Secret Vault。为本地 stdio 服务建立索引时会运行其配置命令。",
-          )}
+          {result
+            ? result.failures.length > 0
+              ? gt("{failed} failed. Direct connections were preserved. {hint}", {
+                  failed: result.failures.length,
+                  hint: m(repairHint),
+                })
+              : gt("All selected connectors were migrated.")
+            : t(
+                "Index external MCP servers behind on-demand tool_search and tool_call. Plaintext credentials are moved to Botvis Secret Vault before storing metadata. Local stdio indexing runs the configured command.",
+                "将外部 MCP 服务接入统一懒加载网关（通过 tool_search 与 tool_call 按需发现和执行）。明文凭据会先迁入 Botvis Secret Vault。为本地 stdio 服务建立索引时会运行其配置命令。",
+              )}
         </DialogDescription>
       </DialogHeader>
 
@@ -143,7 +189,7 @@ function McpGatewayMigrationDialogBody({
         {error ? (
           <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
             <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
-            <span>{error}</span>
+            <span>{error.message}</span>
           </div>
         ) : null}
 
@@ -162,7 +208,7 @@ function McpGatewayMigrationDialogBody({
           </div>
         ) : null}
 
-        {items && items.length > 0 ? (
+        {!result && items && items.length > 0 ? (
           <div className="space-y-2">
             <div className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-xs">
               <div className="space-y-0.5">
@@ -180,6 +226,7 @@ function McpGatewayMigrationDialogBody({
                 </div>
               </div>
               <Switch
+                disabled={applying}
                 checked={stashOriginal}
                 onCheckedChange={setStashOriginal}
                 aria-label={t("Stash original direct entry", "暂存原直连配置")}
@@ -264,11 +311,8 @@ function McpGatewayMigrationDialogBody({
 
         {result ? (
           <div className="space-y-1.5 rounded-lg border border-border/75 bg-muted/20 p-3 text-xs">
-            {result.results.map((r) => (
-              <div
-                key={`${r.client}:${r.serverName}`}
-                className="flex flex-wrap items-center justify-between gap-2"
-              >
+            {result.rows.map((r) => (
+              <div key={r.key} className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   {r.ok ? (
                     <CheckCircle2Icon className="size-3.5 text-emerald-600" />
@@ -278,20 +322,19 @@ function McpGatewayMigrationDialogBody({
                   <span className="font-medium">{r.serverName}</span>
                   <span className="text-muted-foreground">({r.client})</span>
                 </div>
-                <span
-                  className={
-                    r.ok
-                      ? "text-emerald-700 dark:text-emerald-400"
-                      : "text-amber-700 dark:text-amber-300"
-                  }
-                >
-                  {r.ok
-                    ? t(
-                        `${r.indexedToolCount ?? 0} tool(s) indexed${r.stashedOriginal ? ", direct stashed" : ""}`,
-                        `已索引 ${r.indexedToolCount ?? 0} 个工具${r.stashedOriginal ? "，已暂存直连" : ""}`,
-                      )
-                    : r.error || r.code}
-                </span>
+                {r.ok ? (
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {t(
+                      `${r.indexedToolCount ?? 0} tool(s) indexed${r.stashedOriginal ? ", direct stashed" : ""}`,
+                      `已索引 ${r.indexedToolCount ?? 0} 个工具${r.stashedOriginal ? "，已暂存直连" : ""}`,
+                    )}
+                  </span>
+                ) : (
+                  <details className="min-w-0 text-amber-700 dark:text-amber-300">
+                    <summary className="cursor-pointer">{m(mcpRepairReason(r))}</summary>
+                    <p className="mt-1 break-words text-muted-foreground">{r.error || r.code}</p>
+                  </details>
+                )}
               </div>
             ))}
           </div>
@@ -302,15 +345,24 @@ function McpGatewayMigrationDialogBody({
         <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
           {t("Close", "关闭")}
         </Button>
-        <Button
-          size="sm"
-          disabled={applying || loading || selected.size === 0}
-          onClick={() => void handleApply()}
-        >
-          {applying
-            ? t("Migrating...", "迁移中...")
-            : t(`Migrate Selected (${selected.size})`, `迁移所选 (${selected.size})`)}
-        </Button>
+        {repairTargets.length > 0 ? (
+          <McpRepairButton
+            issues={repairTargets}
+            migration={!!result || (!!error && !!items)}
+            disabled={applying}
+          />
+        ) : null}
+        {!result ? (
+          <Button
+            size="sm"
+            disabled={applying || loading || selected.size === 0}
+            onClick={() => void handleApply()}
+          >
+            {applying
+              ? t("Migrating...", "迁移中...")
+              : t(`Migrate Selected (${selected.size})`, `迁移所选 (${selected.size})`)}
+          </Button>
+        ) : null}
       </DialogFooter>
     </DialogPopup>
   );

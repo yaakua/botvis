@@ -243,6 +243,7 @@ export interface BotPackCapabilitySlotCandidate {
 
 export interface BotPackCapabilitySlotProbe {
   readonly slotKey: string;
+  readonly preferredCapabilityCode?: string | undefined;
   readonly label: string;
   readonly category: string;
   readonly expectedDomain?: McpConnectorDomain | undefined;

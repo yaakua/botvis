@@ -39,6 +39,7 @@ import {
   formatCapabilityModelOptionLabel,
   getCapabilityModelPricingNotice,
 } from "./capabilityModelDisplay.logic.ts";
+import { McpRepairButton } from "./McpRepairButton.tsx";
 import { McpUpstreamServiceBadge } from "./McpUpstreamBrandIcon.tsx";
 
 const DEFAULT_BYOK_AUTH_TYPES: ReadonlyArray<BotvisByokAuthType> = [
@@ -333,6 +334,10 @@ export function McpConnectorCredentialDialog({
               {error ? (
                 <div className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
                   {error}
+                  <McpRepairButton
+                    issues={[{ serverName: connector.name, error }]}
+                    disabled={saving}
+                  />
                 </div>
               ) : null}
 

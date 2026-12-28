@@ -75,10 +75,11 @@ export function SidebarSectionHeaderAction(props: {
   readonly track: string;
   /** Defaults to `label`. */
   readonly tooltip?: string;
+  readonly className?: string;
   readonly onClick: (event: ReactMouseEvent) => void;
   readonly children: ReactNode;
 }) {
-  const { label, tooltip = label, track, onClick, children } = props;
+  const { label, tooltip = label, track, className, onClick, children } = props;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -88,7 +89,7 @@ export function SidebarSectionHeaderAction(props: {
             aria-label={label}
             data-track={track}
             onClick={onClick}
-            className={SIDEBAR_ACTION_BUTTON}
+            className={cn(SIDEBAR_ACTION_BUTTON, className)}
           />
         }
       >

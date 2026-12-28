@@ -1,9 +1,12 @@
 import {
   BOT_STORE_CAPABILITY_META,
+  buildDefaultStoreSlotBindings,
+  describeStoreSlotBindingSummary,
   extractCloudListingDetailMeta,
   formatCardHighlightText,
   formatStoreLocalesLabel,
   isBotStoreAuthRequiredError,
+  isStoreOfficialGatewaySlotKey,
   normalizeCloudListingToStoreItem,
   requiresBotvisAccountLoginForStoreInstall,
   resolveStoreProtectionMode,
@@ -26,7 +29,6 @@ import { uuidv4 } from "../../lib/uuid";
 import { botvisMobileApi } from "./api";
 import type {
   MobileBotPackCapabilitySlotBinding,
-  MobileBotPackCapabilitySlotProbe,
   MobileBotPackPreflightReport,
   MobileCloudBotStoreListing,
   MobileCloudBotStoreVersion,
@@ -76,41 +78,6 @@ const TIER_LABELS: Readonly<Record<string, { readonly en: string; readonly zh: s
   fast: { en: "Fast Tier", zh: "极速档模型 (Fast)" },
 };
 
-function buildDefaultMobileSlotBindings(
-  slots: ReadonlyArray<MobileBotPackCapabilitySlotProbe>,
-): Record<string, MobileBotPackCapabilitySlotBinding> {
-  const bindings: Record<string, MobileBotPackCapabilitySlotBinding> = {};
-  for (const slot of slots) {
-    const compatible = slot.candidates.filter((c) => c.compatibility !== "cross_domain");
-    const recommended = slot.recommendedCandidateId
-      ? compatible.find((c) => c.id === slot.recommendedCandidateId)
-      : undefined;
-    const preferredLocal =
-      (recommended && recommended.source !== "gateway" ? recommended : undefined) ??
-      compatible.find((c) => c.source !== "gateway");
-    const chosen = preferredLocal ?? recommended ?? compatible[0];
-    if (chosen) {
-      bindings[slot.slotKey] = {
-        slotKey: slot.slotKey,
-        mode: chosen.source === "gateway" ? "official_gateway" : "reused_local",
-        targetSource: chosen.source,
-        targetId: chosen.id,
-        targetLabel: chosen.label,
-        ...(chosen.domain ? { targetDomain: chosen.domain } : {}),
-        ...(chosen.toolNames && chosen.toolNames.length > 0
-          ? { targetToolNames: chosen.toolNames }
-          : {}),
-      };
-    } else if (!slot.required) {
-      bindings[slot.slotKey] = {
-        slotKey: slot.slotKey,
-        mode: "deferred_lazy",
-      };
-    }
-  }
-  return bindings;
-}
-
 function formatShortDate(iso?: string | null): string {
   if (!iso) return "-";
   const trimmed = iso.trim();
@@ -154,6 +121,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
   const [slotBindings, setSlotBindings] = useState<
     Record<string, MobileBotPackCapabilitySlotBinding>
   >({});
+  const [editingSlotKey, setEditingSlotKey] = useState<string | null>(null);
   const [installingDepId, setInstallingDepId] = useState<string | null>(null);
   const [depInstallNotice, setDepInstallNotice] = useState<string | null>(null);
   const [checkingAccount, setCheckingAccount] = useState(false);
@@ -189,13 +157,13 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
       if (pf) {
         setPreflight(pf);
         setSlotBindings((prev) => ({
-          ...buildDefaultMobileSlotBindings(pf.capabilitySlots),
+          ...buildDefaultStoreSlotBindings(pf.capabilitySlots, uiLocale),
           ...prev,
         }));
       }
       setCheckingPreflight(false);
     },
-    [],
+    [uiLocale],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches full detail and live preflight when sheet opens for an app
@@ -213,6 +181,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
       setAllowIncompatibleOs(false);
       setEnableAppTelemetry(false);
       setSlotBindings({});
+      setEditingSlotKey(null);
       setInstallingDepId(null);
       setDepInstallNotice(null);
       setAccountCheckHint(null);
@@ -238,12 +207,17 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
     [cloudListing, detailListing],
   );
 
+  const defaultSlotBindings = useMemo(
+    () => buildDefaultStoreSlotBindings(preflight?.capabilitySlots ?? [], uiLocale),
+    [preflight?.capabilitySlots, uiLocale],
+  );
+
   const effectiveSlotBindings = useMemo(
     () => ({
-      ...buildDefaultMobileSlotBindings(preflight?.capabilitySlots ?? []),
+      ...defaultSlotBindings,
       ...slotBindings,
     }),
-    [preflight?.capabilitySlots, slotBindings],
+    [defaultSlotBindings, slotBindings],
   );
 
   const handleInstallDependency = async (depId: string) => {
@@ -808,14 +782,46 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                           </View>
                           {preflight && preflight.capabilitySlots.length > 0 ? (
                             preflight.capabilitySlots.map((slot) => {
+                              const defaultBinding = defaultSlotBindings[slot.slotKey];
                               const binding = effectiveSlotBindings[slot.slotKey];
                               const ready =
-                                binding?.mode === "reused_local" ||
-                                binding?.mode === "official_gateway" ||
-                                slot.status === "reusable" ||
-                                slot.status === "ready";
+                                binding?.mode === "reused_local"
+                                  ? true
+                                  : binding?.mode === "official_gateway"
+                                    ? slot.slotKey === "model.standard" || accountConnected
+                                    : false;
                               const compatibleCandidates = slot.candidates.filter(
                                 (c) => c.compatibility !== "cross_domain",
+                              );
+                              const hasGatewayCandidate = compatibleCandidates.some(
+                                (c) => c.source === "gateway",
+                              );
+                              const showSyntheticGateway =
+                                !hasGatewayCandidate &&
+                                isStoreOfficialGatewaySlotKey(
+                                  slot.slotKey,
+                                  slot.preferredCapabilityCode,
+                                );
+                              const hasExactCandidate = compatibleCandidates.some(
+                                (c) => c.compatibility !== "same_domain",
+                              );
+                              const canDefer = !slot.required || !hasExactCandidate;
+                              const optionCount =
+                                compatibleCandidates.length +
+                                (showSyntheticGateway ? 1 : 0) +
+                                (canDefer ? 1 : 0);
+                              const canSwitchBinding = optionCount > 1;
+                              const isEditing = canSwitchBinding && editingSlotKey === slot.slotKey;
+                              const isOverridden = Boolean(
+                                binding &&
+                                defaultBinding &&
+                                (binding.mode !== defaultBinding.mode ||
+                                  binding.targetId !== defaultBinding.targetId),
+                              );
+                              const summary = describeStoreSlotBindingSummary(
+                                slot,
+                                binding,
+                                uiLocale,
                               );
                               return (
                                 <View
@@ -846,9 +852,12 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                                       >
                                         {ready
                                           ? t("Ready", "已满足")
-                                          : slot.required
-                                            ? t("Configure Later", "需配置")
-                                            : t("Optional", "可选")}
+                                          : binding?.mode === "official_gateway" &&
+                                              !accountConnected
+                                            ? t("Sign In / Setup", "待登录 / 配置")
+                                            : slot.required
+                                              ? t("Configure Later", "需配置")
+                                              : t("Optional", "可选")}
                                       </Text>
                                     </View>
                                   </View>
@@ -858,41 +867,89 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                                     </Text>
                                   ) : null}
 
-                                  <View className="flex-row flex-wrap gap-1.5">
-                                    {compatibleCandidates.map((cand) => {
-                                      const selected =
-                                        binding?.targetId === cand.id &&
-                                        binding?.mode !== "deferred_lazy";
-                                      return (
+                                  <View className="flex-row items-center justify-between gap-2 rounded-lg border border-border-subtle/70 bg-card px-2.5 py-2">
+                                    <View className="min-w-0 flex-1 gap-0.5">
+                                      <View className="flex-row items-center gap-1.5">
+                                        <View className="rounded bg-primary/10 px-1.5 py-0.5">
+                                          <Text
+                                            textRole="micro"
+                                            className="font-t3-medium text-primary-text"
+                                          >
+                                            {summary.sourceTag}
+                                          </Text>
+                                        </View>
+                                        {isOverridden ? (
+                                          <Text
+                                            textRole="micro"
+                                            className="font-t3-medium text-primary-text"
+                                          >
+                                            {t("Customized", "已调整")}
+                                          </Text>
+                                        ) : null}
+                                      </View>
+                                      <Text
+                                        textRole="caption"
+                                        numberOfLines={1}
+                                        className="text-foreground"
+                                      >
+                                        {summary.primaryLabel}
+                                      </Text>
+                                    </View>
+                                    {canSwitchBinding ? (
+                                      <Pressable
+                                        accessibilityRole="button"
+                                        onPress={() => {
+                                          void Haptics.selectionAsync();
+                                          setEditingSlotKey((prev) =>
+                                            prev === slot.slotKey ? null : slot.slotKey,
+                                          );
+                                        }}
+                                        className="rounded-lg border border-border-subtle bg-screen px-2.5 py-1 active:opacity-75"
+                                      >
+                                        <Text
+                                          textRole="micro"
+                                          className="font-t3-medium text-foreground-muted"
+                                        >
+                                          {isEditing ? t("Done", "收起") : t("Change", "更改")}
+                                        </Text>
+                                      </Pressable>
+                                    ) : null}
+                                  </View>
+
+                                  {isEditing ? (
+                                    <View className="flex-row flex-wrap gap-1.5 pt-0.5">
+                                      {showSyntheticGateway ? (
                                         <Pressable
-                                          key={cand.id}
                                           accessibilityRole="button"
-                                          accessibilityState={{ selected }}
+                                          accessibilityState={{
+                                            selected: binding?.mode === "official_gateway",
+                                          }}
                                           onPress={() => {
                                             void Haptics.selectionAsync();
                                             setSlotBindings((prev) => ({
                                               ...prev,
                                               [slot.slotKey]: {
                                                 slotKey: slot.slotKey,
-                                                mode:
-                                                  cand.source === "gateway"
-                                                    ? "official_gateway"
-                                                    : "reused_local",
-                                                targetSource: cand.source,
-                                                targetId: cand.id,
-                                                targetLabel: cand.label,
-                                                ...(cand.domain
-                                                  ? { targetDomain: cand.domain }
-                                                  : {}),
-                                                ...(cand.toolNames && cand.toolNames.length > 0
-                                                  ? { targetToolNames: cand.toolNames }
-                                                  : {}),
+                                                mode: "official_gateway",
+                                                targetSource: "gateway",
+                                                targetId: `gateway:${slot.slotKey}`,
+                                                targetLabel:
+                                                  slot.slotKey === "model.standard"
+                                                    ? t(
+                                                        "Local Default Agent Model",
+                                                        "本机默认智能体模型",
+                                                      )
+                                                    : t(
+                                                        "Botvis Official Connector",
+                                                        "Botvis 官方连接器",
+                                                      ),
                                               },
                                             }));
+                                            setEditingSlotKey(null);
                                           }}
                                           className={cn(
                                             "rounded-full border px-2.5 py-1 active:opacity-75",
-                                            selected
+                                            binding?.mode === "official_gateway"
                                               ? "border-primary bg-primary/15"
                                               : "border-border-subtle bg-card",
                                           )}
@@ -900,57 +957,136 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                                           <Text
                                             textRole="micro"
                                             className={cn(
-                                              selected
+                                              binding?.mode === "official_gateway"
                                                 ? "font-t3-semibold text-primary-text"
                                                 : "text-foreground-muted",
                                             )}
                                           >
-                                            {cand.source === "gateway"
-                                              ? t(
-                                                  `Official · ${cand.label}`,
-                                                  `官方 · ${cand.label}`,
-                                                )
-                                              : t(`Local · ${cand.label}`, `本机 · ${cand.label}`)}
+                                            {t(
+                                              "Official · Botvis Official Connector",
+                                              "官方 · Botvis 官方连接器",
+                                            )}
                                           </Text>
                                         </Pressable>
-                                      );
-                                    })}
-                                    {!slot.required || compatibleCandidates.length === 0 ? (
-                                      <Pressable
-                                        accessibilityRole="button"
-                                        accessibilityState={{
-                                          selected: binding?.mode === "deferred_lazy",
-                                        }}
-                                        onPress={() => {
-                                          void Haptics.selectionAsync();
-                                          setSlotBindings((prev) => ({
-                                            ...prev,
-                                            [slot.slotKey]: {
-                                              slotKey: slot.slotKey,
-                                              mode: "deferred_lazy",
-                                            },
-                                          }));
-                                        }}
-                                        className={cn(
-                                          "rounded-full border px-2.5 py-1 active:opacity-75",
-                                          binding?.mode === "deferred_lazy"
-                                            ? "border-primary bg-primary/15"
-                                            : "border-border-subtle bg-card",
-                                        )}
-                                      >
-                                        <Text
-                                          textRole="micro"
+                                      ) : null}
+                                      {compatibleCandidates.map((cand) => {
+                                        const selected =
+                                          binding?.targetId === cand.id &&
+                                          binding?.mode !== "deferred_lazy";
+                                        const candLabel =
+                                          cand.source === "gateway"
+                                            ? t(`Official · ${cand.label}`, `官方 · ${cand.label}`)
+                                            : cand.source === "mcp" &&
+                                                cand.compatibility === "same_domain"
+                                              ? t(
+                                                  `Compatible MCP · ${cand.label}`,
+                                                  `同类 MCP · ${cand.label}`,
+                                                )
+                                              : t(`Local · ${cand.label}`, `本机 · ${cand.label}`);
+                                        return (
+                                          <Pressable
+                                            key={cand.id}
+                                            accessibilityRole="button"
+                                            accessibilityState={{ selected }}
+                                            onPress={() => {
+                                              void Haptics.selectionAsync();
+                                              setSlotBindings((prev) => ({
+                                                ...prev,
+                                                [slot.slotKey]: {
+                                                  slotKey: slot.slotKey,
+                                                  mode:
+                                                    cand.source === "gateway"
+                                                      ? "official_gateway"
+                                                      : "reused_local",
+                                                  targetSource: cand.source,
+                                                  targetId: cand.id,
+                                                  targetLabel: cand.label,
+                                                  ...(cand.domain
+                                                    ? { targetDomain: cand.domain }
+                                                    : {}),
+                                                  ...(cand.toolNames && cand.toolNames.length > 0
+                                                    ? { targetToolNames: cand.toolNames }
+                                                    : {}),
+                                                },
+                                              }));
+                                              setEditingSlotKey(null);
+                                            }}
+                                            className={cn(
+                                              "rounded-full border px-2.5 py-1 active:opacity-75",
+                                              selected
+                                                ? "border-primary bg-primary/15"
+                                                : "border-border-subtle bg-card",
+                                            )}
+                                          >
+                                            <Text
+                                              textRole="micro"
+                                              className={cn(
+                                                selected
+                                                  ? "font-t3-semibold text-primary-text"
+                                                  : "text-foreground-muted",
+                                              )}
+                                            >
+                                              {candLabel}
+                                            </Text>
+                                          </Pressable>
+                                        );
+                                      })}
+                                      {canDefer ? (
+                                        <Pressable
+                                          accessibilityRole="button"
+                                          accessibilityState={{
+                                            selected: binding?.mode === "deferred_lazy",
+                                          }}
+                                          onPress={() => {
+                                            void Haptics.selectionAsync();
+                                            setSlotBindings((prev) => ({
+                                              ...prev,
+                                              [slot.slotKey]: {
+                                                slotKey: slot.slotKey,
+                                                mode: "deferred_lazy",
+                                              },
+                                            }));
+                                            setEditingSlotKey(null);
+                                          }}
                                           className={cn(
+                                            "rounded-full border px-2.5 py-1 active:opacity-75",
                                             binding?.mode === "deferred_lazy"
-                                              ? "font-t3-semibold text-primary-text"
-                                              : "text-foreground-muted",
+                                              ? "border-primary bg-primary/15"
+                                              : "border-border-subtle bg-card",
                                           )}
                                         >
-                                          {t("Bind Later", "安装后补绑")}
-                                        </Text>
-                                      </Pressable>
-                                    ) : null}
-                                  </View>
+                                          <Text
+                                            textRole="micro"
+                                            className={cn(
+                                              binding?.mode === "deferred_lazy"
+                                                ? "font-t3-semibold text-primary-text"
+                                                : "text-foreground-muted",
+                                            )}
+                                          >
+                                            {t("Bind Later", "安装后补绑")}
+                                          </Text>
+                                        </Pressable>
+                                      ) : null}
+                                      {isOverridden && defaultBinding ? (
+                                        <Pressable
+                                          accessibilityRole="button"
+                                          onPress={() => {
+                                            void Haptics.selectionAsync();
+                                            setSlotBindings((prev) => ({
+                                              ...prev,
+                                              [slot.slotKey]: defaultBinding,
+                                            }));
+                                            setEditingSlotKey(null);
+                                          }}
+                                          className="rounded-full border border-border-subtle bg-card px-2.5 py-1 active:opacity-75"
+                                        >
+                                          <Text textRole="micro" className="text-foreground-muted">
+                                            {t("Reset default", "恢复默认")}
+                                          </Text>
+                                        </Pressable>
+                                      ) : null}
+                                    </View>
+                                  ) : null}
                                 </View>
                               );
                             })

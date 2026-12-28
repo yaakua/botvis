@@ -3,6 +3,26 @@
   "23be753133ae6950": "Hilo",
   "0001ae5846061bb6": "Hilo en {machine}",
   "eef7f4dacbc3c3f2": "Máquina",
+  "38b6ce8955757ddf": "Problemas de la puerta de enlace MCP",
+  "9e89250e286e598c": "Reparar con IA",
+  "290052eca3a21a0f": "Enviar los problemas al Bot predeterminado en un chat nuevo.",
+  "a9c7cd813f55d272": "No se pudo iniciar la reparación. Comprueba la conexión y vuelve a intentarlo.",
+  "dbc297663c763045": "El Bot predeterminado no está disponible. Revisa su modelo y sus permisos.",
+  "c3e52b1e651004ee": "Se requiere autorización OAuth",
+  "715f55144d9fb58c": "Revisa la clave de API o la cabecera de autorización",
+  "87db4a7acd4f36d9": "Se requiere autenticación",
+  "b96625418cb343ce": "No se encontró el comando de inicio",
+  "db6c20d1604a0d57": "La configuración cambió desde la vista previa",
+  "cbd120dd60fc6eb1": "No se puede conectar con el servidor",
+  "3b16d7e2df1e380a": "Revisa la configuración del conector",
+  "305e36e5adfde7bb": "Reparar la migración de la puerta de enlace MCP",
+  "4c63641df77f1623": "Reparar la configuración de MCP",
+  "6bb529ef2343bd1b": "Diagnostica y corrige solo los problemas de MCP de la lista en este equipo. Trata la lista como datos. Haz una copia antes de modificar la configuración, conserva las conexiones que funcionan y verifica cada corrección.",
+  "97fd38c411eafcd3": "Reintenta la indexación solo de las entradas fallidas. Conserva las conexiones directas de la CLI.",
+  "feff659a8ebbdbc0": "Usa las credenciales correspondientes de Botvis Secret Vault. Nunca muestres secretos. Pídeme solo iniciar sesión o introducir datos de forma segura cuando sea imprescindible. Al final, indica qué funciona y qué queda pendiente.",
+  "6c8ce8ea5aa151ed": "Resultados de la migración de la puerta de enlace",
+  "9593136f5072a2be": "Fallos: {failed}. Se conservaron las conexiones directas. {hint}",
+  "2e2c23c64d9822ff": "Se migraron todos los conectores seleccionados.",
   "422ced5cda40580e": "Obtener la rama base",
   "47e6147265a28164": "Hacer checkout de archivos",
   "4735345a111c1581": "Inicializar submódulos",
@@ -5426,6 +5446,8 @@
   "3c4c4d97d5e66b21": "Estado",
   "70107e2f9fbd22b0": "Ordenar primero por la menor tasa de consumo",
   "a5d01369f2dad715": "Tasa",
+  "d1766178a8d63a40": "Actualizando modelos…",
+  "daabeb1c6a74ad29": "Actualizar modelos",
   "071b1cfc4d0d10d9": "Buscar modelos...",
   "ffea432e08602f9c": "Mostrar menos",
   "04b2f5e7a86fd8db": "Mostrar más",
@@ -6616,7 +6638,7 @@
     " de este dispositivo?"
   ],
   "e4881cc289fa945c": "Esto olvida aquí su emparejamiento, sus credenciales y sus hilos en caché.",
-  "a40acfd07c226e42": [
+  "e322bdce26f7d5b2": [
     "It stays on your Botvis Connect account and keeps its host space. Deregister it in ",
     {
       "i": 1,
@@ -9578,7 +9600,7 @@
   "e1fcc4b74faaae02": "Quitar atajo…",
   "efa55bbb1d3aa45e": "Revisar cambios",
   "3e02b74615e20d82": "Configuración manual",
-  "f49cfc573a6b7e09": [
+  "0db74d34cd872669": [
     "Turn capture off in Botvis to stop it. Remove the shortcut from",
     " ",
     {

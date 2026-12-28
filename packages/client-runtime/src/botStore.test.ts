@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  buildDefaultStoreSlotBindings,
+  describeStoreSlotBindingSummary,
   extractCloudListingDetailMeta,
   filterStoreCatalogItems,
   findMatchingInstalledStorePack,
@@ -8,6 +10,7 @@ import {
   matchesStoreLocale,
   normalizeCloudListingToStoreItem,
   normalizeStoreLocale,
+  pickDefaultStoreSlotCandidate,
   pickRecommendedStoreApps,
   requiresBotvisAccountLoginForStoreInstall,
   resolveStorePublisherType,
@@ -238,5 +241,213 @@ describe("botStore shared catalog logic", () => {
       isBotStoreAuthRequiredError(new Error("下载安装应用商店中的应用需先登录 Botvis 账号")),
     ).toBe(true);
     expect(isBotStoreAuthRequiredError(new Error("Network timeout"))).toBe(false);
+  });
+
+  it("prioritizes exact local and official gateway over fuzzy same-domain MCP replacements", () => {
+    const imageSlotWithGatewayAndFuzzyMcp = {
+      slotKey: "image.generate",
+      required: false,
+      recommendedCandidateId: "gateway:image.generate",
+      candidates: [
+        {
+          source: "gateway",
+          id: "gateway:image.generate",
+          label: "Botvis 官方连接器 (Admin)",
+          compatibility: "exact" as const,
+        },
+        {
+          source: "mcp",
+          id: "mcp:forma",
+          label: "forma (Claude Code / Codex)",
+          compatibility: "same_domain" as const,
+        },
+      ],
+    };
+
+    const imageSlotWithByok = {
+      slotKey: "image.generate",
+      required: false,
+      recommendedCandidateId: "byok:image.generate",
+      candidates: [
+        {
+          source: "byok",
+          id: "byok:image.generate",
+          label: "本机 BYOK (flux)",
+          compatibility: "exact" as const,
+        },
+        ...imageSlotWithGatewayAndFuzzyMcp.candidates,
+      ],
+    };
+
+    const exactMcpSlot = {
+      slotKey: "mcp.pah",
+      required: false,
+      recommendedCandidateId: "gateway:mcp.pah",
+      candidates: [
+        {
+          source: "gateway",
+          id: "gateway:mcp.pah",
+          label: "Botvis 官方连接器",
+          compatibility: "exact" as const,
+        },
+        {
+          source: "mcp",
+          id: "mcp:pah",
+          label: "pah (Claude Code)",
+          compatibility: "exact" as const,
+        },
+      ],
+    };
+
+    const offlineSameDomainSlot = {
+      slotKey: "audio.tts",
+      required: false,
+      recommendedCandidateId: "mcp:minimax",
+      candidates: [
+        {
+          source: "mcp",
+          id: "mcp:minimax",
+          label: "MiniMax (Claude Code)",
+          compatibility: "same_domain" as const,
+        },
+      ],
+    };
+
+    const offlineLegacyImageSlot = {
+      slotKey: "slot_image_gen",
+      required: false,
+      recommendedCandidateId: null,
+      candidates: [
+        {
+          source: "mcp",
+          id: "mcp:forma",
+          label: "forma (Claude Code / Codex)",
+          compatibility: "same_domain" as const,
+        },
+      ],
+    };
+
+    const customMcpSameDomainOnlySlot = {
+      slotKey: "mcp.custom_search",
+      required: false,
+      recommendedCandidateId: null,
+      candidates: [
+        {
+          source: "mcp",
+          id: "mcp:other_search",
+          label: "other-search (Codex)",
+          compatibility: "same_domain" as const,
+        },
+      ],
+    };
+
+    const crossDomainOnlySlot = {
+      slotKey: "mcp.video_tool",
+      required: false,
+      recommendedCandidateId: null,
+      candidates: [
+        {
+          source: "mcp",
+          id: "mcp:imgto-link",
+          label: "imgto-link",
+          compatibility: "cross_domain" as const,
+        },
+      ],
+    };
+
+    expect(pickDefaultStoreSlotCandidate(imageSlotWithGatewayAndFuzzyMcp)?.id).toBe(
+      "gateway:image.generate",
+    );
+    expect(pickDefaultStoreSlotCandidate(imageSlotWithByok)?.id).toBe("byok:image.generate");
+    expect(pickDefaultStoreSlotCandidate(exactMcpSlot)?.id).toBe("mcp:pah");
+    expect(pickDefaultStoreSlotCandidate(offlineSameDomainSlot)).toBeNull();
+    expect(pickDefaultStoreSlotCandidate(customMcpSameDomainOnlySlot)).toBeNull();
+    expect(pickDefaultStoreSlotCandidate(crossDomainOnlySlot)).toBeNull();
+
+    const defaults = buildDefaultStoreSlotBindings(
+      [
+        imageSlotWithGatewayAndFuzzyMcp,
+        exactMcpSlot,
+        offlineSameDomainSlot,
+        offlineLegacyImageSlot,
+        customMcpSameDomainOnlySlot,
+        crossDomainOnlySlot,
+      ],
+      "zh",
+    );
+    expect(defaults["image.generate"]).toMatchObject({
+      mode: "official_gateway",
+      targetId: "gateway:image.generate",
+    });
+    expect(defaults["mcp.pah"]).toMatchObject({
+      mode: "reused_local",
+      targetId: "mcp:pah",
+    });
+    // Standard Botvis capability (canonical or legacy slot_* key) defaults to official_gateway even before login, never fuzzy same-domain MCP
+    expect(defaults["audio.tts"]).toMatchObject({
+      mode: "official_gateway",
+      targetId: "gateway:audio.tts",
+    });
+    expect(defaults["slot_image_gen"]).toMatchObject({
+      mode: "official_gateway",
+      targetId: "gateway:image.generate",
+    });
+    expect(defaults["mcp.custom_search"]).toMatchObject({
+      mode: "deferred_lazy",
+    });
+    expect(defaults["mcp.video_tool"]).toMatchObject({
+      mode: "deferred_lazy",
+    });
+
+    expect(
+      describeStoreSlotBindingSummary(
+        imageSlotWithGatewayAndFuzzyMcp,
+        defaults["image.generate"],
+        "zh",
+      ),
+    ).toMatchObject({
+      sourceTag: "官方默认",
+      primaryLabel: "Botvis 官方连接器 (Admin)",
+      isSameDomainFallback: false,
+    });
+    expect(
+      describeStoreSlotBindingSummary(
+        imageSlotWithByok,
+        {
+          slotKey: "image.generate",
+          mode: "reused_local",
+          targetSource: "byok",
+          targetId: "byok:image.generate",
+          targetLabel: "本机 BYOK (flux)",
+        },
+        "zh",
+      ),
+    ).toMatchObject({
+      sourceTag: "本机 BYOK",
+      primaryLabel: "flux",
+    });
+    expect(
+      describeStoreSlotBindingSummary(
+        offlineSameDomainSlot,
+        {
+          slotKey: "audio.tts",
+          mode: "reused_local",
+          targetSource: "mcp",
+          targetId: "mcp:minimax",
+          targetLabel: "MiniMax (Claude Code)",
+        },
+        "zh",
+      ),
+    ).toMatchObject({
+      sourceTag: "同类 MCP 替代",
+      primaryLabel: "MiniMax (Claude Code)",
+      isSameDomainFallback: true,
+    });
+    expect(
+      describeStoreSlotBindingSummary(crossDomainOnlySlot, defaults["mcp.video_tool"], "zh"),
+    ).toMatchObject({
+      sourceTag: "延迟绑定",
+      isDeferred: true,
+    });
   });
 });

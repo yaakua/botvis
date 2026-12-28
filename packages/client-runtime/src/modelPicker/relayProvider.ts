@@ -341,6 +341,47 @@ export function getTokenBaseModelKey(
   return getTokenBaseModelName(model).trim().toLowerCase();
 }
 
+/**
+ * Resolves the user-facing channel label for relay model rows on PC and Mobile:
+ * Botvis models with explicit route metadata always show their line name even when single-route.
+ */
+export function resolveRelayModelRouteLabel(input: {
+  readonly relayKind: ModelPickerRelayKind | undefined;
+  readonly model: Pick<
+    RelayCatalogModelLike,
+    "slug" | "channelLabel" | "channelRouteKey" | "channelBaseModel"
+  >;
+  readonly channelCount?: number | undefined;
+  readonly defaultLabel: string;
+}): string | undefined {
+  if (input.relayKind === undefined) return undefined;
+  const label = input.model.channelLabel?.trim() || undefined;
+  const routeKey = input.model.channelRouteKey?.trim() || undefined;
+  const slugPrefix = input.model.slug.includes("/")
+    ? input.model.slug.slice(0, input.model.slug.indexOf("/")).trim() || undefined
+    : undefined;
+
+  if (input.relayKind === "gettoken") {
+    return label ?? routeKey ?? slugPrefix ?? input.defaultLabel;
+  }
+
+  if (input.relayKind === "botvis") {
+    const hasExplicitRoute =
+      (input.channelCount ?? 0) > 1 ||
+      Boolean(routeKey) ||
+      Boolean(input.model.channelBaseModel?.trim());
+    if (!hasExplicitRoute) return undefined;
+    return (
+      label ??
+      routeKey ??
+      slugPrefix ??
+      ((input.channelCount ?? 0) > 1 ? input.defaultLabel : undefined)
+    );
+  }
+
+  return undefined;
+}
+
 function mergeRelayModelMetadata<T extends RelayCatalogModelLike>(winner: T, donor: T): T {
   return {
     ...winner,

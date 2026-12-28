@@ -122,7 +122,9 @@ export interface MobileSessionCenterFilterState {
   readonly searchQuery: string;
   readonly showEmptyProjects: boolean;
   readonly expandedProjectKeys: ReadonlyArray<string>;
+  readonly collapsedProjectKeys: ReadonlyArray<string>;
   readonly expandedBotIds: ReadonlyArray<string>;
+  readonly collapsedBotIds: ReadonlyArray<string>;
   readonly expandedRead: boolean;
   readonly includeArchived: boolean;
   readonly historyMode: boolean;
@@ -146,7 +148,9 @@ const DEFAULT_FILTER_STATE: MobileSessionCenterFilterState = {
   searchQuery: "",
   showEmptyProjects: false,
   expandedProjectKeys: [],
+  collapsedProjectKeys: [],
   expandedBotIds: [],
+  collapsedBotIds: [],
   expandedRead: false,
   includeArchived: false,
   historyMode: false,

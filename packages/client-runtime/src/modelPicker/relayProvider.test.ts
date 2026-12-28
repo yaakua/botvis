@@ -16,6 +16,7 @@ import {
   modelPickerGroupKeyForProvider,
   modelPickerGroupOrderWeight,
   resolveProviderInstanceRelayMeta,
+  resolveRelayModelRouteLabel,
   type RelayCatalogModelLike,
 } from "./relayProvider.ts";
 
@@ -616,6 +617,83 @@ describe("relay detection, grouping, labels, and vendor sorting", () => {
         isCustomEndpoint: true,
       }),
     ).toBe("My Relay · Codex");
+  });
+
+  it("resolves relay route labels for single-channel and multi-channel Botvis models while hiding legacy upstream group names", () => {
+    // Single-channel Botvis model configured with an explicit route (e.g. only 高稳线)
+    expect(
+      resolveRelayModelRouteLabel({
+        relayKind: "botvis",
+        model: {
+          slug: "claude-opus-5-6",
+          channelLabel: "高稳线",
+          channelRouteKey: "stable",
+          channelBaseModel: "claude-opus-5-6",
+        },
+        channelCount: 1,
+        defaultLabel: "Default",
+      }),
+    ).toBe("高稳线");
+
+    // Multi-channel Botvis model keeps its channel label and falls back to defaultLabel if unlabeled
+    expect(
+      resolveRelayModelRouteLabel({
+        relayKind: "botvis",
+        model: {
+          slug: "claude-opus-5-5",
+          channelLabel: "经济线",
+          channelRouteKey: "default",
+          channelBaseModel: "claude-opus-5-5",
+        },
+        channelCount: 2,
+        defaultLabel: "Default",
+      }),
+    ).toBe("经济线");
+    expect(
+      resolveRelayModelRouteLabel({
+        relayKind: "botvis",
+        model: {
+          slug: "claude-opus-5-5",
+        },
+        channelCount: 2,
+        defaultLabel: "Default",
+      }),
+    ).toBe("Default");
+
+    // Plain Botvis model without route metadata omits legacy upstream group names
+    expect(
+      resolveRelayModelRouteLabel({
+        relayKind: "botvis",
+        model: {
+          slug: "deepseek-v4.1-flash",
+          channelLabel: "tencent_tokenhub",
+        },
+        channelCount: undefined,
+        defaultLabel: "Default",
+      }),
+    ).toBeUndefined();
+
+    // GetToken models always resolve a route label with default fallback
+    expect(
+      resolveRelayModelRouteLabel({
+        relayKind: "gettoken",
+        model: {
+          slug: "fast/gpt-5.4",
+        },
+        channelCount: 1,
+        defaultLabel: "Default",
+      }),
+    ).toBe("fast");
+    expect(
+      resolveRelayModelRouteLabel({
+        relayKind: "gettoken",
+        model: {
+          slug: "gpt-5.4",
+        },
+        channelCount: 1,
+        defaultLabel: "Default",
+      }),
+    ).toBe("Default");
   });
 
   it("infers vendor families and sorts models by consumption speed", () => {

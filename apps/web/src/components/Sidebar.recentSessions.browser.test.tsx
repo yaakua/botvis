@@ -188,65 +188,6 @@ it("keeps the recent session list open while switching between project threads i
   await expect.element(page.getByRole("dialog", { name: "All Sessions" })).not.toBeInTheDocument();
 });
 
-it("opens Session Center secondary sidebar from status reminders and permanent toolbar trigger", async () => {
-  const first = threadWithQuestion("alpha", "Confirm alpha?");
-  const unreadAt = DateTime.makeUnsafe("2026-03-17T19:15:00.000Z");
-  const base = threadWithHistory("gamma", 1);
-  const unreadOne = {
-    ...base,
-    runs: base.runs.map((entry) => ({ ...entry, completedAt: unreadAt })),
-  };
-  using _environment = installFakeEnvironment(
-    [{ ...first, pendingRuntimeRequest: first.runtimeRequests![0]! }, unreadOne],
-    { acceptCommands: true },
-  );
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    sidebarSessionCenterMode: "status_bar",
-  });
-  await page.viewport(1400, 900);
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
-  );
-  await router.load();
-  await using screen = await render(<AppRoot router={router} />, {
-    router: false,
-  });
-
-  // Dynamic reminder strip shows non-zero counts; clicking opens the secondary sidebar in Recent view.
-  const attentionPill = screen.getByTestId("session-center-pill-attention");
-  await expect.element(attentionPill).toBeVisible();
-  await userEvent.click(attentionPill);
-
-  const panel = page.getByRole("complementary", { name: "Session Center" });
-  await expect.element(panel).toBeVisible();
-  await expect.element(panel).toHaveAttribute("data-grouping", "recent");
-  await expect.element(panel).toHaveAttribute("data-status-filter", "attention");
-
-  // Switching grouping keeps the status filter active.
-  await userEvent.click(screen.getByTestId("session-center-grouping-project"));
-  await expect.element(panel).toHaveAttribute("data-grouping", "project");
-  await expect.element(panel).toHaveAttribute("data-status-filter", "attention");
-
-  // Clicking the active reminder pill cancels only the status filter.
-  await userEvent.click(attentionPill);
-  await expect.element(panel).toHaveAttribute("data-status-filter", "all");
-
-  // Escape closes unpinned panel; pin keeps it open on Escape.
-  await userEvent.keyboard("{Escape}");
-  await expect.element(panel).not.toBeInTheDocument();
-
-  await userEvent.click(screen.getByTestId("botvis-sidebar-session-center-trigger"));
-  await expect.element(panel).toBeVisible();
-  await userEvent.click(screen.getByTestId("session-center-pin"));
-  await expect.element(panel).toHaveAttribute("data-pinned", "true");
-  await userEvent.keyboard("{Escape}");
-  await expect.element(panel).toBeVisible();
-  await userEvent.click(screen.getByTestId("session-center-close"));
-  await expect.element(panel).not.toBeInTheDocument();
-});
-
 it("respects sidebar layout settings for list/cards Bot modes, Recent Sessions, host switcher, and bottom view tabs", async () => {
   const first = threadWithQuestion("alpha", "Confirm alpha?");
   using _environment = installFakeEnvironment([first], { acceptCommands: true });

@@ -1254,6 +1254,9 @@ export function probeLocalCapabilitySlots(
 
     return {
       slotKey: slot.slotKey,
+      ...(slot.preferredCapabilityCode
+        ? { preferredCapabilityCode: slot.preferredCapabilityCode }
+        : {}),
       label: slot.label,
       category: slot.category,
       expectedDomain,
@@ -1436,29 +1439,32 @@ export function installBotPack(
     const userChoice = options.slotBindings?.[probed.slotKey];
     if (userChoice) {
       finalSlotBindings[probed.slotKey] = { ...userChoice, boundAt: nowIso };
-    } else if (probed.reusable && probed.candidates[0]) {
-      finalSlotBindings[probed.slotKey] = {
-        slotKey: probed.slotKey,
-        mode: "reused_local",
-        targetSource: probed.candidates[0].source,
-        targetId: probed.candidates[0].id,
-        targetLabel: probed.candidates[0].label,
-        boundAt: nowIso,
-      };
-    } else if (probed.status === "ready" && probed.candidates[0]) {
-      finalSlotBindings[probed.slotKey] = {
-        slotKey: probed.slotKey,
-        mode: "official_gateway",
-        targetSource: probed.candidates[0].source,
-        targetId: probed.candidates[0].id,
-        targetLabel: probed.candidates[0].label,
-        boundAt: nowIso,
-      };
-    } else if (!probed.required) {
-      finalSlotBindings[probed.slotKey] = {
-        slotKey: probed.slotKey,
-        mode: "deferred_lazy",
-      };
+    } else {
+      const compatible = probed.candidates.filter(
+        (c) => c.compatibility !== "cross_domain" && c.compatibility !== "same_domain",
+      );
+      const chosen =
+        compatible.find((c) => c.source !== "gateway") ??
+        compatible.find((c) => c.source === "gateway");
+      if (chosen) {
+        finalSlotBindings[probed.slotKey] = {
+          slotKey: probed.slotKey,
+          mode: chosen.source === "gateway" ? "official_gateway" : "reused_local",
+          targetSource: chosen.source,
+          targetId: chosen.id,
+          targetLabel: chosen.label,
+          ...(chosen.domain ? { targetDomain: chosen.domain } : {}),
+          ...(chosen.toolNames && chosen.toolNames.length > 0
+            ? { targetToolNames: [...chosen.toolNames] }
+            : {}),
+          boundAt: nowIso,
+        };
+      } else if (!probed.required) {
+        finalSlotBindings[probed.slotKey] = {
+          slotKey: probed.slotKey,
+          mode: "deferred_lazy",
+        };
+      }
     }
   }
 

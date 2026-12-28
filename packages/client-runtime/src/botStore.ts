@@ -1447,3 +1447,301 @@ export function isBotStoreAuthRequiredError(error: unknown): boolean {
     message,
   );
 }
+
+export interface StoreSlotCandidateLike {
+  readonly source: string;
+  readonly id: string;
+  readonly label: string;
+  readonly domain?: string | undefined;
+  readonly compatibility?: "exact" | "same_domain" | "cross_domain" | undefined;
+  readonly toolNames?: ReadonlyArray<string> | undefined;
+}
+
+export interface StoreSlotProbeLike<
+  TCandidate extends StoreSlotCandidateLike = StoreSlotCandidateLike,
+> {
+  readonly slotKey: string;
+  readonly preferredCapabilityCode?: string | undefined;
+  readonly required: boolean;
+  readonly candidates: ReadonlyArray<TCandidate>;
+  readonly recommendedCandidateId?: string | null | undefined;
+}
+
+export interface StoreSlotBindingLike {
+  readonly slotKey: string;
+  readonly mode: "reused_local" | "official_gateway" | "deferred_lazy" | "custom";
+  readonly targetSource?: string | undefined;
+  readonly targetId?: string | undefined;
+  readonly targetLabel?: string | undefined;
+  readonly targetDomain?: string | undefined;
+  readonly targetToolNames?: ReadonlyArray<string> | undefined;
+  readonly isCrossDomainOverride?: boolean | undefined;
+}
+
+export interface StoreSlotBindingDisplaySummary {
+  readonly sourceTag: string;
+  readonly primaryLabel: string;
+  readonly isDeferred: boolean;
+  readonly isSameDomainFallback: boolean;
+  readonly isCrossDomain: boolean;
+}
+
+const LEGACY_STORE_SLOT_KEY_TO_CAPABILITY: Readonly<Record<string, string>> = {
+  slot_image_gen: "image.generate",
+  slot_video_gen: "video.generate",
+  slot_video_parse: "video.parse",
+  slot_vocal_separate: "audio.vocal_separate",
+  slot_tts: "audio.tts",
+  slot_voice_clone: "audio.voice_clone",
+  slot_asr: "audio.asr",
+};
+
+const OFFICIAL_GATEWAY_SLOT_KEYS = new Set<string>([
+  "image.generate",
+  "video.generate",
+  "video.parse",
+  "audio.vocal_separate",
+  "audio.tts",
+  "audio.voice_clone",
+  "audio.asr",
+  "model.standard",
+  "ecommerce.white_background",
+  "ecommerce.pose_change",
+]);
+
+function normalizeStoreSlotCapabilityCode(slotKey: string): string {
+  const trimmed = slotKey.trim();
+  return LEGACY_STORE_SLOT_KEY_TO_CAPABILITY[trimmed] ?? trimmed;
+}
+
+export function isStoreOfficialGatewaySlotKey(
+  slotKey: string,
+  preferredCapabilityCode?: string | undefined,
+): boolean {
+  if (
+    preferredCapabilityCode &&
+    OFFICIAL_GATEWAY_SLOT_KEYS.has(normalizeStoreSlotCapabilityCode(preferredCapabilityCode))
+  ) {
+    return true;
+  }
+  return OFFICIAL_GATEWAY_SLOT_KEYS.has(normalizeStoreSlotCapabilityCode(slotKey));
+}
+
+/**
+ * Picks the default exact candidate for a Bot Store slot: exact local -> exact official gateway.
+ * Fuzzy same-domain and cross-domain MCP replacements are never auto-selected by default.
+ */
+export function pickDefaultStoreSlotCandidate<TCandidate extends StoreSlotCandidateLike>(
+  slot: StoreSlotProbeLike<TCandidate>,
+): TCandidate | null {
+  const exactCandidates = slot.candidates.filter(
+    (c) => c.compatibility !== "cross_domain" && c.compatibility !== "same_domain",
+  );
+  if (exactCandidates.length === 0) return null;
+
+  const isLocal = (c: TCandidate): boolean => c.source !== "gateway";
+
+  const recommended = slot.recommendedCandidateId
+    ? exactCandidates.find((c) => c.id === slot.recommendedCandidateId)
+    : undefined;
+
+  if (recommended && isLocal(recommended)) {
+    return recommended;
+  }
+  const exactLocal = exactCandidates.find((c) => isLocal(c));
+  if (exactLocal) return exactLocal;
+
+  if (recommended) {
+    return recommended;
+  }
+  return exactCandidates.find((c) => c.source === "gateway") ?? exactCandidates[0] ?? null;
+}
+
+const SLOT_BINDING_COPY = {
+  deferredRequired: {
+    zh: "先跳过（安装后在连接器页补绑）",
+    en: "Skip for now (bind later in Connectors)",
+  },
+  deferredOptional: {
+    zh: "延迟绑定 (Lazy Binding)",
+    en: "Deferred (Lazy Binding)",
+  },
+  deferredTag: { zh: "延迟绑定", en: "Deferred" },
+  deferredSummary: {
+    zh: "安装后在连接器页配置",
+    en: "Configure in Connectors after install",
+  },
+  defaultTag: { zh: "默认", en: "Default" },
+  defaultModel: { zh: "本机默认智能体模型", en: "Local Default Agent Model" },
+  officialTag: { zh: "官方默认", en: "Official" },
+  officialConnector: { zh: "Botvis 官方连接器", en: "Botvis Official Connector" },
+  byokTag: { zh: "本机 BYOK", en: "Local BYOK" },
+  crossDomainMcpTag: { zh: "跨分类 MCP", en: "Cross-Domain MCP" },
+  sameDomainMcpTag: { zh: "同类 MCP 替代", en: "Compatible MCP" },
+  localMcpTag: { zh: "本机 MCP", en: "Local MCP" },
+  vaultTag: { zh: "本机密钥", en: "Local Vault" },
+  vaultFallback: { zh: "本机密钥库", en: "Secret Vault" },
+  localConnectorTag: { zh: "本机连接器", en: "Local" },
+  localConnectorFallback: { zh: "本机已有能力", en: "Local Connector" },
+  customTag: { zh: "自定义", en: "Custom" },
+  customFallback: { zh: "自定义连接器", en: "Custom Connector" },
+} as const;
+
+/**
+ * Builds default capability slot bindings from preflight slot probes.
+ * Never auto-selects fuzzy same-domain MCPs; standard capabilities fall back to official_gateway.
+ */
+export function buildDefaultStoreSlotBindings(
+  slots: ReadonlyArray<StoreSlotProbeLike>,
+  locale: "zh" | "en",
+): Record<string, StoreSlotBindingLike> {
+  const result: Record<string, StoreSlotBindingLike> = {};
+  for (const slot of slots) {
+    const chosen = pickDefaultStoreSlotCandidate(slot);
+    if (chosen) {
+      result[slot.slotKey] = {
+        slotKey: slot.slotKey,
+        mode: chosen.source === "gateway" ? "official_gateway" : "reused_local",
+        targetSource: chosen.source,
+        targetId: chosen.id,
+        targetLabel: chosen.label,
+        ...(chosen.domain ? { targetDomain: chosen.domain } : {}),
+        ...(chosen.toolNames && chosen.toolNames.length > 0
+          ? { targetToolNames: [...chosen.toolNames] }
+          : {}),
+      };
+    } else if (isStoreOfficialGatewaySlotKey(slot.slotKey, slot.preferredCapabilityCode)) {
+      const capCode = normalizeStoreSlotCapabilityCode(
+        slot.preferredCapabilityCode ?? slot.slotKey,
+      );
+      result[slot.slotKey] = {
+        slotKey: slot.slotKey,
+        mode: "official_gateway",
+        targetSource: "gateway",
+        targetId: `gateway:${capCode}`,
+        targetLabel:
+          capCode === "model.standard"
+            ? SLOT_BINDING_COPY.defaultModel[locale]
+            : SLOT_BINDING_COPY.officialConnector[locale],
+      };
+    } else {
+      result[slot.slotKey] = {
+        slotKey: slot.slotKey,
+        mode: "deferred_lazy",
+        targetLabel: slot.required
+          ? SLOT_BINDING_COPY.deferredRequired[locale]
+          : SLOT_BINDING_COPY.deferredOptional[locale],
+      };
+    }
+  }
+  return result;
+}
+
+/**
+ * Formats a concise, human-readable summary of a slot's active binding for collapsed display.
+ */
+export function describeStoreSlotBindingSummary(
+  slot: StoreSlotProbeLike | null,
+  binding: StoreSlotBindingLike | undefined,
+  locale: "zh" | "en",
+): StoreSlotBindingDisplaySummary {
+  if (!binding || binding.mode === "deferred_lazy") {
+    return {
+      sourceTag: SLOT_BINDING_COPY.deferredTag[locale],
+      primaryLabel: SLOT_BINDING_COPY.deferredSummary[locale],
+      isDeferred: true,
+      isSameDomainFallback: false,
+      isCrossDomain: false,
+    };
+  }
+
+  const matchedCandidate =
+    slot && binding.targetId ? slot.candidates.find((c) => c.id === binding.targetId) : undefined;
+  const rawLabel = (
+    matchedCandidate?.label ??
+    binding.targetLabel ??
+    binding.targetId ??
+    ""
+  ).trim();
+
+  if (binding.mode === "official_gateway") {
+    if (slot?.slotKey === "model.standard") {
+      return {
+        sourceTag: SLOT_BINDING_COPY.defaultTag[locale],
+        primaryLabel: rawLabel || SLOT_BINDING_COPY.defaultModel[locale],
+        isDeferred: false,
+        isSameDomainFallback: false,
+        isCrossDomain: false,
+      };
+    }
+    return {
+      sourceTag: SLOT_BINDING_COPY.officialTag[locale],
+      primaryLabel: rawLabel || SLOT_BINDING_COPY.officialConnector[locale],
+      isDeferred: false,
+      isSameDomainFallback: false,
+      isCrossDomain: false,
+    };
+  }
+
+  if (binding.mode === "reused_local") {
+    const isCrossDomain =
+      Boolean(binding.isCrossDomainOverride) || matchedCandidate?.compatibility === "cross_domain";
+    const isSameDomain = matchedCandidate?.compatibility === "same_domain";
+
+    if (binding.targetSource === "byok") {
+      const stripped = rawLabel.replace(/^本机\s*BYOK\s*/u, "").trim();
+      const unwrapped =
+        stripped.startsWith("(") && stripped.endsWith(")")
+          ? stripped.slice(1, -1).trim()
+          : stripped;
+      return {
+        sourceTag: SLOT_BINDING_COPY.byokTag[locale],
+        primaryLabel: unwrapped || rawLabel || "BYOK",
+        isDeferred: false,
+        isSameDomainFallback: false,
+        isCrossDomain: false,
+      };
+    }
+
+    if (binding.targetSource === "mcp") {
+      return {
+        sourceTag: isCrossDomain
+          ? SLOT_BINDING_COPY.crossDomainMcpTag[locale]
+          : isSameDomain
+            ? SLOT_BINDING_COPY.sameDomainMcpTag[locale]
+            : SLOT_BINDING_COPY.localMcpTag[locale],
+        primaryLabel: rawLabel || binding.targetId || slot?.slotKey || "MCP",
+        isDeferred: false,
+        isSameDomainFallback: isSameDomain,
+        isCrossDomain,
+      };
+    }
+
+    if (binding.targetSource === "vault") {
+      return {
+        sourceTag: SLOT_BINDING_COPY.vaultTag[locale],
+        primaryLabel: rawLabel || binding.targetId || SLOT_BINDING_COPY.vaultFallback[locale],
+        isDeferred: false,
+        isSameDomainFallback: isSameDomain,
+        isCrossDomain: false,
+      };
+    }
+
+    return {
+      sourceTag: SLOT_BINDING_COPY.localConnectorTag[locale],
+      primaryLabel:
+        rawLabel || binding.targetId || SLOT_BINDING_COPY.localConnectorFallback[locale],
+      isDeferred: false,
+      isSameDomainFallback: isSameDomain,
+      isCrossDomain,
+    };
+  }
+
+  return {
+    sourceTag: SLOT_BINDING_COPY.customTag[locale],
+    primaryLabel: rawLabel || slot?.slotKey || SLOT_BINDING_COPY.customFallback[locale],
+    isDeferred: false,
+    isSameDomainFallback: false,
+    isCrossDomain: Boolean(binding.isCrossDomainOverride),
+  };
+}

@@ -114,6 +114,35 @@ function useNewThreadWithoutProject({ onNewThread, currentEnvironmentId }: NewTh
   return { start, available: scratchTarget !== null };
 }
 
+/** Standalone New thread icon button sharing the Threads header's scratch-first behavior. */
+export function SidebarThreadsNewThreadButton(
+  props: NewThreadProps & {
+    readonly newThreadDisabled: boolean;
+    readonly newThreadShortcutLabel: string | null | undefined;
+    readonly className?: string;
+  },
+) {
+  const { newThreadDisabled, newThreadShortcutLabel, className } = props;
+  const gt = useGT();
+  const newThread = useNewThreadWithoutProject(props);
+  const newThreadTooltip = newThreadShortcutLabel
+    ? gt("New thread: start a conversation ({shortcut})", { shortcut: newThreadShortcutLabel })
+    : gt("New thread: start a conversation");
+  const newThreadShown = !(newThreadDisabled && !newThread.available);
+  if (!newThreadShown) return null;
+  return (
+    <SidebarSectionHeaderAction
+      label={gt("New thread")}
+      track="sidebar.new_thread"
+      tooltip={newThreadTooltip}
+      {...(className ? { className } : {})}
+      onClick={newThread.start}
+    >
+      <SquarePenIcon />
+    </SidebarSectionHeaderAction>
+  );
+}
+
 /**
  * The header of the sidebar's Threads section, over upstream's thread list. It
  * collapses the list (see `useSidebarThreadListShown`) and carries New thread.
@@ -181,16 +210,12 @@ export function SidebarThreadsSectionHeader(
           ) : null}
         </>
       ) : null}
-      {newThreadShown ? (
-        <SidebarSectionHeaderAction
-          label={gt("New thread")}
-          track="sidebar.new_thread"
-          tooltip={newThreadTooltip}
-          onClick={newThread.start}
-        >
-          <SquarePenIcon />
-        </SidebarSectionHeaderAction>
-      ) : null}
+      <SidebarThreadsNewThreadButton
+        onNewThread={props.onNewThread}
+        currentEnvironmentId={props.currentEnvironmentId}
+        newThreadDisabled={newThreadDisabled}
+        newThreadShortcutLabel={newThreadShortcutLabel}
+      />
     </>
   );
   const header =

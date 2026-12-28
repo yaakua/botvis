@@ -172,6 +172,53 @@ const mockInventory: McpConnectorsInventoryResponse = {
 };
 
 const mockApi = {
+  previewMcpConnectorsMigration: async () => ({
+    items: ["htmlurl", "goanyapi", "tikhub", "youidian"].map((serverName) => ({
+      serverName,
+      client: "codex",
+      configPath: "config.toml",
+      projectPath: null,
+      eligible: true,
+      transport: "http",
+      sourceRevision: "v1",
+      proposedSecretKeys: [],
+      warnings: [],
+    })),
+  }),
+  applyMcpConnectorsMigration: async () => ({
+    ok: false,
+    results: [
+      {
+        serverName: "htmlurl",
+        client: "codex",
+        ok: false,
+        error: "Authentication required. Sign in to generate an MCP API key.",
+      },
+      {
+        serverName: "goanyapi",
+        client: "codex",
+        ok: false,
+        error: "OAuth authorization is required",
+      },
+      {
+        serverName: "tikhub",
+        client: "codex",
+        ok: false,
+        error: "Unauthorized: missing Authorization header",
+      },
+      { serverName: "youidian", client: "codex", ok: true, indexedToolCount: 20 },
+    ],
+  }),
+  listBots: vi.fn(async () => [{ id: "bot-default", enabled: true }]),
+  createConversation: vi.fn(async () => ({
+    id: "conv-repair",
+    botId: "bot-default",
+    scope: "bot",
+  })),
+  ensureConversationThread: async () => ({ threadId: "botvis:conv:conv-repair" }),
+  sendConversationMessage: vi.fn(async (_id: string, _input: { content: string }) => ({
+    reply: { metadata: { status: "streaming" } },
+  })),
   listMcpConnectors: vi.fn(async () => mockInventory),
   getCapabilitiesCatalog: vi.fn(async () => null),
   toggleMcpConnectorSources: vi.fn(async () => ({
@@ -362,7 +409,6 @@ it("opens the Connectors manager modal with unavailable MCP servers highlighted 
     >
       <McpBannerHarness />
     </GTProvider>,
-    { router: false },
   );
 
   const manageLink = screen.container.querySelector(
@@ -522,7 +568,6 @@ it("displays auto-repaired MCP paths and supports 1-click repair and auto-repair
     (import.meta.env.VITE_MCP_BANNER_SCREENSHOT_DIR as string | undefined) ||
     (typeof process !== "undefined" ? process.env.MCP_BANNER_SCREENSHOT_DIR : undefined);
 
-  // Isolated modal verification without route transitions.
   await using _screen = await render(
     <GTProvider
       locale="zh"
@@ -534,7 +579,6 @@ it("displays auto-repaired MCP paths and supports 1-click repair and auto-repair
     >
       <ConnectorsManagerModal />
     </GTProvider>,
-    { router: false },
   );
 
   openBotvisConnectorsModal();
@@ -582,4 +626,55 @@ it("displays auto-repaired MCP paths and supports 1-click repair and auto-repair
   });
 
   closeBotvisConnectorsModal();
+});
+
+it("opens a new default Bot chat from the failed gateway migration results", async () => {
+  closeBotvisConnectorsModal();
+  mockApi.listMcpConnectors.mockResolvedValue(mockInventory);
+  mockApi.listBots.mockResolvedValueOnce([{ id: "other-bot", enabled: true }]);
+  mockApi.sendConversationMessage.mockClear();
+  mockApi.createConversation.mockClear();
+  await page.viewport(1100, 790);
+  await using screen = await render(
+    <GTProvider
+      locale="zh"
+      translations={{
+        zh: zhTranslations as unknown as NonNullable<
+          ComponentProps<typeof GTProvider>["translations"]
+        >[string],
+      }}
+    >
+      <ConnectorsManagerModal />
+    </GTProvider>,
+  );
+  openBotvisConnectorsModal();
+  const gateway = page.getByRole("button", { name: "网关托管" });
+  await expect.element(gateway).toBeEnabled();
+  await gateway.click();
+  for (const name of ["htmlurl", "goanyapi", "tikhub", "youidian"]) {
+    await page.getByRole("checkbox", { name: new RegExp(name) }).click();
+  }
+  await page.getByRole("button", { name: "迁移所选 (4)" }).click();
+  await expect.element(page.getByText(/已索引 20 个工具/)).toBeVisible();
+  const screenshotDir = import.meta.env.VITE_MCP_BANNER_SCREENSHOT_DIR;
+  if (screenshotDir) {
+    await page.screenshot({ path: `${screenshotDir}/mcp-migration-repair.png` });
+  }
+  const repairButton = page.getByRole("button", { name: "交给 AI 修复" });
+  await repairButton.click();
+  await expect.element(page.getByText(/默认 Bot 暂不可用/)).toBeVisible();
+  expect(mockApi.createConversation).not.toHaveBeenCalled();
+  await repairButton.click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/botvis"));
+  const { getBotvisStoreSnapshot } = await import("@botvis/web/context");
+  expect(getBotvisStoreSnapshot().selectedConversationByBot["bot-default"]).toBe("conv-repair");
+  expect(getBotvisStoreSnapshot().draftConversationByBot["bot-default"]).toBeFalsy();
+  expect(mockApi.createConversation).toHaveBeenCalledTimes(1);
+  expect(mockApi.sendConversationMessage).toHaveBeenCalledTimes(1);
+  const [id, input] = mockApi.sendConversationMessage.mock.calls[0]!;
+  expect(id).toBe("conv-repair");
+  expect(input).toMatchObject({ targetBotId: "bot-default", interactionMode: "default" });
+  expect(input.content).toContain("goanyapi");
+  expect(input.content).not.toContain("youidian");
+  await expect.element(page.getByTestId("botvis-connectors-manager-modal")).not.toBeInTheDocument();
 });

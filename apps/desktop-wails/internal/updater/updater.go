@@ -566,7 +566,7 @@ func (m *Manager) runBackgroundCheck(ctx context.Context, enforceWorkingHours bo
 		return
 	}
 	m.mu.RLock()
-	skip := m.downloading || m.installing || m.state.Status == "downloaded"
+	skip := m.downloading || m.installing
 	m.mu.RUnlock()
 	if skip {
 		return
@@ -751,6 +751,9 @@ func (m *Manager) SetWebOTAVersion(version string) State {
 		} else {
 			v := trimmed
 			m.state.WebOTAVersion = &v
+			if !m.installing && !m.downloading && m.state.AvailableVersion != nil && m.olderThanWebLocked(*m.state.AvailableVersion) {
+				m.clearReleaseLocked()
+			}
 		}
 	}
 	snap := cloneState(m.state)
@@ -857,9 +860,9 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 	checkedAt := m.now().UTC().Format(time.RFC3339Nano)
 	latestVersion := strings.TrimSpace(payload.LatestVersion)
 	updateAvailable := payload.UpdateAvailable
-	if !updateAvailable && latestVersion != "" {
-		if cmp, cmpErr := CompareSemver(latestVersion, currentVersion); cmpErr == nil && cmp > 0 {
-			updateAvailable = true
+	if latestVersion != "" {
+		if cmp, cmpErr := CompareSemver(latestVersion, currentVersion); cmpErr == nil {
+			updateAvailable = cmp > 0
 		}
 	}
 	payload.UpdateAvailable = updateAvailable
@@ -885,7 +888,7 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 	m.state.ErrorContext = nil
 	m.state.CanRetry = false
 
-	if updateAvailable && latestVersion != "" {
+	if updateAvailable && latestVersion != "" && !m.olderThanWebLocked(latestVersion) {
 		relCopy := payload
 		if payload.Artifact != nil {
 			artCopy := *payload.Artifact
@@ -924,17 +927,7 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 			m.state.InstallPendingIdle = false
 		}
 	} else {
-		m.availableRelease = nil
-		m.downloadedPath = ""
-		m.state.Status = "up-to-date"
-		m.state.AvailableVersion = nil
-		m.state.DownloadedVersion = nil
-		m.state.DownloadURL = nil
-		m.state.DownloadPercent = nil
-		clearDownloadProgressDetails(&m.state)
-		m.state.InstallPendingIdle = false
-		m.state.ReleaseNotes = []ReleaseNote{}
-		m.state.OmittedReleaseCount = 0
+		m.clearReleaseLocked()
 	}
 	snap := cloneState(m.state)
 	m.mu.Unlock()
@@ -946,11 +939,37 @@ func (m *Manager) CheckForUpdate(ctx context.Context) CheckResult {
 	return CheckResult{Checked: true, State: snap}
 }
 
+func (m *Manager) clearReleaseLocked() {
+	m.availableRelease = nil
+	m.downloadedPath = ""
+	m.state.Status = "up-to-date"
+	m.state.AvailableVersion = nil
+	m.state.DownloadedVersion = nil
+	m.state.DownloadURL = nil
+	m.state.DownloadPercent = nil
+	clearDownloadProgressDetails(&m.state)
+	m.state.InstallPendingIdle = false
+	m.state.ReleaseNotes = []ReleaseNote{}
+	m.state.OmittedReleaseCount = 0
+}
+
+// A matching native release can still upgrade the shell underneath the active web bundle.
+func (m *Manager) olderThanWebLocked(version string) bool {
+	if m.state.WebOTAVersion == nil {
+		return false
+	}
+	cmp, err := CompareSemver(version, *m.state.WebOTAVersion)
+	return err == nil && cmp < 0
+}
+
 func (m *Manager) failCheck(message string) CheckResult {
 	checkedAt := m.now().UTC().Format(time.RFC3339Nano)
 	errCtx := "check"
 	m.mu.Lock()
 	m.state.Status = "error"
+	if m.state.DownloadedVersion != nil && regularFileExists(m.downloadedPath) {
+		m.state.Status = "downloaded"
+	}
 	m.state.CheckedAt = &checkedAt
 	m.state.Message = &message
 	m.state.ErrorContext = &errCtx
@@ -1116,6 +1135,13 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 
 	donePct := 100.0
 	m.mu.Lock()
+	if m.olderThanWebLocked(version) {
+		m.clearReleaseLocked()
+		snap := cloneState(m.state)
+		m.mu.Unlock()
+		m.publish(snap)
+		return ActionResult{Accepted: true, Completed: false, State: snap}
+	}
 	m.downloadedPath = finalPath
 	m.lastAutoDownloadFailedVer = ""
 	m.state.Status = "downloaded"

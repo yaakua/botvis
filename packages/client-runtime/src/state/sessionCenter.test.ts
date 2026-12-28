@@ -10,16 +10,23 @@ import {
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
   computeSessionCenterCounts,
+  computeSessionCenterTabCounts,
   filterSessionCenterItems,
   foldScheduleRunsForHistory,
+  formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
   isSessionCenterBotConversationUnread,
+  isSessionCenterNodeExpanded,
   queryAllSessionsPage,
   resolveBotScopedProjects,
   resolveSessionCenterDisplayMode,
+  resolveSessionCenterProjectExpandKey,
+  resolveSessionCenterStatusFilterUpdate,
+  resolveSessionCenterTabBadgeDisplay,
   resolveSessionIdentity,
+  toggleSessionCenterNodeExpansion,
   SESSION_CENTER_GROUP_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
   type SessionCenterBotLike,
@@ -260,6 +267,12 @@ describe("sessionCenter", () => {
     expect(filterSessionCenterItems(items, { query: "botvis-sub2api" }).map((i) => i.id)).toContain(
       "sched:env-mac:occ-1",
     );
+
+    const hiddenFilters = { query: "missing", sourceFilter: "task", onlyBotId: "other" } as const;
+    expect(filterSessionCenterItems(items, { ...hiddenFilters, groupingMode: "recent" })).toEqual(
+      filterSessionCenterItems(items),
+    );
+    expect(filterSessionCenterItems(items, { ...hiddenFilters, groupingMode: "bot" })).toEqual([]);
 
     // Multi-Bot shared project: botvis.dev is in both bot-rd and bot-ops scopes,
     // but ONLY bot-rd owns conv:hero; bot-ops shows no fake duplicate copy.
@@ -1237,5 +1250,217 @@ describe("sessionCenter", () => {
         { now },
       ).itemIds,
     ).toEqual([]);
+  });
+
+  it("allows collapsing auto-expanded nodes when a filter or current session is active", () => {
+    const key = resolveSessionCenterProjectExpandKey("env-mac:p-web", "bot-ops");
+    expect(key).toBe("bot-ops:env-mac:p-web");
+    expect(resolveSessionCenterProjectExpandKey("env-mac:p-web", null)).toBe("env-mac:p-web");
+
+    // Default collapsed (no filter, no current session): toggle expands then collapses.
+    let state: {
+      readonly expandedKeys: ReadonlyArray<string>;
+      readonly collapsedKeys: ReadonlyArray<string>;
+    } = { expandedKeys: [], collapsedKeys: [] };
+    expect(isSessionCenterNodeExpanded({ key, defaultExpanded: false, ...state })).toBe(false);
+    state = toggleSessionCenterNodeExpansion({ key, defaultExpanded: false, ...state });
+    expect(isSessionCenterNodeExpanded({ key, defaultExpanded: false, ...state })).toBe(true);
+    state = toggleSessionCenterNodeExpansion({ key, defaultExpanded: false, ...state });
+    expect(isSessionCenterNodeExpanded({ key, defaultExpanded: false, ...state })).toBe(false);
+
+    // Default expanded (e.g. schedule source filter or current session): toggle collapses then re-expands.
+    expect(isSessionCenterNodeExpanded({ key, defaultExpanded: true, ...state })).toBe(true);
+    state = toggleSessionCenterNodeExpansion({ key, defaultExpanded: true, ...state });
+    expect(isSessionCenterNodeExpanded({ key, defaultExpanded: true, ...state })).toBe(false);
+    expect(state.collapsedKeys).toEqual([key]);
+    state = toggleSessionCenterNodeExpansion({ key, defaultExpanded: true, ...state });
+    expect(isSessionCenterNodeExpanded({ key, defaultExpanded: true, ...state })).toBe(true);
+    expect(state.collapsedKeys).toEqual([]);
+  });
+
+  it("computes per-tab status counts and corner badge displays across recent, project, tasks, and bot", () => {
+    const items: SessionCenterItem[] = [
+      // Direct project thread (running)
+      makeItem({
+        id: "thread:env-mac:thr-1",
+        sourceKind: "chat",
+        ownerKind: "project",
+        status: "running",
+        projectKey: "env-mac:p-web",
+        linkedProjectKeys: ["env-mac:p-web"],
+      }),
+      // Direct project thread (unread)
+      makeItem({
+        id: "thread:env-mac:thr-2",
+        sourceKind: "chat",
+        ownerKind: "project",
+        status: "unread",
+        projectKey: "env-mac:p-web",
+        linkedProjectKeys: ["env-mac:p-web"],
+      }),
+      // Unlinked Bot conversation (attention)
+      makeItem({
+        id: "conv:conv-bot-1",
+        sourceKind: "chat",
+        ownerKind: "bot",
+        status: "attention",
+        pendingActionCount: 1,
+        botId: "bot-ops",
+        botName: "统一站点运维",
+      }),
+      // Scheduled run linked to a project and Bot (running)
+      makeItem({
+        id: "sched:env-mac:occ-1",
+        sourceKind: "schedule",
+        ownerKind: "schedule",
+        status: "running",
+        projectKey: "env-mac:p-sub",
+        linkedProjectKeys: ["env-mac:p-sub"],
+        botId: "bot-ops",
+        botName: "统一站点运维",
+      }),
+      // Scheduled run without project (waiting)
+      makeItem({
+        id: "sched:env-mac:occ-2",
+        sourceKind: "schedule",
+        ownerKind: "schedule",
+        status: "waiting",
+        botId: "bot-video",
+        botName: "视频制作",
+      }),
+      // Silent unread schedule run (excluded from counts)
+      makeItem({
+        id: "sched:env-mac:occ-silent",
+        sourceKind: "schedule",
+        ownerKind: "schedule",
+        status: "unread",
+        isSilent: true,
+        botId: "bot-ops",
+      }),
+      // Idle direct thread (excluded from badge total)
+      makeItem({
+        id: "thread:env-mac:thr-idle",
+        sourceKind: "chat",
+        ownerKind: "project",
+        status: "idle",
+        projectKey: "env-mac:p-web",
+        linkedProjectKeys: ["env-mac:p-web"],
+      }),
+    ];
+
+    const desktopTabs = computeSessionCenterTabCounts({
+      items,
+      projects: PROJECTS,
+      bots: BOTS,
+      projectScope: "direct-threads",
+    });
+    expect(desktopTabs).toEqual({
+      recent: { attentionCount: 1, runningCount: 2, unreadCount: 1, waitingCount: 1 },
+      project: { attentionCount: 0, runningCount: 1, unreadCount: 1, waitingCount: 0 },
+      tasks: { attentionCount: 0, runningCount: 1, unreadCount: 0, waitingCount: 1 },
+      bot: { attentionCount: 1, runningCount: 1, unreadCount: 0, waitingCount: 1 },
+    });
+
+    const groupedTabs = computeSessionCenterTabCounts({
+      items,
+      projects: PROJECTS,
+      bots: BOTS,
+      projectScope: "grouped",
+    });
+    // Grouped project view includes project-linked schedule runs but excludes unlinked Bot chats.
+    expect(groupedTabs.project).toEqual({
+      attentionCount: 0,
+      runningCount: 2,
+      unreadCount: 1,
+      waitingCount: 0,
+    });
+
+    // Badge tone priority: attention > running > unread > waiting, and 99+ cap.
+    expect(resolveSessionCenterTabBadgeDisplay(desktopTabs.recent)).toEqual({
+      tone: "attention",
+      total: 5,
+      text: "5",
+      counts: { attentionCount: 1, runningCount: 2, unreadCount: 1, waitingCount: 1 },
+    });
+    expect(resolveSessionCenterTabBadgeDisplay(desktopTabs.project)).toEqual({
+      tone: "running",
+      total: 2,
+      text: "2",
+      counts: { attentionCount: 0, runningCount: 1, unreadCount: 1, waitingCount: 0 },
+    });
+    expect(
+      resolveSessionCenterTabBadgeDisplay({
+        attentionCount: 0,
+        runningCount: 0,
+        unreadCount: 3,
+        waitingCount: 1,
+      }),
+    ).toMatchObject({ tone: "unread", total: 4, text: "4" });
+    expect(
+      resolveSessionCenterTabBadgeDisplay({
+        attentionCount: 0,
+        runningCount: 0,
+        unreadCount: 0,
+        waitingCount: 2,
+      }),
+    ).toMatchObject({ tone: "waiting", total: 2, text: "2" });
+    expect(
+      resolveSessionCenterTabBadgeDisplay({
+        attentionCount: 0,
+        runningCount: 0,
+        unreadCount: 0,
+        waitingCount: 0,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSessionCenterTabBadgeDisplay({
+        attentionCount: 0,
+        runningCount: 105,
+        unreadCount: 0,
+        waitingCount: 0,
+      })?.text,
+    ).toBe("99+");
+
+    expect(formatSessionCenterCountsSummary(desktopTabs.recent, (_en, zh) => zh)).toBe(
+      "待我处理 1 · 运行中 2 · 排队中 1 · 未读 1",
+    );
+    expect(
+      formatSessionCenterCountsSummary(
+        { attentionCount: 0, runningCount: 0, unreadCount: 0, waitingCount: 0 },
+        (en) => en,
+      ),
+    ).toBeNull();
+  });
+
+  it("resets sourceFilter to all whenever a specific statusFilter is selected", () => {
+    expect(
+      resolveSessionCenterStatusFilterUpdate(
+        { statusFilter: "all", sourceFilter: "schedule" },
+        "unread",
+      ),
+    ).toEqual({
+      statusFilter: "unread",
+      sourceFilter: "all",
+    });
+
+    expect(
+      resolveSessionCenterStatusFilterUpdate(
+        { statusFilter: "unread", sourceFilter: "task" },
+        "running",
+      ),
+    ).toEqual({
+      statusFilter: "running",
+      sourceFilter: "all",
+    });
+
+    expect(
+      resolveSessionCenterStatusFilterUpdate(
+        { statusFilter: "unread", sourceFilter: "all" },
+        "all",
+      ),
+    ).toEqual({
+      statusFilter: "all",
+      sourceFilter: "all",
+    });
   });
 });

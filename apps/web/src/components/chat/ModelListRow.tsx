@@ -68,7 +68,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
   const gt = useGT();
-  const visibleChannelLabel = props.channelLabel;
+  const visibleChannelLabel =
+    props.relayProvider === "botvis" ? props.routeLabel : props.channelLabel;
   const effectiveRouteLabel =
     props.routeLabel ??
     (props.sourceLabel
@@ -304,7 +305,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
                   />
                 </button>
               ) : props.routeLabel ? (
-                <span aria-hidden className="truncate">
+                <span
+                  aria-hidden
+                  data-model-route-label="true"
+                  className="min-w-0 truncate text-3xs text-foreground/75"
+                >
                   · {props.routeLabel}
                 </span>
               ) : null}

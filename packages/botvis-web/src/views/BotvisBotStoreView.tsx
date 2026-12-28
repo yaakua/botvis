@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
@@ -142,6 +143,20 @@ const CAPABILITY_META: Readonly<
     descZh: "中英文旁白配音合成与人声节奏校准",
   },
 };
+
+function PublishDialog({ children }: { children: ReactNode }) {
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      data-bot-store-publish-dialog=""
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -1726,12 +1741,7 @@ function BotvisBotStoreContent({
       )}
 
       {publishDialogOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          data-bot-store-publish-dialog=""
-        >
+        <PublishDialog>
           <div className="flex max-h-[90vh] w-full max-w-2xl flex-col gap-4 overflow-y-auto workspace-card p-5 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
@@ -2176,7 +2186,7 @@ function BotvisBotStoreContent({
               ) : null}
             </div>
           </div>
-        </div>
+        </PublishDialog>
       ) : null}
 
       {exportWizardOpen ? (

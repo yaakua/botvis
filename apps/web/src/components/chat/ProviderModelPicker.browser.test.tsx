@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationReadScope,
   DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   NonNegativeInt,
   ProviderDriverKind,
@@ -39,6 +40,12 @@ const getTokenMocks = vi.hoisted(() => ({
         readonly instanceId: ProviderInstanceId;
         readonly forceRefresh?: boolean;
       }) => Promise<{ readonly _tag: "Success"; readonly value: GetTokenChannelStats | null }>),
+  refreshProviders: null as
+    | null
+    | ((req: {
+        readonly environmentId: EnvironmentId;
+        readonly input: Record<string, unknown>;
+      }) => Promise<{ readonly _tag: "Success"; readonly value: { readonly providers: [] } }>),
 }));
 
 vi.mock(import("../../state/use-atom-command"), async (original) => {
@@ -65,6 +72,19 @@ vi.mock(import("../../state/use-atom-command"), async (original) => {
         }) => {
           if (getTokenMocks.channelStats) return await getTokenMocks.channelStats(req.input);
           return { _tag: "Success" as const, value: null };
+        };
+      }
+      if (command === serverEnvironment.refreshProviders) {
+        return async (req: {
+          readonly environmentId: EnvironmentId;
+          readonly input: Record<string, unknown>;
+        }) => {
+          if (getTokenMocks.refreshProviders) return await getTokenMocks.refreshProviders(req);
+          return await (
+            actual.useAtomCommand(command as never, options as never) as (
+              ...a: unknown[]
+            ) => Promise<unknown>
+          )(req);
         };
       }
       return actual.useAtomCommand(command as never, options as never);
@@ -191,11 +211,18 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
     plain: [],
   };
 
+  using _settings = vi.spyOn(serverEnvironment, "settingsValueAtom").mockReturnValue(
+    Atom.make({
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId, model: "second" },
+    }),
+  );
+
   function Picker() {
     const [model, setModel] = useState("original");
     return (
       <ProviderModelPicker
-        environmentId={null}
+        environmentId={EnvironmentId.make("env-picker-default")}
         activeInstanceId={instanceId}
         model={model}
         lockedProvider={null}
@@ -228,7 +255,7 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
   await userEvent.keyboard("{ArrowLeft}");
   await expect.element(search).toHaveFocus();
 
-  await page.getByRole("option", { name: /Second model/ }).click();
+  await page.getByRole("button", { name: /Default model.*Second model/ }).click();
   await expect.element(page.getByRole("radio", { name: "Medium" })).toHaveFocus();
 
   await page.getByRole("option", { name: /Plain model/ }).click();
@@ -305,48 +332,57 @@ it("lists a model reported twice by one provider once, with contiguous jump shor
   );
 });
 
-it("opens on the active provider when every favorite belongs to a disabled provider", async () => {
-  const entries = deriveProviderInstanceEntries(
-    ["Codex", "Claude"].map((name) => ({
-      instanceId: ProviderInstanceId.make(name.toLowerCase()),
-      driver: ProviderDriverKind.make(name.toLowerCase()),
-      enabled: name === "Codex",
-      installed: true,
-      version: null,
-      status: "ready" as const,
-      auth: { status: "authenticated" as const },
-      checkedAt: "2026-01-01T00:00:00.000Z",
-      models: [
-        { slug: name.toLowerCase(), name: `${name} model`, isCustom: false, capabilities: {} },
-      ],
-      slashCommands: [],
-      skills: [],
-    })),
-  );
-  const [codex, claude] = entries;
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    favorites: [{ provider: claude!.instanceId, model: "claude" }],
-  });
-  using _settings = {
-    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
-  };
+it.each([true, false])(
+  "opens on the active provider with another provider favorited (enabled=%s)",
+  async (enabled) => {
+    const entries = deriveProviderInstanceEntries(
+      ["Codex", "Claude"].map((name) => ({
+        instanceId: ProviderInstanceId.make(name.toLowerCase()),
+        driver: ProviderDriverKind.make(name.toLowerCase()),
+        enabled: name === "Codex" || enabled,
+        installed: true,
+        version: null,
+        status: "ready" as const,
+        auth: { status: "authenticated" as const },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [
+          ...Array.from({ length: name === "Codex" ? 30 : 0 }, (_, index) => ({
+            slug: `other-${index}`,
+            name: `Alternative ${index}`,
+            isCustom: false,
+            capabilities: {},
+          })),
+          { slug: name.toLowerCase(), name: `${name} model`, isCustom: false, capabilities: {} },
+        ],
+        slashCommands: [],
+        skills: [],
+      })),
+    );
+    const [codex, claude] = entries;
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      favorites: [{ provider: claude!.instanceId, model: "claude" }],
+    });
+    using _settings = {
+      [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+    };
 
-  await using screen = await render(
-    <ProviderModelPicker
-      environmentId={null}
-      activeInstanceId={codex!.instanceId}
-      model="codex"
-      lockedProvider={null}
-      instanceEntries={entries}
-      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
-      triggerAriaLabel="Choose model"
-      onInstanceModelChange={() => {}}
-    />,
-  );
-  await screen.getByRole("button", { name: "Choose model" }).click();
-  await expect.element(page.getByRole("option", { name: /Codex model/ })).toBeVisible();
-});
+    await using screen = await render(
+      <ProviderModelPicker
+        environmentId={null}
+        activeInstanceId={codex!.instanceId}
+        model="codex"
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+        triggerAriaLabel="Choose model"
+        onInstanceModelChange={() => {}}
+      />,
+    );
+    await screen.getByRole("button", { name: "Choose model" }).click();
+    await expect.element(page.getByRole("option", { name: /Codex model/ })).toBeInViewport();
+  },
+);
 
 it("keeps the touch keyboard down while choosing a provider", async () => {
   const entries = deriveProviderInstanceEntries(
@@ -1646,4 +1682,185 @@ it("hides upstream channel source in Botvis model speed tooltips and source labe
       animations: "disabled",
     });
   }
+});
+
+it("shows single-channel Botvis route label and refreshes Botvis relay models on header button click", async () => {
+  __resetBotvisAccountBalanceStoreForTests();
+  const envId = EnvironmentId.make("env-botvis-refresh-and-route");
+  const refreshCalls: Array<{
+    readonly environmentId: EnvironmentId;
+    readonly input: Record<string, unknown>;
+  }> = [];
+  getTokenMocks.refreshProviders = async (req) => {
+    refreshCalls.push(req);
+    return { _tag: "Success", value: { providers: [] } };
+  };
+  using _resetRefreshMock = {
+    [Symbol.dispose]: () => {
+      getTokenMocks.refreshProviders = null;
+    },
+  };
+  using _fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith(BOTVIS_ACCOUNT_STATE_PATH)) {
+      return new Response(
+        JSON.stringify({
+          account: {
+            connected: true,
+            authType: "desktop_oauth",
+            user: { id: "usr_1", name: "YangKui", email: "yk@botvis.dev", avatarUrl: null },
+            wallet: { balanceCredits: 500, frozenCredits: 0, spentTodayCredits: 0 },
+            rechargeUrl: "https://botvis.dev/credits",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const botvisCodexId = ProviderInstanceId.make("codex_botvis_official");
+  const botvisClaudeId = ProviderInstanceId.make("claudeAgent_botvis_official");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId: botvisCodexId,
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex - Botvis 官方默认",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://tokenapi.youidian.com/v1" },
+      checkedAt: "2026-12-28T00:00:00Z",
+      models: [
+        {
+          slug: "deepseek-v4.1-flash",
+          name: "DeepSeek-V4.1-Flash",
+          vendor: "deepseek",
+          rateMultiplier: 0.25,
+          rateDescription: "0.25×",
+          isCustom: false,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: botvisClaudeId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude - Botvis 官方默认",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", endpoint: "https://tokenapi.youidian.com/v1" },
+      checkedAt: "2026-12-28T00:00:00Z",
+      models: [
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          vendor: "anthropic",
+          channelLabel: "经济线",
+          channelRouteKey: "default",
+          channelBaseModel: "claude-opus-5-5",
+          isDefaultChannel: true,
+          rateMultiplier: 0.75,
+          rateDescription: "0.75×",
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "stable/claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          vendor: "anthropic",
+          channelLabel: "高稳线",
+          channelRouteKey: "stable",
+          channelBaseModel: "claude-opus-5-5",
+          rateMultiplier: 7.48,
+          rateDescription: "7.48×",
+          isCustom: false,
+          capabilities: {},
+        },
+        {
+          slug: "claude-opus-5-6",
+          name: "Claude Opus 5.6",
+          vendor: "anthropic",
+          channelLabel: "高稳线",
+          channelRouteKey: "stable",
+          channelBaseModel: "claude-opus-5-6",
+          rateMultiplier: 7.48,
+          rateDescription: "7.48×",
+          isCustom: false,
+          capabilities: {},
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={envId}
+      activeInstanceId={botvisClaudeId}
+      model="claude-opus-5-6"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      onInstanceModelChange={vi.fn()}
+    />,
+  );
+
+  await userEvent.click(
+    screen.container.querySelector<HTMLButtonElement>("[data-chat-provider-model-picker]")!,
+  );
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-model-picker-relay-header="botvis"]')).not.toBeNull();
+  });
+
+  // Single-channel model with explicit route metadata displays its channel label statically
+  const opus56Option = page.getByRole("option", { name: /Claude Opus 5\.6/ });
+  await expect.element(opus56Option).toBeVisible();
+  expect(
+    opus56Option.element().querySelector("[data-model-route-label]")?.textContent?.trim(),
+  ).toBe("· 高稳线");
+  expect(opus56Option.element().querySelector("button[aria-expanded]")).toBeNull();
+
+  // Multi-channel model keeps its clickable channel switcher
+  const opus55Option = page.getByRole("option", { name: /Claude Opus 5\.5/ });
+  await expect.element(opus55Option).toBeVisible();
+  expect(opus55Option.element().querySelector("button[aria-expanded]")?.textContent?.trim()).toBe(
+    "经济线",
+  );
+
+  // Plain model without route metadata renders no channel label
+  const deepseekOption = page.getByRole("option", { name: /DeepSeek-V4\.1-Flash/ });
+  await expect.element(deepseekOption).toBeVisible();
+  expect(deepseekOption.element().querySelector("[data-model-route-label]")).toBeNull();
+
+  // Clicking the header refresh models button triggers refreshModels for both Botvis instances
+  const refreshModelsButton = page.getByRole("button", { name: "Refresh models" });
+  await expect.element(refreshModelsButton).toBeVisible();
+
+  const screenshotDir = import.meta.env.VITE_BOTVIS_PICKER_SCREENSHOT_DIR as string | undefined;
+  if (screenshotDir) {
+    await page.screenshot({
+      path: `${screenshotDir}/botvis-model-picker-refresh-and-route.png`,
+      animations: "disabled",
+    });
+  }
+
+  await userEvent.click(refreshModelsButton);
+
+  await vi.waitFor(() => {
+    const modelRefreshCalls = refreshCalls.filter((call) => call.input.refreshModels === true);
+    expect(modelRefreshCalls).toHaveLength(2);
+    expect(modelRefreshCalls.map((call) => call.input.instanceId).toSorted()).toEqual(
+      [botvisClaudeId, botvisCodexId].toSorted(),
+    );
+  });
 });

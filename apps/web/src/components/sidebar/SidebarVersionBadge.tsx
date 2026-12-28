@@ -439,6 +439,17 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                     />
                     {state?.installing ? <T>Updating…</T> : <T>Restart to update</T>}
                   </Button>
+                  {canCheck ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={pending}
+                      onClick={updates.checkForUpdate}
+                    >
+                      <RefreshCwIcon aria-hidden className="size-3.5" />
+                      <T>Check for updates</T>
+                    </Button>
+                  ) : null}
                 </div>
               ) : presentation.tone === "downloading" ? (
                 <div className="flex flex-col gap-2">

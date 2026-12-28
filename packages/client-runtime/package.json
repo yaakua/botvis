@@ -695,6 +695,10 @@
       "types": "./src/botStore.ts",
       "default": "./src/botStore.ts"
     },
+    "./configuration-repair": {
+      "types": "./src/configurationRepair.ts",
+      "default": "./src/configurationRepair.ts"
+    },
     "./mcp-connectors": {
       "types": "./src/mcpConnectors.ts",
       "default": "./src/mcpConnectors.ts"

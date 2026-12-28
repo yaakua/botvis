@@ -56,6 +56,7 @@ import {
   buildDefaultSlotBindings,
   buildSlotBindingOptions,
   canConfirmBotPackInstall,
+  describeStoreSlotBindingSummary,
   mergeCapabilityTableRows,
   requiresBotvisAccountLoginForStoreInstall,
   resolveSelectedSlotOptionValue,
@@ -241,6 +242,7 @@ export function BotStoreDetailPageView({
   const [slotBindings, setSlotBindings] = useState<Record<string, BotPackCapabilitySlotBinding>>(
     {},
   );
+  const [editingSlotKey, setEditingSlotKey] = useState<string | null>(null);
   const [checkingDeps, setCheckingDeps] = useState(true);
   const [installingDepId, setInstallingDepId] = useState<string | null>(null);
   const [installingAllDeps, setInstallingAllDeps] = useState(false);
@@ -314,6 +316,7 @@ export function BotStoreDetailPageView({
             setPreflight(pf);
             setDepCheck(pf.dependencies);
             setSlotBindings(buildDefaultSlotBindings(pf.capabilitySlots, installLocale));
+            setEditingSlotKey(null);
           }
           return;
         }
@@ -399,6 +402,11 @@ export function BotStoreDetailPageView({
     }
   };
 
+  const defaultSlotBindings = useMemo(
+    () => buildDefaultSlotBindings(preflight?.capabilitySlots ?? [], installLocale),
+    [installLocale, preflight?.capabilitySlots],
+  );
+
   const slotReadiness = useMemo(
     () =>
       summarizeSlotReadiness({
@@ -448,7 +456,9 @@ export function BotStoreDetailPageView({
             ? t("Gap · Deferred", "缺口 · 延迟绑定")
             : probed.reasonCode === "mcp_offline"
               ? t("Gap · MCP Offline", "缺口 · MCP 离线")
-              : t("Gap · Needs Setup", "缺口 · 待配置"),
+              : probed.reasonCode === "not_logged_in"
+                ? t("Sign In / Setup", "待登录 / 配置")
+                : t("Gap · Needs Setup", "缺口 · 待配置"),
         detail: probed.reasonText,
       };
     }
@@ -1660,8 +1670,8 @@ export function BotStoreDetailPageView({
                 {mergedCapabilityRows.length > 0 ? (
                   <p className="text-xs text-muted-foreground">
                     {t(
-                      "Auto-probed against local MCP servers & connectors. Adjust each capability's binding directly in the table before installing.",
-                      "已基于本机 MCP 与连接器自动探测，可在表格中直接调整每个能力的绑定方式（复用本机 MCP、官方连接器或延迟绑定）。",
+                      "Capability slots declared by this Bot Pack. Defaults use your local setup or official connector; click Change on any row to switch before installing.",
+                      "以下为该 Bot 声明的能力槽位，默认优先使用本机精确匹配或官方连接器；如需改用本机其他 MCP，点击对应行的「更改」即可（安装时生效）。",
                     )}
                   </p>
                 ) : null}
@@ -1696,9 +1706,25 @@ export function BotStoreDetailPageView({
                       const status = resolveCapabilityStatus(item.slotKey, item.code);
                       const slot = item.slot;
                       const options = slot ? buildSlotBindingOptions(slot, installLocale) : [];
-                      const currentBinding = slot ? slotBindings[slot.slotKey] : undefined;
+                      const defaultBinding = slot ? defaultSlotBindings[slot.slotKey] : undefined;
+                      const currentBinding = slot
+                        ? (slotBindings[slot.slotKey] ?? defaultBinding)
+                        : undefined;
                       const selectedValue = resolveSelectedSlotOptionValue(currentBinding, options);
-                      const showInlineSelect = Boolean(slot && options.length > 0);
+                      const hasSelectableOptions = Boolean(slot && options.length > 0);
+                      const canSwitchBinding = Boolean(slot && options.length > 1);
+                      const isEditing = Boolean(
+                        slot && canSwitchBinding && editingSlotKey === slot.slotKey,
+                      );
+                      const isOverridden = Boolean(
+                        currentBinding &&
+                        defaultBinding &&
+                        (currentBinding.mode !== defaultBinding.mode ||
+                          currentBinding.targetId !== defaultBinding.targetId),
+                      );
+                      const summary = slot
+                        ? describeStoreSlotBindingSummary(slot, currentBinding, installLocale)
+                        : null;
                       return (
                         <tr
                           key={`${item.slotKey}-${item.code}`}
@@ -1726,33 +1752,104 @@ export function BotStoreDetailPageView({
                               {status.label}
                             </Badge>
                           </td>
-                          <td className="min-w-[240px] max-w-[340px] px-4 py-3 align-top space-y-1">
-                            {showInlineSelect && slot ? (
-                              <select
-                                aria-label={t(
-                                  `Binding for ${item.label || slot.label}`,
-                                  `${item.label || slot.label} 能力槽位绑定方式`,
-                                )}
-                                data-slot-binding-select={slot.slotKey}
-                                value={selectedValue}
-                                onChange={(e) => {
-                                  const picked = options.find(
-                                    (opt) => opt.value === e.target.value,
-                                  );
-                                  if (!picked) return;
-                                  setSlotBindings((prev) => ({
-                                    ...prev,
-                                    [slot.slotKey]: picked.binding,
-                                  }));
-                                }}
-                                className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
-                              >
-                                {options.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
+                          <td className="min-w-[240px] max-w-[340px] px-4 py-3 align-top space-y-1.5">
+                            {hasSelectableOptions && slot && summary ? (
+                              isEditing ? (
+                                <div className="space-y-1.5">
+                                  <select
+                                    aria-label={t(
+                                      `Binding for ${item.label || slot.label}`,
+                                      `${item.label || slot.label} 能力槽位绑定方式`,
+                                    )}
+                                    data-slot-binding-select={slot.slotKey}
+                                    value={selectedValue}
+                                    onChange={(e) => {
+                                      const picked = options.find(
+                                        (opt) => opt.value === e.target.value,
+                                      );
+                                      if (!picked) return;
+                                      setSlotBindings((prev) => ({
+                                        ...prev,
+                                        [slot.slotKey]: picked.binding,
+                                      }));
+                                      setEditingSlotKey(null);
+                                    }}
+                                    className="w-full rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+                                  >
+                                    {options.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <div className="flex items-center justify-end gap-2.5 text-[11px]">
+                                    {isOverridden && defaultBinding ? (
+                                      <button
+                                        type="button"
+                                        data-slot-binding-reset={slot.slotKey}
+                                        onClick={() => {
+                                          setSlotBindings((prev) => ({
+                                            ...prev,
+                                            [slot.slotKey]: defaultBinding,
+                                          }));
+                                          setEditingSlotKey(null);
+                                        }}
+                                        className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
+                                      >
+                                        {t("Reset default", "恢复默认")}
+                                      </button>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      data-slot-binding-done={slot.slotKey}
+                                      onClick={() => setEditingSlotKey(null)}
+                                      className="cursor-pointer font-medium text-primary hover:underline"
+                                    >
+                                      {t("Done", "收起")}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge
+                                        variant={
+                                          summary.isDeferred || summary.isCrossDomain
+                                            ? "warning"
+                                            : summary.isSameDomainFallback
+                                              ? "outline"
+                                              : "secondary"
+                                        }
+                                        size="sm"
+                                      >
+                                        {summary.sourceTag}
+                                      </Badge>
+                                      {isOverridden ? (
+                                        <span className="text-[10px] font-medium text-primary">
+                                          {t("Customized", "已调整")}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                    <div
+                                      className="break-words text-xs text-foreground"
+                                      data-slot-binding-summary={slot.slotKey}
+                                    >
+                                      {summary.primaryLabel}
+                                    </div>
+                                  </div>
+                                  {canSwitchBinding ? (
+                                    <button
+                                      type="button"
+                                      data-slot-binding-edit={slot.slotKey}
+                                      onClick={() => setEditingSlotKey(slot.slotKey)}
+                                      className="shrink-0 cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                    >
+                                      {t("Change", "更改")}
+                                    </button>
+                                  ) : null}
+                                </div>
+                              )
                             ) : checkingDeps ? (
                               <span className="text-[11px] text-muted-foreground">
                                 {t("Probing local connectors...", "正在探测本机连接器...")}
@@ -1762,7 +1859,7 @@ export function BotStoreDetailPageView({
                                 {status.detail || t("Auto-matched", "自动匹配")}
                               </span>
                             )}
-                            {showInlineSelect && !status.ready && status.detail ? (
+                            {hasSelectableOptions && !status.ready && status.detail ? (
                               <div className="text-[11px] text-amber-700 dark:text-amber-300">
                                 {status.detail}
                               </div>

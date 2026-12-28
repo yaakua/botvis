@@ -15,15 +15,22 @@ import {
   buildSessionCenterOpenItemReadPlan,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
+  computeSessionCenterTabCounts,
   filterSessionCenterItems,
+  formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
+  isSessionCenterNodeExpanded,
   queryAllSessionsPage,
+  resolveSessionCenterProjectExpandKey,
+  resolveSessionCenterStatusFilterUpdate,
+  resolveSessionCenterTabBadgeDisplay,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
   sessionCenterGroups,
   sessionCenterLabels,
+  toggleSessionCenterNodeExpansion,
   type AllSessionsArchiveMode,
   type AllSessionsOwnerFilter,
   type AllSessionsProjectScope,
@@ -34,6 +41,7 @@ import {
   type SessionCenterItem,
   type SessionCenterMarkReadPlan,
   type SessionCenterStatusFilter,
+  type SessionCenterTabBadgeTone,
 } from "@t3tools/client-runtime/state/session-center";
 import * as Haptics from "expo-haptics";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -96,6 +104,13 @@ export type SessionCenterRouteParams = {
   readonly initialStatusFilter?: SessionCenterStatusFilter | undefined;
   readonly initialGroupingMode?: SessionCenterGroupingMode | undefined;
   readonly initialHistoryMode?: boolean | undefined;
+};
+
+const SESSION_CENTER_TAB_BADGE_COLORS: Readonly<Record<SessionCenterTabBadgeTone, string>> = {
+  attention: "#f59e0b",
+  running: "#0ea5e9",
+  unread: "#10b981",
+  waiting: "#64748b",
 };
 
 const MIN_TOUCH = Platform.OS === "android" ? 48 : 44;
@@ -442,16 +457,39 @@ export function SessionCenterScreen(props: {
     });
   };
 
+  const applyFilterPatch = (
+    prev: MobileSessionCenterFilterState,
+    patch: Partial<MobileSessionCenterFilterState>,
+  ): MobileSessionCenterFilterState => {
+    const resolvedStatusPatch =
+      "statusFilter" in patch && patch.statusFilter !== undefined && !("sourceFilter" in patch)
+        ? resolveSessionCenterStatusFilterUpdate(prev, patch.statusFilter)
+        : null;
+    const nextStatusFilter =
+      resolvedStatusPatch?.statusFilter ?? patch.statusFilter ?? prev.statusFilter;
+    const nextSourceFilter =
+      resolvedStatusPatch?.sourceFilter ?? patch.sourceFilter ?? prev.sourceFilter;
+    const filterChanged =
+      nextStatusFilter !== prev.statusFilter ||
+      nextSourceFilter !== prev.sourceFilter ||
+      ("searchQuery" in patch && patch.searchQuery !== prev.searchQuery);
+    return {
+      ...prev,
+      ...(filterChanged ? { collapsedProjectKeys: [], collapsedBotIds: [] } : {}),
+      ...patch,
+      ...resolvedStatusPatch,
+    };
+  };
+
   const updateFilter = (patch: Partial<MobileSessionCenterFilterState>) => {
     if (embedded) {
-      setPersistedMobileSessionCenterState({
-        ...getPersistedMobileSessionCenterState(),
-        ...patch,
-      });
+      setPersistedMobileSessionCenterState(
+        applyFilterPatch(getPersistedMobileSessionCenterState(), patch),
+      );
       return;
     }
     setStandaloneFilterState((prev) => {
-      const next = { ...prev, ...patch };
+      const next = applyFilterPatch(prev, patch);
       setPersistedMobileSessionCenterState(next);
       return next;
     });
@@ -490,6 +528,7 @@ export function SessionCenterScreen(props: {
       return [] as SessionCenterItem[];
     }
     const base = filterSessionCenterItems(model.items, {
+      groupingMode: filterState.groupingMode,
       statusFilter: filterState.statusFilter,
       sourceFilter: filterState.sourceFilter,
       query: filterState.searchQuery,
@@ -908,21 +947,29 @@ export function SessionCenterScreen(props: {
     applySessionReadPlan(plan);
   };
 
-  const toggleProjectExpanded = (projectKey: string) => {
-    const exists = filterState.expandedProjectKeys.includes(projectKey);
+  const toggleProjectExpanded = (projectExpandKey: string, defaultExpanded: boolean) => {
+    const next = toggleSessionCenterNodeExpansion({
+      key: projectExpandKey,
+      defaultExpanded,
+      expandedKeys: filterState.expandedProjectKeys,
+      collapsedKeys: filterState.collapsedProjectKeys,
+    });
     updateFilter({
-      expandedProjectKeys: exists
-        ? filterState.expandedProjectKeys.filter((k) => k !== projectKey)
-        : [...filterState.expandedProjectKeys, projectKey],
+      expandedProjectKeys: next.expandedKeys,
+      collapsedProjectKeys: next.collapsedKeys,
     });
   };
 
-  const toggleBotExpanded = (botId: string) => {
-    const exists = filterState.expandedBotIds.includes(botId);
+  const toggleBotExpanded = (botId: string, defaultExpanded: boolean) => {
+    const next = toggleSessionCenterNodeExpansion({
+      key: botId,
+      defaultExpanded,
+      expandedKeys: filterState.expandedBotIds,
+      collapsedKeys: filterState.collapsedBotIds,
+    });
     updateFilter({
-      expandedBotIds: exists
-        ? filterState.expandedBotIds.filter((k) => k !== botId)
-        : [...filterState.expandedBotIds, botId],
+      expandedBotIds: next.expandedKeys,
+      collapsedBotIds: next.collapsedKeys,
     });
   };
 
@@ -936,8 +983,17 @@ export function SessionCenterScreen(props: {
     },
   ) => {
     const bucketKey = `${options?.ownerBotId ?? "all"}:${project.projectKey}`;
-    const expanded =
-      hasActiveFilter || filterState.expandedProjectKeys.includes(project.projectKey);
+    const projectExpandKey = resolveSessionCenterProjectExpandKey(
+      project.projectKey,
+      options?.ownerBotId,
+    );
+    const defaultExpanded = hasActiveFilter || projectItems.some((item) => item.isCurrent);
+    const expanded = isSessionCenterNodeExpanded({
+      key: projectExpandKey,
+      defaultExpanded,
+      expandedKeys: filterState.expandedProjectKeys,
+      collapsedKeys: filterState.collapsedProjectKeys,
+    });
     const capped = capSessionCenterBucketItems(projectItems, {
       expanded: expandedBucketKeys.has(bucketKey),
     });
@@ -964,7 +1020,8 @@ export function SessionCenterScreen(props: {
         >
           <Pressable
             accessibilityRole="button"
-            onPress={() => toggleProjectExpanded(project.projectKey)}
+            accessibilityState={{ expanded }}
+            onPress={() => toggleProjectExpanded(projectExpandKey, defaultExpanded)}
             className="min-w-0 flex-1 flex-row items-center gap-2 py-2.5 active:opacity-70"
           >
             <SymbolView
@@ -1077,6 +1134,16 @@ export function SessionCenterScreen(props: {
     : Math.max(insets.bottom, 12);
 
   const labels = sessionCenterLabels(t);
+  const tabCounts = useMemo(
+    () =>
+      computeSessionCenterTabCounts({
+        items: model.items,
+        projects: model.projects,
+        bots: model.bots,
+        projectScope: "grouped",
+      }),
+    [model.bots, model.items, model.projects],
+  );
   const embeddedAndroidAppBar =
     embedded && Platform.OS === "android" ? (
       <AppBar
@@ -1109,21 +1176,27 @@ export function SessionCenterScreen(props: {
         />
       ) : null}
       <View
-        className="px-3.5 pt-2.5"
+        className="px-3.5 pt-3"
         style={
           embedded && Platform.OS !== "android" && barOverlap > 0
-            ? { paddingTop: barOverlap + 8 }
+            ? { paddingTop: barOverlap + 10 }
             : undefined
         }
       >
-        <View className="flex-row rounded-xl border border-border-subtle/80 bg-screen/80 p-1">
+        <View
+          style={{ overflow: "visible" }}
+          className="flex-row rounded-xl border border-border-subtle/80 bg-screen/80 p-1"
+        >
           {sessionCenterGroups.map((id) => {
             const active = !filterState.historyMode && filterState.groupingMode === id;
+            const badge = resolveSessionCenterTabBadgeDisplay(tabCounts[id]);
+            const summary = badge ? formatSessionCenterCountsSummary(badge.counts, t) : null;
             return (
               <Pressable
                 key={id}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
+                accessibilityLabel={summary ? `${labels[id]}, ${summary}` : labels[id]}
                 onPress={() =>
                   updateFilter({
                     historyMode: false,
@@ -1133,9 +1206,9 @@ export function SessionCenterScreen(props: {
                     searchQuery: "",
                   })
                 }
-                style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
+                style={{ minHeight: Platform.OS === "android" ? 40 : 36, overflow: "visible" }}
                 className={cn(
-                  "flex-1 items-center justify-center rounded-lg border",
+                  "relative flex-1 items-center justify-center rounded-lg border",
                   active ? "border-border/75 bg-card-alt" : "border-transparent",
                 )}
               >
@@ -1149,6 +1222,35 @@ export function SessionCenterScreen(props: {
                 >
                   {labels[id]}
                 </Text>
+                {badge ? (
+                  <View
+                    pointerEvents="none"
+                    style={{
+                      position: "absolute",
+                      top: -6,
+                      right: -2,
+                      minWidth: 16,
+                      height: 16,
+                      borderRadius: 8,
+                      paddingHorizontal: 4,
+                      backgroundColor: SESSION_CENTER_TAB_BADGE_COLORS[badge.tone],
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: "#ffffff",
+                        fontSize: 10,
+                        lineHeight: 12,
+                        fontWeight: "700",
+                        fontVariant: ["tabular-nums"],
+                      }}
+                    >
+                      {badge.text}
+                    </Text>
+                  </View>
+                ) : null}
               </Pressable>
             );
           })}
@@ -1219,10 +1321,47 @@ export function SessionCenterScreen(props: {
     );
   }
 
-  const mainBody = (
-    <View collapsable={false} style={{ flex: 1 }} className="flex-1 bg-screen">
-      {topTabsHeader}
-      {/* Search + Mode Toggle + Filters */}
+  const statusFilterPills = [
+    {
+      id: "attention",
+      label: t(`Action ${model.counts.attentionCount}`, `待我处理 ${model.counts.attentionCount}`),
+    },
+    {
+      id: "running",
+      label: t(`Running ${model.counts.runningCount}`, `运行中 ${model.counts.runningCount}`),
+    },
+    {
+      id: "unread",
+      label: t(`Unread ${model.counts.unreadCount}`, `未读 ${model.counts.unreadCount}`),
+    },
+  ] as const;
+
+  const activeStatusPill =
+    statusFilterPills.find((pill) => pill.id === filterState.statusFilter) ?? null;
+
+  const renderFilters = () => {
+    if (!filterState.historyMode && filterState.groupingMode === "recent") {
+      if (!activeStatusPill) return null;
+      return (
+        <View className="flex-row items-center px-3.5 pt-2">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: true }}
+            onPress={() => {
+              setRetainedIds(new Set());
+              updateFilter({ statusFilter: "all" });
+            }}
+            style={{ minHeight: 36 }}
+            className="justify-center rounded-full bg-foreground px-3"
+          >
+            <Text textRole="caption" className="font-t3-medium tabular-nums text-background">
+              {activeStatusPill.label}
+            </Text>
+          </Pressable>
+        </View>
+      );
+    }
+    return (
       <View className="gap-2.5 border-b border-border-subtle px-3.5 pt-2 pb-3">
         <View className="flex-row items-center gap-2">
           <View className="flex-1">
@@ -1273,31 +1412,7 @@ export function SessionCenterScreen(props: {
                 style={{ flexGrow: 0 }}
                 contentContainerClassName="gap-1.5"
               >
-                {(
-                  [
-                    {
-                      id: "attention",
-                      label: t(
-                        `Action ${model.counts.attentionCount}`,
-                        `待我处理 ${model.counts.attentionCount}`,
-                      ),
-                    },
-                    {
-                      id: "running",
-                      label: t(
-                        `Running ${model.counts.runningCount}`,
-                        `运行中 ${model.counts.runningCount}`,
-                      ),
-                    },
-                    {
-                      id: "unread",
-                      label: t(
-                        `Unread ${model.counts.unreadCount}`,
-                        `未读 ${model.counts.unreadCount}`,
-                      ),
-                    },
-                  ] as const
-                ).map((pill) => {
+                {statusFilterPills.map((pill) => {
                   const active = filterState.statusFilter === pill.id;
                   return (
                     <Pressable
@@ -1326,21 +1441,6 @@ export function SessionCenterScreen(props: {
                     </Pressable>
                   );
                 })}
-                {filterState.statusFilter !== "all" ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      setRetainedIds(new Set());
-                      updateFilter({ statusFilter: "all" });
-                    }}
-                    style={{ minHeight: 36 }}
-                    className="justify-center rounded-full px-3"
-                  >
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {t("Clear", "取消筛选")}
-                    </Text>
-                  </Pressable>
-                ) : null}
               </ScrollView>
             ) : null}
           </>
@@ -1675,6 +1775,13 @@ export function SessionCenterScreen(props: {
           </ScrollView>
         ) : null}
       </View>
+    );
+  };
+
+  const mainBody = (
+    <View collapsable={false} style={{ flex: 1 }} className="flex-1 bg-screen">
+      {topTabsHeader}
+      {renderFilters()}
 
       {/* Content */}
       <ScrollView
@@ -1919,7 +2026,7 @@ export function SessionCenterScreen(props: {
             {filteredItems.length === 0 ? (
               <View className="items-center py-12">
                 <Text textRole="footnote" className="text-foreground-muted">
-                  {hasActiveFilter
+                  {filterState.statusFilter !== "all"
                     ? t("No matching sessions.", "没有符合当前筛选条件的会话。")
                     : t("No active sessions right now.", "当前暂无活跃会话。")}
                 </Text>
@@ -2113,7 +2220,17 @@ export function SessionCenterScreen(props: {
               ]),
               ...botGrouping.ungroupedBots,
             ].map((bucket) => {
-              const expanded = hasActiveFilter || filterState.expandedBotIds.includes(bucket.botId);
+              const defaultExpanded =
+                hasActiveFilter ||
+                bucket.directItems.some((item) => item.isCurrent) ||
+                bucket.crossProjectItems.some((item) => item.isCurrent) ||
+                bucket.scopedProjects.some((p) => p.items.some((item) => item.isCurrent));
+              const expanded = isSessionCenterNodeExpanded({
+                key: bucket.botId,
+                defaultExpanded,
+                expandedKeys: filterState.expandedBotIds,
+                collapsedKeys: filterState.collapsedBotIds,
+              });
               return (
                 <View key={bucket.botId} className="gap-1.5">
                   <View
@@ -2122,7 +2239,8 @@ export function SessionCenterScreen(props: {
                   >
                     <Pressable
                       accessibilityRole="button"
-                      onPress={() => toggleBotExpanded(bucket.botId)}
+                      accessibilityState={{ expanded }}
+                      onPress={() => toggleBotExpanded(bucket.botId, defaultExpanded)}
                       className="min-w-0 flex-1 flex-row items-center gap-2 py-2.5"
                     >
                       <SymbolView

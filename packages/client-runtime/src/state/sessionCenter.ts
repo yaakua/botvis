@@ -339,6 +339,152 @@ export function computeSessionCenterCounts(
   };
 }
 
+export type SessionCenterTabCounts = Readonly<
+  Record<SessionCenterGroupingMode, SessionCenterCounts>
+>;
+
+export type SessionCenterTabBadgeTone = "attention" | "running" | "unread" | "waiting";
+
+export interface SessionCenterTabBadgeDisplay {
+  readonly tone: SessionCenterTabBadgeTone;
+  readonly total: number;
+  readonly text: string;
+  readonly counts: SessionCenterCounts;
+}
+
+/**
+ * Computes per-tab status counts (`recent`, `project`, `tasks`, `bot`) from the same
+ * Session Center items so PC and mobile corner badges stay aligned with each tab's contents.
+ */
+export function computeSessionCenterTabCounts(input: {
+  readonly items: ReadonlyArray<SessionCenterItem>;
+  readonly projects?: ReadonlyArray<SessionCenterProjectLike> | undefined;
+  readonly bots?: ReadonlyArray<SessionCenterBotLike> | undefined;
+  /**
+   * `"direct-threads"` matches the desktop portaled project list (`thread:*`), while
+   * `"grouped"` matches `groupSessionCenterByProject` (project buckets, cross-project,
+   * and direct projectless sessions).
+   */
+  readonly projectScope?: "direct-threads" | "grouped" | undefined;
+}): SessionCenterTabCounts {
+  const { items, projects, bots, projectScope = "grouped" } = input;
+  const eligibleProjectKeys =
+    projects !== undefined
+      ? new Set(
+          projects
+            .filter(
+              (project) =>
+                !project.archived && !project.isScratch && !isInternalBotvisProject(project),
+            )
+            .map((project) => project.projectKey),
+        )
+      : null;
+  const enabledBotIds =
+    bots !== undefined
+      ? new Set(bots.filter((bot) => bot.enabled !== false).map((bot) => bot.id))
+      : null;
+
+  const recentItems: SessionCenterItem[] = [];
+  const projectItems: SessionCenterItem[] = [];
+  const taskItems: SessionCenterItem[] = [];
+  const botItems: SessionCenterItem[] = [];
+
+  for (const item of items) {
+    if (!isCountableItem(item)) continue;
+    recentItems.push(item);
+
+    if (projectScope === "direct-threads") {
+      if (item.id.startsWith("thread:")) {
+        projectItems.push(item);
+      }
+    } else if (item.isCrossProject || item.linkedProjectKeys.length > 1) {
+      projectItems.push(item);
+    } else {
+      const targetProjectKey = item.projectKey ?? item.linkedProjectKeys[0] ?? null;
+      const inEligibleProject =
+        targetProjectKey !== null &&
+        (eligibleProjectKeys === null || eligibleProjectKeys.has(targetProjectKey));
+      if (inEligibleProject || !item.botId) {
+        projectItems.push(item);
+      }
+    }
+
+    if (item.sourceKind === "schedule") {
+      taskItems.push(item);
+    }
+
+    if (item.botId && (enabledBotIds === null || enabledBotIds.has(item.botId))) {
+      botItems.push(item);
+    }
+  }
+
+  return {
+    recent: computeSessionCenterCounts(recentItems),
+    project: computeSessionCenterCounts(projectItems),
+    tasks: computeSessionCenterCounts(taskItems),
+    bot: computeSessionCenterCounts(botItems),
+  };
+}
+
+/**
+ * Resolves the corner badge label and highest-priority tone (`attention` > `running` > `unread` > `waiting`)
+ * for a Session Center tab. Returns `null` when no actionable/running/unread/waiting items exist.
+ */
+export function resolveSessionCenterTabBadgeDisplay(
+  counts: SessionCenterCounts,
+): SessionCenterTabBadgeDisplay | null {
+  const attentionCount = Math.max(0, Math.floor(counts.attentionCount));
+  const runningCount = Math.max(0, Math.floor(counts.runningCount));
+  const unreadCount = Math.max(0, Math.floor(counts.unreadCount));
+  const waitingCount = Math.max(0, Math.floor(counts.waitingCount));
+  const total = attentionCount + runningCount + unreadCount + waitingCount;
+  if (total <= 0) return null;
+
+  const tone: SessionCenterTabBadgeTone =
+    attentionCount > 0
+      ? "attention"
+      : runningCount > 0
+        ? "running"
+        : unreadCount > 0
+          ? "unread"
+          : "waiting";
+
+  return {
+    tone,
+    total,
+    text: total > 99 ? "99+" : String(total),
+    counts: {
+      attentionCount,
+      runningCount,
+      unreadCount,
+      waitingCount,
+    },
+  };
+}
+
+/**
+ * Formats a concise human-readable breakdown of non-zero counts for tooltips and screen readers.
+ */
+export function formatSessionCenterCountsSummary(
+  counts: SessionCenterCounts,
+  t: (en: string, zh: string) => string,
+): string | null {
+  const parts: string[] = [];
+  if (counts.attentionCount > 0) {
+    parts.push(t(`Needs action ${counts.attentionCount}`, `待我处理 ${counts.attentionCount}`));
+  }
+  if (counts.runningCount > 0) {
+    parts.push(t(`Running ${counts.runningCount}`, `运行中 ${counts.runningCount}`));
+  }
+  if (counts.waitingCount > 0) {
+    parts.push(t(`Queued ${counts.waitingCount}`, `排队中 ${counts.waitingCount}`));
+  }
+  if (counts.unreadCount > 0) {
+    parts.push(t(`Unread ${counts.unreadCount}`, `未读 ${counts.unreadCount}`));
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 function matchesSessionCenterQuery(item: SessionCenterItem, rawQuery: string): boolean {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return true;
@@ -362,6 +508,7 @@ function matchesSessionCenterQuery(item: SessionCenterItem, rawQuery: string): b
 }
 
 export interface FilterSessionCenterOptions {
+  readonly groupingMode?: SessionCenterGroupingMode | undefined;
   readonly statusFilter?: SessionCenterStatusFilter | undefined;
   readonly sourceFilter?: SessionCenterSourceFilter | undefined;
   readonly query?: string | undefined;
@@ -376,9 +523,10 @@ export function filterSessionCenterItems(
   options: FilterSessionCenterOptions = {},
 ): SessionCenterItem[] {
   const statusFilter = options.statusFilter ?? "all";
-  const sourceFilter = options.sourceFilter ?? "all";
-  const query = options.query?.trim() ?? "";
-  const onlyBotId = options.onlyBotId ?? null;
+  const recent = options.groupingMode === "recent";
+  const sourceFilter = recent ? "all" : (options.sourceFilter ?? "all");
+  const query = recent ? "" : (options.query?.trim() ?? "");
+  const onlyBotId = recent ? null : (options.onlyBotId ?? null);
   const environmentId = options.environmentId ?? null;
   const projectKey = options.projectKey ?? null;
   const includeArchived = options.includeArchived === true;
@@ -1867,4 +2015,69 @@ export function buildSessionCenterOpenItemReadPlan(
     now: options?.now,
     mode: "open_item",
   });
+}
+
+export function resolveSessionCenterStatusFilterUpdate(
+  current: {
+    readonly statusFilter: SessionCenterStatusFilter;
+    readonly sourceFilter: SessionCenterSourceFilter;
+  },
+  nextStatusFilter: SessionCenterStatusFilter,
+): {
+  readonly statusFilter: SessionCenterStatusFilter;
+  readonly sourceFilter: SessionCenterSourceFilter;
+} {
+  return {
+    statusFilter: nextStatusFilter,
+    sourceFilter: nextStatusFilter !== "all" ? "all" : current.sourceFilter,
+  };
+}
+
+export function resolveSessionCenterProjectExpandKey(
+  projectKey: string,
+  ownerBotId?: string | null | undefined,
+): string {
+  return ownerBotId ? `${ownerBotId}:${projectKey}` : projectKey;
+}
+
+export function isSessionCenterNodeExpanded(input: {
+  readonly key: string;
+  readonly defaultExpanded: boolean;
+  readonly expandedKeys: ReadonlyArray<string>;
+  readonly collapsedKeys: ReadonlyArray<string>;
+}): boolean {
+  if (input.defaultExpanded) {
+    return !input.collapsedKeys.includes(input.key);
+  }
+  return input.expandedKeys.includes(input.key);
+}
+
+export function toggleSessionCenterNodeExpansion(input: {
+  readonly key: string;
+  readonly defaultExpanded: boolean;
+  readonly expandedKeys: ReadonlyArray<string>;
+  readonly collapsedKeys: ReadonlyArray<string>;
+}): {
+  readonly expandedKeys: ReadonlyArray<string>;
+  readonly collapsedKeys: ReadonlyArray<string>;
+} {
+  const currentlyExpanded = isSessionCenterNodeExpanded(input);
+  if (currentlyExpanded) {
+    const expandedKeys = input.expandedKeys.includes(input.key)
+      ? input.expandedKeys.filter((k) => k !== input.key)
+      : input.expandedKeys;
+    const collapsedKeys =
+      input.defaultExpanded && !input.collapsedKeys.includes(input.key)
+        ? [...input.collapsedKeys, input.key]
+        : input.collapsedKeys;
+    return { expandedKeys, collapsedKeys };
+  }
+  const collapsedKeys = input.collapsedKeys.includes(input.key)
+    ? input.collapsedKeys.filter((k) => k !== input.key)
+    : input.collapsedKeys;
+  const expandedKeys =
+    !input.defaultExpanded && !input.expandedKeys.includes(input.key)
+      ? [...input.expandedKeys, input.key]
+      : input.expandedKeys;
+  return { expandedKeys, collapsedKeys };
 }

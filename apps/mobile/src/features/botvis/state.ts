@@ -1,4 +1,8 @@
 import { resolveBotEmptyWelcomeState } from "@t3tools/client-runtime/bot-welcome";
+import {
+  startConfigurationRepair,
+  type ConfigurationRepair,
+} from "@t3tools/client-runtime/configuration-repair";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type {
@@ -2845,6 +2849,28 @@ async function fetchScheduleOccurrencesResult(
   } catch (err) {
     return { ok: false, error: formatBotvisError(err) };
   }
+}
+
+export async function startMobileConfigurationRepair(
+  environmentId: EnvironmentId,
+  request: ConfigurationRepair,
+) {
+  const result = await startConfigurationRepair(
+    {
+      listBots: () => botvisMobileApi.listBots(environmentId),
+      createConversation: (input) => botvisMobileApi.createConversation(environmentId, input),
+      ensureConversationThread: (id) => botvisMobileApi.ensureConversationThread(environmentId, id),
+      sendConversationMessage: (id, input) =>
+        botvisMobileApi.sendConversationMessage(environmentId, id, input),
+    },
+    request,
+  );
+  if (!result) return null;
+  const threadId = decodeThreadId(result.threadId);
+  upsertBotvisMobileConversations(environmentId, [result.conversation]);
+  startOpeningEnvironmentThread(environmentId, threadId);
+  bumpBotvisMobileRefresh();
+  return { environmentId, threadId };
 }
 
 async function performStartNewBotConversation(

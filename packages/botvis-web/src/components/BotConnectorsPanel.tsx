@@ -51,6 +51,7 @@ import {
   type BotConnectorReadinessSnapshot,
 } from "./botConnectorReadiness.logic.ts";
 import { ConnectorSlotBindingCard } from "./ConnectorSlotBindingSelect.tsx";
+import { McpRepairButton } from "./McpRepairButton.tsx";
 import { McpConnectorCredentialDialog } from "./McpConnectorCredentialDialog.tsx";
 
 const CORE_DEFAULT_OVERRIDE_CAPABILITIES: ReadonlyArray<BotvisCapabilityCode> = [
@@ -461,6 +462,14 @@ export function BotConnectorsPanel({ bot, onBotConnectorsChanged }: BotConnector
                 "你可以直接在下方配置密钥、切换本机已有 MCP 替代，或登录官方账号，无需跳回全局设置。",
               )}
             </p>
+            <McpRepairButton
+              issues={readiness.gaps.map((gap) => ({
+                botId: bot.id,
+                serverName: gap.slotKey,
+                code: gap.reasonCode,
+              }))}
+              disabled={saving || loading}
+            />
             {!accountState?.connected &&
             readiness.gaps.some((g) => g.reasonCode === "not_logged_in") ? (
               <div className="pt-0.5">

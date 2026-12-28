@@ -243,6 +243,7 @@ import { SidebarProjectsSection } from "../sidebarProjects/SidebarProjectsSectio
 import {
   SidebarPinnedSectionHeader,
   SidebarThreadListEmpty,
+  SidebarThreadsNewThreadButton,
   SidebarThreadsSectionHeader,
   useSidebarPinnedOpen,
   useSidebarThreadListShown,
@@ -3841,6 +3842,7 @@ export default function Sidebar({
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
+  const isSessionCenterProjectList = Boolean(projectListTarget);
   const useFixedProjectListHeader = isBotvisProjectsView && !sidebarCompact;
   const handleQuickArchiveThread = useStableCallback((threadRef: ScopedThreadRef) => {
     void (async () => {
@@ -4194,6 +4196,21 @@ export default function Sidebar({
         searchResultCount={sidebarSearchResults.length}
         activeSearchResultIndex={activeSearchResultIndex}
         onClearSearch={clearThreadSearch}
+        endAction={
+          isSessionCenterProjectList ? (
+            <SidebarThreadsNewThreadButton
+              onNewThread={handleNewThreadClick}
+              currentEnvironmentId={
+                newThreadContext.activeThread?.environmentId ??
+                newThreadContext.activeDraftThread?.environmentId ??
+                null
+              }
+              newThreadDisabled={projects.length === 0}
+              newThreadShortcutLabel={newThreadShortcutLabel}
+              className="size-7 hover:bg-sidebar-row-hover"
+            />
+          ) : undefined
+        }
       />
       <ProductSidebarNavigation />
       {/* The icon column's New thread, under Tasks. */}
@@ -4270,25 +4287,31 @@ export default function Sidebar({
               ) : null}
               {sectionHeadersInList ? (
                 <ul role="presentation" className="flex flex-col gap-px">
-                  <SidebarListSectionMarker key="pinned-divider" marker="pinned-divider">
-                    <div className="sidebar-drag-boundary-label">
-                      <SidebarThreadsSectionHeader
-                        onNewThread={handleNewThreadClick}
-                        currentEnvironmentId={
-                          newThreadContext.activeThread?.environmentId ??
-                          newThreadContext.activeDraftThread?.environmentId ??
-                          null
-                        }
-                        newThreadDisabled={projects.length === 0}
-                        newThreadShortcutLabel={newThreadShortcutLabel}
-                        placement="list"
-                        isProjectsView={isBotvisProjectsView}
-                        listMode={threadListMode}
-                        {...(!projectListTarget ? { onChangeListMode: setThreadListMode } : {})}
-                        onAddProject={openAddProjectCommandPalette}
-                      />
-                    </div>
-                  </SidebarListSectionMarker>
+                  {isSessionCenterProjectList ? (
+                    <SidebarListSectionMarker key="pinned-divider" marker="pinned-divider" compact>
+                      <div aria-hidden className="sidebar-drag-boundary-label h-0" />
+                    </SidebarListSectionMarker>
+                  ) : (
+                    <SidebarListSectionMarker key="pinned-divider" marker="pinned-divider">
+                      <div className="sidebar-drag-boundary-label">
+                        <SidebarThreadsSectionHeader
+                          onNewThread={handleNewThreadClick}
+                          currentEnvironmentId={
+                            newThreadContext.activeThread?.environmentId ??
+                            newThreadContext.activeDraftThread?.environmentId ??
+                            null
+                          }
+                          newThreadDisabled={projects.length === 0}
+                          newThreadShortcutLabel={newThreadShortcutLabel}
+                          placement="list"
+                          isProjectsView={isBotvisProjectsView}
+                          listMode={threadListMode}
+                          onChangeListMode={setThreadListMode}
+                          onAddProject={openAddProjectCommandPalette}
+                        />
+                      </div>
+                    </SidebarListSectionMarker>
+                  )}
                   {!threadRowsHidden && hasBotvisFeature ? (
                     <li key="sidebar-thread-filter" className="list-none">
                       <SidebarThreadFilterBar

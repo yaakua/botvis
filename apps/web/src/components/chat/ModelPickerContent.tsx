@@ -4,13 +4,18 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  AuthOrchestrationReadScope,
   type ProviderInstanceId,
   type EnvironmentId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts";
-import { isSelectableChatModelSlug, resolveSelectableModel } from "@t3tools/shared/model";
+import {
+  isSelectableChatModelSlug,
+  matchesModelIdentity,
+  resolveSelectableModel,
+} from "@t3tools/shared/model";
 import { isAutoSwitchableDriver } from "@t3tools/shared/providerAccountSwitch";
 import { useAtomValue } from "@effect/atom-react";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
@@ -50,6 +55,7 @@ import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import {
   buildUnifiedRelayCatalog,
   getTokenBaseModelKey,
+  resolveRelayModelRouteLabel,
 } from "@t3tools/client-runtime/model-picker-relay";
 import {
   inferModelVendor,
@@ -88,7 +94,9 @@ import {
 import { ModelEsque } from "./providerIconUtils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
 import {
   modelPickerJumpCommandForIndex,
   modelPickerJumpIndexFromCommand,
@@ -98,6 +106,7 @@ import {
 import {
   useEnvironmentAutoSwitchAccounts,
   useEnvironmentModelPreferences,
+  useEnvironmentSettings,
   useEnvironmentProviderInstances,
   useToggleEnvironmentModelFavorite,
 } from "~/hooks/useSettings";
@@ -337,11 +346,13 @@ function ModelPickerProviderNotices({
 function ModelPickerList({
   listRef,
   itemKeys,
+  activeModelKey,
   extraData,
   renderItem,
 }: {
   listRef: RefObject<LegendListRef | null>;
   itemKeys: ReadonlyArray<string>;
+  activeModelKey: string | null;
   extraData: unknown;
   renderItem: (props: { item: string; index: number }) => ReactNode;
 }) {
@@ -376,7 +387,13 @@ function ModelPickerList({
           ItemSeparatorComponent={ModelListSeparator}
           onLayout={updateScrollFades}
           onScroll={updateScrollFades}
-          onReady={updateScrollFades}
+          onReady={() => {
+            const index = activeModelKey ? itemKeys.indexOf(activeModelKey) : -1;
+            if (index > 0) {
+              void listRef.current?.scrollIndexIntoView({ index, animated: false });
+            }
+            updateScrollFades();
+          }}
           className={cn(
             "scrollbar-gutter-stable h-full overflow-x-hidden overscroll-y-contain py-1.5 [&::-webkit-scrollbar-track]:my-2",
             getVirtualizedScrollFadeClassName({
@@ -669,6 +686,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     ReadonlyMap<string, ModelPickerAccountSelectionMode>
   >(() => new Map());
   const environmentInstances = useEnvironmentProviderInstances(props.environmentId);
+  const canRefreshRelayModels =
+    useEnvironmentScope(props.environmentId, AuthOrchestrationReadScope) &&
+    props.environmentId !== null;
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const [isRefreshingRelayModels, setIsRefreshingRelayModels] = useState(false);
+  const refreshingRelayModelsRef = useRef(false);
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
   const selectedInstanceByGroupRef = useRef(new Map<string, ProviderInstanceId>());
@@ -731,7 +756,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       if (
         props.lockedProvider !== null ||
         activeInstanceHasSelectableUnavailableModel ||
-        activeInstanceNeedsSetup
+        activeInstanceNeedsSetup ||
+        (activeEntry !== undefined && isProviderInstancePickerReady(activeEntry))
       ) {
         return props.activeInstanceId;
       }
@@ -1053,6 +1079,35 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const hasMultiModelSelection =
     props.selectedModels !== undefined && props.selectedModels.length > 1;
 
+  const handleRefreshRelayModels = () => {
+    const environmentId = props.environmentId;
+    if (
+      !environmentId ||
+      !canRefreshRelayModels ||
+      !selectedGroup ||
+      refreshingRelayModelsRef.current
+    ) {
+      return;
+    }
+    const enabledEntries = selectedGroup.entries.filter((entry) => entry.enabled);
+    const targetEntries = enabledEntries.length > 0 ? enabledEntries : selectedGroup.entries;
+    if (targetEntries.length === 0) return;
+
+    refreshingRelayModelsRef.current = true;
+    setIsRefreshingRelayModels(true);
+    void Promise.allSettled(
+      targetEntries.map((entry) =>
+        refreshProviders({
+          environmentId,
+          input: { instanceId: entry.instanceId, refreshModels: true },
+        }),
+      ),
+    ).finally(() => {
+      refreshingRelayModelsRef.current = false;
+      setIsRefreshingRelayModels(false);
+    });
+  };
+
   const handleSelectAccount = (nextInstanceId: ProviderInstanceId) => {
     if (selectedGroup) {
       selectedInstanceByGroupRef.current.set(selectedGroup.key, nextInstanceId);
@@ -1185,6 +1240,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
   const availableModels =
     lockedProvider === null ? flatModels : flatModels.filter(matchesLockedProvider);
+  const defaultSelection = useEnvironmentSettings(
+    props.environmentId,
+    (settings) => settings.defaultModelSelection,
+  );
+  const defaultModel =
+    !isSearching && defaultSelection
+      ? availableModels.find(
+          (item) =>
+            matchesModelIdentity(defaultSelection, item.instanceId, item.slug) &&
+            !item.isUnavailable &&
+            !getModelDisabledReason?.(item.instanceId, item.slug),
+        )
+      : undefined;
   let channelsByModel: ReadonlyMap<string, ReadonlyArray<ModelPickerItem>> = new Map();
   const groupModels = (() => {
     let result = availableModels;
@@ -1754,6 +1822,44 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                         </TooltipPopup>
                       </Tooltip>
                     ) : null}
+                    {canRefreshRelayModels ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              data-model-picker-relay-models-refresh="true"
+                              disabled={isRefreshingRelayModels}
+                              aria-busy={isRefreshingRelayModels}
+                              aria-label={
+                                isRefreshingRelayModels
+                                  ? gt("Refreshing models…")
+                                  : gt("Refresh models")
+                              }
+                              onMouseDown={(event) => event.stopPropagation()}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleRefreshRelayModels();
+                              }}
+                              className="inline-flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-md border border-border/70 bg-background/70 text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-wait disabled:opacity-60"
+                            >
+                              <RefreshCwIcon
+                                aria-hidden="true"
+                                className={cn(
+                                  "size-2.5",
+                                  isRefreshingRelayModels && "animate-spin",
+                                )}
+                              />
+                            </button>
+                          }
+                        />
+                        <TooltipPopup side="top" align="end">
+                          {isRefreshingRelayModels
+                            ? gt("Refreshing models…")
+                            : gt("Refresh models")}
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : null}
                   </div>
                 </div>
                 {selectedGroup.relayKind === "gettoken" && props.environmentId !== null ? (
@@ -1876,10 +1982,28 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onMouseDown={(e) => e.stopPropagation()}
               onTouchStart={(e) => e.stopPropagation()}
             />
+            {defaultModel ? (
+              <button
+                type="button"
+                className="mx-2 flex min-h-9 shrink-0 items-center gap-2 rounded-md px-2 text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                onClick={() => handleModelSelect(defaultModel.slug, defaultModel.instanceId)}
+              >
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {gt("Default model")}
+                </span>
+                <span className="truncate">{defaultModel.name}</span>
+                {selectedModelKeySet.has(
+                  modelPickerModelKey(defaultModel.instanceId, defaultModel.slug),
+                ) ? (
+                  <CheckIcon className="ml-auto size-4 shrink-0" />
+                ) : null}
+              </button>
+            ) : null}
             <ModelPickerList
               key={family}
               listRef={modelListRef}
               itemKeys={filteredItemKeys}
+              activeModelKey={activeModelKey}
               extraData={modelListExtraData}
               renderItem={({ item: modelKey, index }) => {
                 if (legacySection?.key === modelKey) {
@@ -2018,11 +2142,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     rateMultiplier={model.rateMultiplier}
                     rateDescription={model.rateDescription}
                     channelLabel={model.channelLabel}
-                    routeLabel={
-                      relay === "gettoken" || (relay === "botvis" && (modelChannelCount ?? 0) > 1)
-                        ? (getTokenLabel(model) ?? gt("Default"))
-                        : undefined
-                    }
+                    routeLabel={resolveRelayModelRouteLabel({
+                      relayKind: relay,
+                      model,
+                      channelCount: modelChannelCount,
+                      defaultLabel: gt("Default"),
+                    })}
                     channelCount={modelChannelCount}
                     expanded={getTokenBaseModel(model) === expandedModel}
                     onToggleChannels={() =>

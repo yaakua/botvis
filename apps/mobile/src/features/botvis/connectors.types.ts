@@ -52,6 +52,7 @@ export interface MobileMcpConnectorItem {
   readonly detectedAt: string;
   readonly managedLifecycleState?: MobileManagedConnectorLifecycleState | undefined;
   readonly managedConnectorId?: string | undefined;
+  readonly managedConnector?: { readonly sourceRef: string | null } | undefined;
   readonly indexedToolCount?: number | undefined;
   readonly lastRefreshedAt?: string | null | undefined;
   readonly lastError?: string | null | undefined;

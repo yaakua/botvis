@@ -12,13 +12,22 @@ import type {
 } from "@botvis/contracts";
 
 import {
+  describeStoreSlotBindingSummary,
   isBotStoreAuthRequiredError,
+  isStoreOfficialGatewaySlotKey,
+  pickDefaultStoreSlotCandidate,
   requiresBotvisAccountLoginForStoreInstall,
+  type StoreSlotBindingDisplaySummary,
 } from "@t3tools/client-runtime/bot-store";
 
 import { getMcpDomainLabel } from "./botvisConnectors.logic.ts";
 
-export { isBotStoreAuthRequiredError, requiresBotvisAccountLoginForStoreInstall };
+export {
+  describeStoreSlotBindingSummary,
+  isBotStoreAuthRequiredError,
+  requiresBotvisAccountLoginForStoreInstall,
+  type StoreSlotBindingDisplaySummary,
+};
 
 export interface BotStoreDeployOptions extends Pick<
   BotPackInstallInput,
@@ -245,8 +254,8 @@ export function summarizeSlotReadiness(params: {
           ready = false;
           reasonCode = "not_logged_in";
           reasonText = isZh
-            ? "尚未登录官方连接器，也未在连接器页配置本机替代项"
-            : "Official connector not signed in and no local connector configured";
+            ? "登录官方连接器后自动启用，或点击「更改」选用本机替代"
+            : "Sign in to enable automatically, or click Change to pick a local option";
         }
       } else if (binding?.mode === "deferred_lazy") {
         ready = false;
@@ -430,12 +439,27 @@ export function buildSlotBindingOptions(
   }
 
   const hasCompatibleCandidate = slot.candidates.some((c) => c.compatibility !== "cross_domain");
-  if (hasCompatibleCandidate && !hasGatewayCandidate && !slot.slotKey.startsWith("mcp.")) {
-    const label = locale === "zh" ? "Botvis 官方连接器" : "Botvis Official Connector";
-    options.push({
+  const isOfficialGatewaySlot = isStoreOfficialGatewaySlotKey(
+    slot.slotKey,
+    slot.preferredCapabilityCode,
+  );
+  const shouldIncludeSyntheticGateway =
+    !hasGatewayCandidate &&
+    (isOfficialGatewaySlot || (hasCompatibleCandidate && !slot.slotKey.startsWith("mcp.")));
+
+  if (shouldIncludeSyntheticGateway) {
+    const label =
+      slot.slotKey === "model.standard"
+        ? locale === "zh"
+          ? "本机默认智能体模型"
+          : "Local Default Agent Model"
+        : locale === "zh"
+          ? "Botvis 官方连接器"
+          : "Botvis Official Connector";
+    const gatewayOption: SlotBindingOption = {
       value: "official_gateway",
       label,
-      group: "fallback",
+      group: isOfficialGatewaySlot ? "recommended" : "fallback",
       compatibility: "exact",
       ...(slot.expectedDomain ? { domain: slot.expectedDomain } : {}),
       binding: {
@@ -446,10 +470,19 @@ export function buildSlotBindingOptions(
         targetLabel: label,
         ...(slot.expectedDomain ? { targetDomain: slot.expectedDomain } : {}),
       },
-    });
+    };
+    const firstNonExactIdx = options.findIndex((o) => o.compatibility !== "exact");
+    if (isOfficialGatewaySlot && firstNonExactIdx >= 0) {
+      options.splice(firstNonExactIdx, 0, gatewayOption);
+    } else {
+      options.push(gatewayOption);
+    }
   }
 
-  if (!slot.required || !hasCompatibleCandidate) {
+  const hasExactCandidate = slot.candidates.some(
+    (c) => c.compatibility !== "cross_domain" && c.compatibility !== "same_domain",
+  );
+  if (!slot.required || !hasExactCandidate) {
     const label =
       locale === "zh"
         ? slot.required
@@ -476,8 +509,8 @@ export function buildSlotBindingOptions(
 
 /**
  * Computes default slot bindings from a preflight probe list:
- * prefers reusing compatible local capabilities (exact/same-domain, never cross-domain),
- * then recommended gateway candidate, then deferred lazy binding.
+ * prioritizes exact local reuse (BYOK, exact local connector/MCP), then exact official gateway.
+ * Fuzzy same-domain MCP replacements are never auto-selected by default.
  */
 export function buildDefaultSlotBindings(
   slots: ReadonlyArray<BotPackCapabilitySlotProbe>,
@@ -489,17 +522,13 @@ export function buildDefaultSlotBindings(
     const options = buildSlotBindingOptions(slot, locale, { includeCrossDomain: false });
     if (options.length === 0) continue;
 
-    const recommendedValue = slot.recommendedCandidateId
-      ? `candidate:${slot.recommendedCandidateId}`
-      : null;
-    const preferredLocal =
-      options.find(
-        (opt) => opt.binding.mode === "reused_local" && opt.value === recommendedValue,
-      ) ?? options.find((opt) => opt.binding.mode === "reused_local");
-    const preferredRecommended = recommendedValue
-      ? options.find((opt) => opt.value === recommendedValue)
-      : undefined;
-    const chosen = preferredLocal ?? preferredRecommended ?? options[0]!;
+    const preferredCandidate = pickDefaultStoreSlotCandidate(slot);
+    const preferredOption = preferredCandidate
+      ? options.find((opt) => opt.value === `candidate:${preferredCandidate.id}`)
+      : isStoreOfficialGatewaySlotKey(slot.slotKey, slot.preferredCapabilityCode)
+        ? options.find((opt) => opt.binding.mode === "official_gateway")
+        : options.find((opt) => opt.binding.mode === "deferred_lazy");
+    const chosen = preferredOption ?? options[0]!;
     result[slot.slotKey] = chosen.binding;
   }
 

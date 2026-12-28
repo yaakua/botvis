@@ -373,8 +373,8 @@ describe("botStoreInstall.logic", () => {
         recommendedCandidateId: "byok:image.generate",
       },
       {
-        slotKey: "video.parse",
-        label: "Video Parse",
+        slotKey: "mcp.custom_parser",
+        label: "Custom Parser",
         category: "video",
         required: false,
         description: "",
@@ -412,8 +412,8 @@ describe("botStoreInstall.logic", () => {
       targetSource: "byok",
       targetId: "byok:image.generate",
     });
-    expect(defaults["video.parse"]).toMatchObject({
-      slotKey: "video.parse",
+    expect(defaults["mcp.custom_parser"]).toMatchObject({
+      slotKey: "mcp.custom_parser",
       mode: "deferred_lazy",
     });
     expect(defaults["feishu.docs"]).toMatchObject({
@@ -482,9 +482,10 @@ describe("botStoreInstall.logic", () => {
     expect(crossOpt?.binding.isCrossDomainOverride).toBe(true);
     expect(crossOpt?.binding.targetDomain).toBe("image_design");
 
-    // Defaults never auto-pick a cross-domain MCP even if no compatible candidate exists
+    // Defaults never auto-pick a cross-domain or fuzzy same-domain MCP
     const missingOnlyCross: BotPackCapabilitySlotProbe = {
       ...audioSlot,
+      slotKey: "mcp.custom_tts",
       status: "missing_required",
       reusable: false,
       reusableMessage: null,
@@ -492,7 +493,79 @@ describe("botStoreInstall.logic", () => {
       recommendedCandidateId: null,
     };
     const fallbackDefaults = buildDefaultSlotBindings([missingOnlyCross], "zh");
-    expect(fallbackDefaults["audio.tts"]?.mode).toBe("deferred_lazy");
+    expect(fallbackDefaults["mcp.custom_tts"]?.mode).toBe("deferred_lazy");
+
+    // Standard capability defaults to official_gateway even when unlogged-in with only fuzzy same-domain MCPs
+    const unloggedImageWithFuzzyMcp: BotPackCapabilitySlotProbe = {
+      slotKey: "image.generate",
+      label: "Image Gen",
+      category: "image",
+      expectedDomain: "image_design",
+      required: false,
+      description: "",
+      status: "lazy_optional",
+      reusable: true,
+      reusableMessage: null,
+      candidates: [
+        {
+          source: "mcp",
+          id: "mcp:forma",
+          label: "forma (Claude Code / Codex)",
+          detail: "HTTP",
+          domain: "image_design",
+          compatibility: "same_domain",
+        },
+      ],
+      recommendedCandidateId: null,
+    };
+    const unloggedDefaults = buildDefaultSlotBindings([unloggedImageWithFuzzyMcp], "zh");
+    expect(unloggedDefaults["image.generate"]).toMatchObject({
+      mode: "official_gateway",
+      targetId: "gateway:image.generate",
+    });
+    const unloggedOpts = buildSlotBindingOptions(unloggedImageWithFuzzyMcp, "zh");
+    expect(unloggedOpts[0]?.value).toBe("official_gateway");
+    expect(unloggedOpts.some((o) => o.value === "candidate:mcp:forma")).toBe(true);
+
+    // Official gateway (exact) wins over fuzzy same-domain MCP replacements by default,
+    // while keeping the same-domain MCP selectable when the user clicks Change.
+    const imageWithGatewayAndFuzzyMcp: BotPackCapabilitySlotProbe = {
+      slotKey: "image.generate",
+      label: "Image Gen",
+      category: "image",
+      expectedDomain: "image_design",
+      required: false,
+      description: "",
+      status: "ready",
+      reusable: true,
+      reusableMessage: null,
+      candidates: [
+        {
+          source: "gateway",
+          id: "gateway:image.generate",
+          label: "Botvis 官方连接器 (Admin)",
+          detail: "100 credits",
+          domain: "image_design",
+          compatibility: "exact",
+        },
+        {
+          source: "mcp",
+          id: "mcp:forma",
+          label: "forma (Claude Code / Codex)",
+          detail: "HTTP",
+          domain: "image_design",
+          compatibility: "same_domain",
+        },
+      ],
+      recommendedCandidateId: "gateway:image.generate",
+    };
+    const imageDefaults = buildDefaultSlotBindings([imageWithGatewayAndFuzzyMcp], "zh");
+    expect(imageDefaults["image.generate"]).toMatchObject({
+      mode: "official_gateway",
+      targetId: "gateway:image.generate",
+    });
+    const imageOpts = buildSlotBindingOptions(imageWithGatewayAndFuzzyMcp, "zh");
+    expect(imageOpts.some((o) => o.value === "candidate:mcp:forma")).toBe(true);
   });
 
   it("constructs unified installBotPack payloads for builtin and cloud templates with slotBindings", () => {

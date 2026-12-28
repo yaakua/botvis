@@ -1,3 +1,7 @@
+import type {
+  RepairMessageResult,
+  RepairMessageInput,
+} from "@t3tools/client-runtime/configuration-repair";
 import { normalizeBotFormCard } from "@t3tools/client-runtime/bot-form-card";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -844,6 +848,18 @@ export const botvisMobileApi = {
       }),
     );
     return (raw.conversation ?? raw) as unknown as Conversation;
+  },
+
+  async sendConversationMessage(
+    environmentId: EnvironmentId,
+    conversationId: string,
+    input: RepairMessageInput,
+  ): Promise<RepairMessageResult> {
+    return requestEnvironmentJson<RepairMessageResult>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/conversations/${encodeURIComponent(conversationId)}/messages`,
+      method: "POST",
+      body: input,
+    });
   },
 
   async ensureConversationThread(

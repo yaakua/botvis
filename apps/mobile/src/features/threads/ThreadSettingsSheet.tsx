@@ -40,7 +40,10 @@ import {
   type GetTokenLatencySeverity,
   type GetTokenMonitorTone,
 } from "@t3tools/client-runtime/gettoken-monitor";
-import type { ModelPickerRelayKind } from "@t3tools/client-runtime/model-picker-relay";
+import {
+  resolveRelayModelRouteLabel,
+  type ModelPickerRelayKind,
+} from "@t3tools/client-runtime/model-picker-relay";
 import {
   inferModelVendor,
   resolveConsumptionSpeed,
@@ -51,6 +54,7 @@ import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import {
+  matchesModelIdentity,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
@@ -682,8 +686,7 @@ function ThreadSettingsSessionProvider(
   };
 
   const isApplied = (option: ModelOption) =>
-    option.selection.instanceId === props.selectedModel?.instanceId &&
-    option.selection.model === props.selectedModel.model;
+    matchesModelIdentity(props.selectedModel, option.selection.instanceId, option.selection.model);
 
   const displayedDescriptors = props.optionDescriptors;
   const promptTraits = getPromptControlledTraits(displayedDescriptors, props.prompt);
@@ -1595,6 +1598,8 @@ function RightPaneHeader() {
   });
   const [isRefreshingQuota, setIsRefreshingQuota] = useState(false);
   const refreshingQuotaRef = useRef(false);
+  const [isRefreshingRelayModels, setIsRefreshingRelayModels] = useState(false);
+  const refreshingRelayModelsRef = useRef(false);
 
   const isSearching = session.searchQuery.trim().length > 0;
   if (isSearching || session.searchFocused) {
@@ -1634,6 +1639,29 @@ function RightPaneHeader() {
     const canSortHealth = relayKind === "gettoken" && session.getTokenMonitor.stats !== null;
     const effectiveSortMode =
       session.sortMode === "health" && !canSortHealth ? "default" : session.sortMode;
+    const handleRefreshRelayModels = () => {
+      const environmentId = session.environmentId;
+      if (!environmentId || !session.canRefreshQuota || refreshingRelayModelsRef.current) return;
+      if (agent.accounts.length === 0) return;
+
+      refreshingRelayModelsRef.current = true;
+      setIsRefreshingRelayModels(true);
+      void Haptics.selectionAsync();
+      void Promise.allSettled(
+        agent.accounts.map((entry) =>
+          refreshProvidersCommand({
+            environmentId,
+            input: {
+              instanceId: ProviderInstanceId.make(entry.providerKey),
+              refreshModels: true,
+            },
+          }),
+        ),
+      ).finally(() => {
+        refreshingRelayModelsRef.current = false;
+        setIsRefreshingRelayModels(false);
+      });
+    };
 
     return (
       <View className="shrink-0">
@@ -1714,6 +1742,32 @@ function RightPaneHeader() {
                   >
                     {gt("Rate")}
                   </Text>
+                </Pressable>
+              ) : null}
+              {session.canRefreshQuota && session.environmentId !== null ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{
+                    busy: isRefreshingRelayModels,
+                    disabled: isRefreshingRelayModels,
+                  }}
+                  accessibilityLabel={
+                    isRefreshingRelayModels ? gt("Refreshing models…") : gt("Refresh models")
+                  }
+                  disabled={isRefreshingRelayModels}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={handleRefreshRelayModels}
+                  className={cn(
+                    "h-7 w-7 items-center justify-center rounded-md border border-border-subtle bg-card active:opacity-75",
+                    isRefreshingRelayModels && "opacity-45",
+                  )}
+                >
+                  <SymbolView
+                    name="arrow.clockwise"
+                    size={12}
+                    tintColorClassName="accent-icon-subtle"
+                    type="monochrome"
+                  />
                 </Pressable>
               ) : null}
             </View>
@@ -2344,10 +2398,17 @@ function buildCompactCatalogItems(
       const channels = supportsMultiChannels
         ? (session.relayCatalog.channelsByBaseModel.get(baseModel) ?? [])
         : [];
-      const routeLabel =
-        relayKind === "gettoken" || (relayKind === "botvis" && channels.length > 1)
-          ? (getTokenRouteLabelForOption(option) ?? gt("Default"))
-          : undefined;
+      const routeLabel = resolveRelayModelRouteLabel({
+        relayKind,
+        model: {
+          slug: option.selection.model,
+          channelLabel: option.channelLabel,
+          channelRouteKey: option.channelRouteKey,
+          channelBaseModel: option.channelBaseModel,
+        },
+        channelCount: channels.length,
+        defaultLabel: gt("Default"),
+      });
       const expanded =
         supportsMultiChannels &&
         channels.length > 1 &&
@@ -2475,6 +2536,24 @@ function ModelListPane() {
   const locale = useLocale();
   const session = useThreadSettingsSession();
   const configs = useAtomValue(environmentServerConfigsAtom);
+  const defaultSelection = session.environmentId
+    ? configs.get(session.environmentId)?.settings.defaultModelSelection
+    : null;
+  const defaultModel =
+    defaultSelection && !session.manageHidden && !session.searchQuery.trim()
+      ? session.providerGroups
+          .find((group) => group.providerKey === defaultSelection.instanceId)
+          ?.models.find(
+            (option) =>
+              !option.isUnavailable &&
+              !option.isHidden &&
+              matchesModelIdentity(
+                defaultSelection,
+                option.selection.instanceId,
+                option.selection.model,
+              ),
+          )
+      : undefined;
   const selectedProvider = session.environmentId
     ? (configs
         .get(session.environmentId)
@@ -2654,7 +2733,10 @@ function ModelListPane() {
                 />
               </Pressable>
             ) : item.routeLabel ? (
-              <Text className="min-w-0 shrink text-3xs text-foreground-muted" numberOfLines={1}>
+              <Text
+                className="min-w-0 shrink text-3xs font-t3-medium text-foreground-muted"
+                numberOfLines={1}
+              >
                 · {item.routeLabel}
               </Text>
             ) : null}
@@ -2764,6 +2846,31 @@ function ModelListPane() {
       style={{ flex: 1 }}
       nestedScrollEnabled
       contentContainerStyle={{ paddingTop: 4, paddingBottom: 16 }}
+      ListHeaderComponent={
+        defaultModel ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: session.isApplied(defaultModel) }}
+            onPress={() => session.selectModel(defaultModel)}
+            className="mx-1.5 min-h-11 flex-row items-center gap-2 rounded-xl px-2.5 active:bg-subtle"
+          >
+            <Text className="text-xs text-foreground-muted">
+              {gt("Default", { $context: "badge on the default model" })}
+            </Text>
+            <Text numberOfLines={1} className="flex-1 text-sm font-t3-medium text-foreground">
+              {defaultModel.label}
+            </Text>
+            {session.isApplied(defaultModel) ? (
+              <SymbolView
+                name="checkmark"
+                size={14}
+                tintColorClassName="accent-icon"
+                type="monochrome"
+              />
+            ) : null}
+          </Pressable>
+        ) : null
+      }
       data={listItems}
       dataKey={listDataKey}
       estimatedItemSize={ROW_MIN_HEIGHT.control}

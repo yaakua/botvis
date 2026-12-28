@@ -17,10 +17,15 @@ import {
   buildRecentSessionCenterSections,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
+  computeSessionCenterTabCounts,
   filterSessionCenterItems,
+  formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
+  isSessionCenterNodeExpanded,
+  resolveSessionCenterProjectExpandKey,
+  resolveSessionCenterTabBadgeDisplay,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
   type SessionCenterBotBucket,
@@ -29,6 +34,7 @@ import {
   sessionCenterLabels,
   type SessionCenterItem,
   type SessionCenterSourceFilter,
+  type SessionCenterTabBadgeTone,
 } from "@t3tools/client-runtime/state/session-center";
 import {
   ArrowLeftIcon,
@@ -329,6 +335,13 @@ function BucketFooterRow({
   );
 }
 
+const TAB_BADGE_TONE_CLASS: Readonly<Record<SessionCenterTabBadgeTone, string>> = {
+  attention: "bg-amber-500 text-white ring-1 ring-sidebar",
+  running: "bg-sky-500 text-white ring-1 ring-sidebar",
+  unread: "bg-emerald-500 text-white ring-1 ring-sidebar",
+  waiting: "bg-muted-foreground text-background ring-1 ring-sidebar",
+};
+
 interface ResizeDrag {
   readonly pointerId: number;
   readonly startX: number;
@@ -346,14 +359,21 @@ export function SessionCenterSidebar() {
   const [primaryView] = useSidebarViewMode();
   const setProjectListTarget = useContext(ProjectListTargetContext);
   const labels = sessionCenterLabels(t);
-  const showProjectList =
-    state.groupingMode === "project" &&
-    !isMobile &&
-    primaryView === "bots" &&
-    !state.focusedProjectKey;
+  const usesDirectProjectList = !isMobile && primaryView === "bots" && !state.focusedProjectKey;
+  const showProjectList = state.groupingMode === "project" && usesDirectProjectList;
   const showTasks = state.groupingMode === "tasks";
-  const showFilters = !showProjectList && !showTasks;
+  const showFilters = state.groupingMode !== "recent" && !showProjectList && !showTasks;
   const model = useSessionCenterModel();
+  const tabCounts = useMemo(
+    () =>
+      computeSessionCenterTabCounts({
+        items: model.items,
+        projects: model.projects,
+        bots: model.bots,
+        projectScope: usesDirectProjectList ? "direct-threads" : "grouped",
+      }),
+    [model.bots, model.items, model.projects, usesDirectProjectList],
+  );
   const viewportWidth = useSyncExternalStore(
     subscribeViewport,
     readViewportWidth,
@@ -473,6 +493,7 @@ export function SessionCenterSidebar() {
 
   const filteredItems = useMemo(() => {
     const base = filterSessionCenterItems(model.items, {
+      groupingMode: state.groupingMode,
       statusFilter: state.statusFilter,
       sourceFilter: state.sourceFilter,
       query: state.searchQuery,
@@ -490,6 +511,7 @@ export function SessionCenterSidebar() {
     model.itemsById,
     model.selectedBotId,
     retainedSet,
+    state.groupingMode,
     state.onlyCurrentBot,
     state.searchQuery,
     state.sourceFilter,
@@ -643,8 +665,6 @@ export function SessionCenterSidebar() {
   const activeBotName = model.selectedBotId
     ? (model.bots.find((b) => b.id === model.selectedBotId)?.name ?? null)
     : null;
-  const expandedProjectSet = new Set(state.expandedProjectKeys);
-  const expandedBotSet = new Set(state.expandedBotIds);
 
   const renderProjectRow = (
     project: SessionCenterProjectEntry,
@@ -657,10 +677,17 @@ export function SessionCenterSidebar() {
     },
   ) => {
     const bucketKey = `${options?.ownerBotId ?? "all"}:${project.projectKey}`;
-    const expanded =
-      hasActiveFilter ||
-      expandedProjectSet.has(project.projectKey) ||
-      projectItems.some((item) => item.isCurrent);
+    const projectExpandKey = resolveSessionCenterProjectExpandKey(
+      project.projectKey,
+      options?.ownerBotId,
+    );
+    const defaultExpanded = hasActiveFilter || projectItems.some((item) => item.isCurrent);
+    const expanded = isSessionCenterNodeExpanded({
+      key: projectExpandKey,
+      defaultExpanded,
+      expandedKeys: state.expandedProjectKeys,
+      collapsedKeys: state.collapsedProjectKeys,
+    });
     const capped = capSessionCenterBucketItems(projectItems, {
       expanded: expandedBucketKeys.has(bucketKey),
     });
@@ -687,7 +714,8 @@ export function SessionCenterSidebar() {
         <div className="group/sc-proj flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-sidebar-row-hover">
           <button
             type="button"
-            onClick={() => toggleSessionCenterProjectExpanded(project.projectKey)}
+            aria-expanded={expanded}
+            onClick={() => toggleSessionCenterProjectExpanded(projectExpandKey, defaultExpanded)}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {expanded ? (
@@ -834,19 +862,25 @@ export function SessionCenterSidebar() {
   const renderBotBucket = (
     bucket: SessionCenterBotBucket<(typeof model.bots)[number], SessionCenterProjectEntry>,
   ) => {
-    const expanded =
+    const defaultExpanded =
       hasActiveFilter ||
-      expandedBotSet.has(bucket.botId) ||
       bucket.directItems.some((item) => item.isCurrent) ||
       bucket.crossProjectItems.some((item) => item.isCurrent) ||
       bucket.scopedProjects.some((p) => p.items.some((item) => item.isCurrent));
+    const expanded = isSessionCenterNodeExpanded({
+      key: bucket.botId,
+      defaultExpanded,
+      expandedKeys: state.expandedBotIds,
+      collapsedKeys: state.collapsedBotIds,
+    });
 
     return (
       <div key={bucket.botId} className="rounded-lg">
         <div className="flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-sidebar-row-hover">
           <button
             type="button"
-            onClick={() => toggleSessionCenterBotExpanded(bucket.botId)}
+            aria-expanded={expanded}
+            onClick={() => toggleSessionCenterBotExpanded(bucket.botId, defaultExpanded)}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {expanded ? (
@@ -1102,6 +1136,23 @@ export function SessionCenterSidebar() {
     );
   };
 
+  const statusFilterPills = [
+    {
+      id: "attention",
+      label: t(`Action ${model.counts.attentionCount}`, `待我处理 ${model.counts.attentionCount}`),
+    },
+    {
+      id: "running",
+      label: t(`Running ${model.counts.runningCount}`, `运行中 ${model.counts.runningCount}`),
+    },
+    {
+      id: "unread",
+      label: t(`Unread ${model.counts.unreadCount}`, `未读 ${model.counts.unreadCount}`),
+    },
+  ] as const;
+
+  const activeStatusPill = statusFilterPills.find((pill) => pill.id === state.statusFilter) ?? null;
+
   const panelBody = (
     <aside
       data-botvis-session-center-sidebar=""
@@ -1227,7 +1278,7 @@ export function SessionCenterSidebar() {
       </div>
 
       {/* Filters & Search */}
-      <div className="shrink-0 space-y-2 border-b border-sidebar-border/60 px-2.5 py-2">
+      <div className="shrink-0 space-y-2 border-b border-sidebar-border/60 px-2.5 pt-2.5 pb-2">
         <div
           role="tablist"
           aria-label={t("Group sessions by", "会话分组方式")}
@@ -1235,60 +1286,58 @@ export function SessionCenterSidebar() {
         >
           {sessionCenterGroups.map((id) => {
             const active = state.groupingMode === id;
+            const badge = resolveSessionCenterTabBadgeDisplay(tabCounts[id]);
+            const summary = badge ? formatSessionCenterCountsSummary(badge.counts, t) : null;
             return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`session-center-grouping-${id}`}
-                onClick={() => setSessionCenterGroupingMode(id)}
-                className={cn(
-                  "h-7 cursor-pointer rounded-md text-[11.5px] transition-colors",
-                  active
-                    ? "bg-background font-semibold text-sidebar-foreground shadow-2xs"
-                    : "font-medium text-sidebar-muted-foreground hover:text-sidebar-foreground",
-                )}
-              >
-                {labels[id]}
-              </button>
+              <Tooltip key={id} disabled={!summary}>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-label={summary ? `${labels[id]}, ${summary}` : undefined}
+                      data-testid={`session-center-grouping-${id}`}
+                      onClick={() => setSessionCenterGroupingMode(id)}
+                      className={cn(
+                        "relative h-7 cursor-pointer rounded-md text-[11.5px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        active
+                          ? "bg-background font-semibold text-sidebar-foreground shadow-2xs"
+                          : "font-medium text-sidebar-muted-foreground hover:text-sidebar-foreground",
+                      )}
+                    >
+                      <span>{labels[id]}</span>
+                      {badge ? (
+                        <span
+                          aria-hidden="true"
+                          data-testid={`session-center-grouping-${id}-badge`}
+                          data-badge-tone={badge.tone}
+                          data-attention={badge.counts.attentionCount}
+                          data-running={badge.counts.runningCount}
+                          data-unread={badge.counts.unreadCount}
+                          data-waiting={badge.counts.waitingCount}
+                          className={cn(
+                            "pointer-events-none absolute -top-1.5 -right-0.5 z-10 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] leading-none font-semibold tabular-nums",
+                            TAB_BADGE_TONE_CLASS[badge.tone],
+                          )}
+                        >
+                          {badge.text}
+                        </span>
+                      ) : null}
+                    </button>
+                  }
+                />
+                {summary ? <TooltipPopup side="bottom">{summary}</TooltipPopup> : null}
+              </Tooltip>
             );
           })}
         </div>
 
         {showFilters ? (
           <>
-            {" "}
             {/* Status Filter Pills */}
             <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  {
-                    id: "attention",
-                    label: t(
-                      `Action ${model.counts.attentionCount}`,
-                      `待我处理 ${model.counts.attentionCount}`,
-                    ),
-                    count: model.counts.attentionCount,
-                  },
-                  {
-                    id: "running",
-                    label: t(
-                      `Running ${model.counts.runningCount}`,
-                      `运行中 ${model.counts.runningCount}`,
-                    ),
-                    count: model.counts.runningCount,
-                  },
-                  {
-                    id: "unread",
-                    label: t(
-                      `Unread ${model.counts.unreadCount}`,
-                      `未读 ${model.counts.unreadCount}`,
-                    ),
-                    count: model.counts.unreadCount,
-                  },
-                ] as const
-              ).map((pill) => {
+              {statusFilterPills.map((pill) => {
                 const active = state.statusFilter === pill.id;
                 return (
                   <button
@@ -1308,15 +1357,6 @@ export function SessionCenterSidebar() {
                   </button>
                 );
               })}
-              {state.statusFilter !== "all" ? (
-                <button
-                  type="button"
-                  onClick={() => setSessionCenterStatusFilter("all")}
-                  className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                >
-                  {t("Clear", "取消筛选")}
-                </button>
-              ) : null}
               {state.pinned && activeBotName ? (
                 <button
                   type="button"
@@ -1392,6 +1432,18 @@ export function SessionCenterSidebar() {
               })}
             </div>
           </>
+        ) : state.groupingMode === "recent" && activeStatusPill ? (
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              aria-pressed
+              data-testid={`session-center-filter-${activeStatusPill.id}`}
+              onClick={() => setSessionCenterStatusFilter("all")}
+              className="cursor-pointer rounded-full bg-foreground px-2 py-0.5 text-[11px] font-medium text-background tabular-nums transition-colors"
+            >
+              {activeStatusPill.label}
+            </button>
+          </div>
         ) : null}
       </div>
 
@@ -1466,27 +1518,13 @@ export function SessionCenterSidebar() {
                 {filteredItems.length === 0 ? (
                   <div className="space-y-2 px-3 py-8 text-center text-xs text-sidebar-muted-foreground">
                     <p>
-                      {hasActiveFilter
+                      {state.statusFilter !== "all"
                         ? t(
                             "No sessions match the current filters.",
                             "没有符合当前筛选条件的会话。",
                           )
                         : t("No active sessions right now.", "当前暂无活跃会话。")}
                     </p>
-                    {hasActiveFilter ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSessionCenterStatusFilter("all");
-                          setSessionCenterSourceFilter("all");
-                          setSessionCenterOnlyCurrentBot(false);
-                          setSessionCenterSearchQuery("");
-                        }}
-                        className="cursor-pointer rounded-md border border-sidebar-border px-2.5 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-                      >
-                        {t("Clear filters", "清除筛选")}
-                      </button>
-                    ) : null}
                   </div>
                 ) : null}
               </>
@@ -1647,14 +1685,6 @@ export function SessionCenterSidebar() {
                 <div className="flex flex-wrap gap-1.5 border-t border-sidebar-border/60 pt-2">
                   <button
                     type="button"
-                    onClick={model.addProject}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-                  >
-                    <FolderPlusIcon className="size-3" />
-                    <span>{t("Add project", "添加项目")}</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => void model.newScratchSession()}
                     className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sidebar-border px-2 py-1 text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                   >
@@ -1725,25 +1755,68 @@ export function SessionCenterSidebar() {
         </>
       )}
       {!showTasks ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-sidebar-border/70 px-2.5 py-2">
-          <button
-            type="button"
-            data-testid="session-center-all-sessions"
-            onClick={() => openAllSessions()}
-            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2.5 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-          >
-            <HistoryIcon className="size-3.5" />
-            <span>{t("All Sessions", "所有会话")}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="session-center-manage-projects"
-            onClick={model.manageProjects}
-            className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2.5 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-          >
-            <FolderCogIcon className="size-3.5" />
-            <span>{t("Manage Projects", "管理项目")}</span>
-          </button>
+        <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-sidebar-border/70 px-2.5 py-2">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-testid="session-center-all-sessions"
+                  onClick={() => openAllSessions()}
+                  className="inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+                >
+                  <HistoryIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">{t("All Sessions", "所有会话")}</span>
+                </button>
+              }
+            />
+            <TooltipPopup side="top">{t("All Sessions", "所有会话")}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  data-testid="session-center-manage-projects"
+                  aria-label={t("Manage Projects", "管理项目")}
+                  onClick={model.manageProjects}
+                  className="inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+                >
+                  <FolderCogIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    {state.groupingMode === "project"
+                      ? t("Manage", "管理项目")
+                      : t("Manage Projects", "管理项目")}
+                  </span>
+                </button>
+              }
+            />
+            <TooltipPopup side="top">{t("Manage Projects", "管理项目")}</TooltipPopup>
+          </Tooltip>
+          {state.groupingMode === "project" ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-testid="session-center-add-project"
+                    aria-label={t("Add Project", "新增项目")}
+                    onClick={model.addProject}
+                    className="inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-sidebar-border/80 bg-background/60 px-2 py-1.5 text-[11.5px] font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
+                  >
+                    <FolderPlusIcon className="size-3.5 shrink-0" />
+                    <span className="truncate">{t("Add Project", "新增项目")}</span>
+                  </button>
+                }
+              />
+              <TooltipPopup side="top">
+                {t(
+                  "Add project: open folder, scan root directory, or clone",
+                  "新增项目：打开文件夹、扫描目录或克隆",
+                )}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
         </div>
       ) : null}
       {/* Resize Handle (side-by-side mode only) */}

@@ -1,4 +1,8 @@
-import { sessionCenterGroups } from "@t3tools/client-runtime/state/session-center";
+import {
+  resolveSessionCenterStatusFilterUpdate,
+  sessionCenterGroups,
+  toggleSessionCenterNodeExpansion,
+} from "@t3tools/client-runtime/state/session-center";
 import type {
   SessionCenterGroupingMode,
   SessionCenterSourceFilter,
@@ -28,7 +32,9 @@ export interface SessionCenterState {
   readonly onlyCurrentBot: boolean;
   readonly showEmptyProjects: boolean;
   readonly expandedProjectKeys: ReadonlyArray<string>;
+  readonly collapsedProjectKeys: ReadonlyArray<string>;
   readonly expandedBotIds: ReadonlyArray<string>;
+  readonly collapsedBotIds: ReadonlyArray<string>;
   readonly expandedRead: boolean;
   readonly focusedProjectKey: string | null;
   readonly scrollTop: number;
@@ -43,7 +49,9 @@ interface PersistedEnvSlice {
   readonly onlyCurrentBot: boolean;
   readonly showEmptyProjects: boolean;
   readonly expandedProjectKeys: ReadonlyArray<string>;
+  readonly collapsedProjectKeys: ReadonlyArray<string>;
   readonly expandedBotIds: ReadonlyArray<string>;
+  readonly collapsedBotIds: ReadonlyArray<string>;
   readonly expandedRead: boolean;
   readonly scrollTop: number;
 }
@@ -127,8 +135,14 @@ function readEnvSlice(environmentId: string | null): Partial<PersistedEnvSlice> 
       ...(Array.isArray(parsed.expandedProjectKeys)
         ? { expandedProjectKeys: parsed.expandedProjectKeys.map(String) }
         : {}),
+      ...(Array.isArray(parsed.collapsedProjectKeys)
+        ? { collapsedProjectKeys: parsed.collapsedProjectKeys.map(String) }
+        : {}),
       ...(Array.isArray(parsed.expandedBotIds)
         ? { expandedBotIds: parsed.expandedBotIds.map(String) }
+        : {}),
+      ...(Array.isArray(parsed.collapsedBotIds)
+        ? { collapsedBotIds: parsed.collapsedBotIds.map(String) }
         : {}),
       ...(typeof parsed.expandedRead === "boolean" ? { expandedRead: parsed.expandedRead } : {}),
       ...(typeof parsed.scrollTop === "number" && Number.isFinite(parsed.scrollTop)
@@ -151,7 +165,9 @@ function writeEnvSlice(state: SessionCenterState): void {
       onlyCurrentBot: state.onlyCurrentBot,
       showEmptyProjects: state.showEmptyProjects,
       expandedProjectKeys: state.expandedProjectKeys,
+      collapsedProjectKeys: state.collapsedProjectKeys,
       expandedBotIds: state.expandedBotIds,
+      collapsedBotIds: state.collapsedBotIds,
       expandedRead: state.expandedRead,
       scrollTop: state.scrollTop,
     };
@@ -180,7 +196,9 @@ let state: SessionCenterState = {
   onlyCurrentBot: false,
   showEmptyProjects: false,
   expandedProjectKeys: [],
+  collapsedProjectKeys: [],
   expandedBotIds: [],
+  collapsedBotIds: [],
   expandedRead: false,
   focusedProjectKey: null,
   scrollTop: 0,
@@ -234,14 +252,19 @@ export function syncSessionCenterEnvironment(environmentId: string | null): void
     (prev) => ({
       ...prev,
       environmentId,
-      statusFilter: restored.statusFilter ?? "all",
+      statusFilter:
+        (restored.groupingMode ?? prev.lastGroupingMode) === "recent"
+          ? "all"
+          : (restored.statusFilter ?? "all"),
       sourceFilter: restored.sourceFilter ?? "all",
       groupingMode: restored.groupingMode ?? prev.lastGroupingMode,
       searchQuery: restored.searchQuery ?? "",
       onlyCurrentBot: restored.onlyCurrentBot ?? false,
       showEmptyProjects: restored.showEmptyProjects ?? false,
       expandedProjectKeys: restored.expandedProjectKeys ?? [],
+      collapsedProjectKeys: restored.collapsedProjectKeys ?? [],
       expandedBotIds: restored.expandedBotIds ?? [],
+      collapsedBotIds: restored.collapsedBotIds ?? [],
       expandedRead: restored.expandedRead ?? false,
       focusedProjectKey: null,
       scrollTop: restored.scrollTop ?? 0,
@@ -266,8 +289,10 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
         return {
           ...prev,
           open: true,
-          statusFilter: requestedStatus,
+          ...resolveSessionCenterStatusFilterUpdate(prev, requestedStatus),
           groupingMode: options.groupingMode ?? "recent",
+          collapsedProjectKeys: [],
+          collapsedBotIds: [],
           retainedIds: [],
         };
       }
@@ -275,8 +300,10 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
       const nextStatus = prev.statusFilter === requestedStatus ? "all" : requestedStatus;
       return {
         ...prev,
-        statusFilter: nextStatus,
+        ...resolveSessionCenterStatusFilterUpdate(prev, nextStatus),
         groupingMode: options.groupingMode ?? "recent",
+        collapsedProjectKeys: [],
+        collapsedBotIds: [],
         retainedIds: [],
       };
     });
@@ -306,6 +333,7 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
         open: true,
         statusFilter: "all",
         groupingMode: prev.lastGroupingMode,
+        ...(prev.statusFilter !== "all" ? { collapsedProjectKeys: [], collapsedBotIds: [] } : {}),
         retainedIds: [],
       };
     });
@@ -321,13 +349,23 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
       options.projectKey && !prev.expandedProjectKeys.includes(options.projectKey)
         ? [...prev.expandedProjectKeys, options.projectKey]
         : prev.expandedProjectKeys;
+    const statusFilterChanged =
+      options.statusFilter !== undefined && options.statusFilter !== prev.statusFilter;
+    const baseCollapsedProjectKeys = statusFilterChanged ? [] : prev.collapsedProjectKeys;
+    const collapsedProjectKeys = options.projectKey
+      ? baseCollapsedProjectKeys.filter((key) => key !== options.projectKey)
+      : baseCollapsedProjectKeys;
     return {
       ...prev,
       open: true,
       groupingMode: nextGrouping,
       lastGroupingMode: options.groupingMode ? nextGrouping : prev.lastGroupingMode,
-      ...(options.statusFilter !== undefined ? { statusFilter: options.statusFilter } : {}),
+      ...(options.statusFilter !== undefined
+        ? resolveSessionCenterStatusFilterUpdate(prev, options.statusFilter)
+        : {}),
       expandedProjectKeys,
+      collapsedProjectKeys,
+      ...(statusFilterChanged ? { collapsedBotIds: [] } : {}),
       focusedProjectKey: options.projectKey ?? null,
       retainedIds: [],
     };
@@ -383,7 +421,9 @@ export function setSessionCenterWidth(width: number): void {
 export function setSessionCenterStatusFilter(statusFilter: SessionCenterStatusFilter): void {
   updateState((prev) => ({
     ...prev,
-    statusFilter,
+    ...resolveSessionCenterStatusFilterUpdate(prev, statusFilter),
+    collapsedProjectKeys: [],
+    collapsedBotIds: [],
     retainedIds: [],
   }));
 }
@@ -392,6 +432,8 @@ export function setSessionCenterSourceFilter(sourceFilter: SessionCenterSourceFi
   updateState((prev) => ({
     ...prev,
     sourceFilter,
+    collapsedProjectKeys: [],
+    collapsedBotIds: [],
     retainedIds: [],
   }));
 }
@@ -402,6 +444,14 @@ export function setSessionCenterGroupingMode(groupingMode: SessionCenterGrouping
     ...prev,
     groupingMode,
     lastGroupingMode: groupingMode,
+    ...(groupingMode === "recent"
+      ? {
+          statusFilter: "all" as const,
+          collapsedProjectKeys: [],
+          collapsedBotIds: [],
+          retainedIds: [],
+        }
+      : {}),
     focusedProjectKey: null,
   }));
 }
@@ -410,6 +460,8 @@ export function setSessionCenterSearchQuery(searchQuery: string): void {
   updateState((prev) => ({
     ...prev,
     searchQuery,
+    collapsedProjectKeys: [],
+    collapsedBotIds: [],
     retainedIds: [],
   }));
 }
@@ -418,6 +470,8 @@ export function setSessionCenterOnlyCurrentBot(onlyCurrentBot: boolean): void {
   updateState((prev) => ({
     ...prev,
     onlyCurrentBot,
+    collapsedProjectKeys: [],
+    collapsedBotIds: [],
     retainedIds: [],
   }));
 }
@@ -426,23 +480,38 @@ export function setSessionCenterShowEmptyProjects(showEmptyProjects: boolean): v
   updateState((prev) => ({ ...prev, showEmptyProjects }));
 }
 
-export function toggleSessionCenterProjectExpanded(projectKey: string): void {
+export function toggleSessionCenterProjectExpanded(
+  projectKey: string,
+  defaultExpanded = false,
+): void {
   updateState((prev) => {
-    const exists = prev.expandedProjectKeys.includes(projectKey);
-    const expandedProjectKeys = exists
-      ? prev.expandedProjectKeys.filter((key) => key !== projectKey)
-      : [...prev.expandedProjectKeys, projectKey];
-    return { ...prev, expandedProjectKeys };
+    const next = toggleSessionCenterNodeExpansion({
+      key: projectKey,
+      defaultExpanded,
+      expandedKeys: prev.expandedProjectKeys,
+      collapsedKeys: prev.collapsedProjectKeys,
+    });
+    return {
+      ...prev,
+      expandedProjectKeys: next.expandedKeys,
+      collapsedProjectKeys: next.collapsedKeys,
+    };
   });
 }
 
-export function toggleSessionCenterBotExpanded(botId: string): void {
+export function toggleSessionCenterBotExpanded(botId: string, defaultExpanded = false): void {
   updateState((prev) => {
-    const exists = prev.expandedBotIds.includes(botId);
-    const expandedBotIds = exists
-      ? prev.expandedBotIds.filter((id) => id !== botId)
-      : [...prev.expandedBotIds, botId];
-    return { ...prev, expandedBotIds };
+    const next = toggleSessionCenterNodeExpansion({
+      key: botId,
+      defaultExpanded,
+      expandedKeys: prev.expandedBotIds,
+      collapsedKeys: prev.collapsedBotIds,
+    });
+    return {
+      ...prev,
+      expandedBotIds: next.expandedKeys,
+      collapsedBotIds: next.collapsedKeys,
+    };
   });
 }
 
@@ -523,7 +592,9 @@ export function resetSessionCenterStoreForTest(): void {
     onlyCurrentBot: false,
     showEmptyProjects: false,
     expandedProjectKeys: [],
+    collapsedProjectKeys: [],
     expandedBotIds: [],
+    collapsedBotIds: [],
     expandedRead: false,
     focusedProjectKey: null,
     scrollTop: 0,
