@@ -78,6 +78,21 @@ describe("classifyChangedFiles", () => {
     expect(result.mobileMode).toBe("ota");
   });
 
+  it("ignores native test files but keeps production changes in the same diff", () => {
+    const tests = [
+      "apps/desktop-wails/internal/updater/updater_test.go",
+      "apps/mobile/plugins/withNative.test.ts",
+      "apps/mobile/src/home.spec.tsx",
+      "packages/shared/src/home.test.ts",
+    ];
+    expect(classifyChangedFiles(tests)).toMatchObject({ desktopMode: "none", mobileMode: "none" });
+    expect(classifyChangedFiles([...tests, "apps/mobile/plugins/withNative.cjs"])).toMatchObject({
+      desktopMode: "none",
+      mobileMode: "shell",
+      reasons: { mobileShellFiles: ["apps/mobile/plugins/withNative.cjs"] },
+    });
+  });
+
   it("returns none for docs-only changes", () => {
     const result = classifyChangedFiles(["README.md", "docs/user/getting-started.md"]);
     expect(result.desktopMode).toBe("none");

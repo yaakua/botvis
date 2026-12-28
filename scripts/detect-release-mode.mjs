@@ -53,7 +53,7 @@ export function classifyChangedFiles(files) {
 
   for (const rawFile of files) {
     const file = rawFile.trim().replace(/\\/g, "/");
-    if (!file) continue;
+    if (!file || /(?:_test\.go|\.(?:test|spec)\.[cm]?[jt]sx?)$/u.test(file)) continue;
 
     if (matchesAny(file, DESKTOP_SHELL_PATTERNS)) {
       desktopShellFiles.push(file);
@@ -134,19 +134,31 @@ function resolvePreviousReleaseTag(headRef) {
   }
 }
 
-function listChangedFiles(baseRef, headRef) {
-  const output = NodeChildProcess.execFileSync(
-    "git",
-    ["diff", "--name-only", `${baseRef}..${headRef}`],
-    {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "inherit"],
-    },
-  );
-  return output
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+const releaseMetadata = new Set([
+  "apps/server/package.json",
+  "apps/web/package.json",
+  "packages/contracts/package.json",
+]);
+
+export function listChangedFiles(baseRef, headRef, cwd = process.cwd()) {
+  const diff = ["diff", "--no-renames", baseRef, headRef];
+  const output = NodeChildProcess.execFileSync("git", [...diff, "--name-only", "-z"], {
+    cwd,
+    encoding: "utf8",
+  });
+  return output.split("\0").filter((file) => {
+    if (!file) return false;
+    if (file !== "pnpm-lock.yaml" && !releaseMetadata.has(file)) return true;
+    // Ignore only requested semver ranges with identical resolutions, or release-only version bumps.
+    const pattern =
+      file === "pnpm-lock.yaml"
+        ? "^        specifier: [~^]?[0-9]+[.][0-9]+[.][0-9]+$"
+        : '^  "version": "[0-9]+[.][0-9]+[.][0-9]+",$';
+    return (
+      NodeChildProcess.spawnSync("git", [...diff, "--quiet", "-I", pattern, "--", file], { cwd })
+        .status !== 0
+    );
+  });
 }
 
 function main() {

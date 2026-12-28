@@ -8,7 +8,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { classifyChangedFiles } from "./detect-release-mode.mjs";
+import { verifiedRuntimes } from "../apps/mobile/scripts/verified-relay-runtimes.mjs";
+import { classifyChangedFiles, listChangedFiles } from "./detect-release-mode.mjs";
 import { evaluateVmVerificationGate } from "./vm-core-verify.mjs";
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
@@ -399,10 +400,12 @@ function readCurrentServerVersion() {
 }
 
 function inspectWorkingTree() {
-  const unstaged = capture("git", ["diff", "--name-only"], { allowFail: true })
+  const unstaged = capture("git", ["diff", "--no-renames", "--name-only"], { allowFail: true })
     .split("\n")
     .filter(Boolean);
-  const staged = capture("git", ["diff", "--cached", "--name-only"], { allowFail: true })
+  const staged = capture("git", ["diff", "--cached", "--no-renames", "--name-only"], {
+    allowFail: true,
+  })
     .split("\n")
     .filter(Boolean);
   const rawUntracked = capture("git", ["ls-files", "--others", "--exclude-standard"], {
@@ -425,9 +428,7 @@ function inspectWorkingTree() {
 }
 
 function listAllChangedFilesSince(baseTag, workingTree) {
-  const committed = capture("git", ["diff", "--name-only", `${baseTag}..HEAD`], { allowFail: true })
-    .split("\n")
-    .filter(Boolean);
+  const committed = listChangedFiles(baseTag, "HEAD", REPO_ROOT);
   return [...new Set([...committed, ...workingTree.pendingFiles])];
 }
 
@@ -751,7 +752,23 @@ function main() {
     opts.forceMode === "shell" ||
     (opts.forceMode !== "ota" &&
       (classified.desktopMode === "shell" || classified.mobileMode === "shell" || needsIosSubmit));
-  const releaseMode = opts.forceMode || (needsShell ? "auto" : "ota");
+  const releaseMode = opts.forceMode || "auto";
+  if (
+    releaseMode === "auto" &&
+    classified.desktopMode === "none" &&
+    classified.mobileMode === "none" &&
+    !needsIosSubmit
+  ) {
+    console.log("No shippable changes. Skipping version bump and workflow dispatch.");
+    return;
+  }
+  if (
+    releaseMode === "ota" ||
+    (releaseMode === "auto" && classified.mobileMode === "ota" && !needsIosSubmit)
+  ) {
+    verifiedRuntimes(nextVersion);
+    verifiedRuntimes(nextVersion, workingTree.pendingFiles);
+  }
   const nextIosBuild = readCurrentIosBuildNumber() + 1;
 
   console.log(`Base tag:      ${baseTag}`);

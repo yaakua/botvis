@@ -74,6 +74,8 @@ jobs:
 
       - name: Resolve release metadata
         id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -81,7 +83,7 @@ jobs:
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             CHANNEL="${{ inputs.channel }}"
-            RAW_VER="${{ inputs.version }}"
+            RAW_VER="$INPUT_VERSION"
             VERSION="${RAW_VER#v}"
             if [ "$CHANNEL" = "nightly" ]; then
               TAG="nightly-${VERSION}"
@@ -136,6 +138,14 @@ jobs:
           fi
           node scripts/detect-release-mode.mjs --mode "$MODE" --github-output "$GITHUB_OUTPUT"
 
+      - name: Check stable OTA compatibility before starting builds
+        if: steps.mode.outputs.mobile_mode == 'ota' && steps.meta.outputs.channel == 'latest'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node --input-type=module -e 'import { verifiedRuntimes } from "./apps/mobile/scripts/verified-relay-runtimes.mjs"; verifiedRuntimes(process.env.VERSION)'
+          node --test .github/scripts/build-relay-catalog.test.mjs
+
   build-web:
     needs: prepare
     if: needs.prepare.outputs.desktop_mode != 'none'
@@ -171,7 +181,7 @@ jobs:
         with:
           name: botvis-web-dist
           path: apps/web/dist
-          retention-days: 1
+          retention-days: 3
           if-no-files-found: error
 
       - name: Upload server dist artifact
@@ -179,7 +189,7 @@ jobs:
         with:
           name: botvis-server-dist
           path: apps/server/dist
-          retention-days: 1
+          retention-days: 3
           if-no-files-found: error
 
   build:
@@ -533,7 +543,7 @@ jobs:
         with:
           name: unsigned-win32-x64
           path: release-out/Botvis-${{ needs.prepare.outputs.version }}-win32-x64-setup.exe
-          retention-days: 1
+          retention-days: 3
           if-no-files-found: error
 
       - name: Sign Windows installer via SignPath Foundation
@@ -602,6 +612,26 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Enable CMake compiler cache
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ccache || echo "::warning::ccache unavailable"
+          fi
+          if command -v ccache >/dev/null; then
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: android-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: android-ccache-v1-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Setup Android SDK
         shell: bash
         run: |
@@ -628,15 +658,17 @@ jobs:
           NODE_OPTIONS: "--max-old-space-size=4096"
         run: |
           set -euo pipefail
-          pnpm exec expo prebuild --clean --platform android
+          vp exec expo prebuild --clean --platform android
 
-      - name: Build Android universal APK
+      - name: Build Android arm64 APK
         working-directory: apps/mobile/android
         env:
           APP_VARIANT: production
           T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
-          ORG_GRADLE_PROJECT_reactNativeArchitectures: "armeabi-v7a,arm64-v8a"
+          ORG_GRADLE_PROJECT_reactNativeArchitectures: "arm64-v8a"
           NODE_OPTIONS: "--max-old-space-size=4096"
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 750M
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -645,6 +677,7 @@ jobs:
           set -euo pipefail
           GRADLE_ARGS=(
             :app:assembleRelease
+            --build-cache
             -x lintVitalAnalyzeRelease
             -x lintVitalRelease
             --no-daemon
@@ -667,6 +700,7 @@ jobs:
 
           ./gradlew "${GRADLE_ARGS[@]}"
           rm -f "$KEYSTORE_PATH"
+          if command -v ccache >/dev/null; then ccache --show-stats; fi
 
       - name: Package Android APK artifact
         shell: bash
@@ -679,20 +713,173 @@ jobs:
             exit 1
           fi
           mkdir -p release-out
-          APK_DEST="release-out/Botvis-${VERSION}-android-universal.apk"
+          APK_DEST="release-out/Botvis-${VERSION}-android-arm64.apk"
           cp "$APK_SRC" "$APK_DEST"
           ls -lh "$APK_DEST"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: botvis-release-android-universal
+          name: botvis-release-android-arm64
           path: release-out/*
           if-no-files-found: error
 
+  build-mobile-ota:
+    needs: prepare
+    if: needs.prepare.outputs.mobile_mode != 'none'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ and workspace dependencies for mobile OTA export
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: true
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/metro-cache
+          key: metro-v1-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/metro.config.*', 'apps/mobile/babel.config.*') }}-${{ github.sha }}
+          restore-keys: metro-v1-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/metro.config.*', 'apps/mobile/babel.config.*') }}-
+
+      - name: Export Mobile Expo OTA bundle (iOS + Android)
+        working-directory: apps/mobile
+        env:
+          EXPO_METRO_CACHE_OUTPUT_DIR: ${{ runner.temp }}/metro-cache
+          APP_VARIANT: production
+          T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
+          T3CODE_RELAY_URL: ${{ vars.BOTVIS_DEFAULT_RELAY_URL || 'https://botvis.youidian.com' }}
+          EXPO_NO_TYPESCRIPT_SETUP: "1"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: |
+          set -euo pipefail
+          node scripts/publish-relay-ota.mjs \
+            --out ../../ota-stage/mobile \
+            --platform all \
+            --runtime-version "$T3CODE_MOBILE_VERSION" \
+            --release "$T3CODE_MOBILE_VERSION"
+
+      - name: Match stable mobile OTA to verified iOS and Android builds
+        if: needs.prepare.outputs.mobile_mode == 'ota' && needs.prepare.outputs.channel == 'latest'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/mobile/scripts/build-relay-catalog.mjs \
+            --use-verified-runtimes \
+            --dir "ota-stage/mobile/${VERSION}/${VERSION}" \
+            --version "${VERSION}" \
+            --created-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --output ota-stage/mobile-latest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: botvis-mobile-ota
+          path: ota-stage/
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  build-headless:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true' && (needs.prepare.outputs.desktop_mode == 'shell' || needs.prepare.outputs.mobile_mode == 'shell')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: apps/desktop-wails
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/desktop-wails/go.mod
+          cache-dependency-path: apps/desktop-wails/go.sum
+
+      - name: Build headless botvis-server binaries for SSH auto-install
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p server-binaries
+          cd apps/desktop-wails
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            out="../../server-binaries/botvis-server-${os}-${arch}"
+            echo "Building ${out} ..."
+            CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/botvis-server
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: botvis-headless
+          path: server-binaries/
+          if-no-files-found: error
+          retention-days: 3
+
+  release-notes:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true' && (needs.prepare.outputs.desktop_mode != 'none' || needs.prepare.outputs.mobile_mode != 'none')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Generate bilingual release notes & changelog
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          RELEASE_TYPE: ${{ (needs.prepare.outputs.desktop_mode == 'shell' || needs.prepare.outputs.mobile_mode == 'shell') && 'shell' || 'ota' }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+          RELEASE_NOTES_API_KEY: ${{ secrets.RELEASE_NOTES_API_KEY }}
+          RELEASE_NOTES_BASE_URL: ${{ vars.RELEASE_NOTES_BASE_URL || 'https://api.gettoken.dev' }}
+          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'deepseek-v4.1-flash' }}
+          RELEASE_NOTES_FALLBACK_MODEL: ${{ vars.RELEASE_NOTES_FALLBACK_MODEL || 'gpt-6.2-sol' }}
+        run: |
+          set -euo pipefail
+          R2_BASE="${R2_PUBLIC_BASE_URL%/}"
+          node scripts/generate-bilingual-release-notes.mjs \
+            --version "${VERSION}" \
+            --channel "${CHANNEL}" \
+            --release-type "$RELEASE_TYPE" \
+            --current-tag "${TAG}" \
+            --output-md "release-notes.md" \
+            --changelog-url "${R2_BASE}/changelog.json" \
+            --output-changelog "changelog.json"
+          cat release-notes.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: botvis-notes
+          path: |
+            release-notes.md
+            changelog.json
+          if-no-files-found: error
+          retention-days: 3
+
   publish-ota-r2:
-    needs: [prepare, build-web]
-    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.dry_run != 'true' && (needs.prepare.outputs.desktop_mode != 'none' || needs.prepare.outputs.mobile_mode != 'none') && (needs.build-web.result == 'success' || needs.build-web.result == 'skipped')
+    outputs:
+      uploaded: ${{ steps.ota.outputs.uploaded }}
+    needs: [prepare, build-web, build-mobile-ota, release-notes]
+    if: >-
+      !cancelled() && needs.prepare.outputs.dry_run != 'true' && needs.release-notes.result == 'success' &&
+      (needs.prepare.outputs.mobile_mode == 'none' || needs.build-mobile-ota.result == 'success') &&
+      (needs.prepare.outputs.desktop_mode == 'none' || needs.build-web.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -717,13 +904,11 @@ jobs:
           name: botvis-server-dist
           path: apps/server/dist
 
-      - name: Setup Vite+ and workspace dependencies for mobile OTA export
+      - uses: actions/download-artifact@v4
         if: needs.prepare.outputs.mobile_mode != 'none'
-        uses: voidzero-dev/setup-vp@v1
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: true
+          name: botvis-mobile-ota
+          path: ota-stage
 
       - name: Package Desktop Web & Server OTA archives and manifest
         if: needs.prepare.outputs.desktop_mode != 'none'
@@ -757,39 +942,8 @@ jobs:
           EOF
           cat ota-stage/desktop/manifest.json
 
-      - name: Export Mobile Expo OTA bundle (iOS + Android)
-        if: needs.prepare.outputs.mobile_mode != 'none'
-        working-directory: apps/mobile
-        env:
-          APP_VARIANT: production
-          T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
-          T3CODE_RELAY_URL: ${{ vars.BOTVIS_DEFAULT_RELAY_URL || 'https://botvis.youidian.com' }}
-          EXPO_NO_TYPESCRIPT_SETUP: "1"
-          NODE_OPTIONS: "--max-old-space-size=4096"
-        run: |
-          set -euo pipefail
-          node scripts/publish-relay-ota.mjs \
-            --out ../../ota-stage/mobile \
-            --platform all \
-            --runtime-version "$T3CODE_MOBILE_VERSION" \
-            --release "$T3CODE_MOBILE_VERSION"
-
-      - name: Match stable mobile OTA to verified iOS and Android builds
-        if: needs.prepare.outputs.mobile_mode == 'ota' && needs.prepare.outputs.channel == 'latest'
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --test .github/scripts/build-relay-catalog.test.mjs
-          node apps/mobile/scripts/build-relay-catalog.mjs \
-            --use-verified-runtimes \
-            --dir "ota-stage/mobile/${VERSION}/${VERSION}" \
-            --version "${VERSION}" \
-            --created-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --output ota-stage/mobile-latest.json
-
       - name: Sync Desktop & Mobile OTA bundles to Cloudflare R2
+        id: ota
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -837,6 +991,7 @@ jobs:
             done
           }
 
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
           if [ -f "ota-stage/desktop/web-dist-${VERSION}.tar.gz" ]; then
             r2_retry aws s3 cp "ota-stage/desktop/web-dist-${VERSION}.tar.gz" \
               "s3://${R2_BUCKET}/ota/desktop/${CHANNEL}/web-dist-${VERSION}.tar.gz" \
@@ -879,40 +1034,27 @@ jobs:
             fi
           fi
 
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.desktop_mode != 'shell' && needs.prepare.outputs.mobile_mode != 'shell'
+        with:
+          name: botvis-notes
+
       - name: Update bilingual changelog.json on Cloudflare R2 (OTA-only release)
         if: needs.prepare.outputs.desktop_mode != 'shell' && needs.prepare.outputs.mobile_mode != 'shell'
         shell: bash
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL: ${{ needs.prepare.outputs.channel }}
-          TAG: ${{ needs.prepare.outputs.tag }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ vars.R2_BUCKET || 'botvis-releases' }}
-          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
           BOTVIS_RELEASE_API_URL: ${{ secrets.BOTVIS_RELEASE_API_URL }}
           BOTVIS_RELEASE_API_TOKEN: ${{ secrets.BOTVIS_RELEASE_API_TOKEN }}
-          RELEASE_NOTES_API_KEY: ${{ secrets.RELEASE_NOTES_API_KEY }}
-          RELEASE_NOTES_BASE_URL: ${{ vars.RELEASE_NOTES_BASE_URL || 'https://api.gettoken.dev' }}
-          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'deepseek-v4.1-flash' }}
-          RELEASE_NOTES_FALLBACK_MODEL: ${{ vars.RELEASE_NOTES_FALLBACK_MODEL || 'gpt-6.2-sol' }}
         run: |
           set -euo pipefail
           if [ -z "${R2_ACCOUNT_ID:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
             echo "::warning::R2 credentials are not configured; skipping changelog.json upload."
             exit 0
           fi
-
-          R2_BASE="${R2_PUBLIC_BASE_URL%/}"
-          node scripts/generate-bilingual-release-notes.mjs \
-            --version "${VERSION}" \
-            --channel "${CHANNEL}" \
-            --release-type "ota" \
-            --current-tag "${TAG}" \
-            --output-md "ota-release-notes.md" \
-            --changelog-url "${R2_BASE}/changelog.json" \
-            --output-changelog "changelog.json"
 
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
           export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID}"
@@ -946,8 +1088,15 @@ jobs:
           fi
 
   release:
-    needs: [prepare, build, build-android]
-    if: always() && needs.prepare.outputs.dry_run != 'true' && (needs.prepare.outputs.desktop_mode == 'shell' || needs.prepare.outputs.mobile_mode == 'shell') && (needs.build.result == 'success' || needs.build.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped')
+    outputs:
+      uploaded: ${{ steps.upload-r2.outputs.uploaded }}
+      api: ${{ steps.publish-api.outputs.published }}
+    needs: [prepare, build, build-android, build-headless, release-notes, publish-ota-r2]
+    if: >-
+      !cancelled() && needs.build-headless.result == 'success' && needs.release-notes.result == 'success' &&
+      needs.publish-ota-r2.result == 'success' && (needs.build.result == 'success' || needs.build-android.result == 'success') &&
+      (needs.prepare.outputs.desktop_mode != 'shell' || needs.build.result == 'success') &&
+      (needs.prepare.outputs.mobile_mode != 'shell' || inputs.skip_android || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -964,10 +1113,10 @@ jobs:
         with:
           node-version: "24"
 
-      - uses: actions/setup-go@v5
+      - uses: actions/download-artifact@v4
         with:
-          go-version-file: apps/desktop-wails/go.mod
-          cache-dependency-path: apps/desktop-wails/go.sum
+          name: botvis-headless
+          path: server-binaries
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -976,20 +1125,6 @@ jobs:
           pattern: botvis-release-*
           merge-multiple: true
 
-      - name: Build headless botvis-server binaries for SSH auto-install
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p server-binaries
-          cd apps/desktop-wails
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            os="${target%/*}"
-            arch="${target#*/}"
-            out="../../server-binaries/botvis-server-${os}-${arch}"
-            echo "Building ${out} ..."
-            CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w" -o "${out}" ./cmd/botvis-server
-          done
-
       - name: Generate SHA256SUMS.txt
         shell: bash
         run: |
@@ -997,34 +1132,15 @@ jobs:
           (cd release-artifacts && sha256sum Botvis-* | sort -k2 > SHA256SUMS.txt)
           cat release-artifacts/SHA256SUMS.txt
 
-      - name: Generate bilingual release notes & changelog
-        shell: bash
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL: ${{ needs.prepare.outputs.channel }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
-          RELEASE_NOTES_API_KEY: ${{ secrets.RELEASE_NOTES_API_KEY }}
-          RELEASE_NOTES_BASE_URL: ${{ vars.RELEASE_NOTES_BASE_URL || 'https://api.gettoken.dev' }}
-          RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL || 'deepseek-v4.1-flash' }}
-          RELEASE_NOTES_FALLBACK_MODEL: ${{ vars.RELEASE_NOTES_FALLBACK_MODEL || 'gpt-6.2-sol' }}
-        run: |
-          set -euo pipefail
-          R2_BASE="${R2_PUBLIC_BASE_URL%/}"
-          node scripts/generate-bilingual-release-notes.mjs \
-            --version "${VERSION}" \
-            --channel "${CHANNEL}" \
-            --release-type "shell" \
-            --current-tag "${TAG}" \
-            --output-md "release-notes.md" \
-            --changelog-url "${R2_BASE}/changelog.json" \
-            --output-changelog "changelog.json"
-          cat release-notes.md
+      - uses: actions/download-artifact@v4
+        with:
+          name: botvis-notes
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: Botvis ${{ needs.prepare.outputs.version }}
           body_path: release-notes.md
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
@@ -1195,6 +1311,7 @@ jobs:
           echo "R2 upload complete: ${R2_BASE}/${MANIFEST_KEY}"
 
       - name: Publish release manifest to Botvis Update API
+        id: publish-api
         env:
           BOTVIS_RELEASE_API_URL: ${{ secrets.BOTVIS_RELEASE_API_URL }}
           BOTVIS_RELEASE_API_TOKEN: ${{ secrets.BOTVIS_RELEASE_API_TOKEN }}
@@ -1229,6 +1346,7 @@ jobs:
 
           if [ "${{ needs.prepare.outputs.desktop_mode }}" = "shell" ]; then
             node scripts/publish-release-manifest.mjs "${ARGS[@]}"
+            echo "published=true" >> "$GITHUB_OUTPUT"
           else
             echo "Skipping Botvis desktop Update API publish because desktop_mode=${{ needs.prepare.outputs.desktop_mode }}."
           fi
@@ -1237,3 +1355,29 @@ jobs:
             node scripts/sync-website-changelog.mjs --file "changelog.json" || \
               echo "::warning::Could not sync changelog to botvis.dev API; website will still read downloads.botvis.dev/changelog.json."
           fi
+
+  verify-publication:
+    needs: [prepare, publish-ota-r2, build-android, release]
+    if: >-
+      !cancelled() && needs.publish-ota-r2.result == 'success' &&
+      (needs.release.result == 'success' || needs.release.result == 'skipped') &&
+      (needs.publish-ota-r2.outputs.uploaded == 'true' || needs.release.outputs.api == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Verify published versions and downloads
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          DESKTOP: ${{ needs.prepare.outputs.desktop_mode }}
+          MOBILE: ${{ needs.prepare.outputs.mobile_mode }}
+          APK: ${{ needs.build-android.result == 'success' }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://downloads.botvis.dev' }}
+          OTA_UPLOADED: ${{ needs.publish-ota-r2.outputs.uploaded }}
+          SHELL_UPLOADED: ${{ needs.release.outputs.uploaded }}
+          API_PUBLISHED: ${{ needs.release.outputs.api }}
+          BOTVIS_RELEASE_API_URL: ${{ secrets.BOTVIS_RELEASE_API_URL }}
+        run: node .github/scripts/verify-botvis-publication.mjs

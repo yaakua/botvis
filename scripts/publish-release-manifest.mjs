@@ -160,11 +160,11 @@ function detectTargetKey(filename) {
     { key: "win32-arm64", regex: /(?:^|[-_.])(win32|windows|win)[-_](arm64|aarch64)(?:[-_.]|$)/ },
     { key: "linux-x64", regex: /(?:^|[-_.])linux[-_](x64|amd64|x86_64)(?:[-_.]|$)/ },
     { key: "linux-arm64", regex: /(?:^|[-_.])linux[-_](arm64|aarch64)(?:[-_.]|$)/ },
+    { key: "android-arm64", regex: /(?:^|[-_.])android[-_](arm64|aarch64|arm64-v8a)(?:[-_.]|$)/ },
     {
       key: "android-universal",
       regex: /(?:^|[-_.])android(?:[-_](universal|all|release))?(?:[-_.]|$)/,
     },
-    { key: "android-arm64", regex: /(?:^|[-_.])android[-_](arm64|aarch64|arm64-v8a)(?:[-_.]|$)/ },
   ];
   for (const entry of patterns) {
     if (entry.regex.test(lower)) {

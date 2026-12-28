@@ -1,7 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
-import { classifyChangedFiles } from "../../../scripts/detect-release-mode.mjs";
+import { classifyChangedFiles, listChangedFiles } from "../../../scripts/detect-release-mode.mjs";
 
 // App Store 1.1.34 (9) and 2.0.0 (10) have distinct embedded EXUpdates fingerprints.
 // Android fingerprints come from assets/fingerprint in the v2.0.0, v26.1227.5 and v26.1228.1 APKs.
@@ -24,11 +24,7 @@ function changesSinceReview() {
   NodeChildProcess.execFileSync("git", ["merge-base", "--is-ancestor", reviewedCommit, "HEAD"], {
     cwd,
   });
-  return NodeChildProcess.execFileSync(
-    "git",
-    ["diff", "--no-renames", "--name-only", "-z", reviewedCommit, "HEAD"],
-    { cwd, encoding: "utf8" },
-  ).split("\0");
+  return listChangedFiles(reviewedCommit, "HEAD", cwd);
 }
 
 function isValidCalverMonthDay(yearTwoDigit, mdd) {

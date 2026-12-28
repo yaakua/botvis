@@ -46,8 +46,8 @@ function formatReleaseTimestamp(date = new Date()) {
 
 function readPublicExpoConfig() {
   const raw = NodeChildProcess.execFileSync(
-    "npx",
-    ["expo", "config", "--type", "public", "--json"],
+    "vp",
+    ["exec", "expo", "config", "--type", "public", "--json"],
     {
       cwd: mobileDir,
       encoding: "utf8",
@@ -87,8 +87,8 @@ function main() {
     `[ota] Exporting Expo bundle (platform=${opts.platform}, runtimeVersion=${runtimeVersion})...`,
   );
   NodeChildProcess.execFileSync(
-    "npx",
-    ["expo", "export", "--platform", opts.platform, "--output-dir", stagingDir],
+    "vp",
+    ["exec", "expo", "export", "--platform", opts.platform, "--output-dir", stagingDir],
     {
       cwd: mobileDir,
       stdio: "inherit",
