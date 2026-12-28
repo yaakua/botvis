@@ -17,7 +17,7 @@ import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearanc
 import { useBotvisMobileAppearance } from "../../botvis/state";
 import { openSettings } from "../../settings/settings-navigation";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
-import { HomeRouteScreen } from "../../home/HomeRouteScreen";
+import { SessionCenterScreen } from "../../botvis/SessionCenterScreen";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
 import { AndroidWorkspaceNavigation, FloatingWorkspaceTabs } from "./AndroidWorkspaceNavigation";
 import { FLOATING_TABS } from "./floating-workspace-tabs";
@@ -133,7 +133,7 @@ function WorkspaceRoot() {
                   ) : paneTab === "schedules" ? (
                     <SchedulesTabScreen />
                   ) : (
-                    <HomeRouteScreen />
+                    <SessionCenterScreen embedded />
                   )
                 }
               />

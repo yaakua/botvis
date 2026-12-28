@@ -3,19 +3,21 @@ import type { ViewStyle } from "react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
+import type { GroupedSurfacePosition } from "./threadListV2";
 
 export const THREAD_LIST_V2_MONO_FONT = "monospace";
-export const THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME = "px-3 py-2.5";
-export const THREAD_LIST_V2_ROW_DIVIDERS = false;
+export const THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME = "px-4 py-2.5";
+export const THREAD_LIST_V2_GROUPED_ROW_CONTENT_CLASS_NAME = "px-3.5 py-2.5";
+export const THREAD_LIST_V2_ROW_DIVIDERS = true;
 export const THREAD_LIST_V2_SIDEBAR_ROW_STYLE = {
-  borderRadius: 20,
+  borderRadius: 14,
   paddingHorizontal: 12,
   paddingVertical: 10,
 } satisfies ViewStyle;
 export const THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE = {
-  borderRadius: 20,
+  borderRadius: 14,
   overflow: "hidden",
-  marginHorizontal: 8,
+  marginHorizontal: 6,
   marginVertical: 2,
 } satisfies ViewStyle;
 
@@ -34,20 +36,47 @@ export function getThreadListV2RowAppearance(
   theme: MobileThemeVariables,
   sidebarPane: boolean,
   selected: boolean,
+  groupedSurfacePosition?: GroupedSurfacePosition,
 ) {
+  const isGrouped = groupedSurfacePosition !== undefined;
   const selectedBackgroundColor = theme["--color-thread-selected"];
-  const backgroundColor = theme[sidebarPane ? "--color-drawer" : "--color-screen"];
-  const style: ViewStyle = {
-    backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
-    borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
-  };
-  const swipeContainerStyle = THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE;
+  // Two-tone Projects-view card surface: elevated bg-card header/footer with recessed bg-screen rows.
+  const backgroundColor = isGrouped
+    ? theme["--color-screen"]
+    : theme[sidebarPane ? "--color-drawer" : "--color-screen"];
+  const bottomRadius = groupedSurfacePosition === "bottom" ? (sidebarPane ? 12 : 18) : 0;
+
+  const style: ViewStyle = isGrouped
+    ? {
+        backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
+        borderBottomLeftRadius: bottomRadius,
+        borderBottomRightRadius: bottomRadius,
+      }
+    : sidebarPane
+      ? {
+          backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
+          borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
+        }
+      : {
+          backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
+        };
+
+  const swipeContainerStyle: ViewStyle | undefined = isGrouped
+    ? {
+        overflow: "hidden",
+        borderBottomLeftRadius: bottomRadius,
+        borderBottomRightRadius: bottomRadius,
+      }
+    : sidebarPane
+      ? THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE
+      : undefined;
 
   return {
     className: undefined,
     interactionClassName: sidebarPane ? "bg-thread-hover" : "bg-row-hover",
     interactionOpacity: selected ? 0 : 1,
     foregroundClassName: sidebarPane ? "text-drawer-foreground" : "text-foreground",
+    idleTitleClassName: sidebarPane ? "text-drawer-foreground/90" : "text-foreground/90",
     mutedForegroundClassName: sidebarPane
       ? "text-drawer-foreground-muted"
       : "text-foreground-muted",
@@ -61,7 +90,8 @@ export function getThreadListV2RowAppearance(
       ? "accent-drawer-foreground-muted"
       : "accent-foreground-tertiary",
     style,
-    cardStyle: sidebarPane ? { ...style, ...THREAD_LIST_V2_SIDEBAR_ROW_STYLE } : style,
+    cardStyle:
+      sidebarPane && !isGrouped ? { ...style, ...THREAD_LIST_V2_SIDEBAR_ROW_STYLE } : style,
     swipeContainerStyle,
     swipeBackgroundColor: backgroundColor,
     providerIconSurfaceColor: selected ? selectedBackgroundColor : backgroundColor,

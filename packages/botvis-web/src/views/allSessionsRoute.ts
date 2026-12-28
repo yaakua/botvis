@@ -3,6 +3,7 @@ import {
   ALL_SESSIONS_PAGE_SIZE_OPTIONS,
   type AllSessionsArchiveMode,
   type AllSessionsOwnerFilter,
+  type AllSessionsProjectScope,
   type AllSessionsSortBy,
   type AllSessionsSourceFilter,
   type AllSessionsStatusFilter,
@@ -14,6 +15,7 @@ export interface BotvisAllSessionsPreset {
   readonly status?: AllSessionsStatusFilter | undefined;
   readonly source?: AllSessionsSourceFilter | undefined;
   readonly owner?: AllSessionsOwnerFilter | undefined;
+  readonly projectScope?: AllSessionsProjectScope | undefined;
   readonly environmentId?: string | undefined;
   readonly projectKey?: string | undefined;
   readonly projectId?: string | undefined;
@@ -30,6 +32,7 @@ export interface ParsedAllSessionsRouteState {
   readonly status: AllSessionsStatusFilter;
   readonly source: AllSessionsSourceFilter;
   readonly owner: AllSessionsOwnerFilter;
+  readonly projectScope: AllSessionsProjectScope;
   readonly environmentId: string;
   readonly projectKey: string;
   readonly projectId: string;
@@ -51,6 +54,7 @@ const VALID_STATUSES = new Set<AllSessionsStatusFilter>([
 ]);
 const VALID_SOURCES = new Set<AllSessionsSourceFilter>(["all", "chat", "task", "schedule"]);
 const VALID_OWNERS = new Set<AllSessionsOwnerFilter>(["all", "bot", "project", "task", "schedule"]);
+const VALID_PROJECT_SCOPES = new Set<AllSessionsProjectScope>(["all", "cross", "none"]);
 const VALID_RANGES = new Set<AllSessionsTimeRange>(["all", "1d", "3d", "7d", "30d"]);
 const VALID_ARCHIVES = new Set<AllSessionsArchiveMode>(["active", "all", "archived"]);
 const VALID_SORTS = new Set<AllSessionsSortBy>([
@@ -93,6 +97,7 @@ export function parseAllSessionsRouteSearchObject(
   const rawStatus = unwrapSearchParam(search.status) as AllSessionsStatusFilter;
   const rawSource = unwrapSearchParam(search.source) as AllSessionsSourceFilter;
   const rawOwner = unwrapSearchParam(search.owner) as AllSessionsOwnerFilter;
+  const rawProjectScope = unwrapSearchParam(search.projectScope) as AllSessionsProjectScope;
   const rawRange = unwrapSearchParam(search.range) as AllSessionsTimeRange;
   const rawArchive = unwrapSearchParam(search.archive) as AllSessionsArchiveMode;
   const rawSort = unwrapSearchParam(search.sort) as AllSessionsSortBy;
@@ -104,6 +109,7 @@ export function parseAllSessionsRouteSearchObject(
     status: VALID_STATUSES.has(rawStatus) ? rawStatus : "all",
     source: VALID_SOURCES.has(rawSource) ? rawSource : "all",
     owner: VALID_OWNERS.has(rawOwner) ? rawOwner : "all",
+    projectScope: VALID_PROJECT_SCOPES.has(rawProjectScope) ? rawProjectScope : "all",
     environmentId: unwrapSearchParam(search.env),
     projectKey: unwrapSearchParam(search.projectKey),
     projectId: unwrapSearchParam(search.projectId),
@@ -125,6 +131,9 @@ export function buildAllSessionsRouteSearch(
   if (preset.status && preset.status !== "all") result.status = preset.status;
   if (preset.source && preset.source !== "all") result.source = preset.source;
   if (preset.owner && preset.owner !== "all") result.owner = preset.owner;
+  if (preset.projectScope && preset.projectScope !== "all") {
+    result.projectScope = preset.projectScope;
+  }
   if (preset.environmentId?.trim()) result.env = preset.environmentId.trim();
   if (preset.projectKey?.trim()) result.projectKey = preset.projectKey.trim();
   if (preset.projectId?.trim()) result.projectId = preset.projectId.trim();

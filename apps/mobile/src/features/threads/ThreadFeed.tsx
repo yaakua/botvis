@@ -269,6 +269,7 @@ import {
   EXPAND_CHUNK_INTERVAL_MS,
   isStagedFeedPending,
   resolveStateAfterYield,
+  shouldBypassInitialFeedSettling,
   sliceStagedThreadFeed,
   stepThreadFeedHydrationState,
 } from "./threadFeedHydration.logic";
@@ -4084,11 +4085,30 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     headerMaterialVisibleRef.current = visible;
     onHeaderMaterialVisibilityChange?.(visible);
   };
+  const bypassInitialSettling = shouldBypassInitialFeedSettling({
+    contentPresentationKind: props.contentPresentation.kind,
+    feed: props.feed,
+    hasJumpTarget,
+    hasMoreHistory: props.historyControls?.hasMoreHistory === true,
+  });
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
-  const [landedListKey, setLandedListKey] = useState<string | null>(null);
+  const [landedListKey, setLandedListKey] = useState<string | null>(() =>
+    bypassInitialSettling ? feedThreadKey : null,
+  );
+  const [bypassedInitialScrollKey, setBypassedInitialScrollKey] = useState<string | null>(() =>
+    bypassInitialSettling ? feedThreadKey : null,
+  );
+  if (bypassInitialSettling && landedListKey !== feedThreadKey) {
+    setLandedListKey(feedThreadKey);
+  }
+  if (bypassInitialSettling && bypassedInitialScrollKey !== feedThreadKey) {
+    setBypassedInitialScrollKey(feedThreadKey);
+  }
+  const initialScrollAtEnd = !bypassInitialSettling && bypassedInitialScrollKey !== feedThreadKey;
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
-  const settling = stagedFeed.length > 0 && landedListKey !== feedThreadKey;
+  const settling =
+    stagedFeed.length > 0 && !bypassInitialSettling && landedListKey !== feedThreadKey;
   const hydrationStage = effectiveHydration.stage;
   const hydrationMountedCount = effectiveHydration.mountedCount;
   const pauseHydration = props.pauseHydration === true;
@@ -4118,7 +4138,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances staged feed hydration after a 1-frame yield so header interactions stay responsive on thread open
   useEffect(() => {
-    if (hydrationStage !== "yield" || pauseHydration) return;
+    if (hydrationStage !== "yield") return;
     let cancelled = false;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     const advance = () => {
@@ -4137,7 +4157,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       cancelAnimationFrame(frameId);
       if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     };
-  }, [feedThreadKey, hasJumpTarget, hydrationStage, pauseHydration]);
+  }, [feedThreadKey, hasJumpTarget, hydrationStage]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the tail-mounted feed in progressive weight-budgeted chunks once initial viewport layout settles
   useEffect(() => {
     if (hydrationStage !== "tail" || settling || pauseHydration) return;
@@ -4865,9 +4885,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             scrollToOverflowEnabled
             estimatedItemSize={180}
             alignItemsAtEnd
-            initialScrollAtEnd
+            initialScrollAtEnd={initialScrollAtEnd}
             onReady={() => {
               setLoadedListKey(feedThreadKey);
+              if (stagedFeed.length === 0) return;
               reportMetrics(true);
               // Never leave the feed hidden if end following stalls short of the end.
               if (landingFallback.current !== null) clearTimeout(landingFallback.current);

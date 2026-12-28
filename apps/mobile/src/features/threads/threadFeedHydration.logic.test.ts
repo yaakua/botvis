@@ -7,8 +7,10 @@ import {
   EMPTY_STAGED_THREAD_FEED,
   INITIAL_TAIL_FEED_LIMIT,
   isStagedFeedPending,
+  MIN_HEAVY_TAIL_FEED_LIMIT,
   MIN_TAIL_FEED_LIMIT,
   resolveStateAfterYield,
+  shouldBypassInitialFeedSettling,
   sliceStagedThreadFeed,
   stepThreadFeedHydrationState,
 } from "./threadFeedHydration.logic";
@@ -83,6 +85,55 @@ describe("threadFeedHydration.logic", () => {
     expect(expandedTwice).toEqual({ key: "env:heavy", stage: "full", mountedCount: 6 });
   });
 
+  it("mounts only the single newest entry first when it contains a large table with many file links", () => {
+    const tableReport = [
+      "### Daily Cookie Export Report",
+      "| # | Profile | File |",
+      "| --- | --- | --- |",
+      ...Array.from(
+        { length: 15 },
+        (_, idx) =>
+          `| ${idx + 1} | Profile-${idx + 1} | [cookie_${idx + 1}.txt](file:///Users/yangkui/tmp/cookie_${idx + 1}.txt) |`,
+      ),
+      "Summary paragraph ".repeat(160),
+    ].join("\n");
+    const feed: ReadonlyArray<ThreadFeedEntry> = [
+      ...fakeFeed(5),
+      {
+        type: "message",
+        id: "msg-table-report",
+        createdAt: "2026-12-27T00:00:00.000Z",
+        message: {
+          id: "msg-table-report" as never,
+          role: "assistant",
+          text: tableReport,
+          attachments: [],
+          runId: null,
+          visibility: "local",
+          sourceThreadId: "thread-table" as never,
+          createdAt: "2026-12-27T00:00:00.000Z",
+          updatedAt: "2026-12-27T00:00:00.000Z",
+          streaming: false,
+        },
+      },
+    ];
+
+    expect(computeInitialTailFeedLimit(feed)).toBe(MIN_HEAVY_TAIL_FEED_LIMIT);
+    const tail = resolveStateAfterYield({
+      key: "env:table",
+      feed,
+      hasJumpTarget: false,
+    });
+    expect(tail).toEqual({
+      key: "env:table",
+      stage: "tail",
+      mountedCount: MIN_HEAVY_TAIL_FEED_LIMIT,
+    });
+    expect(sliceStagedThreadFeed(feed, tail).map((entry) => entry.id)).toEqual([
+      "msg-table-report",
+    ]);
+  });
+
   it("stages cold-opened feeds when transitioning from empty to populated", () => {
     const emptyState = stepThreadFeedHydrationState(null, {
       key: "env:cold",
@@ -154,5 +205,83 @@ describe("threadFeedHydration.logic", () => {
       { key: "env:t2", feed: fakeFeed(20), hasJumpTarget: false },
     );
     expect(switched).toEqual({ key: "env:t2", stage: "yield", mountedCount: 0 });
+  });
+
+  it("bypasses initial opacity-0 settling for ready empty threads and single newly-sent user messages", () => {
+    const singleUserFeed: ReadonlyArray<ThreadFeedEntry> = [
+      {
+        type: "message",
+        id: "msg-1",
+        createdAt: "2026-12-27T00:00:00.000Z",
+        message: {
+          id: "msg-1" as never,
+          role: "user",
+          text: "Hello",
+          attachments: [],
+          runId: null,
+          visibility: "local",
+          sourceThreadId: "thread-new" as never,
+          createdAt: "2026-12-27T00:00:00.000Z",
+          updatedAt: "2026-12-27T00:00:00.000Z",
+          streaming: false,
+        },
+      },
+    ];
+    expect(
+      shouldBypassInitialFeedSettling({
+        contentPresentationKind: "ready",
+        feed: [],
+        hasJumpTarget: false,
+        hasMoreHistory: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldBypassInitialFeedSettling({
+        contentPresentationKind: "ready",
+        feed: singleUserFeed,
+        hasJumpTarget: false,
+        hasMoreHistory: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldBypassInitialFeedSettling({
+        contentPresentationKind: "loading",
+        feed: [],
+        hasJumpTarget: false,
+        hasMoreHistory: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldBypassInitialFeedSettling({
+        contentPresentationKind: "ready",
+        feed: fakeHeavyMessageFeed(1, 20),
+        hasJumpTarget: false,
+        hasMoreHistory: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldBypassInitialFeedSettling({
+        contentPresentationKind: "ready",
+        feed: singleUserFeed,
+        hasJumpTarget: false,
+        hasMoreHistory: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldBypassInitialFeedSettling({
+        contentPresentationKind: "ready",
+        feed: singleUserFeed,
+        hasJumpTarget: true,
+        hasMoreHistory: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldBypassInitialFeedSettling({
+        contentPresentationKind: "ready",
+        feed: fakeFeed(2),
+        hasJumpTarget: false,
+        hasMoreHistory: false,
+      }),
+    ).toBe(false);
   });
 });

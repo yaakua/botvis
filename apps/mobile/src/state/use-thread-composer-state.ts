@@ -631,7 +631,7 @@ export function useThreadComposerState(input: {
       text: string,
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
-    onWillEnqueue?: () => void,
+    onWillEnqueue?: (messageId: MessageId) => void,
   ) => {
     if (
       selectedThreadShell &&
@@ -914,7 +914,7 @@ export function useThreadComposerState(input: {
       : [];
     const outboundText =
       selectedMentions.length > 0 ? applyProjectMentionsToMessage(text, selectedMentions) : text;
-    onWillEnqueue?.();
+    onWillEnqueue?.(messageId);
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
       environmentId: selectedThreadShell.environmentId,

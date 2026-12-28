@@ -1,11 +1,18 @@
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import {
+  StackActions,
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+} from "@react-navigation/native";
 import {
   ALL_SESSIONS_PAGE_SIZE_OPTIONS,
   applyStickyReadRetention,
   buildRecentSessionCenterSections,
+  buildSessionCenterMarkReadPlan,
+  buildSessionCenterOpenItemReadPlan,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
   filterSessionCenterItems,
@@ -13,22 +20,23 @@ import {
   groupSessionCenterByBot,
   groupSessionCenterByProject,
   queryAllSessionsPage,
-  SESSION_CENTER_GROUP_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
   sessionCenterGroups,
   sessionCenterLabels,
   type AllSessionsArchiveMode,
   type AllSessionsOwnerFilter,
+  type AllSessionsProjectScope,
   type AllSessionsSortBy,
   type AllSessionsStatusFilter,
   type AllSessionsTimeRange,
   type SessionCenterGroupingMode,
   type SessionCenterItem,
+  type SessionCenterMarkReadPlan,
   type SessionCenterStatusFilter,
 } from "@t3tools/client-runtime/state/session-center";
 import * as Haptics from "expo-haptics";
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Animated,
   Modal,
@@ -46,16 +54,26 @@ import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
+import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SearchField } from "../../components/ui/SearchField";
+import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
+import {
+  useWorkspaceTabScrollToTop,
+  useWorkspaceTabs,
+} from "../layout/workspace/WorkspaceTabsContext";
+import { openSettings } from "../settings/settings-navigation";
+import { BotsHeaderControls } from "./BotsHeaderControls";
+import { DemoFirstUseHero } from "./DemoFirstUseHero";
+import { enableBotvisDemoMode } from "./demoWorkspace";
 import { SchedulesTabScreen } from "./SchedulesTabScreen";
 import { botvisMobileApi } from "./api";
-import { resolveMarkReadTimestamp } from "./botsList.logic";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
   markBotvisMobileBotReadOptimistic,
@@ -65,8 +83,10 @@ import {
 } from "./state";
 import {
   getPersistedMobileSessionCenterState,
+  markMobileInboxTasksReadOptimistic,
   setPersistedMobileSessionCenterScrollOffset,
   setPersistedMobileSessionCenterState,
+  subscribeMobileSessionCenterState,
   useMobileSessionCenter,
   type MobileSessionCenterFilterState,
   type MobileSessionCenterProjectEntry,
@@ -189,6 +209,59 @@ function SessionProjectIcon({
   );
 }
 
+function BucketFooterActions({
+  canExpandMoreInPlace,
+  hiddenCount,
+  showViewAll,
+  viewAllLabel,
+  onExpandMore,
+  onViewAll,
+  t,
+}: {
+  readonly canExpandMoreInPlace: boolean;
+  readonly hiddenCount: number;
+  readonly showViewAll: boolean;
+  readonly viewAllLabel: string;
+  readonly onExpandMore: () => void;
+  readonly onViewAll: () => void;
+  readonly t: (en: string, zh: string) => string;
+}) {
+  if (!canExpandMoreInPlace && !showViewAll) return null;
+  return (
+    <View className="flex-row items-center justify-between gap-2 px-1 pt-0.5">
+      {canExpandMoreInPlace ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={onExpandMore}
+          style={{ minHeight: 36 }}
+          className="flex-row items-center justify-center rounded-lg px-2 active:bg-subtle"
+        >
+          <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+            {showViewAll
+              ? t("Show more", "展开更多")
+              : t(`Show more (${hiddenCount} left)`, `展开更多（还有 ${hiddenCount} 条）`)}
+          </Text>
+        </Pressable>
+      ) : (
+        <View />
+      )}
+      {showViewAll ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={onViewAll}
+          style={{ minHeight: 36 }}
+          className="flex-row items-center justify-center gap-0.5 rounded-lg px-2 active:bg-subtle"
+        >
+          <Text textRole="caption" className="font-t3-medium text-primary-text">
+            {viewAllLabel}
+          </Text>
+          <SymbolView name="chevron.right" size={11} tintColorClassName="accent-primary-text" />
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 const SessionRow = memo(function SessionRow({
   item,
   identityFor,
@@ -285,36 +358,72 @@ const SessionRow = memo(function SessionRow({
 });
 
 export function SessionCenterScreen(props: {
+  readonly embedded?: boolean | undefined;
   readonly initialStatusFilter?: SessionCenterStatusFilter | undefined;
   readonly initialGroupingMode?: SessionCenterGroupingMode | undefined;
   readonly initialHistoryMode?: boolean | undefined;
 }) {
+  const embedded = props.embedded === true;
   const navigation = useNavigation<any>();
+  const isFocused = useIsFocused();
+  const workspace = useWorkspaceTabs();
+  const { startNewTask } = useAdaptiveWorkspaceLayout();
+  const barOverlap = useBarOverlap();
+  const isTabActive = embedded ? (workspace ? workspace.isTabActive("threads") : true) : true;
+  const isActiveScreen = isFocused && isTabActive;
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const searchInputRef = useRef<TextInputInstance>(null);
+  const hasFocusedOnceRef = useRef(false);
   const { openExistingConversation, startNewBotConversation } = useOpenBotConversation();
   const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
-  const model = useMobileSessionCenter();
+  const model = useMobileSessionCenter({ active: isActiveScreen });
+  const { refreshOnReturn } = model;
 
-  const [filterState, setFilterState] = useState<MobileSessionCenterFilterState>(() => {
-    const base = getPersistedMobileSessionCenterState();
-    return {
-      ...base,
-      ...(props.initialGroupingMode
-        ? { sourceFilter: "all" as const, searchQuery: "", historyMode: false }
-        : {}),
-      ...(props.initialStatusFilter !== undefined
-        ? { statusFilter: props.initialStatusFilter }
-        : {}),
-      ...(props.initialGroupingMode !== undefined
-        ? { groupingMode: props.initialGroupingMode }
-        : {}),
-      ...(props.initialHistoryMode !== undefined ? { historyMode: props.initialHistoryMode } : {}),
-    };
+  useWorkspaceTabScrollToTop("threads", () => {
+    if (embedded) {
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+    }
   });
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!isTabActive) return;
+      if (hasFocusedOnceRef.current) {
+        refreshOnReturn();
+      } else {
+        hasFocusedOnceRef.current = true;
+      }
+    }, [isTabActive, refreshOnReturn]),
+  );
+
+  const externalFilterState = useSyncExternalStore(
+    subscribeMobileSessionCenterState,
+    getPersistedMobileSessionCenterState,
+    getPersistedMobileSessionCenterState,
+  );
+  const [standaloneFilterState, setStandaloneFilterState] =
+    useState<MobileSessionCenterFilterState>(() => {
+      const base = getPersistedMobileSessionCenterState();
+      return {
+        ...base,
+        ...(props.initialGroupingMode
+          ? { sourceFilter: "all" as const, searchQuery: "", historyMode: false }
+          : {}),
+        ...(props.initialStatusFilter !== undefined
+          ? { statusFilter: props.initialStatusFilter }
+          : {}),
+        ...(props.initialGroupingMode !== undefined
+          ? { groupingMode: props.initialGroupingMode }
+          : {}),
+        ...(props.initialHistoryMode !== undefined
+          ? { historyMode: props.initialHistoryMode }
+          : {}),
+      };
+    });
+  const filterState = embedded ? externalFilterState : standaloneFilterState;
   const [retainedIds, setRetainedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [projectActionTarget, setProjectActionTarget] = useState<{
     readonly project: MobileSessionCenterProjectEntry;
@@ -334,7 +443,14 @@ export function SessionCenterScreen(props: {
   };
 
   const updateFilter = (patch: Partial<MobileSessionCenterFilterState>) => {
-    setFilterState((prev) => {
+    if (embedded) {
+      setPersistedMobileSessionCenterState({
+        ...getPersistedMobileSessionCenterState(),
+        ...patch,
+      });
+      return;
+    }
+    setStandaloneFilterState((prev) => {
       const next = { ...prev, ...patch };
       setPersistedMobileSessionCenterState(next);
       return next;
@@ -343,6 +459,7 @@ export function SessionCenterScreen(props: {
 
   const openAllSessionsTab = (preset?: {
     readonly projectKey?: string | undefined;
+    readonly projectScope?: AllSessionsProjectScope | undefined;
     readonly botId?: string | undefined;
     readonly owner?: AllSessionsOwnerFilter | undefined;
   }) => {
@@ -350,9 +467,13 @@ export function SessionCenterScreen(props: {
     updateFilter({
       historyMode: true,
       historyPage: 1,
-      ...(preset?.projectKey !== undefined ? { historyProjectKey: preset.projectKey } : {}),
-      ...(preset?.botId !== undefined ? { historyBotId: preset.botId } : {}),
-      ...(preset?.owner !== undefined ? { historyOwnerFilter: preset.owner } : {}),
+      searchQuery: "",
+      sourceFilter: "all",
+      historyStatusFilter: "all",
+      historyProjectKey: preset?.projectKey ?? "",
+      historyProjectScope: preset?.projectScope ?? "all",
+      historyBotId: preset?.botId ?? "",
+      historyOwnerFilter: preset?.owner ?? "all",
     });
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
@@ -422,6 +543,7 @@ export function SessionCenterScreen(props: {
               status: filterState.historyStatusFilter,
               source: filterState.sourceFilter,
               owner: filterState.historyOwnerFilter,
+              projectScope: filterState.historyProjectScope,
               projectKey: filterState.historyProjectKey || null,
               botId: filterState.historyBotId || null,
               timeRange: filterState.historyTimeRange,
@@ -454,6 +576,7 @@ export function SessionCenterScreen(props: {
       filterState.historyPage,
       filterState.historyPageSize,
       filterState.historyProjectKey,
+      filterState.historyProjectScope,
       filterState.historySortBy,
       filterState.historyStatusFilter,
       filterState.historyTimeRange,
@@ -478,6 +601,7 @@ export function SessionCenterScreen(props: {
             projectBuckets: [],
             crossProjectItems: [],
             noProjectItems: [],
+            unlinkedBotItems: [],
             emptyProjects: [],
             duplicateTitleKeys: new Set<string>(),
           },
@@ -572,25 +696,115 @@ export function SessionCenterScreen(props: {
     }
   };
 
-  const openItemTarget = async (item: SessionCenterItem): Promise<void> => {
-    const envId = model.primaryEnv.environmentId;
-    if (item.sourceKind === "schedule" && item.occurrenceId && envId) {
-      const ensured = await botvisMobileApi.ensureScheduleOccurrenceSession(
-        envId,
-        item.occurrenceId,
-      );
-      if (ensured.conversation) {
-        const opened = await openExistingConversation(ensured.conversation);
-        if (item.status === "unread") {
-          markMobileScheduleRunRead({
-            environmentId: envId,
-            key: `occ:${item.occurrenceId}`,
-            completedAt: item.lastActivityAt,
-            startedAt: item.startedAt,
-            scheduledAt: item.scheduledAt ?? item.startedAt ?? item.lastActivityAt,
+  const applySessionReadPlan = useCallback(
+    (
+      plan: SessionCenterMarkReadPlan,
+      options?: {
+        readonly skipBotReads?: boolean | undefined;
+        readonly openedThread?: {
+          readonly environmentId: string;
+          readonly threadId: string;
+        } | null;
+      },
+    ) => {
+      const envId = model.primaryEnv.environmentId;
+      if (!options?.skipBotReads) {
+        for (const botRead of plan.botReads) {
+          if (!envId) continue;
+          markBotvisMobileBotReadOptimistic(envId, botRead.botId, botRead.readAt);
+          void botvisMobileApi
+            .markBotRead(envId, botRead.botId, {
+              readAt: botRead.readAt,
+              ...(botRead.conversationId ? { conversationId: botRead.conversationId } : {}),
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      const visitedKeys = new Set<string>();
+      for (const visit of plan.threadVisits) {
+        visitedKeys.add(`${visit.environmentId}:${visit.threadId}`);
+        markMobileThreadVisited(
+          visit.environmentId as EnvironmentId,
+          visit.threadId,
+          visit.visitedAt,
+        );
+        if (visit.syncServer) {
+          void visitThreadCommand({
+            environmentId: visit.environmentId as EnvironmentId,
+            input: {
+              threadId: ThreadId.make(visit.threadId),
+              visitedAt: visit.visitedAt,
+            },
           });
         }
+      }
+
+      if (options?.openedThread && plan.itemIds.length > 0) {
+        const openedKey = `${options.openedThread.environmentId}:${options.openedThread.threadId}`;
+        if (!visitedKeys.has(openedKey)) {
+          markMobileThreadVisited(
+            options.openedThread.environmentId as EnvironmentId,
+            options.openedThread.threadId,
+            plan.readAt,
+          );
+          void visitThreadCommand({
+            environmentId: options.openedThread.environmentId as EnvironmentId,
+            input: {
+              threadId: ThreadId.make(options.openedThread.threadId),
+              visitedAt: plan.readAt,
+            },
+          });
+        }
+      }
+
+      for (const runRead of plan.scheduleRunReads) {
+        if (!envId) continue;
+        markMobileScheduleRunRead({
+          environmentId: envId,
+          key: runRead.key,
+          completedAt: runRead.readAt,
+          startedAt: runRead.startedAt,
+          scheduledAt: runRead.scheduledAt ?? runRead.startedAt ?? runRead.readAt,
+        });
+      }
+
+      if (plan.taskIds.length > 0 && envId) {
+        markMobileInboxTasksReadOptimistic(envId, plan.taskIds, plan.readAt);
+        void botvisMobileApi.markTasksRead(envId, plan.taskIds).catch(() => undefined);
+      }
+    },
+    [model.primaryEnv.environmentId, visitThreadCommand],
+  );
+
+  const openItemTarget = async (item: SessionCenterItem): Promise<void> => {
+    const envId = model.primaryEnv.environmentId;
+    const openReadPlan = buildSessionCenterOpenItemReadPlan(item);
+    const retainIfTracked = () => {
+      if (item.status === "unread" || item.status === "running") {
+        setRetainedIds((prev) => new Set([...prev, item.id]));
+      }
+    };
+
+    if (item.sourceKind === "schedule" && item.occurrenceId && envId) {
+      const existingConv = item.conversationId
+        ? model.snapshot.conversations.find((c) => c.id === item.conversationId)
+        : undefined;
+      const targetConv =
+        existingConv ??
+        (await botvisMobileApi.ensureScheduleOccurrenceSession(envId, item.occurrenceId))
+          .conversation;
+      if (targetConv) {
+        const opened = await openExistingConversation(targetConv);
         if (opened) {
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan, {
+            skipBotReads: Boolean(targetConv.botId),
+            openedThread: {
+              environmentId: String(opened.environmentId),
+              threadId: String(opened.threadId),
+            },
+          });
           navigation.dispatch(
             StackActions.push("Thread", {
               environmentId: String(opened.environmentId),
@@ -605,10 +819,15 @@ export function SessionCenterScreen(props: {
       const conv = model.snapshot.conversations.find((c) => c.id === item.conversationId);
       if (conv) {
         const opened = await openExistingConversation(conv);
-        if (item.status === "unread" && item.botId && envId) {
-          markBotvisMobileBotReadOptimistic(envId, item.botId, item.lastActivityAt);
-        }
         if (opened) {
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan, {
+            skipBotReads: Boolean(conv.botId),
+            openedThread: {
+              environmentId: String(opened.environmentId),
+              threadId: String(opened.threadId),
+            },
+          });
           navigation.dispatch(
             StackActions.push("Thread", {
               environmentId: String(opened.environmentId),
@@ -617,12 +836,29 @@ export function SessionCenterScreen(props: {
           );
           return;
         }
+      } else if (envId) {
+        const ensured = await botvisMobileApi.ensureConversationThread(envId, item.conversationId);
+        if (ensured.threadId) {
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan, {
+            openedThread: {
+              environmentId: String(envId),
+              threadId: String(ensured.threadId),
+            },
+          });
+          navigation.dispatch(
+            StackActions.push("Thread", {
+              environmentId: String(envId),
+              threadId: String(ensured.threadId),
+            }),
+          );
+          return;
+        }
       }
     }
     if (item.threadId && item.environmentId) {
-      if (item.status === "unread") {
-        markMobileThreadVisited(item.environmentId as any, item.threadId, item.lastActivityAt);
-      }
+      retainIfTracked();
+      applySessionReadPlan(openReadPlan);
       navigation.dispatch(
         StackActions.push("Thread", {
           environmentId: item.environmentId,
@@ -632,19 +868,23 @@ export function SessionCenterScreen(props: {
       return;
     }
     if (item.scheduleId && item.environmentId) {
+      retainIfTracked();
+      applySessionReadPlan(openReadPlan);
       navigation.navigate("ScheduleDetail", {
         environmentId: item.environmentId,
         kind: item.botId ? "bot" : "project",
         scheduleId: item.scheduleId,
       });
+      return;
+    }
+    if (openReadPlan.itemIds.length > 0) {
+      retainIfTracked();
+      applySessionReadPlan(openReadPlan);
     }
   };
 
   const handleSelectItem = async (item: SessionCenterItem) => {
     void Haptics.selectionAsync().catch(() => {});
-    if (item.status === "unread" || item.status === "running") {
-      setRetainedIds((prev) => new Set([...prev, item.id]));
-    }
     try {
       await openItemTarget(item);
     } catch {
@@ -661,62 +901,11 @@ export function SessionCenterScreen(props: {
   const handleMarkAllUnreadRead = () => {
     const envId = model.primaryEnv.environmentId;
     if (!envId) return;
-    const unread = model.items.filter((item) => item.status === "unread" && !item.isSilent);
-    if (unread.length === 0) return;
+    const plan = buildSessionCenterMarkReadPlan(model.items);
+    if (plan.itemIds.length === 0) return;
     void Haptics.selectionAsync().catch(() => {});
-    setRetainedIds((prev) => new Set([...prev, ...unread.map((u) => u.id)]));
-    const botReads = new Map<string, string>();
-    const visitedThreads = new Map<
-      string,
-      {
-        readonly environmentId: EnvironmentId;
-        readonly threadId: ThreadId;
-        readonly visitedAt: string;
-      }
-    >();
-    for (const item of unread) {
-      const readAt = resolveMarkReadTimestamp(item.lastActivityAt);
-      if (item.botId) {
-        markBotvisMobileBotReadOptimistic(envId, item.botId, readAt);
-        const prev = botReads.get(item.botId);
-        if (!prev || readAt > prev) botReads.set(item.botId, readAt);
-      }
-      if (item.threadId && item.environmentId) {
-        markMobileThreadVisited(item.environmentId as EnvironmentId, item.threadId, readAt);
-        if (!item.threadId.startsWith("botvis:conv:") || item.occurrenceId !== null) {
-          const scopedKey = `${item.environmentId}:${item.threadId}`;
-          const existing = visitedThreads.get(scopedKey);
-          if (!existing || readAt > existing.visitedAt) {
-            visitedThreads.set(scopedKey, {
-              environmentId: item.environmentId as EnvironmentId,
-              threadId: ThreadId.make(item.threadId),
-              visitedAt: readAt,
-            });
-          }
-        }
-      }
-      if (item.occurrenceId) {
-        markMobileScheduleRunRead({
-          environmentId: envId,
-          key: `occ:${item.occurrenceId}`,
-          completedAt: readAt,
-          startedAt: item.startedAt,
-          scheduledAt: item.scheduledAt ?? item.startedAt ?? readAt,
-        });
-      }
-    }
-    for (const [botId, readAt] of botReads) {
-      void botvisMobileApi.markBotRead(envId, botId, { readAt }).catch(() => undefined);
-    }
-    for (const target of visitedThreads.values()) {
-      void visitThreadCommand({
-        environmentId: target.environmentId,
-        input: {
-          threadId: target.threadId,
-          visitedAt: target.visitedAt,
-        },
-      });
-    }
+    setRetainedIds((prev) => new Set([...prev, ...plan.itemIds]));
+    applySessionReadPlan(plan);
   };
 
   const toggleProjectExpanded = (projectKey: string) => {
@@ -758,7 +947,8 @@ export function SessionCenterScreen(props: {
           .join(" · ")
       : "";
     const showAllLink =
-      capped.hiddenCount > 0 ||
+      capped.cappedCount > 0 ||
+      (!capped.canExpandMoreInPlace && capped.hiddenCount > 0) ||
       (options?.ownerBotId != null &&
         (options.totalProjectSessionCount ?? 0) > projectItems.length);
     const allCountForLink =
@@ -858,63 +1048,75 @@ export function SessionCenterScreen(props: {
                 />
               ))
             )}
-            {capped.canExpandMoreInPlace ? (
-              <Pressable
-                accessibilityRole="button"
-                style={{ minHeight: MIN_TOUCH }}
-                className="justify-center px-2"
-                onPress={() => toggleBucketExpanded(bucketKey)}
-              >
-                <Text textRole="caption" className="text-foreground-muted">
-                  {t(
-                    `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                    `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                  )}
-                </Text>
-              </Pressable>
-            ) : null}
-            {showAllLink ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() =>
-                  openAllSessionsTab({
-                    projectKey: project.projectKey,
-                    ...(options?.ownerBotId &&
-                    (options.totalProjectSessionCount ?? 0) <= projectItems.length
-                      ? { botId: options.ownerBotId }
-                      : { botId: "" }),
-                  })
-                }
-                style={{ minHeight: MIN_TOUCH }}
-                className="justify-center px-2"
-              >
-                <Text textRole="caption" className="font-t3-medium text-primary-text">
-                  {t(
-                    `View all ${allCountForLink} sessions in this project`,
-                    `查看该项目全部 ${allCountForLink} 条会话`,
-                  )}
-                </Text>
-              </Pressable>
-            ) : null}
+            <BucketFooterActions
+              canExpandMoreInPlace={capped.canExpandMoreInPlace}
+              hiddenCount={capped.hiddenCount}
+              showViewAll={showAllLink}
+              viewAllLabel={t(`View all ${allCountForLink}`, `查看全部 ${allCountForLink} 条`)}
+              onExpandMore={() => toggleBucketExpanded(bucketKey)}
+              onViewAll={() =>
+                openAllSessionsTab({
+                  projectKey: project.projectKey,
+                  ...(options?.ownerBotId &&
+                  (options.totalProjectSessionCount ?? 0) <= projectItems.length
+                    ? { botId: options.ownerBotId }
+                    : { botId: "" }),
+                })
+              }
+              t={t}
+            />
           </View>
         ) : null}
       </View>
     );
   };
 
+  const openEnvironments = () => openSettings(navigation, "SettingsEnvironments");
+  const bottomClearance = embedded
+    ? Math.max(workspace?.bottomClearance ?? 0, insets.bottom + 12)
+    : Math.max(insets.bottom, 12);
+
   const labels = sessionCenterLabels(t);
-  const header = (
-    <>
+  const embeddedAndroidAppBar =
+    embedded && Platform.OS === "android" ? (
       <AppBar
-        title={t("Session Center", "会话中心")}
-        onBack={() => {
-          if (navigation.canGoBack()) navigation.goBack();
-          else navigation.dispatch(StackActions.replace("Home"));
-        }}
-        hideBottomBorder
+        title={t("Botvis, Sessions", "Botvis, 会话")}
+        titleContent={<BotsHeaderControls mode="sessions" onOpenEnvironments={openEnvironments} />}
+        actions={
+          model.primaryEnv.hasConnections
+            ? [
+                {
+                  accessibilityLabel: t("New session", "新建会话"),
+                  icon: "plus" as const,
+                  onPress: startNewTask,
+                },
+              ]
+            : undefined
+        }
       />
-      <View className="px-3.5 pt-2">
-        <View className="flex-row rounded-xl bg-subtle p-1">
+    ) : null;
+
+  const topTabsHeader = (
+    <>
+      {!embedded ? (
+        <AppBar
+          title={t("Session Center", "会话中心")}
+          onBack={() => {
+            if (navigation.canGoBack()) navigation.goBack();
+            else navigation.dispatch(StackActions.replace("Home"));
+          }}
+          hideBottomBorder
+        />
+      ) : null}
+      <View
+        className="px-3.5 pt-2.5"
+        style={
+          embedded && Platform.OS !== "android" && barOverlap > 0
+            ? { paddingTop: barOverlap + 8 }
+            : undefined
+        }
+      >
+        <View className="flex-row rounded-xl border border-border-subtle/80 bg-screen/80 p-1">
           {sessionCenterGroups.map((id) => {
             const active = !filterState.historyMode && filterState.groupingMode === id;
             return (
@@ -931,8 +1133,11 @@ export function SessionCenterScreen(props: {
                     searchQuery: "",
                   })
                 }
-                style={{ minHeight: MIN_TOUCH }}
-                className={cn("flex-1 items-center justify-center rounded-lg", active && "bg-card")}
+                style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
+                className={cn(
+                  "flex-1 items-center justify-center rounded-lg border",
+                  active ? "border-border/75 bg-card-alt" : "border-transparent",
+                )}
               >
                 <Text
                   textRole="caption"
@@ -951,10 +1156,10 @@ export function SessionCenterScreen(props: {
             accessibilityRole="tab"
             accessibilityState={{ selected: filterState.historyMode }}
             onPress={() => openAllSessionsTab()}
-            style={{ minHeight: MIN_TOUCH }}
+            style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
             className={cn(
-              "flex-1 items-center justify-center rounded-lg",
-              filterState.historyMode && "bg-card",
+              "flex-1 items-center justify-center rounded-lg border",
+              filterState.historyMode ? "border-border/75 bg-card-alt" : "border-transparent",
             )}
           >
             <Text
@@ -972,16 +1177,51 @@ export function SessionCenterScreen(props: {
       </View>
     </>
   );
-  if (!filterState.historyMode && filterState.groupingMode === "tasks")
+
+  if (embedded && !model.primaryEnv.hasConnections) {
+    const emptyBody = (
+      <ScrollView
+        className="flex-1 bg-screen"
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: "center",
+          paddingBottom: bottomClearance + 12,
+        }}
+      >
+        <DemoFirstUseHero
+          tab="sessions"
+          onAddEnvironment={() => openSettings(navigation, "SettingsEnvironmentNew")}
+          onExploreDemo={() => enableBotvisDemoMode()}
+        />
+      </ScrollView>
+    );
     return (
       <View className="flex-1 bg-screen">
-        {header}
+        {embeddedAndroidAppBar}
+        {embedded ? <ScreenContent surface="screen">{emptyBody}</ScreenContent> : emptyBody}
+      </View>
+    );
+  }
+
+  if (!filterState.historyMode && filterState.groupingMode === "tasks") {
+    const tasksBody = (
+      <View className="flex-1 bg-screen">
+        {topTabsHeader}
         <SchedulesTabScreen embedded />
       </View>
     );
-  return (
+    return (
+      <View className="flex-1 bg-screen">
+        {embeddedAndroidAppBar}
+        {embedded ? <ScreenContent surface="screen">{tasksBody}</ScreenContent> : tasksBody}
+      </View>
+    );
+  }
+
+  const mainBody = (
     <View collapsable={false} style={{ flex: 1 }} className="flex-1 bg-screen">
-      {header}
+      {topTabsHeader}
       {/* Search + Mode Toggle + Filters */}
       <View className="gap-2.5 border-b border-border-subtle px-3.5 pt-2 pb-3">
         <View className="flex-row items-center gap-2">
@@ -999,16 +1239,24 @@ export function SessionCenterScreen(props: {
               clearAccessibilityLabel={t("Clear search", "清空搜索")}
             />
           </View>
-          {model.counts.unreadCount > 0 && !filterState.historyMode ? (
+          {model.counts.unreadCount > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t("Mark unread as read", "一键已读")}
+              accessibilityLabel={t(
+                `Mark ${model.counts.unreadCount} unread as read`,
+                `一键已读（${model.counts.unreadCount} 条未读）`,
+              )}
               onPress={handleMarkAllUnreadRead}
-              style={{ minHeight: MIN_TOUCH, paddingHorizontal: 10 }}
-              className="items-center justify-center rounded-xl border border-border-subtle bg-card active:opacity-75"
+              style={{ minHeight: MIN_TOUCH, paddingHorizontal: 12 }}
+              className="flex-row items-center justify-center gap-1.5 rounded-xl border border-emerald-500/35 bg-adaptive-emerald-500-a12-a16 active:opacity-75"
             >
-              <Text textRole="caption" className="font-t3-medium text-foreground">
-                {t("Mark read", "已读")}
+              <SymbolView
+                name="checkmark.circle"
+                size={14}
+                tintColorClassName="accent-adaptive-emerald-600-400"
+              />
+              <Text textRole="caption" className="font-t3-semibold text-adaptive-emerald-700-300">
+                {t("Mark all read", "一键已读")}
               </Text>
             </Pressable>
           ) : null}
@@ -1318,6 +1566,21 @@ export function SessionCenterScreen(props: {
                 );
               })}
 
+              {filterState.historyProjectScope !== "all" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => updateFilter({ historyProjectScope: "all", historyPage: 1 })}
+                  style={{ minHeight: 30 }}
+                  className="justify-center rounded-lg border border-primary/40 bg-primary/10 px-2.5"
+                >
+                  <Text textRole="micro" className="font-t3-medium text-primary-text">
+                    {filterState.historyProjectScope === "cross"
+                      ? t("Cross-project ×", "跨项目 ×")
+                      : t("No project ×", "无项目 ×")}
+                  </Text>
+                </Pressable>
+              ) : null}
+
               {filterState.historyProjectKey ? (
                 <Pressable
                   accessibilityRole="button"
@@ -1335,7 +1598,11 @@ export function SessionCenterScreen(props: {
                     key={proj.projectKey}
                     accessibilityRole="button"
                     onPress={() =>
-                      updateFilter({ historyProjectKey: proj.projectKey, historyPage: 1 })
+                      updateFilter({
+                        historyProjectKey: proj.projectKey,
+                        historyProjectScope: "all",
+                        historyPage: 1,
+                      })
                     }
                     style={{ minHeight: 30 }}
                     className="justify-center rounded-lg border border-border-subtle bg-card px-2.5"
@@ -1414,7 +1681,16 @@ export function SessionCenterScreen(props: {
         ref={scrollRef}
         style={{ flex: 1 }}
         className="flex-1"
-        contentContainerStyle={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12, flexGrow: 1 }}
+        contentContainerStyle={{
+          gap: 12,
+          paddingHorizontal: 14,
+          paddingTop: 12,
+          paddingBottom:
+            !filterState.historyMode && filterState.groupingMode === "project"
+              ? 12
+              : bottomClearance,
+          flexGrow: 1,
+        }}
         onScroll={(event) => {
           setPersistedMobileSessionCenterScrollOffset(event.nativeEvent.contentOffset.y);
         }}
@@ -1447,6 +1723,7 @@ export function SessionCenterScreen(props: {
                     sourceFilter: "all",
                     historyStatusFilter: "all",
                     historyOwnerFilter: "all",
+                    historyProjectScope: "all",
                     historyProjectKey: "",
                     historyBotId: "",
                     historyTimeRange: "all",
@@ -1620,36 +1897,21 @@ export function SessionCenterScreen(props: {
                     ),
                   )}
                   {section.key === "read" && recentSections.hiddenReadCount > 0 ? (
-                    <View className="gap-1.5">
-                      {recentSections.canExpandMoreInPlace ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => updateFilter({ expandedRead: true })}
-                          style={{ minHeight: MIN_TOUCH }}
-                          className="items-center justify-center rounded-xl border border-border-subtle bg-card"
-                        >
-                          <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-                            {t(
-                              `Show more (up to ${SESSION_CENTER_RECENT_READ_MAX_LIMIT})`,
-                              `展开更多（最多 ${SESSION_CENTER_RECENT_READ_MAX_LIMIT} 条）`,
-                            )}
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => openAllSessionsTab()}
-                        style={{ minHeight: MIN_TOUCH }}
-                        className="items-center justify-center rounded-xl border border-primary/30 bg-primary/10"
-                      >
-                        <Text textRole="caption" className="font-t3-medium text-primary-text">
-                          {t(
-                            `View all ${recentSections.totalReadCount} historical sessions`,
-                            `查看全部 ${recentSections.totalReadCount} 条历史会话`,
-                          )}
-                        </Text>
-                      </Pressable>
-                    </View>
+                    <BucketFooterActions
+                      canExpandMoreInPlace={recentSections.canExpandMoreInPlace}
+                      hiddenCount={recentSections.hiddenReadCount}
+                      showViewAll={
+                        !recentSections.canExpandMoreInPlace ||
+                        recentSections.totalReadCount > SESSION_CENTER_RECENT_READ_MAX_LIMIT
+                      }
+                      viewAllLabel={t(
+                        `View all ${recentSections.totalReadCount}`,
+                        `查看全部 ${recentSections.totalReadCount} 条`,
+                      )}
+                      onExpandMore={() => updateFilter({ expandedRead: true })}
+                      onViewAll={() => openAllSessionsTab()}
+                      t={t}
+                    />
                   ) : null}
                 </View>
               );
@@ -1677,7 +1939,7 @@ export function SessionCenterScreen(props: {
                     expanded: expandedBucketKeys.has("proj-cross"),
                   });
                   return (
-                    <View className="gap-1.5">
+                    <View className="gap-1.5 pt-1">
                       <Text
                         textRole="caption"
                         className="px-1 font-t3-semibold text-foreground-muted"
@@ -1694,36 +1956,21 @@ export function SessionCenterScreen(props: {
                           onPress={(target) => void handleSelectItem(target)}
                         />
                       ))}
-                      {capped.canExpandMoreInPlace ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          style={{ minHeight: MIN_TOUCH }}
-                          className="justify-center px-2"
-                          onPress={() => toggleBucketExpanded("proj-cross")}
-                        >
-                          <Text textRole="caption" className="text-foreground-muted">
-                            {t(
-                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                            )}
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                      {capped.hiddenCount > 0 ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          style={{ minHeight: MIN_TOUCH }}
-                          className="justify-center px-2"
-                          onPress={() => openAllSessionsTab()}
-                        >
-                          <Text textRole="caption" className="font-t3-medium text-primary-text">
-                            {t(
-                              `View all ${capped.totalCount} sessions`,
-                              `查看全部 ${capped.totalCount} 条会话`,
-                            )}
-                          </Text>
-                        </Pressable>
-                      ) : null}
+                      <BucketFooterActions
+                        canExpandMoreInPlace={capped.canExpandMoreInPlace}
+                        hiddenCount={capped.hiddenCount}
+                        showViewAll={
+                          capped.cappedCount > 0 ||
+                          (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
+                        }
+                        viewAllLabel={t(
+                          `View all ${capped.totalCount}`,
+                          `查看全部 ${capped.totalCount} 条`,
+                        )}
+                        onExpandMore={() => toggleBucketExpanded("proj-cross")}
+                        onViewAll={() => openAllSessionsTab({ projectScope: "cross" })}
+                        t={t}
+                      />
                     </View>
                   );
                 })()
@@ -1734,12 +1981,13 @@ export function SessionCenterScreen(props: {
                     expanded: expandedBucketKeys.has("proj-none"),
                   });
                   return (
-                    <View className="gap-1.5">
+                    <View className="gap-1.5 pt-1">
                       <Text
                         textRole="caption"
                         className="px-1 font-t3-semibold text-foreground-muted"
                       >
-                        {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
+                        {t("Sessions without project", "无项目会话")} ·{" "}
+                        {projectGrouping.noProjectItems.length}
                       </Text>
                       {capped.visibleItems.map((item) => (
                         <SessionRow
@@ -1751,42 +1999,27 @@ export function SessionCenterScreen(props: {
                           onPress={(target) => void handleSelectItem(target)}
                         />
                       ))}
-                      {capped.canExpandMoreInPlace ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          style={{ minHeight: MIN_TOUCH }}
-                          className="justify-center px-2"
-                          onPress={() => toggleBucketExpanded("proj-none")}
-                        >
-                          <Text textRole="caption" className="text-foreground-muted">
-                            {t(
-                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                            )}
-                          </Text>
-                        </Pressable>
-                      ) : null}
-                      {capped.hiddenCount > 0 ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          style={{ minHeight: MIN_TOUCH }}
-                          className="justify-center px-2"
-                          onPress={() => openAllSessionsTab()}
-                        >
-                          <Text textRole="caption" className="font-t3-medium text-primary-text">
-                            {t(
-                              `View all ${capped.totalCount} sessions`,
-                              `查看全部 ${capped.totalCount} 条会话`,
-                            )}
-                          </Text>
-                        </Pressable>
-                      ) : null}
+                      <BucketFooterActions
+                        canExpandMoreInPlace={capped.canExpandMoreInPlace}
+                        hiddenCount={capped.hiddenCount}
+                        showViewAll={
+                          capped.cappedCount > 0 ||
+                          (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
+                        }
+                        viewAllLabel={t(
+                          `View all ${capped.totalCount}`,
+                          `查看全部 ${capped.totalCount} 条`,
+                        )}
+                        onExpandMore={() => toggleBucketExpanded("proj-none")}
+                        onViewAll={() => openAllSessionsTab({ projectScope: "none" })}
+                        t={t}
+                      />
                     </View>
                   );
                 })()
               : null}
             {projectGrouping.emptyProjects.length > 0 ? (
-              <View className="gap-2">
+              <View className="gap-2 pt-1">
                 <Pressable
                   accessibilityRole="button"
                   onPress={() =>
@@ -1816,33 +2049,59 @@ export function SessionCenterScreen(props: {
                   : null}
               </View>
             ) : null}
-            <View className="flex-row gap-2 pt-2">
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => navigation.navigate("AddProject")}
-                style={{ minHeight: MIN_TOUCH }}
-                className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card"
-              >
-                <SymbolView name="folder.badge.plus" size={15} tintColorClassName="accent-icon" />
-                <Text textRole="caption" className="font-t3-medium text-foreground">
-                  {t("Add project", "添加项目")}
-                </Text>
-              </Pressable>
+            {projectGrouping.unlinkedBotItems.length > 0 ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {
-                  const firstBot = model.bots[0];
-                  if (firstBot) void openNewBotChat(firstBot.id);
+                  updateFilter({ groupingMode: "bot" });
+                  scrollRef.current?.scrollTo({ y: 0, animated: false });
                 }}
                 style={{ minHeight: MIN_TOUCH }}
-                className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card"
+                className="mt-1 flex-row items-center gap-2.5 rounded-xl border border-border-subtle bg-card px-3 py-2.5 active:opacity-75"
               >
-                <SymbolView name="plus" size={15} tintColorClassName="accent-icon" />
-                <Text textRole="caption" className="font-t3-medium text-foreground">
-                  {t("New without project", "不关联项目新建")}
-                </Text>
+                <View className="size-8 items-center justify-center rounded-lg bg-subtle">
+                  <SymbolView name="robot" size={15} tintColorClassName="accent-icon" />
+                </View>
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text
+                    textRole="footnote"
+                    numberOfLines={1}
+                    className="font-t3-semibold text-foreground"
+                  >
+                    {t(
+                      `Bot sessions without project (${projectGrouping.unlinkedBotItems.length})`,
+                      `未关联项目的 Bot 会话（${projectGrouping.unlinkedBotItems.length}）`,
+                    )}
+                  </Text>
+                  <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                    {t("Organized by Bot in the By Bot tab", "已按 Bot 归类，前往「按 Bot」查看")}
+                  </Text>
+                </View>
+                <View className="flex-row items-center gap-0.5">
+                  <Text textRole="caption" className="font-t3-medium text-primary-text">
+                    {t("By Bot", "按 Bot")}
+                  </Text>
+                  <SymbolView
+                    name="chevron.right"
+                    size={12}
+                    tintColorClassName="accent-primary-text"
+                  />
+                </View>
               </Pressable>
-            </View>
+            ) : null}
+            {projectGrouping.projectBuckets.length === 0 &&
+            projectGrouping.crossProjectItems.length === 0 &&
+            projectGrouping.noProjectItems.length === 0 &&
+            projectGrouping.emptyProjects.length === 0 &&
+            projectGrouping.unlinkedBotItems.length === 0 ? (
+              <View className="items-center py-12">
+                <Text textRole="footnote" className="text-foreground-muted">
+                  {hasActiveFilter
+                    ? t("No matching project sessions.", "没有符合当前筛选条件的项目会话。")
+                    : t("No project sessions yet.", "当前暂无项目会话。")}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : (
           <View className="gap-2">
@@ -1924,39 +2183,21 @@ export function SessionCenterScreen(props: {
                                     onPress={(target) => void handleSelectItem(target)}
                                   />
                                 ))}
-                                {capped.canExpandMoreInPlace ? (
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    style={{ minHeight: MIN_TOUCH }}
-                                    className="justify-center px-2"
-                                    onPress={() => toggleBucketExpanded(directKey)}
-                                  >
-                                    <Text textRole="caption" className="text-foreground-muted">
-                                      {t(
-                                        `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                                        `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                                      )}
-                                    </Text>
-                                  </Pressable>
-                                ) : null}
-                                {capped.hiddenCount > 0 ? (
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    style={{ minHeight: MIN_TOUCH }}
-                                    className="justify-center px-2"
-                                    onPress={() => openAllSessionsTab({ botId: bucket.botId })}
-                                  >
-                                    <Text
-                                      textRole="caption"
-                                      className="font-t3-medium text-primary-text"
-                                    >
-                                      {t(
-                                        `View all ${capped.totalCount} sessions`,
-                                        `查看全部 ${capped.totalCount} 条会话`,
-                                      )}
-                                    </Text>
-                                  </Pressable>
-                                ) : null}
+                                <BucketFooterActions
+                                  canExpandMoreInPlace={capped.canExpandMoreInPlace}
+                                  hiddenCount={capped.hiddenCount}
+                                  showViewAll={
+                                    capped.cappedCount > 0 ||
+                                    (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
+                                  }
+                                  viewAllLabel={t(
+                                    `View all ${capped.totalCount}`,
+                                    `查看全部 ${capped.totalCount} 条`,
+                                  )}
+                                  onExpandMore={() => toggleBucketExpanded(directKey)}
+                                  onViewAll={() => openAllSessionsTab({ botId: bucket.botId })}
+                                  t={t}
+                                />
                               </View>
                             );
                           })()
@@ -1980,24 +2221,26 @@ export function SessionCenterScreen(props: {
                                     onPress={(target) => void handleSelectItem(target)}
                                   />
                                 ))}
-                                {capped.hiddenCount > 0 ? (
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    style={{ minHeight: MIN_TOUCH }}
-                                    className="justify-center px-2"
-                                    onPress={() => openAllSessionsTab({ botId: bucket.botId })}
-                                  >
-                                    <Text
-                                      textRole="caption"
-                                      className="font-t3-medium text-primary-text"
-                                    >
-                                      {t(
-                                        `View all ${capped.totalCount} sessions`,
-                                        `查看全部 ${capped.totalCount} 条会话`,
-                                      )}
-                                    </Text>
-                                  </Pressable>
-                                ) : null}
+                                <BucketFooterActions
+                                  canExpandMoreInPlace={capped.canExpandMoreInPlace}
+                                  hiddenCount={capped.hiddenCount}
+                                  showViewAll={
+                                    capped.cappedCount > 0 ||
+                                    (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
+                                  }
+                                  viewAllLabel={t(
+                                    `View all ${capped.totalCount}`,
+                                    `查看全部 ${capped.totalCount} 条`,
+                                  )}
+                                  onExpandMore={() => toggleBucketExpanded(crossKey)}
+                                  onViewAll={() =>
+                                    openAllSessionsTab({
+                                      botId: bucket.botId,
+                                      projectScope: "cross",
+                                    })
+                                  }
+                                  t={t}
+                                />
                               </View>
                             );
                           })()
@@ -2040,24 +2283,23 @@ export function SessionCenterScreen(props: {
                                 onPress={(target) => void handleSelectItem(target)}
                               />
                             ))}
-                            {capped.hiddenCount > 0 ? (
-                              <Pressable
-                                accessibilityRole="button"
-                                style={{ minHeight: MIN_TOUCH }}
-                                className="justify-center px-2"
-                                onPress={() => openAllSessionsTab({ owner: "project" })}
-                              >
-                                <Text
-                                  textRole="caption"
-                                  className="font-t3-medium text-primary-text"
-                                >
-                                  {t(
-                                    `View all ${capped.totalCount} sessions`,
-                                    `查看全部 ${capped.totalCount} 条会话`,
-                                  )}
-                                </Text>
-                              </Pressable>
-                            ) : null}
+                            <BucketFooterActions
+                              canExpandMoreInPlace={capped.canExpandMoreInPlace}
+                              hiddenCount={capped.hiddenCount}
+                              showViewAll={
+                                capped.cappedCount > 0 ||
+                                (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
+                              }
+                              viewAllLabel={t(
+                                `View all ${capped.totalCount}`,
+                                `查看全部 ${capped.totalCount} 条`,
+                              )}
+                              onExpandMore={() => toggleBucketExpanded("bot-direct-no-proj")}
+                              onViewAll={() =>
+                                openAllSessionsTab({ owner: "project", projectScope: "none" })
+                              }
+                              t={t}
+                            />
                           </View>
                         );
                       })(),
@@ -2068,39 +2310,41 @@ export function SessionCenterScreen(props: {
         )}
       </ScrollView>
 
-      {/* Fixed Bottom Actions */}
-      <View
-        style={{ paddingBottom: Math.max(insets.bottom, 10) }}
-        className="flex-row gap-2 border-t border-border-subtle bg-screen px-3.5 pt-2.5"
-      >
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => updateFilter({ historyMode: !filterState.historyMode })}
-          style={{ minHeight: MIN_TOUCH }}
-          className={cn(
-            "flex-1 items-center justify-center rounded-xl border",
-            filterState.historyMode
-              ? "border-primary bg-primary/10"
-              : "border-border-subtle bg-card",
-          )}
+      {/* Fixed Bottom Actions (Projects tab only; "All" is already in the top tabs) */}
+      {!filterState.historyMode && filterState.groupingMode === "project" ? (
+        <View
+          style={{
+            paddingBottom: embedded
+              ? Platform.OS === "android"
+                ? 10
+                : Math.max(workspace?.bottomClearance ?? 0, 10)
+              : Math.max(insets.bottom, 10),
+          }}
+          className="flex-row gap-2 border-t border-border-subtle bg-screen px-3.5 pt-2.5"
         >
-          <Text textRole="footnote" className="font-t3-medium text-foreground">
-            {filterState.historyMode
-              ? t("Back to Session Center", "返回会话中心")
-              : t("All Sessions", "所有会话")}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => navigation.navigate("SettingsProjectOverview")}
-          style={{ minHeight: MIN_TOUCH }}
-          className="flex-1 items-center justify-center rounded-xl border border-border-subtle bg-card"
-        >
-          <Text textRole="footnote" className="font-t3-medium text-foreground">
-            {t("Manage Projects", "管理项目")}
-          </Text>
-        </Pressable>
-      </View>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => navigation.navigate("AddProject")}
+            style={{ minHeight: MIN_TOUCH }}
+            className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card"
+          >
+            <SymbolView name="folder.badge.plus" size={15} tintColorClassName="accent-icon" />
+            <Text textRole="footnote" className="font-t3-medium text-foreground">
+              {t("Add Project", "添加项目")}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => navigation.navigate("SettingsProjectOverview")}
+            style={{ minHeight: MIN_TOUCH }}
+            className="flex-1 items-center justify-center rounded-xl border border-border-subtle bg-card"
+          >
+            <Text textRole="footnote" className="font-t3-medium text-foreground">
+              {t("Manage Projects", "管理项目")}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {/* Project Action Sheet */}
       <Modal
@@ -2183,6 +2427,17 @@ export function SessionCenterScreen(props: {
           </View>
         </View>
       </Modal>
+    </View>
+  );
+
+  if (!embedded) {
+    return mainBody;
+  }
+
+  return (
+    <View className="flex-1 bg-screen">
+      {embeddedAndroidAppBar}
+      <ScreenContent surface="screen">{mainBody}</ScreenContent>
     </View>
   );
 }

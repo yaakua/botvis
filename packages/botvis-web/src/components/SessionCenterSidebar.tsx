@@ -21,7 +21,6 @@ import {
   groupActiveTasksWithParents,
   groupSessionCenterByBot,
   groupSessionCenterByProject,
-  SESSION_CENTER_GROUP_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
   type SessionCenterBotBucket,
@@ -34,6 +33,7 @@ import {
 import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
+  BotIcon,
   CalendarClockIcon,
   CheckCheckIcon,
   ChevronDownIcon,
@@ -276,6 +276,56 @@ function SessionRowItem({
         ) : null}
       </span>
     </button>
+  );
+}
+
+function BucketFooterRow({
+  canExpandMoreInPlace,
+  hiddenCount,
+  showViewAll,
+  viewAllLabel,
+  viewAllTestId,
+  onExpandMore,
+  onViewAll,
+  t,
+}: {
+  readonly canExpandMoreInPlace: boolean;
+  readonly hiddenCount: number;
+  readonly showViewAll: boolean;
+  readonly viewAllLabel: string;
+  readonly viewAllTestId?: string | undefined;
+  readonly onExpandMore: () => void;
+  readonly onViewAll: () => void;
+  readonly t: (en: string, zh: string) => string;
+}) {
+  if (!canExpandMoreInPlace && !showViewAll) return null;
+  return (
+    <div className="flex items-center justify-between gap-2 pt-0.5">
+      {canExpandMoreInPlace ? (
+        <button
+          type="button"
+          onClick={onExpandMore}
+          className="cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+        >
+          {showViewAll
+            ? t("Show more", "展开更多")
+            : t(`Show more (${hiddenCount} left)`, `展开更多（还有 ${hiddenCount} 条）`)}
+        </button>
+      ) : (
+        <span />
+      )}
+      {showViewAll ? (
+        <button
+          type="button"
+          data-testid={viewAllTestId}
+          onClick={onViewAll}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+        >
+          <span>{viewAllLabel}</span>
+          <ArrowUpRightIcon className="size-3 shrink-0" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -615,7 +665,8 @@ export function SessionCenterSidebar() {
       expanded: expandedBucketKeys.has(bucketKey),
     });
     const showAllLink =
-      capped.hiddenCount > 0 ||
+      capped.cappedCount > 0 ||
+      (!capped.canExpandMoreInPlace && capped.hiddenCount > 0) ||
       (options?.ownerBotId != null &&
         (options.totalProjectSessionCount ?? 0) > projectItems.length);
     const allCountForLink =
@@ -757,43 +808,23 @@ export function SessionCenterSidebar() {
                 />
               ))
             )}
-            {capped.canExpandMoreInPlace ? (
-              <button
-                type="button"
-                onClick={() => toggleBucketExpanded(bucketKey)}
-                className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-              >
-                <span>
-                  {t(
-                    `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                    `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                  )}
-                </span>
-              </button>
-            ) : null}
-            {showAllLink ? (
-              <button
-                type="button"
-                onClick={() =>
-                  openAllSessions({
-                    projectKey: project.projectKey,
-                    ...(options?.ownerBotId &&
-                    (options.totalProjectSessionCount ?? 0) <= projectItems.length
-                      ? { botId: options.ownerBotId }
-                      : {}),
-                  })
-                }
-                className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-              >
-                <span>
-                  {t(
-                    `View all ${allCountForLink} sessions in this project`,
-                    `查看该项目全部 ${allCountForLink} 条会话`,
-                  )}
-                </span>
-                <ArrowUpRightIcon className="size-3 shrink-0" />
-              </button>
-            ) : null}
+            <BucketFooterRow
+              canExpandMoreInPlace={capped.canExpandMoreInPlace}
+              hiddenCount={capped.hiddenCount}
+              showViewAll={showAllLink}
+              viewAllLabel={t(`View all ${allCountForLink}`, `查看全部 ${allCountForLink} 条`)}
+              onExpandMore={() => toggleBucketExpanded(bucketKey)}
+              onViewAll={() =>
+                openAllSessions({
+                  projectKey: project.projectKey,
+                  ...(options?.ownerBotId &&
+                  (options.totalProjectSessionCount ?? 0) <= projectItems.length
+                    ? { botId: options.ownerBotId }
+                    : {}),
+                })
+              }
+              t={t}
+            />
           </div>
         ) : null}
       </div>
@@ -890,35 +921,21 @@ export function SessionCenterSidebar() {
                           onSelect={(target) => void model.selectItem(target)}
                         />
                       ))}
-                      {cappedDirect.canExpandMoreInPlace ? (
-                        <button
-                          type="button"
-                          onClick={() => toggleBucketExpanded(directKey)}
-                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                        >
-                          <span>
-                            {t(
-                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                            )}
-                          </span>
-                        </button>
-                      ) : null}
-                      {cappedDirect.hiddenCount > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => openAllSessions({ botId: bucket.botId })}
-                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                        >
-                          <span>
-                            {t(
-                              `View all ${cappedDirect.totalCount} sessions`,
-                              `查看全部 ${cappedDirect.totalCount} 条会话`,
-                            )}
-                          </span>
-                          <ArrowUpRightIcon className="size-3 shrink-0" />
-                        </button>
-                      ) : null}
+                      <BucketFooterRow
+                        canExpandMoreInPlace={cappedDirect.canExpandMoreInPlace}
+                        hiddenCount={cappedDirect.hiddenCount}
+                        showViewAll={
+                          cappedDirect.cappedCount > 0 ||
+                          (!cappedDirect.canExpandMoreInPlace && cappedDirect.hiddenCount > 0)
+                        }
+                        viewAllLabel={t(
+                          `View all ${cappedDirect.totalCount}`,
+                          `查看全部 ${cappedDirect.totalCount} 条`,
+                        )}
+                        onExpandMore={() => toggleBucketExpanded(directKey)}
+                        onViewAll={() => openAllSessions({ botId: bucket.botId })}
+                        t={t}
+                      />
                     </div>
                   );
                 })()
@@ -946,35 +963,23 @@ export function SessionCenterSidebar() {
                           onSelect={(target) => void model.selectItem(target)}
                         />
                       ))}
-                      {cappedCross.canExpandMoreInPlace ? (
-                        <button
-                          type="button"
-                          onClick={() => toggleBucketExpanded(crossKey)}
-                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                        >
-                          <span>
-                            {t(
-                              `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                              `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                            )}
-                          </span>
-                        </button>
-                      ) : null}
-                      {cappedCross.hiddenCount > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => openAllSessions({ botId: bucket.botId })}
-                          className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                        >
-                          <span>
-                            {t(
-                              `View all ${cappedCross.totalCount} sessions`,
-                              `查看全部 ${cappedCross.totalCount} 条会话`,
-                            )}
-                          </span>
-                          <ArrowUpRightIcon className="size-3 shrink-0" />
-                        </button>
-                      ) : null}
+                      <BucketFooterRow
+                        canExpandMoreInPlace={cappedCross.canExpandMoreInPlace}
+                        hiddenCount={cappedCross.hiddenCount}
+                        showViewAll={
+                          cappedCross.cappedCount > 0 ||
+                          (!cappedCross.canExpandMoreInPlace && cappedCross.hiddenCount > 0)
+                        }
+                        viewAllLabel={t(
+                          `View all ${cappedCross.totalCount}`,
+                          `查看全部 ${cappedCross.totalCount} 条`,
+                        )}
+                        onExpandMore={() => toggleBucketExpanded(crossKey)}
+                        onViewAll={() =>
+                          openAllSessions({ botId: bucket.botId, projectScope: "cross" })
+                        }
+                        t={t}
+                      />
                     </div>
                   );
                 })()
@@ -1164,9 +1169,10 @@ export function SessionCenterSidebar() {
                       `一键已读（${model.counts.unreadCount} 条未读）`,
                     )}
                     onClick={() => void model.markAllUnreadRead()}
-                    className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/12 dark:text-emerald-300 dark:hover:bg-emerald-500/18"
                   >
-                    <CheckCheckIcon className="size-3.5" />
+                    <CheckCheckIcon className="size-3.5 shrink-0" />
+                    <span>{t("Mark read", "一键已读")}</span>
                   </button>
                 }
               />
@@ -1436,34 +1442,22 @@ export function SessionCenterSidebar() {
                   "bg-muted-foreground/50",
                   recentSections.recentRead,
                   recentSections.hiddenReadCount > 0 ? (
-                    <div className="space-y-0.5 pt-0.5">
-                      {recentSections.canExpandMoreInPlace ? (
-                        <button
-                          type="button"
-                          onClick={() => setSessionCenterExpandedRead(true)}
-                          className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                        >
-                          {t(
-                            `Show more (up to ${SESSION_CENTER_RECENT_READ_MAX_LIMIT})`,
-                            `展开更多（最多 ${SESSION_CENTER_RECENT_READ_MAX_LIMIT} 条）`,
-                          )}
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        data-testid="session-center-recent-view-all"
-                        onClick={() => openAllSessions()}
-                        className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                      >
-                        <span>
-                          {t(
-                            `View all ${recentSections.totalReadCount} historical sessions`,
-                            `查看全部 ${recentSections.totalReadCount} 条历史会话`,
-                          )}
-                        </span>
-                        <ArrowUpRightIcon className="size-3 shrink-0" />
-                      </button>
-                    </div>
+                    <BucketFooterRow
+                      canExpandMoreInPlace={recentSections.canExpandMoreInPlace}
+                      hiddenCount={recentSections.hiddenReadCount}
+                      showViewAll={
+                        !recentSections.canExpandMoreInPlace ||
+                        recentSections.totalReadCount > SESSION_CENTER_RECENT_READ_MAX_LIMIT
+                      }
+                      viewAllLabel={t(
+                        `View all ${recentSections.totalReadCount}`,
+                        `查看全部 ${recentSections.totalReadCount} 条`,
+                      )}
+                      viewAllTestId="session-center-recent-view-all"
+                      onExpandMore={() => setSessionCenterExpandedRead(true)}
+                      onViewAll={() => openAllSessions()}
+                      t={t}
+                    />
                   ) : null,
                   recentSections.totalReadCount > recentSections.recentRead.length
                     ? `${recentSections.recentRead.length} / ${recentSections.totalReadCount}`
@@ -1526,33 +1520,21 @@ export function SessionCenterSidebar() {
                               onSelect={(target) => void model.selectItem(target)}
                             />
                           ))}
-                          {cappedCross.canExpandMoreInPlace ? (
-                            <button
-                              type="button"
-                              onClick={() => toggleBucketExpanded("proj-cross")}
-                              className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                            >
-                              {t(
-                                `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                                `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                              )}
-                            </button>
-                          ) : null}
-                          {cappedCross.hiddenCount > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => openAllSessions()}
-                              className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                            >
-                              <span>
-                                {t(
-                                  `View all ${cappedCross.totalCount} sessions`,
-                                  `查看全部 ${cappedCross.totalCount} 条会话`,
-                                )}
-                              </span>
-                              <ArrowUpRightIcon className="size-3 shrink-0" />
-                            </button>
-                          ) : null}
+                          <BucketFooterRow
+                            canExpandMoreInPlace={cappedCross.canExpandMoreInPlace}
+                            hiddenCount={cappedCross.hiddenCount}
+                            showViewAll={
+                              cappedCross.cappedCount > 0 ||
+                              (!cappedCross.canExpandMoreInPlace && cappedCross.hiddenCount > 0)
+                            }
+                            viewAllLabel={t(
+                              `View all ${cappedCross.totalCount}`,
+                              `查看全部 ${cappedCross.totalCount} 条`,
+                            )}
+                            onExpandMore={() => toggleBucketExpanded("proj-cross")}
+                            onViewAll={() => openAllSessions({ projectScope: "cross" })}
+                            t={t}
+                          />
                         </div>
                       );
                     })()
@@ -1567,7 +1549,8 @@ export function SessionCenterSidebar() {
                       return (
                         <div className="space-y-0.5 pt-1">
                           <div className="px-2 text-[11px] font-semibold text-sidebar-muted-foreground">
-                            {t("No project", "无项目")} · {projectGrouping.noProjectItems.length}
+                            {t("Sessions without project", "无项目会话")} ·{" "}
+                            {projectGrouping.noProjectItems.length}
                           </div>
                           {cappedNoProj.visibleItems.map((item) => (
                             <SessionRowItem
@@ -1579,33 +1562,21 @@ export function SessionCenterSidebar() {
                               onSelect={(target) => void model.selectItem(target)}
                             />
                           ))}
-                          {cappedNoProj.canExpandMoreInPlace ? (
-                            <button
-                              type="button"
-                              onClick={() => toggleBucketExpanded("proj-none")}
-                              className="w-full cursor-pointer rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                            >
-                              {t(
-                                `Show more (up to ${SESSION_CENTER_GROUP_MAX_LIMIT})`,
-                                `展开更多（最多 ${SESSION_CENTER_GROUP_MAX_LIMIT} 条）`,
-                              )}
-                            </button>
-                          ) : null}
-                          {cappedNoProj.hiddenCount > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => openAllSessions()}
-                              className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                            >
-                              <span>
-                                {t(
-                                  `View all ${cappedNoProj.totalCount} sessions`,
-                                  `查看全部 ${cappedNoProj.totalCount} 条会话`,
-                                )}
-                              </span>
-                              <ArrowUpRightIcon className="size-3 shrink-0" />
-                            </button>
-                          ) : null}
+                          <BucketFooterRow
+                            canExpandMoreInPlace={cappedNoProj.canExpandMoreInPlace}
+                            hiddenCount={cappedNoProj.hiddenCount}
+                            showViewAll={
+                              cappedNoProj.cappedCount > 0 ||
+                              (!cappedNoProj.canExpandMoreInPlace && cappedNoProj.hiddenCount > 0)
+                            }
+                            viewAllLabel={t(
+                              `View all ${cappedNoProj.totalCount}`,
+                              `查看全部 ${cappedNoProj.totalCount} 条`,
+                            )}
+                            onExpandMore={() => toggleBucketExpanded("proj-none")}
+                            onViewAll={() => openAllSessions({ projectScope: "none" })}
+                            t={t}
+                          />
                         </div>
                       );
                     })()
@@ -1643,6 +1614,34 @@ export function SessionCenterSidebar() {
                       </div>
                     ) : null}
                   </div>
+                ) : null}
+
+                {projectGrouping.unlinkedBotItems.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="session-center-unlinked-bot-link"
+                    onClick={() => setSessionCenterGroupingMode("bot")}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-sidebar-border/70 bg-background/50 px-2.5 py-2 text-left transition-colors hover:bg-sidebar-row-hover"
+                  >
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted/70 text-muted-foreground">
+                      <BotIcon className="size-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[11.5px] font-semibold text-sidebar-foreground">
+                        {t(
+                          `Bot sessions without project (${projectGrouping.unlinkedBotItems.length})`,
+                          `未关联项目的 Bot 会话（${projectGrouping.unlinkedBotItems.length}）`,
+                        )}
+                      </span>
+                      <span className="block truncate text-[10px] text-sidebar-muted-foreground">
+                        {t(
+                          "Organized by Bot in the By Bot tab",
+                          "已按 Bot 归类，前往「按 Bot」查看",
+                        )}
+                      </span>
+                    </span>
+                    <ChevronRightIcon className="size-3.5 shrink-0 text-primary" />
+                  </button>
                 ) : null}
 
                 <div className="flex flex-wrap gap-1.5 border-t border-sidebar-border/60 pt-2">
@@ -1696,21 +1695,24 @@ export function SessionCenterSidebar() {
                                     onSelect={(target) => void model.selectItem(target)}
                                   />
                                 ))}
-                                {cappedDirectNoProj.hiddenCount > 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => openAllSessions({ owner: "project" })}
-                                    className="flex w-full cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
-                                  >
-                                    <span>
-                                      {t(
-                                        `View all ${cappedDirectNoProj.totalCount} sessions`,
-                                        `查看全部 ${cappedDirectNoProj.totalCount} 条会话`,
-                                      )}
-                                    </span>
-                                    <ArrowUpRightIcon className="size-3 shrink-0" />
-                                  </button>
-                                ) : null}
+                                <BucketFooterRow
+                                  canExpandMoreInPlace={cappedDirectNoProj.canExpandMoreInPlace}
+                                  hiddenCount={cappedDirectNoProj.hiddenCount}
+                                  showViewAll={
+                                    cappedDirectNoProj.cappedCount > 0 ||
+                                    (!cappedDirectNoProj.canExpandMoreInPlace &&
+                                      cappedDirectNoProj.hiddenCount > 0)
+                                  }
+                                  viewAllLabel={t(
+                                    `View all ${cappedDirectNoProj.totalCount}`,
+                                    `查看全部 ${cappedDirectNoProj.totalCount} 条`,
+                                  )}
+                                  onExpandMore={() => toggleBucketExpanded("bot-direct-no-proj")}
+                                  onViewAll={() =>
+                                    openAllSessions({ owner: "project", projectScope: "none" })
+                                  }
+                                  t={t}
+                                />
                               </div>
                             );
                           })(),

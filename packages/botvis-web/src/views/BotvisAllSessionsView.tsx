@@ -328,6 +328,7 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
         status: next.status,
         source: next.source,
         owner: next.owner,
+        projectScope: next.projectScope,
         environmentId: next.environmentId || undefined,
         projectKey: next.projectKey || undefined,
         projectId: next.projectId || undefined,
@@ -686,6 +687,8 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
 
   // Resolve a `projectId`-only URL param onto a matching `projectKey` selector value if available.
   const selectedProjectValue = useMemo(() => {
+    if (filterState.projectScope === "cross") return "__cross__";
+    if (filterState.projectScope === "none") return "__none__";
     if (filterState.projectKey) return filterState.projectKey;
     if (filterState.projectId) {
       const matched = model.projects.find(
@@ -694,7 +697,7 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
       if (matched) return matched.projectKey;
     }
     return "";
-  }, [filterState.projectId, filterState.projectKey, model.projects]);
+  }, [filterState.projectId, filterState.projectKey, filterState.projectScope, model.projects]);
 
   const pageResult = useMemo(
     () =>
@@ -705,6 +708,7 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
           status: filterState.status,
           source: filterState.source,
           owner: filterState.owner,
+          projectScope: filterState.projectScope,
           environmentId: filterState.environmentId || null,
           projectKey: filterState.projectKey || null,
           projectId: filterState.projectKey ? null : filterState.projectId || null,
@@ -731,6 +735,7 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
     filterState.status !== "all" ||
     filterState.source !== "all" ||
     filterState.owner !== "all" ||
+    filterState.projectScope !== "all" ||
     filterState.environmentId.length > 0 ||
     filterState.projectKey.length > 0 ||
     filterState.projectId.length > 0 ||
@@ -745,6 +750,7 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
         status: "all",
         source: "all",
         owner: "all",
+        projectScope: "all",
         environmentId: "",
         projectKey: "",
         projectId: "",
@@ -1029,20 +1035,35 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
           ) : null}
 
           {/* Project filter */}
-          {projectOptions.length > 0 ? (
+          {projectOptions.length > 0 || filterState.projectScope !== "all" ? (
             <select
               aria-label={t("Filter by project", "按项目筛选")}
               data-testid="all-sessions-filter-project"
               value={selectedProjectValue}
-              onChange={(event) =>
-                updateRouteAndFilter(
-                  { projectKey: event.target.value, projectId: "" },
-                  { resetPage: true },
-                )
-              }
+              onChange={(event) => {
+                const val = event.target.value;
+                if (val === "__cross__") {
+                  updateRouteAndFilter(
+                    { projectScope: "cross", projectKey: "", projectId: "" },
+                    { resetPage: true },
+                  );
+                } else if (val === "__none__") {
+                  updateRouteAndFilter(
+                    { projectScope: "none", projectKey: "", projectId: "" },
+                    { resetPage: true },
+                  );
+                } else {
+                  updateRouteAndFilter(
+                    { projectScope: "all", projectKey: val, projectId: "" },
+                    { resetPage: true },
+                  );
+                }
+              }}
               className="h-8 max-w-[14rem] rounded-lg border border-border bg-background px-2.5 text-xs text-foreground"
             >
               <option value="">{t("All projects", "全部项目")}</option>
+              <option value="__cross__">{t("Cross-project", "跨项目")}</option>
+              <option value="__none__">{t("No project", "无项目")}</option>
               {projectOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>
                   {opt.label}

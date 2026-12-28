@@ -434,6 +434,8 @@ export interface ThreadListV2Layout {
   readonly contentOnlyThreadKeys: ReadonlySet<string>;
 }
 
+export type GroupedSurfacePosition = "middle" | "bottom";
+
 export interface ThreadListV2ThreadListItem {
   readonly type: "v2-thread";
   readonly key: string;
@@ -442,6 +444,7 @@ export interface ThreadListV2ThreadListItem {
   readonly timeLabel: string;
   readonly snoozePresetMinute: string | undefined;
   readonly showTrailingDivider: boolean;
+  readonly groupedSurfacePosition?: GroupedSurfacePosition;
   /** Include queued state in item equality; outbox writes do not update thread shells. */
   readonly hasQueuedMessages: boolean;
   readonly canMoveUp: boolean;
@@ -454,6 +457,7 @@ export interface ThreadListV2PendingListItem {
   readonly pendingTask: PendingNewTask;
   readonly showPendingDivider: boolean;
   readonly showTrailingDivider: boolean;
+  readonly groupedSurfacePosition?: GroupedSurfacePosition;
 }
 
 export interface ThreadListV2WorkingShelfListItem {
@@ -519,6 +523,7 @@ export function threadListV2ListItemsAreEqual(
         previous.timeLabel === item.timeLabel &&
         previous.snoozePresetMinute === item.snoozePresetMinute &&
         previous.showTrailingDivider === item.showTrailingDivider &&
+        previous.groupedSurfacePosition === item.groupedSurfacePosition &&
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.canMoveUp === item.canMoveUp &&
         previous.canMoveDown === item.canMoveDown
@@ -529,7 +534,8 @@ export function threadListV2ListItemsAreEqual(
         previous.key === item.key &&
         previous.pendingTask === item.pendingTask &&
         previous.showPendingDivider === item.showPendingDivider &&
-        previous.showTrailingDivider === item.showTrailingDivider
+        previous.showTrailingDivider === item.showTrailingDivider &&
+        previous.groupedSurfacePosition === item.groupedSurfacePosition
       );
     case "v2-working-shelf":
       return (

@@ -461,3 +461,56 @@ it.each([
     expect(screen.current.selectedProject).toEqual(screen.projects[expectedProject]);
   },
 );
+
+it("keeps children mounted when toggling between mounted and idle states", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.clearAllMocks();
+  const registry = AtomRegistry.make();
+  mocks.registry.mockReturnValue(registry);
+  mocks.projects.mockReturnValue([project("one", "a")]);
+  mocks.presentation.mockReturnValue({
+    isReady: true,
+    presentation: { connection: { phase: "connected", error: null } },
+  });
+  mocks.status.mockReturnValue(Atom.make(AsyncResult.initial()));
+  mocks.refs.mockReturnValue(Atom.make(AsyncResult.initial()));
+  mocks.session.mockReturnValue(Atom.make(AsyncResult.initial()));
+  mocks.readFile.mockReturnValue(Atom.make(AsyncResult.initial()));
+  mocks.drafts.mockReturnValue({ text: "", attachments: [] });
+  mocks.snapshot.mockReturnValue({ text: "", attachments: [] });
+
+  let mountCount = 0;
+  let unmountCount = 0;
+  function StableChild() {
+    useEffect(() => {
+      mountCount += 1;
+      return () => {
+        unmountCount += 1;
+      };
+    }, []);
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  using _cleanup = {
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+    },
+  };
+
+  for (const mounted of [false, true, false, true]) {
+    await act(async () =>
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <NewTaskFlowProvider active={mounted} mounted={mounted} flowKey="toggle-flow">
+            <StableChild />
+          </NewTaskFlowProvider>
+        </RegistryContext.Provider>,
+      ),
+    );
+  }
+
+  expect(mountCount).toBe(1);
+  expect(unmountCount).toBe(0);
+});

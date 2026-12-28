@@ -270,7 +270,7 @@ function timeRangeShortLabel(
     case "7d":
       return t("7d", "近7天");
     case "all":
-      return t("All time", "全部");
+      return t("All time", "全部时间");
   }
 }
 
@@ -1093,7 +1093,9 @@ export function HomeScreen(props: HomeScreenProps) {
   }, [activateVisibleRows, swipeEnabled, activeListItems]);
 
   const groupedSwipeWidth =
-    fullSwipeWidth === undefined ? undefined : Math.max(0, fullSwipeWidth - 10);
+    fullSwipeWidth === undefined
+      ? Math.max(0, windowWidth - (sidebarSurface ? 16 : 28))
+      : Math.max(0, fullSwipeWidth - (sidebarSurface ? 16 : 28));
 
   const renderV2Item = ({ item }: { readonly item: HomeListItem }) => {
     if (item.type === "group-header") {
@@ -1158,6 +1160,7 @@ export function HomeScreen(props: HomeScreenProps) {
           environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
           showPendingDivider={item.showPendingDivider}
           showTrailingDivider={item.showTrailingDivider}
+          groupedSurfacePosition={item.groupedSurfacePosition}
           onSelectPendingTask={onSelectPendingTask}
           onDeletePendingTask={onDeletePendingTask}
           fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : fullSwipeWidth}
@@ -1167,7 +1170,7 @@ export function HomeScreen(props: HomeScreenProps) {
           activationKey={item.key}
         />
       );
-      return isGroupedMode ? <View className="pl-2.5">{pendingRow}</View> : pendingRow;
+      return pendingRow;
     }
     if (item.type === "v2-working-shelf") {
       return (
@@ -1217,6 +1220,7 @@ export function HomeScreen(props: HomeScreenProps) {
         snoozeWakeLabelText={item.snoozeWakeLabelText}
         timeLabel={item.timeLabel}
         showTrailingDivider={item.showTrailingDivider}
+        groupedSurfacePosition={item.groupedSurfacePosition}
         project={
           isGroupedMode
             ? null
@@ -1276,7 +1280,7 @@ export function HomeScreen(props: HomeScreenProps) {
         activationKey={item.key}
       />
     );
-    return isGroupedMode ? <View className="pl-2.5">{threadRow}</View> : threadRow;
+    return threadRow;
   };
   const v2KeyExtractor = (item: HomeListItem) => item.key;
 
@@ -1678,7 +1682,17 @@ export function HomeScreen(props: HomeScreenProps) {
     setStatusFilter((current) => toggleSessionStatusFilter(current, target));
   };
   const statusFilterPills = (
-    <View className="mt-2 flex-row flex-wrap items-center gap-1.5 px-3.5">
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      className="mt-2"
+      contentContainerStyle={{
+        flexGrow: 1,
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 16,
+      }}
+    >
       <Menu
         title={t("Session time range", "会话显示范围")}
         actions={SESSION_TIME_RANGE_OPTIONS.map((option) => ({
@@ -1696,15 +1710,30 @@ export function HomeScreen(props: HomeScreenProps) {
           accessibilityLabel={t("Filter sessions by time range", "切换会话显示时间范围")}
           hitSlop={6}
           className={cn(
-            "flex-row items-center gap-1 rounded-full border px-2 py-0.5 active:opacity-75",
-            timeRange !== "all" ? "border-border bg-subtle" : "border-border-subtle bg-card",
+            "min-h-[28px] flex-row items-center gap-1 rounded-full border px-2.5 py-1 active:opacity-75",
+            timeRange !== "all"
+              ? "border-primary/40 bg-primary/10"
+              : "border-border-subtle/80 bg-card",
           )}
         >
-          <SymbolView name="clock" size={11} tintColorClassName="accent-icon-muted" />
-          <Text className="font-t3-medium text-2xs text-foreground-secondary">
+          <SymbolView
+            name="clock"
+            size={11}
+            tintColorClassName={timeRange !== "all" ? "accent-primary" : "accent-icon-muted"}
+          />
+          <Text
+            className={cn(
+              "font-t3-medium text-2xs",
+              timeRange !== "all" ? "text-primary" : "text-foreground-secondary",
+            )}
+          >
             {timeRangeShortLabel(timeRange, t)}
           </Text>
-          <SymbolView name="chevron.down" size={9} tintColorClassName="accent-icon-muted" />
+          <SymbolView
+            name="chevron.down"
+            size={9}
+            tintColorClassName={timeRange !== "all" ? "accent-primary" : "accent-icon-muted"}
+          />
         </Pressable>
       </Menu>
 
@@ -1721,10 +1750,10 @@ export function HomeScreen(props: HomeScreenProps) {
               setProjectFilterSheetOpen(true);
             }}
             className={cn(
-              "max-w-[168px] flex-row items-center gap-1 rounded-full border px-2 py-0.5 active:opacity-75",
+              "min-h-[28px] max-w-[168px] flex-row items-center gap-1 rounded-full border px-2.5 py-1 active:opacity-75",
               isBotScopeSelected || selectedProjectOption
                 ? "border-primary/40 bg-primary/10"
-                : "border-border-subtle bg-card",
+                : "border-border-subtle/80 bg-card",
             )}
           >
             {isBotScopeSelected ? (
@@ -1775,7 +1804,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 void Haptics.selectionAsync().catch(() => {});
                 props.onProjectChange(null);
               }}
-              className="size-5 items-center justify-center rounded-full bg-subtle active:opacity-70"
+              className="size-6 items-center justify-center rounded-full bg-subtle active:opacity-70"
             >
               <SymbolView name="xmark" size={9} tintColorClassName="accent-icon-muted" />
             </Pressable>
@@ -1791,7 +1820,7 @@ export function HomeScreen(props: HomeScreenProps) {
             `Alert ${sessionStatusSummary.abnormalCount}`,
             `待处理 ${sessionStatusSummary.abnormalCount}`,
           )}
-          pillClassName="bg-adaptive-amber-500-a12-a16"
+          pillClassName="min-h-[28px] px-2.5 bg-adaptive-amber-500-a12-a16"
           textClassName="text-adaptive-amber-700-300"
           selected={statusFilter === "abnormal"}
           selectedClassName="border border-adaptive-amber-700-400"
@@ -1807,7 +1836,7 @@ export function HomeScreen(props: HomeScreenProps) {
             `Unread ${sessionStatusSummary.unreadCount}`,
             `未读 ${sessionStatusSummary.unreadCount}`,
           )}
-          pillClassName="bg-adaptive-emerald-500-a12-a16"
+          pillClassName="min-h-[28px] px-2.5 bg-adaptive-emerald-500-a12-a16"
           textClassName="text-adaptive-emerald-700-300"
           selected={statusFilter === "unread"}
           selectedClassName="border border-adaptive-emerald-600-400"
@@ -1823,7 +1852,7 @@ export function HomeScreen(props: HomeScreenProps) {
             `Running ${sessionStatusSummary.activeCount}`,
             `运行中 ${sessionStatusSummary.activeCount}`,
           )}
-          pillClassName="bg-adaptive-sky-500-a12-a16"
+          pillClassName="min-h-[28px] px-2.5 bg-adaptive-sky-500-a12-a16"
           textClassName="text-adaptive-sky-700-300"
           selected={statusFilter === "running"}
           selectedClassName="border border-adaptive-sky-600-400"
@@ -1844,7 +1873,7 @@ export function HomeScreen(props: HomeScreenProps) {
           hitSlop={6}
           onPress={() => void handleMarkAllUnreadRead()}
           className={cn(
-            "flex-row items-center gap-1 rounded-full border border-emerald-500/35 bg-adaptive-emerald-500-a12-a16 px-2.5 py-0.5 active:opacity-75",
+            "min-h-[28px] flex-row items-center gap-1 rounded-full border border-emerald-500/35 bg-adaptive-emerald-500-a12-a16 px-2.5 py-1 active:opacity-75",
             markingAllRead && "opacity-60",
           )}
         >
@@ -1864,7 +1893,7 @@ export function HomeScreen(props: HomeScreenProps) {
           )}
           hitSlop={6}
           onPress={handleOpenBatchPending}
-          className="flex-row items-center gap-1 rounded-full border border-amber-500/35 bg-adaptive-amber-500-a12-a16 px-2.5 py-0.5 active:opacity-75"
+          className="min-h-[28px] flex-row items-center gap-1 rounded-full border border-amber-500/35 bg-adaptive-amber-500-a12-a16 px-2.5 py-1 active:opacity-75"
         >
           <SymbolView name="slider.horizontal.3" size={11} tintColorClassName="accent-icon" />
           <Text className="font-t3-semibold text-2xs text-adaptive-amber-700-300">
@@ -1876,7 +1905,18 @@ export function HomeScreen(props: HomeScreenProps) {
       {useServerSessions && dynamicSessionQuery.loading ? (
         <AppActivityIndicator colorClassName="accent-icon-muted" />
       ) : null}
-    </View>
+
+      <View className="min-w-[8px] flex-1" />
+
+      {headerSessionCount > 0 ? (
+        <Text textRole="micro" className="shrink-0 tabular-nums text-foreground-tertiary">
+          {t(
+            `${headerSessionCount.toLocaleString()} sessions`,
+            `${headerSessionCount.toLocaleString()} 条会话`,
+          )}
+        </Text>
+      ) : null}
+    </ScrollView>
   );
   const viewModeToggle = (
     <WorkspaceViewToggle<SessionsViewMode>
@@ -1900,25 +1940,18 @@ export function HomeScreen(props: HomeScreenProps) {
   // Fixed filter & status toolbar pinned below the top header; only the session list below scrolls.
   const fixedFilterHeader = hasFixedFilterBar ? (
     <View
-      className={cn("border-b border-border-subtle", contentBackground)}
+      className={cn("border-b border-border-subtle/55", contentBackground)}
       style={{
         zIndex: 1,
-        paddingTop: barOverlap + 10,
+        paddingTop: barOverlap + 12,
         paddingLeft: contentSideInsets?.left ?? 0,
         paddingRight: contentSideInsets?.right ?? 0,
       }}
     >
       {Platform.OS === "ios" && workspace ? (
-        <View className="gap-1.5 pb-1.5">
-          <View className="flex-row items-center justify-between gap-2 px-3.5">
-            <View className="min-w-0 flex-1 flex-row items-center gap-2">
-              {viewModeToggle}
-              {!isGroupedMode && headerSessionCount > 0 ? (
-                <Text textRole="caption" className="tabular-nums text-foreground-tertiary">
-                  {headerSessionCount}
-                </Text>
-              ) : null}
-            </View>
+        <View className="pb-2">
+          <View className="flex-row items-center justify-between gap-2 px-4">
+            {viewModeToggle}
             {props.catalogState.hasConnections ? (
               <ActionPillButton
                 tone="primary"
@@ -1947,13 +1980,8 @@ export function HomeScreen(props: HomeScreenProps) {
         </View>
       ) : (
         <View className="pb-2.5">
-          <View className="flex-row flex-wrap items-center justify-between gap-1.5 px-3.5">
-            <View className="min-w-0 flex-1 flex-row items-center gap-2">
-              {viewModeToggle}
-              <Text textRole="caption" className="tabular-nums text-foreground-tertiary">
-                {headerSessionCount}
-              </Text>
-            </View>
+          <View className="flex-row items-center justify-between gap-2 px-4">
+            {viewModeToggle}
             {props.catalogState.hasConnections ? (
               <ActionPillButton
                 tone="primary"

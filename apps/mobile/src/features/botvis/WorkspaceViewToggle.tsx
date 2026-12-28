@@ -16,7 +16,7 @@ export function WorkspaceViewToggle<Mode extends string>(props: {
   return (
     <View
       accessibilityRole="tablist"
-      className="min-w-0 shrink flex-row rounded-full bg-subtle p-[3px]"
+      className="min-w-0 shrink flex-row rounded-full border border-border-subtle/80 bg-screen/80 p-[3px]"
     >
       {props.options.map((option) => {
         const selected = props.value === option.value;
@@ -26,22 +26,24 @@ export function WorkspaceViewToggle<Mode extends string>(props: {
             accessibilityRole="tab"
             accessibilityState={{ selected }}
             accessibilityLabel={option.accessibilityLabel}
-            hitSlop={{ top: 6, bottom: 6 }}
+            hitSlop={{ top: 7, bottom: 7 }}
             onPress={() => {
               if (selected) return;
               void Haptics.selectionAsync().catch(() => {});
               props.onChange(option.value);
             }}
             className={cn(
-              "min-h-[32px] shrink items-center justify-center rounded-full border px-3 py-1 active:opacity-75",
-              selected ? "border-border-subtle bg-screen" : "border-transparent",
+              "min-h-[30px] shrink items-center justify-center rounded-full border px-3.5 py-1 active:opacity-75",
+              selected ? "border-border/80 bg-card-alt" : "border-transparent",
             )}
           >
             <AppText
-              textRole="label"
+              textRole="caption"
               className={cn(
-                "text-center font-t3-semibold",
-                selected ? "text-primary-text" : "text-foreground-muted",
+                "text-center",
+                selected
+                  ? "font-t3-semibold text-foreground"
+                  : "font-t3-medium text-foreground-muted",
               )}
             >
               {option.label}

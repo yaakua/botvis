@@ -20,11 +20,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import {
-  isAtomCommandInterrupted,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import {
   CommonActions,
   StackActions,
@@ -64,11 +60,15 @@ import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContex
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 
 import {
+  appendComposerDraftAttachments,
   clearComposerDraftContent,
   getComposerDraftSnapshot,
+  mergeComposerDraftContent,
   updateComposerDraftSettings,
   scheduleUnusedComposerAttachmentCleanup,
 } from "../../state/use-composer-drafts";
+import { restoredNewTaskDraftKey } from "../../state/new-task-draft-key";
+import { recordPendingThreadCreationOutcome } from "../../state/pending-thread-creation";
 import { useEnvironmentServerConfig, useProjects, useServerConfigs } from "../../state/entities";
 import { useProjectClone } from "../../state/projectClones";
 import { projectEnvironment } from "../../state/projects";
@@ -290,6 +290,7 @@ export function NewTaskDraftScreen(props: {
     });
   const queuesInsteadOfStarting = !environmentConnected || attachmentsUploading;
   const promptInputRef = useRef<ComposerEditorHandle>(null);
+  const submittedRef = useRef(false);
   const loadedBranchesProjectKeyRef = useRef<string | null>(null);
   const [isReturningToProjectPicker, setIsReturningToProjectPicker] = useState(false);
   const incomingShare = props.incomingShareId ? getShare(props.incomingShareId) : null;
@@ -690,12 +691,17 @@ export function NewTaskDraftScreen(props: {
     locked: isComposerInteractionLocked,
   });
 
-  async function handleStart(): Promise<import("@t3tools/contracts").MessageId | null> {
+  async function handleStart(
+    _followUp?: unknown,
+    _beforeDispatch?: unknown,
+    onWillEnqueue?: (messageId: import("@t3tools/contracts").MessageId) => void,
+  ): Promise<import("@t3tools/contracts").MessageId | null> {
     const selectedProject = flow.selectedProject;
     const draftKey = flow.draftKey;
     if (
       !selectedProject ||
       !draftKey ||
+      submittedRef.current ||
       cloneBlocksStart ||
       !isIncomingShareReady ||
       isImportingShare ||
@@ -794,28 +800,22 @@ export function NewTaskDraftScreen(props: {
     if (!message) {
       return null;
     }
-    // Persist locally before clearing or leaving the draft; server setup runs on the thread.
-    flow.setSubmitting(true);
-    const queued = await settlePromise(() => enqueueThreadOutboxMessage(message));
-    flow.setSubmitting(false);
-    if (AsyncResult.isFailure(queued)) {
-      const error = squashAtomCommandFailure(queued);
-      Dialog.alert(
-        gt("Could not queue task"),
-        errorDisplayMessage(error, m) ?? gt("The task could not be saved to the outbox."),
-      );
-      return null;
-    }
+    submittedRef.current = true;
+    // The composer has moved to the submitted thread; a pick still converting
+    // would otherwise resurrect this draft.
+    abortComposerDraftOperations(draftKey);
+    const draftSnapshot = getComposerDraftSnapshot(draftKey);
+    // Publish optimistically into the outbox atom and switch to the live thread
+    // immediately instead of blocking navigation on disk persistence. Outbox
+    // delivery serializes behind the disk write via confirmQueued().
+    onWillEnqueue?.(message.messageId);
+    const enqueuePromise = enqueueThreadOutboxMessage(message);
     promptInputRef.current?.blur();
     navigation.dispatch(
       CommonActions.setParams(
         submittedThreadParams(String(message.environmentId), String(message.threadId)),
       ),
     );
-    // The composer has moved to the submitted thread; a pick still converting
-    // would otherwise resurrect this draft.
-    abortComposerDraftOperations(draftKey);
-    const draftSnapshot = getComposerDraftSnapshot(draftKey);
     // The queued message owns the attachments now, so the sweep is deferred
     // until the write confirms it.
     clearComposerDraftContent(draftKey, {
@@ -824,7 +824,53 @@ export function NewTaskDraftScreen(props: {
       clearWorkspaceSelection: true,
       deferAttachmentCleanup: true,
     });
-    scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
+    void enqueuePromise.then(
+      () => {
+        scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
+      },
+      (error: unknown) => {
+        const reason =
+          errorDisplayMessage(error, m) ?? gt("The task could not be saved to the outbox.");
+        const recoveryKey = restoredNewTaskDraftKey(message.messageId);
+        if (message.creation) {
+          updateComposerDraftSettings(recoveryKey, {
+            project: {
+              environmentId: message.environmentId,
+              projectId: message.creation.projectId,
+              createdAt: message.createdAt,
+            },
+            ...(message.modelSelection ? { modelSelection: message.modelSelection } : {}),
+            ...(message.runtimeMode ? { runtimeMode: message.runtimeMode } : {}),
+            ...(message.interactionMode ? { interactionMode: message.interactionMode } : {}),
+            workspaceSelection: {
+              mode: message.creation.workspaceMode,
+              branch: message.creation.branch,
+              worktreePath: message.creation.worktreePath,
+              pullRequestReference: message.creation.pullRequestReference,
+              ...(message.creation.startFromOrigin !== undefined
+                ? { startFromOrigin: message.creation.startFromOrigin }
+                : {}),
+            },
+          });
+        }
+        void mergeComposerDraftContent(recoveryKey, {
+          text: message.text,
+          context: message.context,
+          attachments: [],
+        })
+          .then(() => {
+            if (message.attachments.length > 0) {
+              appendComposerDraftAttachments(recoveryKey, message.attachments, { restore: true });
+            }
+          })
+          .catch(() => undefined);
+        recordPendingThreadCreationOutcome({
+          kind: "failed",
+          message,
+          reason,
+        });
+      },
+    );
     return message.messageId;
   }
 

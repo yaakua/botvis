@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ComposerContextId, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
+  enrichedLinkVariantGroupPattern,
   enrichedLinkVariantPattern,
   buildEnrichedModelReferences,
   enrichedModelLinkRegex,
@@ -101,6 +102,23 @@ describe("Enriched link presentation", () => {
     expect(pattern.test(url)).toBe(true);
     expect(pattern.test(`${url}/child`)).toBe(false);
     expect(pattern.test("file:///workspace/app1Xtsx?line=34")).toBe(false);
+  });
+
+  it("groups multiple URLs sharing a style into one anchored alternation regex", () => {
+    const urls = [
+      "file:///workspace/yt_01.txt",
+      "file:///workspace/yt_02[v2].txt?a=1+2",
+      "file:///workspace/yt_03.txt",
+    ];
+    const single = enrichedLinkVariantGroupPattern([urls[0]!]);
+    expect(single).toBe(enrichedLinkVariantPattern(urls[0]!));
+
+    const grouped = new RegExp(enrichedLinkVariantGroupPattern(urls));
+    for (const url of urls) {
+      expect(grouped.test(url), url).toBe(true);
+      expect(grouped.test(`${url}/extra`), `${url}/extra`).toBe(false);
+    }
+    expect(grouped.test("file:///workspace/yt_04.txt")).toBe(false);
   });
 
   it("presents thread links as thread chips and leaves other links alone", () => {

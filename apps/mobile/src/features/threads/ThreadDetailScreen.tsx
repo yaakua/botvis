@@ -337,7 +337,7 @@ export interface ThreadDetailScreenProps {
       text: string,
       hasAttachmentsOrContext: boolean,
     ) => Promise<boolean | "responded">,
-    onWillEnqueue?: () => void,
+    onWillEnqueue?: (messageId: MessageId) => void,
   ) => Promise<MessageId | null>;
   /** Queues a standalone text command, such as `/goal clear`, without touching the draft. */
   readonly onSendCommand: (text: string) => Promise<MessageId | null>;
@@ -1195,7 +1195,9 @@ function ThreadDetailBody(
     const overlay = event.nativeEvent.layout.height;
     if (!questionInFlow) {
       onComposerLayout(event);
-      setMeasuredOverlayHeight((current) => (current === null ? overlay : current));
+      setMeasuredOverlayHeight((current) =>
+        current === null || overlay > current + 1 ? overlay : current,
+      );
       if (overlayHeightSettle.current !== null) clearTimeout(overlayHeightSettle.current);
       overlayHeightSettle.current = setTimeout(() => {
         overlayHeightSettle.current = null;
@@ -1416,32 +1418,41 @@ function ThreadDetailBody(
           }
         : undefined;
     let dismissingKeyboard = false;
-    const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
-      if (
-        scope.aborted ||
-        Platform.OS !== "ios" ||
-        !hasUserMessage ||
-        !KeyboardController.isVisible()
-      )
-        return;
-      setSendingWithKeyboard(true);
-      dismissingKeyboard = true;
-    });
+    let appliedAnchorMessageId: MessageId | null | undefined;
+    const applySubmissionAnchor = (submittedMessageId: MessageId) => {
+      clearUsageLimitsFor(targetThreadKey);
+      const nextAnchorMessageId = resolveThreadFeedSubmissionAnchor({
+        currentAnchorMessageId: anchorMessageId,
+        submittedMessageId,
+        hasStartedTurn: props.selectedThread.latestRun !== null,
+        hasUserMessage,
+        queuedMessageCount: props.selectedThreadQueueCount,
+        deliveryDeferred: props.connectionStateLabel !== "connected",
+      });
+      appliedAnchorMessageId = nextAnchorMessageId;
+      setAnchorMessageId(nextAnchorMessageId);
+      return nextAnchorMessageId;
+    };
+    const messageId = await props.onSendMessage(
+      followUp,
+      declineBeforeDispatch,
+      (submittedMessageId) => {
+        if (scope.aborted) return;
+        // Anchor in the same React batch as enqueue so LegendList lays out once with anchoredEndSpace.
+        applySubmissionAnchor(submittedMessageId);
+        if (Platform.OS !== "ios" || !hasUserMessage || !KeyboardController.isVisible()) return;
+        setSendingWithKeyboard(true);
+        dismissingKeyboard = true;
+      },
+    );
     if (messageId === null || scope.aborted) {
       return messageId;
     }
 
-    clearUsageLimitsFor(targetThreadKey);
-
-    const nextAnchorMessageId = resolveThreadFeedSubmissionAnchor({
-      currentAnchorMessageId: anchorMessageId,
-      submittedMessageId: messageId,
-      hasStartedTurn: props.selectedThread.latestRun !== null,
-      hasUserMessage,
-      queuedMessageCount: props.selectedThreadQueueCount,
-      deliveryDeferred: props.connectionStateLabel !== "connected",
-    });
-    setAnchorMessageId(nextAnchorMessageId);
+    const nextAnchorMessageId =
+      appliedAnchorMessageId !== undefined
+        ? appliedAnchorMessageId
+        : applySubmissionAnchor(messageId);
     if (!dismissingKeyboard) composerEditorRef.current?.blur();
     const followSubmission =
       contentPresentationKind === "ready" &&

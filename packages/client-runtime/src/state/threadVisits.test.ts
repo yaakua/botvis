@@ -313,3 +313,14 @@ it("retries rejected opens only once per connection generation", async () => {
   await vi.advanceTimersByTimeAsync(3 * VISIT_DISPATCH_THROTTLE_MS);
   expect(t.attempts).toHaveLength(2);
 });
+
+it("advances visit watermark past latestRun.completedAt when it trails thread.updatedAt", () => {
+  using t = setup("thread-completed-after-updated", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: { completedAt: at(15) },
+  });
+  claimThreadOpen(environmentId, t.ref.threadId, Date.UTC(2026, 0, 1));
+  t.mount();
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(15) }]);
+});

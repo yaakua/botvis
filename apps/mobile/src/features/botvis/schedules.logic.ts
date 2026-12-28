@@ -447,6 +447,7 @@ export interface MobileScheduleRunItem {
   readonly ownerName: string;
   readonly botId: string | null;
   readonly botAvatar: string | null;
+  readonly projectId?: string | null | undefined;
   readonly status: ScheduleOccurrenceStatus;
   readonly scheduledAt: string;
   readonly startedAt: string | null;
@@ -723,6 +724,7 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
           ownerName: item.projectName,
           botId: null,
           botAvatar: null,
+          projectId: String(item.projectId),
           status: resolveThreadStatus(thread),
           scheduledAt: thread.createdAt ?? thread.updatedAt,
           startedAt: thread.createdAt ?? null,
@@ -759,6 +761,7 @@ export function collectMobileScheduleRuns(input: MobileScheduleRunsInput): Mobil
         ownerName: item.projectName,
         botId: null,
         botAvatar: null,
+        projectId: String(item.projectId),
         status,
         scheduledAt: item.lastRunAt,
         startedAt: item.lastRunAt,

@@ -7,7 +7,9 @@ import type { ThreadFeedEntry } from "../../lib/threadActivity";
  */
 export const INITIAL_TAIL_FEED_LIMIT = 8;
 export const MIN_TAIL_FEED_LIMIT = 2;
+export const MIN_HEAVY_TAIL_FEED_LIMIT = 1;
 export const INITIAL_TAIL_WEIGHT_BUDGET = 6_000;
+export const SINGLE_ENTRY_HEAVY_WEIGHT_THRESHOLD = 7_000;
 
 export const EXPAND_CHUNK_MIN_ROWS = 2;
 export const EXPAND_CHUNK_MAX_ROWS = 10;
@@ -50,8 +52,16 @@ export function estimateThreadFeedEntryRenderWeight(entry: ThreadFeedEntry): num
       if (attachmentCount > 0) {
         weight += attachmentCount * 1_200;
       }
-      if (text.includes("\n|") || text.includes("```")) {
+      if (text.includes("\n|")) {
+        const tableLines = Math.min(countOccurrences(text, "\n|"), 40);
+        weight += Math.max(800, tableLines * 180);
+      }
+      if (text.includes("```")) {
         weight += 800;
+      }
+      if (text.includes("](")) {
+        const linkCount = Math.min(countOccurrences(text, "]("), 40);
+        weight += linkCount * 100;
       }
       return weight;
     }
@@ -78,8 +88,14 @@ export function estimateThreadFeedEntryRenderWeight(entry: ThreadFeedEntry): num
  */
 export function computeInitialTailFeedLimit(feed: ReadonlyArray<ThreadFeedEntry>): number {
   if (feed.length === 0) return 0;
+  const newestWeight = estimateThreadFeedEntryRenderWeight(feed[feed.length - 1]!);
   const maxRows = Math.min(feed.length, INITIAL_TAIL_FEED_LIMIT);
-  const minRows = Math.min(feed.length, MIN_TAIL_FEED_LIMIT);
+  const minRows = Math.min(
+    feed.length,
+    newestWeight >= SINGLE_ENTRY_HEAVY_WEIGHT_THRESHOLD
+      ? MIN_HEAVY_TAIL_FEED_LIMIT
+      : MIN_TAIL_FEED_LIMIT,
+  );
   let count = 0;
   let weight = 0;
   for (let index = feed.length - 1; index >= 0 && count < maxRows; index -= 1) {
@@ -193,11 +209,34 @@ export function sliceStagedThreadFeed(
     return EMPTY_STAGED_THREAD_FEED;
   }
   if (state.stage === "tail" && state.mountedCount < feed.length) {
-    return feed.slice(-Math.max(MIN_TAIL_FEED_LIMIT, state.mountedCount));
+    return feed.slice(-Math.max(MIN_HEAVY_TAIL_FEED_LIMIT, state.mountedCount));
   }
   return feed;
 }
 
 export function isStagedFeedPending(feedLength: number, stage: ThreadFeedHydrationStage): boolean {
   return feedLength > 0 && stage === "yield";
+}
+
+/**
+ * Skips LegendList's opacity-0 initial scroll settling for ready empty threads and single
+ * newly-sent user messages so first messages paint immediately instead of flashing hidden.
+ */
+export function shouldBypassInitialFeedSettling(input: {
+  readonly contentPresentationKind: "ready" | "loading" | "unavailable";
+  readonly feed: ReadonlyArray<ThreadFeedEntry>;
+  readonly hasJumpTarget: boolean;
+  readonly hasMoreHistory: boolean;
+}): boolean {
+  if (input.contentPresentationKind !== "ready" || input.hasJumpTarget || input.hasMoreHistory) {
+    return false;
+  }
+  if (input.feed.length === 0) {
+    return true;
+  }
+  if (input.feed.length === 1) {
+    const only = input.feed[0];
+    return only?.type === "message" && only.message.role === "user";
+  }
+  return false;
 }

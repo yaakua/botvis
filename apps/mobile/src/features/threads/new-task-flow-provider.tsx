@@ -40,6 +40,7 @@ import {
 } from "../../lib/modelOptions";
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { projectEnvironment } from "../../state/projects";
 import { useLinkedEnvironments } from "../../state/peerLinks";
@@ -98,6 +99,7 @@ import { resolveNewThreadRuntimeMode } from "./thread-settings-options";
 import { resolveProjectThreadCreationBranch } from "./projectThreadCreationValidation";
 import {
   INACTIVE_FLOW_KEY,
+  INITIAL_NEW_TASK_FLOW_STATE,
   type NewTaskFlowState,
   newTaskFlowStateAtom,
   readNewTaskFlowState,
@@ -288,79 +290,61 @@ const IDLE_NEW_TASK_FLOW_VALUE: NewTaskFlowContextValue = {
   setExpandedProvider: () => {},
 };
 
+const IDLE_NEW_TASK_FLOW_STATE_ATOM = Atom.make<NewTaskFlowState>(INITIAL_NEW_TASK_FLOW_STATE).pipe(
+  Atom.withLabel("mobile:new-task-flow:idle"),
+);
+const IDLE_DRAFTS_LOADED_ATOM = Atom.make(true).pipe(
+  Atom.withLabel("mobile:new-task-flow:idle-drafts-loaded"),
+);
+
 export function NewTaskFlowProvider(
   props: React.PropsWithChildren<{
     active?: boolean;
-    /** When false, no draft or new-task picker route is on the stack, so skip root thread/git subscriptions. */
+    /** When false, no draft or new-task picker route is on the stack, so skip root thread/git subscriptions while keeping children mounted. */
     mounted?: boolean;
     /** Identifies the draft route this flow serves; a new key starts a fresh flow. */
     flowKey?: string;
     routeDraftId?: string;
   }>,
 ) {
-  if (props.mounted === false) {
-    return (
-      <ActiveNewTaskContext value={null}>
-        <NewTaskFlowContext.Provider value={IDLE_NEW_TASK_FLOW_VALUE}>
-          {props.children}
-        </NewTaskFlowContext.Provider>
-      </ActiveNewTaskContext>
-    );
-  }
-  return <ActiveNewTaskFlowProvider {...props} />;
-}
-
-function ActiveNewTaskFlowProvider(
-  props: React.PropsWithChildren<{
-    active?: boolean;
-    flowKey?: string;
-    routeDraftId?: string;
-  }>,
-) {
-  const projects = useProjects();
+  const mounted = props.mounted !== false;
+  const projects = useProjects(mounted);
   const messages = useMessages();
-  const threads = useThreadShells();
+  const threads = useThreadShells(mounted);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
 
-  const projectScopes = sortHomeProjectScopes({
-    scopes: buildHomeProjectScopes(
-      {
-        projects,
-        environmentId: null,
-        projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
-      },
-      messages,
-    ),
-    threads,
-    pendingTasks: [],
-    projectSortOrder: "updated_at",
-  });
-
   const flowKey = props.flowKey ?? INACTIVE_FLOW_KEY;
-  const storedFlowState = useAtomValue(newTaskFlowStateAtom(flowKey));
-  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  const storedFlowState = useAtomValue(
+    mounted ? newTaskFlowStateAtom(flowKey) : IDLE_NEW_TASK_FLOW_STATE_ATOM,
+  );
+  const draftsLoaded = useAtomValue(mounted ? composerDraftsLoadedAtom : IDLE_DRAFTS_LOADED_ATOM);
   // A draft route opened from a list row, a deep link, or restored state binds
   // its draft here until the flow's first write stores the binding.
   const routeDraft = useComposerDraft(
-    storedFlowState.draftKey === null ? (props.routeDraftId ?? null) : null,
+    mounted && storedFlowState.draftKey === null ? (props.routeDraftId ?? null) : null,
   );
   // Readiness of the environment the route's draft is stamped to; another
   // environment's projects loading first says nothing about it.
-  const stampedEnvironmentId = routeDraft.project?.environmentId ?? null;
+  const stampedEnvironmentId = mounted ? (routeDraft.project?.environmentId ?? null) : null;
   const connectionsReady = useConnectionsReady();
+  const workspaceEnvironments = useWorkspaceEnvironments();
   const stampedEnvironmentConnection =
-    useWorkspaceEnvironments().find(
-      (environment) => environment.environmentId === stampedEnvironmentId,
-    )?.connectionState ?? null;
+    stampedEnvironmentId === null
+      ? null
+      : (workspaceEnvironments.find(
+          (environment) => environment.environmentId === stampedEnvironmentId,
+        )?.connectionState ?? null);
   const stampedEnvironmentShell = useEnvironmentShellReadiness(stampedEnvironmentId);
-  const stampedEnvironmentLoading = stampedEnvironmentProjectsLoading({
-    connectionsReady,
-    connectionState: stampedEnvironmentConnection,
-    shellCacheRead: stampedEnvironmentShell.cacheRead,
-    shellStatus: stampedEnvironmentShell.status,
-    shellHasError: stampedEnvironmentShell.hasError,
-  });
+  const stampedEnvironmentLoading = mounted
+    ? stampedEnvironmentProjectsLoading({
+        connectionsReady,
+        connectionState: stampedEnvironmentConnection,
+        shellCacheRead: stampedEnvironmentShell.cacheRead,
+        shellStatus: stampedEnvironmentShell.status,
+        shellHasError: stampedEnvironmentShell.hasError,
+      })
+    : false;
   const resolveRoute = (
     flow: NewTaskFlowState,
     loaded: boolean,
@@ -374,7 +358,9 @@ function ActiveNewTaskFlowProvider(
       projects,
       stampedEnvironmentLoading,
     });
-  const routeDraftResolution = resolveRoute(storedFlowState, draftsLoaded, routeDraft.project);
+  const routeDraftResolution = mounted
+    ? resolveRoute(storedFlowState, draftsLoaded, routeDraft.project)
+    : ({ kind: "none" } as const);
   const flowState =
     routeDraftResolution.kind === "open" ? routeDraftResolution.flow : storedFlowState;
   const {
@@ -402,30 +388,33 @@ function ActiveNewTaskFlowProvider(
     updateNewTaskFlowState(flowKey, { ...readFlow(), ...patch });
   // A draft's project stamp is the selection: picking a project writes it, and uploads and
   // the send read it, so the screen cannot show one project while the draft holds another.
-  const draftStamp = useComposerDraft(activeDraftKey).project;
+  const draftStamp = useComposerDraft(mounted ? activeDraftKey : null).project;
   const stampedProject =
-    draftStamp === undefined
+    !mounted || draftStamp === undefined
       ? undefined
       : projects.find(
           (project) =>
             project.environmentId === draftStamp.environmentId &&
             project.id === draftStamp.projectId,
         );
-  const selectedEnvironmentId =
-    stampedProject?.environmentId ??
-    (selectedEnvironmentIdOverride !== null &&
-    projects.some((project) => project.environmentId === selectedEnvironmentIdOverride)
-      ? selectedEnvironmentIdOverride
-      : (projects[0]?.environmentId ?? null));
-  const projectsForEnvironment = pipe(
-    projects,
-    Arr.filter((project) => project.environmentId === selectedEnvironmentId),
-  );
+  const selectedEnvironmentId = !mounted
+    ? null
+    : (stampedProject?.environmentId ??
+      (selectedEnvironmentIdOverride !== null &&
+      projects.some((project) => project.environmentId === selectedEnvironmentIdOverride)
+        ? selectedEnvironmentIdOverride
+        : (projects[0]?.environmentId ?? null)));
+  const projectsForEnvironment = mounted
+    ? pipe(
+        projects,
+        Arr.filter((project) => project.environmentId === selectedEnvironmentId),
+      )
+    : [];
 
   // A route draft still waiting for its environment has no project yet: the
   // fallback would show, and could send to, another environment's project.
   const selectedProject =
-    routeDraftResolution.kind === "pending"
+    !mounted || routeDraftResolution.kind === "pending"
       ? null
       : (stampedProject ??
         projectsForEnvironment.find(
@@ -434,28 +423,34 @@ function ActiveNewTaskFlowProvider(
         projectsForEnvironment[0] ??
         null);
 
-  const linkedEnvironments = useLinkedEnvironments(selectedProject?.environmentId ?? null);
+  const linkedEnvironments = useLinkedEnvironments(
+    mounted ? (selectedProject?.environmentId ?? null) : null,
+  );
   const storedStickyModelSelection = useStickyComposerModelSelection();
-  const modelSelectionNow = useNowMinuteMs();
-  const projectDefaults = useNewTaskProjectDefaults(selectedProject);
+  const modelSelectionNow = useNowMinuteMs(mounted);
+  const projectDefaults = useNewTaskProjectDefaults(mounted ? selectedProject : null);
   const isScratchDraft = projectDefaults.isScratch;
-  const serverConfigs = useServerConfigs();
+  const serverConfigs = useServerConfigs(mounted);
   const { connectedEnvironments } = useRemoteConnectionStatus();
-  const selectedProjectDraftKey = selectedProject ? activeDraftKey : null;
+  const selectedProjectDraftKey = mounted && selectedProject ? activeDraftKey : null;
   const activePendingKey =
-    props.active === false
+    !mounted || props.active === false
       ? null
       : props.routeDraftId
         ? `draft-task:${props.routeDraftId}`
         : selectedProjectDraftKey
           ? `draft-task:${selectedProjectDraftKey}`
           : null;
-  const activeNewTask = props.active === false ? null : { pendingKey: activePendingKey };
+  const activeNewTask =
+    !mounted || props.active === false ? null : { pendingKey: activePendingKey };
   const selectedProjectDraft = useComposerDraft(selectedProjectDraftKey);
   const prompt = selectedProjectDraft.text;
   const attachments = selectedProjectDraft.attachments;
   const projectGitStatus = useEnvironmentQuery(
-    props.active !== false && selectedProject !== null && selectedProject.workspaceRoot !== ""
+    mounted &&
+      props.active !== false &&
+      selectedProject !== null &&
+      selectedProject.workspaceRoot !== ""
       ? vcsEnvironment.status({
           environmentId: selectedProject.environmentId,
           input: { cwd: selectedProject.workspaceRoot },
@@ -465,8 +460,8 @@ function ActiveNewTaskFlowProvider(
   const currentCheckoutBranchName = projectGitStatus.data?.refName ?? null;
   // The unfiltered ref list also provides repository capability while offline.
   const projectBranches = useBranches({
-    environmentId: selectedProject?.environmentId ?? null,
-    cwd: selectedProject?.workspaceRoot || null,
+    environmentId: mounted ? (selectedProject?.environmentId ?? null) : null,
+    cwd: mounted ? selectedProject?.workspaceRoot || null : null,
   });
   const knownIsGitRepo = projectGitStatus.data?.isRepo ?? projectBranches.data?.isRepo ?? null;
   const isGitRepo = knownIsGitRepo ?? true;
@@ -474,8 +469,40 @@ function ActiveNewTaskFlowProvider(
   const canChooseWorkspace = !isScratchDraft;
   const defaultWorkspaceMode: WorkspaceMode = projectDefaults.defaultWorkspaceMode;
   const branchState = usePaginatedBranches({
-    environmentId: selectedProject?.environmentId ?? null,
-    cwd: selectedProject?.workspaceRoot || null,
+    environmentId: mounted ? (selectedProject?.environmentId ?? null) : null,
+    cwd: mounted ? selectedProject?.workspaceRoot || null : null,
+  });
+  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
+  const prepareTriage = usePrepareTriage();
+  const [switchingToEnvironmentId, setSwitchingToEnvironmentId] = useState<EnvironmentId | null>(
+    null,
+  );
+  const latestSwitchRef = useRef<object | null>(null);
+
+  // Keep the exact same Context provider tree around `props.children` whether mounted or idle so
+  // entering or submitting a draft thread never unmounts/remounts the app navigation tree.
+  if (!mounted) {
+    return (
+      <ActiveNewTaskContext value={null}>
+        <NewTaskFlowContext.Provider value={IDLE_NEW_TASK_FLOW_VALUE}>
+          {props.children}
+        </NewTaskFlowContext.Provider>
+      </ActiveNewTaskContext>
+    );
+  }
+
+  const projectScopes = sortHomeProjectScopes({
+    scopes: buildHomeProjectScopes(
+      {
+        projects,
+        environmentId: null,
+        projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
+      },
+      messages,
+    ),
+    threads,
+    pendingTasks: [],
+    projectSortOrder: "updated_at",
   });
   const branchesLoading = branchState.isPending && branchState.data === null;
   const allBranchRefs = branchState.refs;
@@ -688,12 +715,6 @@ function ActiveNewTaskFlowProvider(
     });
   };
 
-  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
-  const prepareTriage = usePrepareTriage();
-  const [switchingToEnvironmentId, setSwitchingToEnvironmentId] = useState<EnvironmentId | null>(
-    null,
-  );
-  const latestSwitchRef = useRef<object | null>(null);
   const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
     if (environmentId === selectedEnvironmentId) {
       latestSwitchRef.current = null;

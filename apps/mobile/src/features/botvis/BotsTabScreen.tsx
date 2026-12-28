@@ -41,6 +41,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells, environmentThreads } from "../../state/threads";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import type { WorkspaceListHeaderProps } from "../layout/workspace/WorkspaceListHeader.types";
@@ -82,11 +83,15 @@ import { DemoConversationModal } from "./DemoConversationModal";
 import { DemoFirstUseHero } from "./DemoFirstUseHero";
 import { DemoModeBanner } from "./DemoModeBanner";
 import { HostConnectionState } from "./HostConnectionState";
-import { useMobileSessionCenter } from "./useMobileSessionCenter";
+import { resolveMobileSidebarViewPlacement } from "./sidebarAppearance.logic";
 import {
-  sessionCenterShortcuts,
-  sessionCenterLabels,
+  getPersistedMobileSessionCenterState,
+  setPersistedMobileSessionCenterState,
+  useMobileSessionCenter,
+} from "./useMobileSessionCenter";
+import {
   resolveSessionCenterDisplayMode,
+  type SessionCenterStatusFilter,
 } from "@t3tools/client-runtime/state/session-center";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
@@ -1186,16 +1191,35 @@ export function BotsTabScreen(
     });
   });
   const selectDetail = useSelectWorkspaceDetail();
+  const selectTab = useSelectWorkspaceTab();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
   const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
-  const shortcutLabels = sessionCenterLabels(t);
+  const showBottomTabs = resolveMobileSidebarViewPlacement(syncedAppearance).showBottomBar;
   const effectiveSessionCenterMode = resolveSessionCenterDisplayMode({
     sessionCenterMode: syncedAppearance.sessionCenterMode,
     recentSessionsEnabled: syncedAppearance.recentSessionsEnabled,
   });
+  const openSessionsTabWithFilter = (statusFilter: SessionCenterStatusFilter) => {
+    void Haptics.selectionAsync().catch(() => {});
+    if (showBottomTabs && workspace) {
+      setPersistedMobileSessionCenterState({
+        ...getPersistedMobileSessionCenterState(),
+        statusFilter,
+        groupingMode: "recent",
+        historyMode: false,
+        sourceFilter: "all",
+      });
+      selectTab("threads");
+      return;
+    }
+    (navigation as any).navigate("SessionCenter", {
+      initialStatusFilter: statusFilter,
+      initialGroupingMode: "recent",
+    });
+  };
   const unreadFilterOnly = useBotvisUnreadFilterOnly();
   const homeVisible = useHomeRouteVisible();
   const sessionCenterModel = useMobileSessionCenter({
@@ -1935,12 +1959,6 @@ export function BotsTabScreen(
                         onPress={() => (navigation as any).navigate("BotStore")}
                       />
                       <ActionPillButton
-                        icon="bubble.left.and.bubble.right"
-                        accessibilityLabel={t("Session Center", "会话中心")}
-                        label={t("Sessions", "会话中心")}
-                        onPress={() => (navigation as any).navigate("SessionCenter")}
-                      />
-                      <ActionPillButton
                         icon="folder.badge.plus"
                         accessibilityLabel={t("New Group", "新建分组")}
                         label={t("Group", "分组")}
@@ -1958,42 +1976,6 @@ export function BotsTabScreen(
                     </View>
                   </View>
 
-                  {effectiveSessionCenterMode === "status_bar" ? (
-                    <View className="flex-row gap-1.5 px-4 pb-2">
-                      {sessionCenterShortcuts.map((id) => (
-                        <Pressable
-                          key={id}
-                          accessibilityRole="button"
-                          style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
-                          className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-card active:bg-subtle"
-                          onPress={() =>
-                            navigation.dispatch(
-                              StackActions.push("SessionCenter", {
-                                initialGroupingMode: id,
-                                initialStatusFilter: "all",
-                                initialHistoryMode: false,
-                              }),
-                            )
-                          }
-                        >
-                          <SymbolView
-                            name={
-                              id === "recent"
-                                ? "clock"
-                                : id === "project"
-                                  ? "folder"
-                                  : "calendar.badge.clock"
-                            }
-                            size={16}
-                            tintColorClassName="accent-icon"
-                          />
-                          <Text textRole="footnote" className="font-t3-medium text-foreground">
-                            {shortcutLabels[id]}
-                          </Text>
-                        </Pressable>
-                      ))}
-                    </View>
-                  ) : null}
                   {/* Dynamic reminder strip (status_bar mode) or inline card (inline mode); hidden mode hides only this row */}
                   {effectiveSessionCenterMode === "status_bar" &&
                   (sessionCenterModel.counts.attentionCount > 0 ||
@@ -2003,12 +1985,7 @@ export function BotsTabScreen(
                       {sessionCenterModel.counts.attentionCount > 0 ? (
                         <Pressable
                           accessibilityRole="button"
-                          onPress={() =>
-                            (navigation as any).navigate("SessionCenter", {
-                              initialStatusFilter: "attention",
-                              initialGroupingMode: "recent",
-                            })
-                          }
+                          onPress={() => openSessionsTabWithFilter("attention")}
                           style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
                           className="flex-row items-center gap-1.5 rounded-full bg-adaptive-amber-500-a12-a16 px-3 active:opacity-75"
                         >
@@ -2027,12 +2004,7 @@ export function BotsTabScreen(
                       {sessionCenterModel.counts.runningCount > 0 ? (
                         <Pressable
                           accessibilityRole="button"
-                          onPress={() =>
-                            (navigation as any).navigate("SessionCenter", {
-                              initialStatusFilter: "running",
-                              initialGroupingMode: "recent",
-                            })
-                          }
+                          onPress={() => openSessionsTabWithFilter("running")}
                           style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
                           className="flex-row items-center gap-1.5 rounded-full bg-adaptive-sky-500-a12-a16 px-3 active:opacity-75"
                         >
@@ -2051,12 +2023,7 @@ export function BotsTabScreen(
                       {sessionCenterModel.counts.unreadCount > 0 ? (
                         <Pressable
                           accessibilityRole="button"
-                          onPress={() =>
-                            (navigation as any).navigate("SessionCenter", {
-                              initialStatusFilter: "unread",
-                              initialGroupingMode: "recent",
-                            })
-                          }
+                          onPress={() => openSessionsTabWithFilter("unread")}
                           style={{ minHeight: Platform.OS === "android" ? 40 : 36 }}
                           className="flex-row items-center gap-1.5 rounded-full bg-adaptive-emerald-500-a12-a16 px-3 active:opacity-75"
                         >
@@ -2076,11 +2043,7 @@ export function BotsTabScreen(
                   ) : effectiveSessionCenterMode === "inline" ? (
                     <Pressable
                       accessibilityRole="button"
-                      onPress={() =>
-                        (navigation as any).navigate("SessionCenter", {
-                          initialGroupingMode: "recent",
-                        })
-                      }
+                      onPress={() => openSessionsTabWithFilter("all")}
                       style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
                       className="mx-3.5 mb-2 flex-row items-center justify-between rounded-2xl border border-border-subtle bg-card px-3.5 active:opacity-75"
                     >

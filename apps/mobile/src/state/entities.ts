@@ -39,6 +39,9 @@ import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { environmentThreadDetails, environmentThreadShells } from "./threads";
 
+const EMPTY_PROJECTS_ATOM = Atom.make<ReadonlyArray<EnvironmentProject>>(Object.freeze([])).pipe(
+  Atom.withLabel("mobile-projects:empty"),
+);
 const EMPTY_PROJECT_ATOM = Atom.make<EnvironmentProject | null>(null).pipe(
   Atom.withLabel("mobile-project:empty"),
 );
@@ -48,9 +51,15 @@ const EMPTY_THREAD_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null).p
 const EMPTY_SERVER_CONFIG_ATOM = Atom.make<ServerConfig | null>(null).pipe(
   Atom.withLabel("mobile-server-config:empty"),
 );
+const EMPTY_SERVER_CONFIGS_ATOM = Atom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(
+  new Map(),
+).pipe(Atom.withLabel("mobile-server-configs:empty"));
 const EMPTY_THREAD_ATOM = Atom.make<EnvironmentThread | null>(null).pipe(
   Atom.withLabel("mobile-thread:empty"),
 );
+const EMPTY_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
+  Object.freeze([]),
+).pipe(Atom.withLabel("mobile-thread-shells:empty"));
 const EMPTY_VISIBLE_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
   Object.freeze([]),
 ).pipe(Atom.withLabel("mobile-visible-thread-shells:empty"));
@@ -196,12 +205,14 @@ export function waitForProject(
   });
 }
 
-export function useProjects(): ReadonlyArray<EnvironmentProject> {
-  return useAtomValue(environmentProjects.projectsAtom);
+export function useProjects(enabled = true): ReadonlyArray<EnvironmentProject> {
+  return useAtomValue(enabled ? environmentProjects.projectsAtom : EMPTY_PROJECTS_ATOM);
 }
 
-export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
-  return useAtomValue(environmentThreadShells.threadShellsAtom);
+export function useThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(
+    enabled ? environmentThreadShells.threadShellsAtom : EMPTY_THREAD_SHELLS_ATOM,
+  );
 }
 
 /** Thread shells minus those the tag filter hides, for lists that show threads to the user. */
@@ -323,8 +334,8 @@ export function useEnvironmentPreviewTunnelOff(environmentId: EnvironmentId | nu
   return config !== null && !allowsPreviewTunnel(config);
 }
 
-export function useServerConfigs(): ReadonlyMap<EnvironmentId, ServerConfig> {
-  return useAtomValue(environmentServerConfigsAtom);
+export function useServerConfigs(enabled = true): ReadonlyMap<EnvironmentId, ServerConfig> {
+  return useAtomValue(enabled ? environmentServerConfigsAtom : EMPTY_SERVER_CONFIGS_ATOM);
 }
 
 const selectReportedModelSelection = (thread: EnvironmentThread | null) =>

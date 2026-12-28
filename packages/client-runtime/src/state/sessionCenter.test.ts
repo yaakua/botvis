@@ -5,6 +5,8 @@ import {
   buildLatestBotConversationIdMap,
   buildPaginationRange,
   buildRecentSessionCenterSections,
+  buildSessionCenterMarkReadPlan,
+  buildSessionCenterOpenItemReadPlan,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
   computeSessionCenterCounts,
@@ -247,10 +249,12 @@ describe("sessionCenter", () => {
       ...byProject.projectBuckets.flatMap((b) => b.items.map((i) => i.id)),
       ...byProject.crossProjectItems.map((i) => i.id),
       ...byProject.noProjectItems.map((i) => i.id),
+      ...byProject.unlinkedBotItems.map((i) => i.id),
     ];
     expect(projectIds.sort()).toEqual(items.map((i) => i.id).sort());
     expect(byProject.crossProjectItems.map((i) => i.id)).toEqual(["sched:env-mac:occ-1"]);
-    expect(byProject.noProjectItems.map((i) => i.id)).toEqual(["task:env-mac:clip"]);
+    expect(byProject.noProjectItems).toHaveLength(0);
+    expect(byProject.unlinkedBotItems.map((i) => i.id)).toEqual(["task:env-mac:clip"]);
 
     // Cross-project item matches searching any linked project name.
     expect(filterSessionCenterItems(items, { query: "botvis-sub2api" }).map((i) => i.id)).toContain(
@@ -644,6 +648,18 @@ describe("sessionCenter", () => {
         botName: "视频制作",
         lastActivityAt: "2026-12-27T12:05:00.000Z",
       }),
+      makeItem({
+        id: "thread:env-mac:scratch-idle",
+        ownerKind: "project",
+        status: "idle",
+        lastActivityAt: "2026-12-27T12:50:00.000Z",
+      }),
+      makeItem({
+        id: "thread:env-mac:scratch-unread",
+        ownerKind: "project",
+        status: "unread",
+        lastActivityAt: "2026-12-27T12:00:00.000Z",
+      }),
     ];
 
     const byProject = groupSessionCenterByProject({
@@ -666,6 +682,10 @@ describe("sessionCenter", () => {
       "conv:cross-idle",
     ]);
     expect(byProject.noProjectItems.map((item) => item.id)).toEqual([
+      "thread:env-mac:scratch-unread",
+      "thread:env-mac:scratch-idle",
+    ]);
+    expect(byProject.unlinkedBotItems.map((item) => item.id)).toEqual([
       "conv:direct-attention",
       "conv:direct-idle",
     ]);
@@ -875,6 +895,27 @@ describe("sessionCenter", () => {
     );
     expect(archivedOnly.items.map((i) => i.id)).toEqual(["conv:archived"]);
 
+    const scopedItems: SessionCenterItem[] = [
+      ...items,
+      makeItem({
+        id: "sched:cross",
+        isCrossProject: true,
+        linkedProjectKeys: ["env-mac:p-web", "env-mac:p-sub"],
+        lastActivityAt: "2026-12-27T11:40:00.000Z",
+      }),
+      makeItem({
+        id: "thread:scratch",
+        ownerKind: "project",
+        lastActivityAt: "2026-12-27T11:30:00.000Z",
+      }),
+    ];
+    expect(
+      queryAllSessionsPage(scopedItems, { projectScope: "cross", nowMs }).items.map((i) => i.id),
+    ).toEqual(["sched:cross"]);
+    expect(
+      queryAllSessionsPage(scopedItems, { projectScope: "none", nowMs }).items.map((i) => i.id),
+    ).toEqual(["thread:scratch"]);
+
     const pageOutOfRange = queryAllSessionsPage(
       items,
       { archiveMode: "active", nowMs },
@@ -969,5 +1010,232 @@ describe("sessionCenter", () => {
         isLatestBotConversation: true,
       }),
     ).toBe(false);
+  });
+
+  it("builds a unified mark-read plan covering standalone inbox tasks, bot chats, project threads, and schedule runs", () => {
+    const now = "2026-12-28T00:15:00.000Z";
+    const plan = buildSessionCenterMarkReadPlan(
+      [
+        makeItem({
+          id: "task:env-mac:task-1",
+          sourceKind: "task",
+          ownerKind: "task",
+          status: "unread",
+          hasChatSession: false,
+          environmentId: "env-mac",
+          botId: "bot-ops",
+          taskId: "task-1",
+          lastActivityAt: "2026-12-28T00:10:00.000Z",
+        }),
+        makeItem({
+          id: "task:env-mac:task-2",
+          sourceKind: "task",
+          ownerKind: "task",
+          status: "unread",
+          hasChatSession: false,
+          environmentId: "env-mac",
+          botId: "bot-ops",
+          taskId: "task-2",
+          lastActivityAt: "2026-12-28T00:20:00.000Z", // slightly ahead of local clock
+        }),
+        makeItem({
+          id: "conv:conv-1",
+          sourceKind: "chat",
+          ownerKind: "bot",
+          status: "unread",
+          environmentId: "env-mac",
+          botId: "bot-ops",
+          conversationId: "conv-1",
+          threadId: "botvis:conv:conv-1",
+          lastActivityAt: "2026-12-28T00:12:00.000Z",
+        }),
+        makeItem({
+          id: "thread:env-mac:thread-1",
+          sourceKind: "chat",
+          ownerKind: "project",
+          status: "unread",
+          environmentId: "env-mac",
+          threadId: "thread-1",
+          lastActivityAt: "2026-12-28T00:11:00.000Z",
+        }),
+        makeItem({
+          id: "sched:env-mac:occ-1",
+          sourceKind: "schedule",
+          ownerKind: "schedule",
+          status: "unread",
+          environmentId: "env-mac",
+          botId: "bot-sched",
+          threadId: "botvis:conv:conv_sched_1",
+          occurrenceId: "occ-1",
+          taskId: "task-root-1",
+          startedAt: "2026-12-28T00:05:00.000Z",
+          scheduledAt: "2026-12-28T00:00:00.000Z",
+          lastActivityAt: "2026-12-28T00:08:00.000Z",
+        }),
+        // Must be excluded: attention, silent unread, running, idle
+        makeItem({
+          id: "task:env-mac:task-attention",
+          sourceKind: "task",
+          ownerKind: "task",
+          status: "attention",
+          taskId: "task-attention",
+        }),
+        makeItem({
+          id: "conv:silent-unread",
+          status: "unread",
+          isSilent: true,
+          botId: "bot-silent",
+          taskId: "task-silent",
+        }),
+        makeItem({
+          id: "thread:env-mac:running",
+          status: "running",
+          threadId: "thread-running",
+        }),
+      ],
+      { now },
+    );
+
+    expect(plan.itemIds).toEqual([
+      "task:env-mac:task-1",
+      "task:env-mac:task-2",
+      "conv:conv-1",
+      "thread:env-mac:thread-1",
+      "sched:env-mac:occ-1",
+    ]);
+    expect(plan.readAt).toBe("2026-12-28T00:20:00.000Z");
+    expect(plan.taskIds).toEqual(["task-1", "task-2", "task-root-1"]);
+    expect(plan.botReads).toEqual([
+      { botId: "bot-ops", readAt: "2026-12-28T00:20:00.000Z" },
+      { botId: "bot-sched", readAt: now },
+    ]);
+    expect(plan.threadVisits).toEqual([
+      {
+        environmentId: "env-mac",
+        threadId: "botvis:conv:conv-1",
+        visitedAt: now,
+        syncServer: false,
+      },
+      {
+        environmentId: "env-mac",
+        threadId: "thread-1",
+        visitedAt: now,
+        syncServer: true,
+      },
+      {
+        environmentId: "env-mac",
+        threadId: "botvis:conv:conv_sched_1",
+        visitedAt: now,
+        syncServer: true,
+      },
+    ]);
+    expect(plan.occurrenceReads).toEqual([
+      {
+        occurrenceId: "occ-1",
+        readAt: now,
+        startedAt: "2026-12-28T00:05:00.000Z",
+        scheduledAt: "2026-12-28T00:00:00.000Z",
+      },
+    ]);
+    expect(plan.scheduleRunReads).toEqual([
+      {
+        key: "occ:occ-1",
+        occurrenceId: "occ-1",
+        readAt: now,
+        startedAt: "2026-12-28T00:05:00.000Z",
+        scheduledAt: "2026-12-28T00:00:00.000Z",
+      },
+    ]);
+  });
+
+  it("builds a single-item open read plan for project threads, linked tasks, failed schedules, and host runs", () => {
+    const now = "2026-12-28T00:16:00.000Z";
+
+    // Unread project thread with linked task syncs both server thread visit and task read.
+    const threadPlan = buildSessionCenterOpenItemReadPlan(
+      makeItem({
+        id: "thread:env-mac:thr-1",
+        sourceKind: "task",
+        ownerKind: "task",
+        status: "unread",
+        environmentId: "env-mac",
+        threadId: "thr-1",
+        taskId: "task-linked-1",
+        botId: "bot-dev",
+        lastActivityAt: "2026-12-28T00:10:00.000Z",
+      }),
+      { now },
+    );
+    expect(threadPlan.threadVisits).toEqual([
+      { environmentId: "env-mac", threadId: "thr-1", visitedAt: now, syncServer: true },
+    ]);
+    expect(threadPlan.taskIds).toEqual(["task-linked-1"]);
+    // Standalone/thread task without a Bot conversation does not mark unrelated Bot chats read.
+    expect(threadPlan.botReads).toEqual([]);
+
+    // Unread Bot conversation includes conversationId on botRead and syncs server thread visit.
+    const botConvPlan = buildSessionCenterOpenItemReadPlan(
+      makeItem({
+        id: "conv:conv-9",
+        sourceKind: "chat",
+        ownerKind: "bot",
+        status: "unread",
+        environmentId: "env-mac",
+        botId: "bot-ops",
+        conversationId: "conv-9",
+        threadId: "botvis:conv:conv-9",
+        lastActivityAt: "2026-12-28T00:12:00.000Z",
+      }),
+      { now },
+    );
+    expect(botConvPlan.botReads).toEqual([
+      { botId: "bot-ops", readAt: now, conversationId: "conv-9" },
+    ]);
+    expect(botConvPlan.threadVisits).toEqual([
+      {
+        environmentId: "env-mac",
+        threadId: "botvis:conv:conv-9",
+        visitedAt: now,
+        syncServer: true,
+      },
+    ]);
+
+    // Failed host scheduled run (attention, no occurrenceId) still produces scheduleRunReads + threadVisits.
+    const hostSchedulePlan = buildSessionCenterOpenItemReadPlan(
+      makeItem({
+        id: "sched:env-mac:host-thread:thr-sched",
+        sourceKind: "schedule",
+        ownerKind: "schedule",
+        status: "attention",
+        environmentId: "env-mac",
+        threadId: "thr-sched",
+        occurrenceId: null,
+        scheduleRunKey: "host-thread:thr-sched",
+        startedAt: "2026-12-28T00:05:00.000Z",
+        scheduledAt: "2026-12-28T00:05:00.000Z",
+        lastActivityAt: "2026-12-28T00:06:00.000Z",
+      }),
+      { now },
+    );
+    expect(hostSchedulePlan.scheduleRunReads).toEqual([
+      {
+        key: "host-thread:thr-sched",
+        occurrenceId: null,
+        readAt: now,
+        startedAt: "2026-12-28T00:05:00.000Z",
+        scheduledAt: "2026-12-28T00:05:00.000Z",
+      },
+    ]);
+    expect(hostSchedulePlan.threadVisits).toEqual([
+      { environmentId: "env-mac", threadId: "thr-sched", visitedAt: now, syncServer: true },
+    ]);
+
+    // Running or idle items produce an empty open plan so live completions are not stamped prematurely.
+    expect(
+      buildSessionCenterOpenItemReadPlan(
+        makeItem({ id: "thread:env-mac:thr-run", status: "running", threadId: "thr-run" }),
+        { now },
+      ).itemIds,
+    ).toEqual([]);
   });
 });

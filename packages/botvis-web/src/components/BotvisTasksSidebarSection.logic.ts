@@ -119,6 +119,7 @@ export interface SidebarTaskRunItem {
   readonly botId: string | null;
   readonly botName: string | null;
   readonly botAvatar: string | null;
+  readonly projectId?: string | null | undefined;
   readonly status: ScheduleOccurrenceStatus;
   readonly needsApproval: boolean;
   readonly needsInput: boolean;
@@ -499,6 +500,7 @@ export function buildSidebarTasksModel(input: {
           botId: bot?.id ?? null,
           botName: bot?.name ?? null,
           botAvatar: bot?.avatar ?? null,
+          projectId: hostTask.projectId ?? null,
           status,
           needsApproval,
           needsInput,
@@ -552,6 +554,7 @@ export function buildSidebarTasksModel(input: {
         botId: bot?.id ?? null,
         botName: bot?.name ?? null,
         botAvatar: bot?.avatar ?? null,
+        projectId: hostTask.projectId ?? null,
         status: fallbackStatus,
         needsApproval: false,
         needsInput: false,

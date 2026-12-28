@@ -156,7 +156,7 @@ function sidebarTimeRangeShortLabel(
     case "7d":
       return t("7d", "近7天");
     case "all":
-      return t("All", "全部");
+      return t("All time", "全部时间");
   }
 }
 
@@ -784,6 +784,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
             pane="sidebar"
             showPendingDivider={item.showPendingDivider}
+            showTrailingDivider={item.showTrailingDivider}
+            groupedSurfacePosition={item.groupedSurfacePosition}
             onSelectPendingTask={props.onOpenPendingTask}
             onDeletePendingTask={confirmDeletePendingTask}
             fullSwipeWidth={isGroupedMode ? groupedSwipeWidth : props.width - 20}
@@ -792,7 +794,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
-        return isGroupedMode ? <View className="pl-2.5">{pendingRow}</View> : pendingRow;
+        return pendingRow;
       }
       case "v2-thread": {
         const thread = item.item.thread;
@@ -811,6 +813,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             snoozePresetMinute={item.snoozePresetMinute ?? ""}
             snoozeWakeLabelText={item.snoozeWakeLabelText}
             timeLabel={item.timeLabel}
+            showTrailingDivider={item.showTrailingDivider}
+            groupedSurfacePosition={item.groupedSurfacePosition}
             project={isGroupedMode ? null : (projectByKey.get(scopeKey) ?? null)}
             bot={threadBot}
             providerInstance={resolveProviderInstance(thread)}
@@ -874,7 +878,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             simultaneousSwipeGesture={sidebarScrollGesture}
           />
         );
-        return isGroupedMode ? <View className="pl-2.5">{threadRow}</View> : threadRow;
+        return threadRow;
       }
       case "v2-working-shelf":
         return (

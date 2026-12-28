@@ -703,8 +703,14 @@ export function materializeGroupedSessionList(
 
     for (let index = 0; index < rowEntries.length; index += 1) {
       const entry = rowEntries[index]!;
-      const showTrailingDivider = index < rowEntries.length - 1;
-      items.push(showTrailingDivider ? { ...entry, showTrailingDivider } : entry);
+      const isLastRow = index === rowEntries.length - 1;
+      const showTrailingDivider = !isLastRow;
+      const groupedSurfacePosition = isLastRow && hiddenIdleCount === 0 ? "bottom" : "middle";
+      items.push({
+        ...entry,
+        showTrailingDivider,
+        groupedSurfacePosition,
+      });
     }
 
     if (hiddenIdleCount > 0) {

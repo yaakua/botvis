@@ -15,10 +15,13 @@ import {
 } from "@t3tools/client-runtime/state/workspace-badges";
 import {
   buildLatestBotConversationIdMap,
+  buildSessionCenterMarkReadPlan,
+  buildSessionCenterOpenItemReadPlan,
   computeSessionCenterCounts,
   isSessionCenterBotConversationUnread,
   resolveSessionIdentity,
   type SessionCenterItem,
+  type SessionCenterMarkReadPlan,
   type SessionCenterParentTaskMeta,
   type SessionCenterProjectLike,
   type SessionCenterStatusKind,
@@ -45,6 +48,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import {
   bumpBotvisEventVersion,
   markBotvisBotReadOptimistic,
+  markBotvisInboxTasksReadOptimistic,
   openBotvisHostScheduleDrawer,
   openBotvisScheduleDrawer,
   openBotvisTaskDrawer,
@@ -64,7 +68,7 @@ import { isScheduleChildConversationId } from "../hubSelection.ts";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { isThreadStatusRunning, isThreadStatusWaiting } from "./botLiveStatus.logic.ts";
-import { isBotCompletionUnread, resolveMarkReadTimestamp } from "./BotvisSidebarSection.logic.ts";
+import { isBotCompletionUnread } from "./BotvisSidebarSection.logic.ts";
 import {
   buildSidebarTasksModel,
   type SidebarTaskRunItem,
@@ -784,10 +788,21 @@ export function useSessionCenterModel() {
     for (const run of taskRunsModel.allRuns) {
       const envId = run.environmentId ?? activeEnvironmentId;
       const schedule = run.source === "botvis" ? scheduleById.get(run.scheduleId) : undefined;
+      const hostProjectKey =
+        run.projectId && envId && projectEntryByKey.has(`${envId}:${run.projectId}`)
+          ? `${envId}:${run.projectId}`
+          : run.projectId
+            ? (projectEntryByBotvisId.get(run.projectId)?.projectKey ?? null)
+            : null;
       const rawProjectIds = schedule?.targetProjectIds ?? [];
-      const linkedKeys = rawProjectIds
-        .map((pid) => projectEntryByBotvisId.get(pid)?.projectKey)
-        .filter((k): k is string => Boolean(k));
+      const linkedKeys = Array.from(
+        new Set([
+          ...(hostProjectKey ? [hostProjectKey] : []),
+          ...rawProjectIds
+            .map((pid) => projectEntryByBotvisId.get(pid)?.projectKey)
+            .filter((k): k is string => Boolean(k)),
+        ]),
+      );
       const linkedNames = linkedKeys
         .map((k) => projectEntryByKey.get(k)?.name)
         .filter((n): n is string => Boolean(n));
@@ -850,6 +865,7 @@ export function useSessionCenterModel() {
         scheduleId: run.scheduleId,
         scheduleName: run.scheduleName,
         occurrenceId: run.occurrenceId,
+        scheduleRunKey: run.key,
         startedAt: run.startedAt ?? run.scheduledAt,
         scheduledAt: run.scheduledAt,
         lastActivityAt: activityAt,
@@ -907,11 +923,63 @@ export function useSessionCenterModel() {
     return map;
   }, [taskRunsModel.allRuns]);
 
+  const applySessionReadPlan = useCallback(
+    (plan: SessionCenterMarkReadPlan) => {
+      const uiState = useUiStateStore.getState();
+
+      for (const visit of plan.threadVisits) {
+        const scopedKey = `${visit.environmentId}:${visit.threadId}`;
+        uiState.markThreadVisited(scopedKey, visit.visitedAt);
+        if (visit.syncServer) {
+          void visitThreadMutation({
+            environmentId: visit.environmentId as EnvironmentId,
+            input: {
+              threadId: ThreadId.make(visit.threadId),
+              visitedAt: visit.visitedAt,
+            },
+          });
+        }
+      }
+
+      for (const runRead of plan.scheduleRunReads) {
+        const run =
+          runByOccurrenceKey.get(runRead.key) ??
+          (runRead.occurrenceId ? runByOccurrenceKey.get(runRead.occurrenceId) : undefined);
+        const key = run?.key ?? runRead.key;
+        setTaskRunReadOverride(key, { mode: "read", readAt: runRead.readAt });
+      }
+
+      for (const botRead of plan.botReads) {
+        markBotvisBotReadOptimistic(botRead.botId, botRead.readAt);
+        void api
+          .markBotRead(botRead.botId, {
+            readAt: botRead.readAt,
+            ...(botRead.conversationId ? { conversationId: botRead.conversationId } : {}),
+          })
+          .catch(() => {});
+      }
+
+      if (plan.taskIds.length > 0) {
+        markBotvisInboxTasksReadOptimistic(plan.taskIds, plan.readAt);
+        void api
+          .markTasksRead(plan.taskIds)
+          .then(() => {
+            bumpBotvisEventVersion();
+          })
+          .catch(() => {});
+      }
+    },
+    [api, runByOccurrenceKey, visitThreadMutation],
+  );
+
   const selectItem = useCallback(
     async (item: SessionCenterItem): Promise<boolean> => {
-      if (item.status === "unread" || item.status === "running") {
-        retainJustReadSession(item.id);
-      }
+      const openReadPlan = buildSessionCenterOpenItemReadPlan(item);
+      const retainIfTracked = () => {
+        if (item.status === "unread" || item.status === "running") {
+          retainJustReadSession(item.id);
+        }
+      };
 
       try {
         if (item.sourceKind === "schedule" && item.occurrenceId) {
@@ -942,23 +1010,14 @@ export function useSessionCenterModel() {
           } else if (item.scheduleId) {
             openBotvisScheduleDrawer(item.scheduleId);
           }
-          if (run && item.status === "unread") {
-            setTaskRunReadOverride(run.key, {
-              mode: "read",
-              readAt: resolveMarkReadTimestamp(getTaskRunActivityAt(run)),
-            });
-          }
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan);
           return true;
         }
 
         if (item.conversationId && item.botId) {
-          const readAt = resolveMarkReadTimestamp(item.lastActivityAt);
-          if (item.status === "unread") {
-            markBotvisBotReadOptimistic(item.botId, readAt);
-            void api
-              .markBotRead(item.botId, { readAt, conversationId: item.conversationId })
-              .catch(() => {});
-          }
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan);
           setBotvisDraftConversation(item.botId, false);
           selectBotvisBot(item.botId);
           selectBotvisConversation(item.botId, item.conversationId);
@@ -971,18 +1030,8 @@ export function useSessionCenterModel() {
         }
 
         if (item.threadId && item.environmentId) {
-          const scopedKey = `${item.environmentId}:${item.threadId}`;
-          if (item.status === "unread") {
-            const visitedAt = resolveMarkReadTimestamp(item.lastActivityAt);
-            useUiStateStore.getState().markThreadVisited(scopedKey, visitedAt);
-            void visitThreadMutation({
-              environmentId: item.environmentId as EnvironmentId,
-              input: {
-                threadId: ThreadId.make(item.threadId),
-                visitedAt,
-              },
-            });
-          }
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan);
           await navigate({
             to: "/$environmentId/$threadId",
             params: {
@@ -994,11 +1043,15 @@ export function useSessionCenterModel() {
         }
 
         if (item.taskId) {
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan);
           openBotvisTaskDrawer(item.taskId);
           return true;
         }
 
         if (item.scheduleId) {
+          retainIfTracked();
+          applySessionReadPlan(openReadPlan);
           openBotvisScheduleDrawer(item.scheduleId);
           return true;
         }
@@ -1015,57 +1068,17 @@ export function useSessionCenterModel() {
         return false;
       }
     },
-    [api, navigate, pathname, runByOccurrenceKey, t, visitThreadMutation],
+    [api, applySessionReadPlan, navigate, pathname, runByOccurrenceKey, t],
   );
 
   const markAllUnreadRead = useCallback((): number => {
-    const unreadItems = items.filter((item) => item.status === "unread" && !item.isSilent);
-    if (unreadItems.length === 0) return 0;
+    const plan = buildSessionCenterMarkReadPlan(items);
+    if (plan.itemIds.length === 0) return 0;
 
-    retainJustReadSessions(unreadItems.map((item) => item.id));
-    const uiState = useUiStateStore.getState();
-    const botReads = new Map<string, string>();
-    const taskIds: string[] = [];
-
-    for (const item of unreadItems) {
-      const readAt = resolveMarkReadTimestamp(item.lastActivityAt);
-      if (item.botId) {
-        const prev = botReads.get(item.botId);
-        if (!prev || readAt > prev) botReads.set(item.botId, readAt);
-      }
-      if (item.threadId && item.environmentId) {
-        const scopedKey = `${item.environmentId}:${item.threadId}`;
-        uiState.markThreadVisited(scopedKey, readAt);
-        if (!item.threadId.startsWith("botvis:conv:") || item.occurrenceId !== null) {
-          void visitThreadMutation({
-            environmentId: item.environmentId as EnvironmentId,
-            input: {
-              threadId: ThreadId.make(item.threadId),
-              visitedAt: readAt,
-            },
-          });
-        }
-      }
-      if (item.occurrenceId) {
-        const run = runByOccurrenceKey.get(item.occurrenceId);
-        if (run) {
-          setTaskRunReadOverride(run.key, { mode: "read", readAt });
-        }
-      }
-      if (item.taskId) {
-        taskIds.push(item.taskId);
-      }
-    }
-
-    for (const [botId, readAt] of botReads) {
-      markBotvisBotReadOptimistic(botId, readAt);
-      void api.markBotRead(botId, { readAt }).catch(() => {});
-    }
-    if (taskIds.length > 0) {
-      void api.markTasksRead(taskIds).catch(() => {});
-    }
-    return unreadItems.length;
-  }, [api, items, runByOccurrenceKey, visitThreadMutation]);
+    retainJustReadSessions(plan.itemIds);
+    applySessionReadPlan(plan);
+    return plan.itemIds.length;
+  }, [applySessionReadPlan, items]);
 
   const newProjectSession = useCallback(
     async (project: SessionCenterProjectEntry): Promise<boolean> => {

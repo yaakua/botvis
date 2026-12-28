@@ -61,6 +61,7 @@ export interface SessionCenterItem {
   readonly scheduleId: string | null;
   readonly scheduleName: string | null;
   readonly occurrenceId: string | null;
+  readonly scheduleRunKey?: string | null | undefined;
   readonly startedAt: string | null;
   readonly scheduledAt: string | null;
   readonly lastActivityAt: string;
@@ -711,14 +712,18 @@ export interface SessionCenterProjectGroupingResult<
 > {
   readonly projectBuckets: ReadonlyArray<SessionCenterProjectBucket<TProject>>;
   readonly crossProjectItems: ReadonlyArray<SessionCenterItem>;
+  /** Projectless sessions not owned by a Bot (e.g. direct scratch chats or unowned tasks). */
   readonly noProjectItems: ReadonlyArray<SessionCenterItem>;
+  /** Bot-owned sessions/tasks/schedules without a linked project (belongs in the By Bot view). */
+  readonly unlinkedBotItems: ReadonlyArray<SessionCenterItem>;
   readonly emptyProjects: ReadonlyArray<TProject>;
   readonly duplicateTitleKeys: ReadonlySet<string>;
 }
 
 /**
  * Guarantees every item in `items` appears in exactly ONE bucket:
- * either a single matching project bucket, `crossProjectItems`, or `noProjectItems`.
+ * a single matching project bucket, `crossProjectItems`, `noProjectItems` (direct projectless),
+ * or `unlinkedBotItems` (Bot-owned sessions with no linked project).
  */
 export function groupSessionCenterByProject<TProject extends SessionCenterProjectLike>(input: {
   readonly items: ReadonlyArray<SessionCenterItem>;
@@ -754,6 +759,7 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
   const itemsByProjectKey = new Map<string, SessionCenterItem[]>();
   const crossProjectItems: SessionCenterItem[] = [];
   const noProjectItems: SessionCenterItem[] = [];
+  const unlinkedBotItems: SessionCenterItem[] = [];
 
   for (const item of items) {
     if (item.isCrossProject || item.linkedProjectKeys.length > 1) {
@@ -770,7 +776,11 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
       }
       continue;
     }
-    noProjectItems.push(item);
+    if (item.botId) {
+      unlinkedBotItems.push(item);
+    } else {
+      noProjectItems.push(item);
+    }
   }
 
   const projectBuckets: SessionCenterProjectBucket<TProject>[] = [];
@@ -811,11 +821,13 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
 
   crossProjectItems.sort(sortByStatusThenActivityDesc);
   noProjectItems.sort(sortByStatusThenActivityDesc);
+  unlinkedBotItems.sort(sortByStatusThenActivityDesc);
 
   return {
     projectBuckets,
     crossProjectItems,
     noProjectItems,
+    unlinkedBotItems,
     emptyProjects,
     duplicateTitleKeys,
   };
@@ -1297,6 +1309,7 @@ export function foldScheduleRunsForHistory(
 export type AllSessionsStatusFilter = "all" | SessionCenterStatusKind;
 export type AllSessionsSourceFilter = SessionCenterSourceFilter;
 export type AllSessionsOwnerFilter = "all" | SessionCenterOwnerKind;
+export type AllSessionsProjectScope = "all" | "cross" | "none";
 export type AllSessionsTimeRange = "all" | "1d" | "3d" | "7d" | "30d";
 export type AllSessionsSortBy = "activity_desc" | "activity_asc" | "visited_desc" | "title_asc";
 export type AllSessionsArchiveMode = "active" | "all" | "archived";
@@ -1306,6 +1319,7 @@ export interface AllSessionsQueryFilter {
   readonly status?: AllSessionsStatusFilter | undefined;
   readonly source?: AllSessionsSourceFilter | undefined;
   readonly owner?: AllSessionsOwnerFilter | undefined;
+  readonly projectScope?: AllSessionsProjectScope | undefined;
   readonly environmentId?: string | null | undefined;
   readonly projectKey?: string | null | undefined;
   readonly projectId?: string | null | undefined;
@@ -1399,6 +1413,7 @@ export function queryAllSessionsPage<TItem extends SessionCenterItem>(
   const statusFilter: AllSessionsStatusFilter = filter.status ?? "all";
   const sourceFilter: AllSessionsSourceFilter = filter.source ?? "all";
   const ownerFilter: AllSessionsOwnerFilter = filter.owner ?? "all";
+  const projectScope: AllSessionsProjectScope = filter.projectScope ?? "all";
   const environmentId = filter.environmentId?.trim() || null;
   const projectKey = filter.projectKey?.trim() || null;
   const projectId = filter.projectId?.trim() || null;
@@ -1421,6 +1436,13 @@ export function queryAllSessionsPage<TItem extends SessionCenterItem>(
     if (archiveMode === "active" && item.isArchived) continue;
     if (archiveMode === "archived" && !item.isArchived) continue;
     if (environmentId && item.environmentId !== environmentId) continue;
+    if (projectScope === "cross") {
+      if (!item.isCrossProject && item.linkedProjectKeys.length <= 1) continue;
+    } else if (projectScope === "none") {
+      if (item.isCrossProject || item.projectKey !== null || item.linkedProjectKeys.length > 0) {
+        continue;
+      }
+    }
     if (projectKey) {
       const matchesProjectKey =
         item.projectKey === projectKey || item.linkedProjectKeys.includes(projectKey);
@@ -1625,4 +1647,224 @@ export function isSessionCenterBotConversationUnread(input: {
   }
 
   return isLatestBotConversation && input.botCompletionUnread;
+}
+
+export interface SessionCenterMarkReadPlan {
+  readonly itemIds: ReadonlyArray<string>;
+  readonly readAt: string;
+  readonly botReads: ReadonlyArray<{
+    readonly botId: string;
+    readonly readAt: string;
+    readonly conversationId?: string | undefined;
+  }>;
+  readonly threadVisits: ReadonlyArray<{
+    readonly environmentId: string;
+    readonly threadId: string;
+    readonly visitedAt: string;
+    readonly syncServer: boolean;
+  }>;
+  readonly occurrenceReads: ReadonlyArray<{
+    readonly occurrenceId: string;
+    readonly readAt: string;
+    readonly startedAt: string | null;
+    readonly scheduledAt: string | null;
+  }>;
+  readonly scheduleRunReads: ReadonlyArray<{
+    readonly key: string;
+    readonly occurrenceId: string | null;
+    readonly readAt: string;
+    readonly startedAt: string | null;
+    readonly scheduledAt: string | null;
+  }>;
+  readonly taskIds: ReadonlyArray<string>;
+}
+
+function resolveSessionReadAt(
+  lastActivityAt: string | null | undefined,
+  nowIso: string,
+  nowMs: number,
+): string {
+  if (!lastActivityAt) return nowIso;
+  const activityMs = parseMs(lastActivityAt);
+  if (Number.isFinite(activityMs) && activityMs > nowMs) {
+    return lastActivityAt;
+  }
+  return nowIso;
+}
+
+function pickLaterReadAt(a: string, b: string): string {
+  const aMs = parseMs(a);
+  const bMs = parseMs(b);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    return bMs > aMs ? b : a;
+  }
+  return b > a ? b : a;
+}
+
+function buildSessionCenterReadPlanInternal(
+  items: ReadonlyArray<SessionCenterItem>,
+  options: {
+    readonly now?: Date | string | undefined;
+    readonly mode: "bulk_unread" | "open_item";
+  },
+): SessionCenterMarkReadPlan {
+  const fallbackNow = DateTime.nowUnsafe();
+  const nowIso =
+    options.now instanceof Date
+      ? options.now.toISOString()
+      : typeof options.now === "string"
+        ? options.now
+        : DateTime.formatIso(fallbackNow);
+  const parsedNowMs = parseMs(nowIso);
+  const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : DateTime.toEpochMillis(fallbackNow);
+
+  const itemIds: string[] = [];
+  let maxReadAt = nowIso;
+  const botReadById = new Map<
+    string,
+    { readonly readAt: string; readonly conversationId?: string | undefined }
+  >();
+  const threadVisitByKey = new Map<
+    string,
+    {
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly visitedAt: string;
+      readonly syncServer: boolean;
+    }
+  >();
+  const occurrenceReadById = new Map<
+    string,
+    {
+      readonly occurrenceId: string;
+      readonly readAt: string;
+      readonly startedAt: string | null;
+      readonly scheduledAt: string | null;
+    }
+  >();
+  const scheduleRunReadByKey = new Map<
+    string,
+    {
+      readonly key: string;
+      readonly occurrenceId: string | null;
+      readonly readAt: string;
+      readonly startedAt: string | null;
+      readonly scheduledAt: string | null;
+    }
+  >();
+  const taskIdSet = new Set<string>();
+
+  for (const item of items) {
+    if (options.mode === "bulk_unread") {
+      if (item.status !== "unread" || item.isSilent) continue;
+    } else if (item.status !== "unread" && item.status !== "attention") {
+      continue;
+    }
+
+    itemIds.push(item.id);
+    const readAt = resolveSessionReadAt(item.lastActivityAt, nowIso, nowMs);
+    maxReadAt = pickLaterReadAt(maxReadAt, readAt);
+
+    const shouldMarkBot =
+      item.botId !== null &&
+      (options.mode === "bulk_unread" || item.conversationId !== null || item.ownerKind === "bot");
+    if (shouldMarkBot && item.botId) {
+      const prev = botReadById.get(item.botId);
+      const nextReadAt = prev ? pickLaterReadAt(prev.readAt, readAt) : readAt;
+      const conversationId =
+        options.mode === "open_item" ? (item.conversationId ?? prev?.conversationId) : undefined;
+      botReadById.set(item.botId, {
+        readAt: nextReadAt,
+        ...(conversationId ? { conversationId } : {}),
+      });
+    }
+
+    if (item.threadId && item.environmentId) {
+      const scopedKey = `${item.environmentId}:${item.threadId}`;
+      const syncServer =
+        options.mode === "open_item" ||
+        !item.threadId.startsWith("botvis:conv:") ||
+        item.occurrenceId !== null ||
+        !item.botId;
+      const prev = threadVisitByKey.get(scopedKey);
+      threadVisitByKey.set(scopedKey, {
+        environmentId: item.environmentId,
+        threadId: item.threadId,
+        visitedAt: prev ? pickLaterReadAt(prev.visitedAt, readAt) : readAt,
+        syncServer: prev ? prev.syncServer || syncServer : syncServer,
+      });
+    }
+
+    const scheduleRunKey =
+      item.scheduleRunKey ?? (item.occurrenceId ? `occ:${item.occurrenceId}` : null);
+    if (scheduleRunKey) {
+      const prev = scheduleRunReadByKey.get(scheduleRunKey);
+      scheduleRunReadByKey.set(scheduleRunKey, {
+        key: scheduleRunKey,
+        occurrenceId: item.occurrenceId ?? prev?.occurrenceId ?? null,
+        readAt: prev ? pickLaterReadAt(prev.readAt, readAt) : readAt,
+        startedAt: item.startedAt ?? prev?.startedAt ?? null,
+        scheduledAt: item.scheduledAt ?? prev?.scheduledAt ?? null,
+      });
+    }
+
+    if (item.occurrenceId) {
+      const prev = occurrenceReadById.get(item.occurrenceId);
+      occurrenceReadById.set(item.occurrenceId, {
+        occurrenceId: item.occurrenceId,
+        readAt: prev ? pickLaterReadAt(prev.readAt, readAt) : readAt,
+        startedAt: item.startedAt ?? prev?.startedAt ?? null,
+        scheduledAt: item.scheduledAt ?? prev?.scheduledAt ?? null,
+      });
+    }
+
+    if (item.taskId && (item.status === "unread" || item.sourceKind === "schedule")) {
+      taskIdSet.add(item.taskId);
+    }
+  }
+
+  return {
+    itemIds,
+    readAt: maxReadAt,
+    botReads: Array.from(botReadById.entries(), ([botId, entry]) => ({
+      botId,
+      readAt: entry.readAt,
+      ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
+    })),
+    threadVisits: Array.from(threadVisitByKey.values()),
+    occurrenceReads: Array.from(occurrenceReadById.values()),
+    scheduleRunReads: Array.from(scheduleRunReadByKey.values()),
+    taskIds: Array.from(taskIdSet),
+  };
+}
+
+/**
+ * Builds the unified mark-all-unread-as-read plan across Bot conversations, project threads,
+ * scheduled execution runs, and standalone inbox tasks. Shared by PC and mobile so both
+ * clients clear identical unread sources without leaving stale task or thread badges behind.
+ */
+export function buildSessionCenterMarkReadPlan(
+  items: ReadonlyArray<SessionCenterItem>,
+  options?: { readonly now?: Date | string | undefined },
+): SessionCenterMarkReadPlan {
+  return buildSessionCenterReadPlanInternal(items, {
+    now: options?.now,
+    mode: "bulk_unread",
+  });
+}
+
+/**
+ * Builds the read/visit plan when a user opens a single Session Center item (unread or
+ * unseen failure). Ensures project threads, Bot conversations, scheduled runs (both Bot
+ * occurrences and host runs), and linked/standalone inbox tasks clear immediately and
+ * persist to the server across both PC and mobile.
+ */
+export function buildSessionCenterOpenItemReadPlan(
+  item: SessionCenterItem,
+  options?: { readonly now?: Date | string | undefined },
+): SessionCenterMarkReadPlan {
+  return buildSessionCenterReadPlanInternal([item], {
+    now: options?.now,
+    mode: "open_item",
+  });
 }

@@ -241,10 +241,16 @@ describe("groupedSessionList.logic", () => {
       previewIdleLimit: 2,
     });
 
-    const threadIds = result.items
-      .filter((item) => item.type === "v2-thread")
-      .map((item) => item.item.thread.id);
+    const threadItems = result.items.filter((item) => item.type === "v2-thread");
+    const threadIds = threadItems.map((item) => item.item.thread.id);
     expect(threadIds).toEqual(["approval-1", "unread-1", "running-1", "idle-1", "idle-2"]);
+    expect(threadItems.map((item) => item.groupedSurfacePosition)).toEqual([
+      "middle",
+      "middle",
+      "middle",
+      "middle",
+      "middle",
+    ]);
     expect(result.items.at(-1)).toEqual({
       type: "group-show-more",
       key: "group-show-more:env-1:p-main",
@@ -268,11 +274,23 @@ describe("groupedSessionList.logic", () => {
       selectedThreadKey: null,
       previewIdleLimit: 2,
     });
-    expect(
-      expandedResult.items
-        .filter((item) => item.type === "v2-thread")
-        .map((item) => item.item.thread.id),
-    ).toEqual(["approval-1", "unread-1", "running-1", "idle-1", "idle-2", "idle-3"]);
+    const expandedThreads = expandedResult.items.filter((item) => item.type === "v2-thread");
+    expect(expandedThreads.map((item) => item.item.thread.id)).toEqual([
+      "approval-1",
+      "unread-1",
+      "running-1",
+      "idle-1",
+      "idle-2",
+      "idle-3",
+    ]);
+    expect(expandedThreads.map((item) => item.groupedSurfacePosition)).toEqual([
+      "middle",
+      "middle",
+      "middle",
+      "middle",
+      "middle",
+      "bottom",
+    ]);
   });
 
   it("supports manual expand/collapse, searching project/Bot titles, and stable item equality", () => {

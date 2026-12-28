@@ -22,7 +22,6 @@ import {
   useNativeColumnLayoutMetrics,
   useNativeLayoutMetrics,
 } from "../../../native/native-layout-metrics";
-import { HomeRouteScreen } from "../../home/HomeRouteScreen";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
 import { BotsHeaderControls } from "../../botvis/BotsHeaderControls";
@@ -31,6 +30,7 @@ import { openQuickSettingsDrawer, useBotvisMobileAppearance } from "../../botvis
 import { resolveMobileSidebarViewPlacement } from "../../botvis/sidebarAppearance.logic";
 import { BotsTabScreen } from "../../botvis/BotsTabScreen";
 import { SchedulesTabScreen } from "../../botvis/SchedulesTabScreen";
+import { SessionCenterScreen } from "../../botvis/SessionCenterScreen";
 import {
   WorkspaceTabsContext,
   WorkspaceTabsProvider,
@@ -216,7 +216,7 @@ function WorkspaceRootContent() {
           ) : state.selectedTab === "schedules" ? (
             <SchedulesTabScreen />
           ) : (
-            <HomeRouteScreen />
+            <SessionCenterScreen embedded />
           )}
         </SafeAreaInsetsContext>
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (

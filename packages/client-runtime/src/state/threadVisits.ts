@@ -132,10 +132,25 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
 
         const shellUpdatedAtMs = Date.parse(shell.updatedAt);
         if (Number.isNaN(shellUpdatedAtMs)) return;
+        const completedAtMs = shell.latestRun?.completedAt
+          ? Date.parse(shell.latestRun.completedAt)
+          : NaN;
         const wokeAtMs = shell.wokeAt ? Date.parse(shell.wokeAt) : NaN;
-        const wakeIsLatest = wokeAtMs > shellUpdatedAtMs;
-        const visitedAt = wakeIsLatest && shell.wokeAt ? shell.wokeAt : shell.updatedAt;
-        const updatedAtMs = wakeIsLatest ? wokeAtMs : shellUpdatedAtMs;
+        let visitedAt = shell.updatedAt;
+        let updatedAtMs = shellUpdatedAtMs;
+        if (
+          !Number.isNaN(completedAtMs) &&
+          completedAtMs > updatedAtMs &&
+          shell.latestRun?.completedAt
+        ) {
+          visitedAt = shell.latestRun.completedAt;
+          updatedAtMs = completedAtMs;
+        }
+        const wakeIsLatest = !Number.isNaN(wokeAtMs) && wokeAtMs > updatedAtMs;
+        if (wakeIsLatest && shell.wokeAt) {
+          visitedAt = shell.wokeAt;
+          updatedAtMs = wokeAtMs;
+        }
         if (shell.lastVisitedAt === undefined) {
           options.markLocalVisit?.(ref, visitedAt);
           return;
@@ -181,9 +196,6 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         )
           return;
 
-        const completedAtMs = shell.latestRun?.completedAt
-          ? Date.parse(shell.latestRun.completedAt)
-          : NaN;
         const hasUnseenCompletion =
           !Number.isNaN(completedAtMs) &&
           (Number.isNaN(lastVisitedAtMs) || completedAtMs > lastVisitedAtMs);

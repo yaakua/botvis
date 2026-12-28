@@ -21,7 +21,7 @@ import type {
 } from "./SelectableMarkdownText.types";
 import {
   enrichedContextLinkPresentation,
-  enrichedLinkVariantPattern,
+  enrichedLinkVariantGroupPattern,
   enrichedModelReference,
   enrichedSkillReference,
   enrichedThreadLinkPresentation,
@@ -149,31 +149,51 @@ export function useEnrichedLinkVariants(
       ),
     [links, textStyle, theme],
   );
-  const linkVariants = useMemo<MarkdownStyle["linkVariants"]>(
-    () =>
-      Object.fromEntries(
-        [...links].map(([url, link]) => {
-          const chipForeground = chipForegrounds.get(url);
-          return [
-            enrichedLinkVariantPattern(url),
-            {
-              pill: {
-                borderColor: "transparent",
-                borderWidth: 0,
-                borderRadius: 6,
-                paddingHorizontal: 5,
-                paddingVertical: 2,
-              },
-              fontFamily: chipForeground ? FONT_FAMILIES.medium : textStyle.fontFamily,
-              color: chipForeground ?? link.color ?? textStyle.fileTextColor,
-              underline: false,
-              backgroundColor: "transparent",
+  const linkVariants = useMemo<MarkdownStyle["linkVariants"]>(() => {
+    // Group URLs that share the same visual variant style into a single combined regex
+    // so native renderers (especially Android GFM tables) compile O(styles) regexes instead
+    // of O(urls) regexes; per-URL labels and icons still resolve in O(1) via linkPillContent.
+    const groups = new Map<
+      string,
+      {
+        readonly urls: string[];
+        readonly style: NonNullable<MarkdownStyle["linkVariants"]>[string];
+      }
+    >();
+    for (const [url, link] of links) {
+      const chipForeground = chipForegrounds.get(url);
+      const fontFamily = chipForeground ? FONT_FAMILIES.medium : textStyle.fontFamily;
+      const color = chipForeground ?? link.color ?? textStyle.fileTextColor;
+      const styleKey = `${fontFamily}\0${String(color)}`;
+      const existing = groups.get(styleKey);
+      if (existing) {
+        existing.urls.push(url);
+      } else {
+        groups.set(styleKey, {
+          urls: [url],
+          style: {
+            pill: {
+              borderColor: "transparent",
+              borderWidth: 0,
+              borderRadius: 6,
+              paddingHorizontal: 5,
+              paddingVertical: 2,
             },
-          ];
-        }),
-      ),
-    [chipForegrounds, links, textStyle],
-  );
+            fontFamily,
+            color,
+            underline: false,
+            backgroundColor: "transparent",
+          },
+        });
+      }
+    }
+    return Object.fromEntries(
+      [...groups.values()].map((group) => [
+        enrichedLinkVariantGroupPattern(group.urls),
+        group.style,
+      ]),
+    );
+  }, [chipForegrounds, links, textStyle]);
   const linkPillContent = useMemo<Record<string, LinkPillContent>>(
     () =>
       Object.fromEntries(

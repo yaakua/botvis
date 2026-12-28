@@ -1381,9 +1381,13 @@ function ModelFamilyFilterBar(props: {
     key === "all" ? props.total : (props.counts.get(key) ?? 0);
 
   return (
+    // Keep nestedScrollEnabled off on this horizontal chip bar: Android formSheet's
+    // BottomSheetBehavior.findScrollingChild() walks depth-first and binds to the first view
+    // with nested scrolling enabled, which would steal sheet scroll coordination from
+    // ModelListPane below and leave the vertical model list unscrollable.
     <ScrollView
       horizontal
-      nestedScrollEnabled
+      nestedScrollEnabled={false}
       keyboardShouldPersistTaps="handled"
       showsHorizontalScrollIndicator={false}
       contentContainerStyle={{ paddingHorizontal: 10, paddingVertical: 6, gap: 6 }}

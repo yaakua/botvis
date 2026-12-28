@@ -1069,6 +1069,31 @@ export function markBotvisBotUnreadOptimistic(botId: string, targetCompletedAt: 
   }));
 }
 
+export function markBotvisInboxTasksReadOptimistic(
+  taskIds: ReadonlyArray<string>,
+  readAt = new Date().toISOString(),
+) {
+  if (taskIds.length === 0) return;
+  const idSet = new Set(taskIds);
+  setStoreState((prev) => {
+    let changed = false;
+    const nextTasks = prev.inboxTasks.map((task) => {
+      if (!idSet.has(task.id) || task.isRead) return task;
+      changed = true;
+      return {
+        ...task,
+        isRead: true,
+        readAt: task.readAt ?? readAt,
+      };
+    });
+    if (!changed) return prev;
+    return {
+      ...prev,
+      inboxTasks: nextTasks,
+    };
+  });
+}
+
 export function setBotvisWorkspaceMode(workspaceMode: BotvisWorkspaceMode) {
   setStoreState((prev) =>
     prev.workspaceMode === workspaceMode ? prev : { ...prev, workspaceMode },

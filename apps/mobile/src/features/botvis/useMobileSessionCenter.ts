@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import {
   ALL_SESSIONS_DEFAULT_PAGE_SIZE,
@@ -8,6 +8,7 @@ import {
   resolveSessionIdentity,
   type AllSessionsArchiveMode,
   type AllSessionsOwnerFilter,
+  type AllSessionsProjectScope,
   type AllSessionsSortBy,
   type AllSessionsStatusFilter,
   type AllSessionsTimeRange,
@@ -127,6 +128,7 @@ export interface MobileSessionCenterFilterState {
   readonly historyMode: boolean;
   readonly historyStatusFilter: AllSessionsStatusFilter;
   readonly historyOwnerFilter: AllSessionsOwnerFilter;
+  readonly historyProjectScope: AllSessionsProjectScope;
   readonly historyProjectKey: string;
   readonly historyBotId: string;
   readonly historyTimeRange: AllSessionsTimeRange;
@@ -150,6 +152,7 @@ const DEFAULT_FILTER_STATE: MobileSessionCenterFilterState = {
   historyMode: false,
   historyStatusFilter: "all",
   historyOwnerFilter: "all",
+  historyProjectScope: "all",
   historyProjectKey: "",
   historyBotId: "",
   historyTimeRange: "all",
@@ -161,6 +164,7 @@ const DEFAULT_FILTER_STATE: MobileSessionCenterFilterState = {
 };
 
 let persistedSessionCenterState: MobileSessionCenterFilterState = DEFAULT_FILTER_STATE;
+const sessionCenterStateListeners = new Set<(next: MobileSessionCenterFilterState) => void>();
 
 export function getPersistedMobileSessionCenterState(): MobileSessionCenterFilterState {
   return persistedSessionCenterState;
@@ -168,6 +172,18 @@ export function getPersistedMobileSessionCenterState(): MobileSessionCenterFilte
 
 export function setPersistedMobileSessionCenterState(next: MobileSessionCenterFilterState): void {
   persistedSessionCenterState = next;
+  for (const listener of sessionCenterStateListeners) {
+    listener(next);
+  }
+}
+
+export function subscribeMobileSessionCenterState(
+  listener: (next: MobileSessionCenterFilterState) => void,
+): () => void {
+  sessionCenterStateListeners.add(listener);
+  return () => {
+    sessionCenterStateListeners.delete(listener);
+  };
 }
 
 export function setPersistedMobileSessionCenterScrollOffset(scrollOffset: number): void {
@@ -175,10 +191,87 @@ export function setPersistedMobileSessionCenterScrollOffset(scrollOffset: number
 }
 
 const INBOX_TASKS_CACHE_TTL_MS = 30_000;
+const EMPTY_INBOX_TASKS: ReadonlyArray<BotInboxTask> = [];
 const inboxTasksCacheByEnv = new Map<
   string,
   { readonly tasks: ReadonlyArray<BotInboxTask>; readonly fetchedAt: number }
 >();
+const optimisticTaskReadsByEnv = new Map<string, Map<string, string>>();
+const inboxTasksListeners = new Set<() => void>();
+
+function subscribeInboxTasks(listener: () => void): () => void {
+  inboxTasksListeners.add(listener);
+  return () => {
+    inboxTasksListeners.delete(listener);
+  };
+}
+
+function notifyInboxTasksListeners(): void {
+  for (const listener of inboxTasksListeners) {
+    listener();
+  }
+}
+
+function applyOptimisticTaskReads(
+  envId: string,
+  tasks: ReadonlyArray<BotInboxTask>,
+): ReadonlyArray<BotInboxTask> {
+  const overrides = optimisticTaskReadsByEnv.get(envId);
+  if (!overrides || overrides.size === 0) return tasks;
+  let changed = false;
+  const next = tasks.map((task) => {
+    const readAt = overrides.get(task.id);
+    if (!readAt) return task;
+    if (task.isRead) {
+      overrides.delete(task.id);
+      return task;
+    }
+    changed = true;
+    return {
+      ...task,
+      isRead: true,
+      readAt: task.readAt ?? readAt,
+    };
+  });
+  if (overrides.size === 0) {
+    optimisticTaskReadsByEnv.delete(envId);
+  }
+  return changed ? next : tasks;
+}
+
+export function markMobileInboxTasksReadOptimistic(
+  envId: string,
+  taskIds: ReadonlyArray<string>,
+  readAt = new Date().toISOString(),
+): void {
+  if (!envId || taskIds.length === 0) return;
+  let overrides = optimisticTaskReadsByEnv.get(envId);
+  if (!overrides) {
+    overrides = new Map<string, string>();
+    optimisticTaskReadsByEnv.set(envId, overrides);
+  }
+  for (const id of taskIds) {
+    overrides.set(id, readAt);
+  }
+  const cached = inboxTasksCacheByEnv.get(envId);
+  if (cached) {
+    const idSet = new Set(taskIds);
+    let changed = false;
+    const nextTasks = cached.tasks.map((task) => {
+      if (!idSet.has(task.id) || task.isRead) return task;
+      changed = true;
+      return {
+        ...task,
+        isRead: true,
+        readAt: task.readAt ?? readAt,
+      };
+    });
+    if (changed) {
+      inboxTasksCacheByEnv.set(envId, { tasks: nextTasks, fetchedAt: cached.fetchedAt });
+      notifyInboxTasksListeners();
+    }
+  }
+}
 
 const EMPTY_SESSION_CENTER_COUNTS = computeSessionCenterCounts([]);
 
@@ -211,48 +304,58 @@ export function useMobileSessionCenter(options?: {
   const nowIso = useThreadListNow(threads);
   const snapshotNowMs = Date.parse(nowIso);
 
-  const [inboxTasksByEnv, setInboxTasksByEnv] = useState<{
-    readonly envId: string | null;
-    readonly tasks: ReadonlyArray<BotInboxTask>;
-  }>(() => {
-    const envId = primaryEnv.environmentId;
-    const cached = envId ? inboxTasksCacheByEnv.get(envId) : undefined;
-    return cached ? { envId, tasks: cached.tasks } : { envId: null, tasks: [] };
-  });
-  const cachedInboxTasks = primaryEnv.environmentId
-    ? inboxTasksCacheByEnv.get(primaryEnv.environmentId)?.tasks
-    : undefined;
-  const inboxTasks =
-    enabled && primaryEnv.environmentId && primaryEnv.isConnected
-      ? inboxTasksByEnv.envId === primaryEnv.environmentId
-        ? inboxTasksByEnv.tasks
-        : (cachedInboxTasks ?? [])
-      : [];
+  const inboxTasksEnvId =
+    enabled && primaryEnv.environmentId && primaryEnv.isConnected ? primaryEnv.environmentId : null;
+  const inboxTasks = useSyncExternalStore(
+    subscribeInboxTasks,
+    () =>
+      inboxTasksEnvId
+        ? (inboxTasksCacheByEnv.get(inboxTasksEnvId)?.tasks ?? EMPTY_INBOX_TASKS)
+        : EMPTY_INBOX_TASKS,
+    () => EMPTY_INBOX_TASKS,
+  );
+
+  const fetchInboxTasks = useCallback(
+    (options?: { readonly force?: boolean | undefined }) => {
+      const envId = primaryEnv.environmentId;
+      if (!envId || !primaryEnv.isConnected) {
+        return;
+      }
+      const cached = inboxTasksCacheByEnv.get(envId);
+      if (
+        options?.force !== true &&
+        cached &&
+        Date.now() - cached.fetchedAt < INBOX_TASKS_CACHE_TTL_MS
+      ) {
+        return;
+      }
+      void botvisMobileApi
+        .listInboxTasks(envId)
+        .then((tasks) => {
+          const merged = applyOptimisticTaskReads(envId, tasks);
+          inboxTasksCacheByEnv.set(envId, { tasks: merged, fetchedAt: Date.now() });
+          notifyInboxTasksListeners();
+        })
+        .catch(() => {
+          // Keep existing cached tasks when temporarily unreachable.
+        });
+    },
+    [primaryEnv.environmentId, primaryEnv.isConnected],
+  );
+
+  const { silentRefresh } = snapshot;
+  const refreshOnReturn = useCallback(() => {
+    void silentRefresh({ maxAgeMs: 1_500 });
+    fetchInboxTasks({ force: true });
+  }, [fetchInboxTasks, silentRefresh]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Botvis inbox tasks when environment connects or refreshes (with short TTL cache to avoid tab-switch churn)
   useEffect(() => {
-    const envId = primaryEnv.environmentId;
-    if (!active || !envId || !primaryEnv.isConnected) {
+    if (!active) {
       return;
     }
-    const cached = inboxTasksCacheByEnv.get(envId);
-    if (cached && Date.now() - cached.fetchedAt < INBOX_TASKS_CACHE_TTL_MS) {
-      return;
-    }
-    let cancelled = false;
-    void botvisMobileApi
-      .listInboxTasks(envId)
-      .then((tasks) => {
-        inboxTasksCacheByEnv.set(envId, { tasks, fetchedAt: Date.now() });
-        if (!cancelled) setInboxTasksByEnv({ envId, tasks });
-      })
-      .catch(() => {
-        // Keep existing cached tasks when temporarily unreachable.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [active, primaryEnv.environmentId, primaryEnv.isConnected]);
+    fetchInboxTasks();
+  }, [active, fetchInboxTasks]);
 
   const envLabelById = useMemo(() => {
     const map = new Map<string, string>();
@@ -518,6 +621,13 @@ export function useMobileSessionCenter(options?: {
       const singleProject =
         !isCrossProject && linkedKeys[0] ? (projectByKey.get(linkedKeys[0]) ?? null) : null;
       const envId = thread ? String(thread.environmentId) : primaryEnv.environmentId;
+      const convRuntimeUpdatedAt = thread?.runtime?.updatedAt ?? null;
+      const convLatestCompletedAt = thread?.latestRun?.completedAt ?? thread?.updatedAt ?? null;
+      const convLastActivityAt =
+        pickLaterIso(
+          pickLaterIso(conv.lastMessageAt, conv.updatedAt),
+          pickLaterIso(convRuntimeUpdatedAt, convLatestCompletedAt),
+        ) ?? conv.createdAt;
 
       built.push({
         id: `conv:${conv.id}`,
@@ -550,8 +660,7 @@ export function useMobileSessionCenter(options?: {
         occurrenceId: null,
         startedAt: thread?.latestRun?.startedAt ?? null,
         scheduledAt: null,
-        lastActivityAt:
-          pickLaterIso(conv.lastMessageAt, conv.updatedAt) ?? thread?.updatedAt ?? conv.createdAt,
+        lastActivityAt: convLastActivityAt,
         lastVisitedAt: visitedIso,
         isCurrent: false,
         isSilent,
@@ -642,9 +751,10 @@ export function useMobileSessionCenter(options?: {
       const threadRuntimeUpdatedAt = thread.runtime ? thread.runtime.updatedAt : null;
       const threadLatestRunCompletedAt = thread.latestRun ? thread.latestRun.completedAt : null;
       const threadLastActivityAt =
-        pickLaterIso(threadRuntimeUpdatedAt, threadLatestRunCompletedAt) ??
-        thread.updatedAt ??
-        thread.createdAt;
+        pickLaterIso(
+          pickLaterIso(threadRuntimeUpdatedAt, threadLatestRunCompletedAt),
+          thread.updatedAt,
+        ) ?? thread.createdAt;
       const isProjectArchived = rawProject ? rawProject.archivedAt != null : false;
       const latestVisibleText = thread.source.latestVisibleMessage
         ? thread.source.latestVisibleMessage.text
@@ -791,13 +901,27 @@ export function useMobileSessionCenter(options?: {
       }
       if (silent && status === "idle") continue;
 
-      const linkedKeys = (schedule?.targetProjectIds ?? [])
-        .map((pid) => projectByBotvisId.get(pid)?.projectKey)
-        .filter((k): k is string => Boolean(k));
+      const envId = run.environmentId ? String(run.environmentId) : primaryEnv.environmentId;
+      let hostProjectKey: string | null = null;
+      if (run.projectId) {
+        const scopedKey = envId ? `${envId}:${run.projectId}` : null;
+        if (scopedKey && projectByKey.has(scopedKey)) {
+          hostProjectKey = scopedKey;
+        } else {
+          hostProjectKey = projectByBotvisId.get(run.projectId)?.projectKey ?? null;
+        }
+      }
+      const linkedKeys = Array.from(
+        new Set([
+          ...(hostProjectKey ? [hostProjectKey] : []),
+          ...(schedule?.targetProjectIds ?? [])
+            .map((pid) => projectByBotvisId.get(pid)?.projectKey)
+            .filter((k): k is string => Boolean(k)),
+        ]),
+      );
       const isCrossProject = linkedKeys.length > 1;
       const singleProject =
         !isCrossProject && linkedKeys[0] ? (projectByKey.get(linkedKeys[0]) ?? null) : null;
-      const envId = run.environmentId ? String(run.environmentId) : primaryEnv.environmentId;
       const occurrenceKey = run.occurrenceId ?? run.key;
       const activityAt = getTaskRunActivityAt(run);
 
@@ -831,6 +955,7 @@ export function useMobileSessionCenter(options?: {
         scheduleId: run.scheduleId,
         scheduleName: run.scheduleTitle,
         occurrenceId: run.occurrenceId,
+        scheduleRunKey: run.key,
         startedAt: run.startedAt ?? run.scheduledAt,
         scheduledAt: run.scheduledAt,
         lastActivityAt: activityAt,
@@ -890,5 +1015,6 @@ export function useMobileSessionCenter(options?: {
     parentTaskMetaById,
     botLayout: sidebarPreferences.layout,
     pinnedBotIds: sidebarPreferences.pinnedBotIds,
+    refreshOnReturn,
   };
 }

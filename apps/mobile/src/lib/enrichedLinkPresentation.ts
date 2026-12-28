@@ -88,8 +88,19 @@ export function threadChipTargets(
   return [...targets.values()];
 }
 
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function enrichedLinkVariantPattern(url: string) {
-  return `^${url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+  return `^${escapeRegExpLiteral(url)}$`;
+}
+
+export function enrichedLinkVariantGroupPattern(urls: ReadonlyArray<string>) {
+  if (urls.length === 1) {
+    return enrichedLinkVariantPattern(urls[0]!);
+  }
+  return `^(?:${urls.map(escapeRegExpLiteral).join("|")})$`;
 }
 
 const EXTENSIONLESS_FILE_NAME_PATTERN = [...EXTENSIONLESS_FILE_NAMES]
