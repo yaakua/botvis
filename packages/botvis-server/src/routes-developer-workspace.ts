@@ -47,9 +47,9 @@ export const BOTVIS_DEVELOPER_WORKSPACE_ROUTES = [
     "developer.workspaces.list",
     "GET",
     BOTVIS_HTTP_ROUTES.developerWorkspaces,
-    ({ cp }) => {
+    async ({ cp }) => {
       const service = requireAppSourceWorkspace(cp);
-      return jsonResponse({ workspaces: service.listWorkspaces() }, 200);
+      return jsonResponse({ workspaces: await service.listWorkspaces() }, 200);
     },
     {
       requiredScopes: [AuthOrchestrationReadScope],
@@ -61,10 +61,10 @@ export const BOTVIS_DEVELOPER_WORKSPACE_ROUTES = [
     "developer.workspaces.get",
     "GET",
     BOTVIS_HTTP_ROUTES.developerWorkspaceBySlug,
-    ({ cp, params }) => {
+    async ({ cp, params }) => {
       const slug = requireParam(params, "slug");
       const service = requireAppSourceWorkspace(cp);
-      return jsonResponse({ workspace: service.getWorkspace(slug) }, 200);
+      return jsonResponse({ workspace: await service.getWorkspace(slug) }, 200);
     },
     {
       requiredScopes: [AuthOrchestrationReadScope],
@@ -137,6 +137,7 @@ export const BOTVIS_DEVELOPER_WORKSPACE_ROUTES = [
       const result = await service.checkoutFromCloud({
         listingId: body.listingId.trim(),
         slug,
+        gitRef: typeof body.gitRef === "string" ? body.gitRef : undefined,
         version:
           typeof body.version === "string" && body.version.trim() ? body.version.trim() : undefined,
       });

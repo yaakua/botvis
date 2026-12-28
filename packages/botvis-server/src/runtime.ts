@@ -303,7 +303,7 @@ export class BotvisControlPlane {
       buildSideloadPayload: (input): DevSideloadPayload => {
         const ws = (() => {
           try {
-            return this.appSourceWorkspace.getWorkspace(input.slug);
+            return this.appSourceWorkspace.workspaceInfo(input.slug);
           } catch {
             return null;
           }
@@ -604,6 +604,17 @@ export class BotvisControlPlane {
 
   broadcastEvent(event: DomainEvent): void {
     this.emitter.emit("event", event);
+    if (
+      /^(?:bot[.](?:updated|skill_changed)|schedule[.](?:created|updated|deleted)|managed_system[.](?:updated|built)|data_model[.]updated)$/u.test(
+        event.type,
+      )
+    ) {
+      const item = (event.payload.schedule ?? event.payload.system ?? event.payload) as {
+        botId?: string;
+      };
+      const id = event.aggregateType === "bot" ? event.aggregateId : item.botId;
+      if (id) this.appSourceWorkspace?.scheduleSnapshot(id, event.type);
+    }
   }
 
   subscribe(listener: (event: DomainEvent) => void): () => void {
@@ -2681,6 +2692,7 @@ export class BotvisControlPlane {
   }
 
   close(): void {
+    this.appSourceWorkspace.dispose();
     this.chatGptDot.dispose();
     void this.sandboxes.closeAll().catch(() => undefined);
     void this.mcpGateway.dispose().catch(() => undefined);

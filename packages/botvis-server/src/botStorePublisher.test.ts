@@ -86,6 +86,11 @@ function createMockCloudStore(role: "admin" | "developer" | "user" = "developer"
       );
     }
 
+    if (parsedUrl.pathname.endsWith("/artifacts") && method === "POST") {
+      expect(init?.body).toBeInstanceOf(Uint8Array);
+      return Response.json({ ok: true, artifact: { kind: parsedUrl.searchParams.get("kind") } });
+    }
+
     if (parsedUrl.pathname === "/v1/bot-store/media/upload" && method === "POST") {
       const form = init?.body as FormData;
       const slug = String(form.get("slug") ?? "pack");
@@ -474,6 +479,7 @@ describe("botStorePublisher", () => {
       cloudSlug: "content-growth-studio",
     });
     expect(updated.ok).toBe(true);
+    expect(updated.artifactUpload?.ok).toBe(true);
     expect(updated.mode).toBe("update");
     expect(updated.version.version).toBe("1.1.0");
     expect(updated.listing.pendingVersion).toBe("1.1.0");

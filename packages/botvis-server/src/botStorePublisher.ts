@@ -17,10 +17,6 @@ import type {
   LocalBotStoreLink,
 } from "@botvis/contracts";
 import { getSecretExpirationInfo } from "@botvis/execution";
-import type {
-  PublishReleaseArtifactsInput,
-  PublishReleaseArtifactsResult,
-} from "./appSourceWorkspace.ts";
 import { buildSanitizedBotPack } from "./botPackSanitizer.ts";
 import {
   assertBotsExportable,
@@ -1857,35 +1853,7 @@ export async function submitStorePack(
     result.version.reviewStatus === "pending_review" ||
     Boolean(result.listing.pendingVersion);
 
-  const capability = detectStorePublishCapability(cp);
-  const workspaceService = (
-    cp as {
-      readonly appSourceWorkspace?: {
-        publishReleaseArtifacts(
-          input: PublishReleaseArtifactsInput,
-        ): Promise<PublishReleaseArtifactsResult>;
-      };
-    }
-  ).appSourceWorkspace;
-  let artifactUpload: PublishReleaseArtifactsResult | undefined;
-  if (capability.canPublish && workspaceService) {
-    try {
-      artifactUpload = await workspaceService.publishReleaseArtifacts({
-        slug: result.listing.slug,
-        listingId: result.listing.id,
-        version: result.version.version || draft.manifest.version,
-        changelog: result.version.changelog || draft.manifest.changelog,
-        botIds: draft.botIds,
-        manifest: draft.manifest,
-      });
-    } catch (err) {
-      artifactUpload = {
-        ok: false,
-        pendingRetry: true,
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-  }
+  const { artifactUpload } = result;
 
   return {
     ok: true,

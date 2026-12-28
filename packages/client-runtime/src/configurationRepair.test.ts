@@ -5,6 +5,7 @@ import {
   connectorRepairIssue,
   gatewayRepairIssues,
   migrationRepairIssues,
+  startConfigurationRepair,
 } from "./configurationRepair.ts";
 
 it("limits repair prompts to distinct failing sources and classified diagnostics", () => {
@@ -58,4 +59,26 @@ it("offers repair for broken managed indexes even if the direct source works", (
   expect(
     connectorRepairIssue({ ...connector, status: "disabled", lastError: "offline" }),
   ).toBeNull();
+});
+
+it("accepts only live AI repair turns and rejects stub or failed replies", async () => {
+  const makeApi = (metadata?: Record<string, unknown>) => ({
+    listBots: async () => [{ id: "bot-default", enabled: true }],
+    createConversation: async () => ({ id: "conv-repair" }),
+    ensureConversationThread: async () => ({ threadId: "botvis:conv:conv-repair" }),
+    sendConversationMessage: async () => ({ reply: { metadata } }),
+  });
+  const req = { title: "Repair MCP configuration", content: "Repair MCP configuration" };
+
+  expect(await startConfigurationRepair(makeApi({ status: "streaming" }), req)).toEqual({
+    botId: "bot-default",
+    conversation: { id: "conv-repair" },
+    threadId: "botvis:conv:conv-repair",
+  });
+  expect(await startConfigurationRepair(makeApi({ status: "queued" }), req)).not.toBeNull();
+  expect(
+    await startConfigurationRepair(makeApi({ routeStatus: "ready", intentKind: "bot_chat" }), req),
+  ).toBeNull();
+  expect(await startConfigurationRepair(makeApi({ status: "completed" }), req)).toBeNull();
+  expect(await startConfigurationRepair(makeApi({ status: "failed" }), req)).toBeNull();
 });

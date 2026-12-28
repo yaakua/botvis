@@ -1506,8 +1506,10 @@ func TestGatewayProxiedUpstreamCORSHeadersNoDuplicate(t *testing.T) {
 func TestGatewayProxiesScheduleTriggerAndOccurrenceSessionToUpstreamWhenReady(t *testing.T) {
 	var upstreamTriggerAuth string
 	var upstreamSessionAuth string
+	var upstreamMessageAuth string
 	var triggerHits int
 	var sessionHits int
+	var messageHits int
 
 	mockUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1524,6 +1526,11 @@ func TestGatewayProxiesScheduleTriggerAndOccurrenceSessionToUpstreamWhenReady(t 
 			sessionHits++
 			upstreamSessionAuth = r.Header.Get("Authorization")
 			_, _ = w.Write([]byte(`{"conversation":{"id":"conv_sched_upstream"},"botId":"bot-default","threadId":"botvis:conv:conv_sched_upstream","created":true}`))
+		case botvisBasePath + "/conversations/conv-repair-1/messages":
+			messageHits++
+			upstreamMessageAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"message":{"id":"msg-u-1"},"reply":{"id":"msg-b-1","metadata":{"status":"streaming"}}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -1574,5 +1581,24 @@ func TestGatewayProxiesScheduleTriggerAndOccurrenceSessionToUpstreamWhenReady(t 
 	}
 	if upstreamSessionAuth != "Bearer up-desktop-bearer" {
 		t.Fatalf("expected exchanged upstream desktop bearer token on session, got %q", upstreamSessionAuth)
+	}
+
+	// 3. Sending a conversation message while upstream is ready must proxy to upstream so Node launches the AI turn.
+	rMsg := doJSONReq(t, h, http.MethodPost, botvisBasePath+"/conversations/conv-repair-1/messages", localTok, map[string]any{
+		"content":         "Repair MCP configuration",
+		"targetBotId":     "bot-default",
+		"interactionMode": "default",
+	}, nil)
+	if rMsg.Code != http.StatusCreated {
+		t.Fatalf("POST conversation message expected 201, got %d: %s", rMsg.Code, rMsg.Body.String())
+	}
+	if messageHits != 1 {
+		t.Fatalf("expected upstream conversation messages endpoint to be called once, got %d", messageHits)
+	}
+	if !strings.Contains(rMsg.Body.String(), `"status":"streaming"`) {
+		t.Fatalf("expected upstream streaming reply, got %s", rMsg.Body.String())
+	}
+	if upstreamMessageAuth != "Bearer up-desktop-bearer" {
+		t.Fatalf("expected exchanged upstream desktop bearer token on message, got %q", upstreamMessageAuth)
 	}
 }

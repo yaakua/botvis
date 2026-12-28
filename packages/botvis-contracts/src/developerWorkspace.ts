@@ -28,6 +28,7 @@ export interface DeveloperAppVersionsResponse {
 }
 
 export interface DeveloperWorkspaceGitStatus {
+  readonly engine?: "system" | "builtin";
   readonly gitAvailable: boolean;
   readonly initialized: boolean;
   readonly branch: string | null;
@@ -69,6 +70,7 @@ export interface DeveloperWorkspaceSyncResult {
 }
 
 export interface DeveloperWorkspaceCheckoutInput {
+  readonly gitRef?: string | undefined;
   readonly listingId: string;
   readonly slug: string;
   readonly version?: string | undefined;

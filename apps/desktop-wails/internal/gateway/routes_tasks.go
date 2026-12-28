@@ -778,6 +778,9 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleSendConversationMessage(w http.ResponseWriter, r *http.Request) {
+	if s.proxyToUpstreamWithAuth(w, r) {
+		return
+	}
 	if !s.requireControlPlane(w) {
 		return
 	}

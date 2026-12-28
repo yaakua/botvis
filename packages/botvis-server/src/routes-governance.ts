@@ -610,6 +610,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         enabled: body.enabled,
       });
       ctx.cp.assetMirror.writeSkill(skill);
+      ctx.cp.publishDomainEvent("bot", botId, "bot.skill_changed", { botId });
       return { body: { skill }, status: 201, resourceType: "bot_skill", resourceId: skill.id };
     });
   }),
@@ -625,6 +626,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     return runWithIdempotency(ctx, "bot.skill.update", async () => {
       const skill = ctx.cp.store.governance.updateBotSkill(skillId, body);
       ctx.cp.assetMirror.writeSkill(skill);
+      ctx.cp.publishDomainEvent("bot", botId, "bot.skill_changed", { botId });
       return { body: { skill }, status: 200, resourceType: "bot_skill", resourceId: skillId };
     });
   }),
@@ -643,6 +645,7 @@ export const BOTVIS_GOVERNANCE_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       return runWithIdempotency(ctx, "bot.skill.delete", async () => {
         ctx.cp.store.governance.deleteBotSkill(skillId);
         ctx.cp.assetMirror.removeSkill(botId, skillId);
+        ctx.cp.publishDomainEvent("bot", botId, "bot.skill_changed", { botId });
         return {
           body: { ok: true, deletedId: skillId },
           status: 200,

@@ -47,7 +47,8 @@ export async function startConfigurationRepair<C extends { readonly id: string }
     targetBotId: botId,
     interactionMode: "default",
   });
-  if (!reply || reply.metadata?.status === "failed") return null;
+  const status = reply?.metadata?.status;
+  if (status !== "streaming" && status !== "queued") return null;
   return { botId, conversation, threadId };
 }
 

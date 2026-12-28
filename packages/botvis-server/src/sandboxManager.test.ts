@@ -647,6 +647,12 @@ describe("BusinessDatabase sandbox schema prefix & guard", () => {
     expect(roleNameForSlug("video-studio")).toBe("role_app_video_studio");
 
     process.env.BOTVIS_SANDBOX_MODE = "1";
+    process.env.BOTVIS_SANDBOX_ENV_MODE = "fresh";
+    for (const suffix of ["12345678", "87654321"]) {
+      process.env.BOTVIS_SANDBOX_PROFILE_ID = "20261228-103000-" + suffix;
+      expect(sandboxSchemaPrefix()).toBe("sbx_" + suffix + "_");
+    }
+    process.env.BOTVIS_SANDBOX_ENV_MODE = "persistent";
     process.env.BOTVIS_SANDBOX_PROFILE_ID = "a1b2c3d4";
     expect(sandboxSchemaPrefix()).toBe("sbx_a1b2c3d4_");
     expect(schemaNameForSlug("video-studio")).toBe("sbx_a1b2c3d4_app_video_studio");

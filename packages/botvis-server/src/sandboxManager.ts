@@ -807,6 +807,7 @@ export class SandboxEnvironmentManager {
       BOTVIS_SANDBOX_MODE: "1",
       BOTVIS_SANDBOX_ENV_MODE: entry.mode,
       BOTVIS_SANDBOX_PROFILE_ID: entry.profileId,
+      BOTVIS_SANDBOX_SCHEMA_ID: extractShortProfileId(entry),
       BOTVIS_SANDBOX_HOST_DATA_DIR: this.hostDataDir,
       BOTVIS_SANDBOX_INHERIT_HOST_MCP: inheritHostMcp ? "1" : "0",
       BOTVIS_ASSET_HUB_PORT: String(assetHubPort),
@@ -1014,9 +1015,7 @@ export class SandboxEnvironmentManager {
     await Promise.all(ids.map((id) => this.stop(id)));
   }
 
-  async issueOpenUrl(
-    sandboxId: string,
-  ): Promise<{
+  async issueOpenUrl(sandboxId: string): Promise<{
     readonly url: string;
     readonly pairUrl: string;
     readonly expiresAt?: string | null;

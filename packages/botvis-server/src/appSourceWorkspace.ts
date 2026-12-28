@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import type {
   BotPackManifestV2,
   BotProfile,
@@ -191,15 +192,6 @@ export interface BuiltDualBundles {
   readonly secretFindings: ReadonlyArray<DeveloperBundleSecretFinding>;
   readonly warnings: ReadonlyArray<DeveloperBundleSecretFinding>;
   readonly manifestSummary: Record<string, unknown>;
-}
-
-export interface PublishReleaseArtifactsInput {
-  readonly slug: string;
-  readonly listingId: string;
-  readonly version: string;
-  readonly changelog?: string | undefined;
-  readonly botIds?: ReadonlyArray<string> | undefined;
-  readonly manifest?: BotPackManifestV2 | undefined;
 }
 
 export interface PublishReleaseArtifactsResult {
@@ -476,7 +468,7 @@ function collectFilteredDirEntries(
   archivePrefix: string,
   mode: "source" | "release",
   out: ZipArchiveEntry[],
-  excludedCounter: { count: number },
+  excludedCounter: { count: number; bytes: number },
 ): number {
   if (!NodeFS.existsSync(srcDir)) return 0;
   let collected = 0;
@@ -506,6 +498,9 @@ function collectFilteredDirEntries(
           excludedCounter.count += 1;
           continue;
         }
+        excludedCounter.bytes += NodeFS.statSync(NodePath.join(currDir, item.name)).size;
+        if (excludedCounter.bytes > 256 * 1024 * 1024)
+          throw new ValidationError("Expanded bundle exceeds 256 MiB");
         const fullArchivePath = archivePrefix ? `${archivePrefix}/${rel}` : rel;
         out.push({
           name: fullArchivePath,
@@ -738,36 +733,30 @@ export class AppSourceWorkspaceService {
     return { snapshotId, timestamp };
   }
 
-  private commitOrSnapshot(
+  private async commitOrSnapshot(
     workspaceDir: string,
-    slug: string,
     opts: { readonly commitMessage?: string | undefined; readonly tagVersion?: string | undefined },
-  ): {
+  ): Promise<{
     readonly committed: boolean;
     readonly commitHash: string | null;
     readonly snapshotId: string | null;
     readonly gitAvailable: boolean;
-  } {
+  }> {
     this.ensureGitignore(workspaceDir);
-    const message = opts.commitMessage?.trim() || `chore(${slug}): sync workspace`;
+    const message =
+      opts.commitMessage?.trim() || `chore(${NodePath.basename(workspaceDir)}): sync workspace`;
     const cleanTag = opts.tagVersion?.trim().replace(/^v/iu, "") || undefined;
 
     if (!this.detectGitAvailable()) {
-      const snap = this.saveSnapshot(workspaceDir, message, cleanTag);
-      const currentMeta = this.readMetadata(workspaceDir, slug);
-      this.writeMetadata(workspaceDir, {
-        ...currentMeta,
-        lastSnapshotAt: snap.timestamp,
-        updatedAt: snap.timestamp,
-      });
-      return {
-        committed: false,
-        commitHash: null,
-        snapshotId: snap.snapshotId,
-        gitAvailable: false,
-      };
+      try {
+        return await (
+          await import("./workspaceGit.ts")
+        ).record(workspaceDir, message, cleanTag ? "v" + cleanTag : undefined);
+      } catch (error) {
+        this.saveSnapshot(workspaceDir, message, cleanTag);
+        throw error;
+      }
     }
-
     this.ensureGitRepo(workspaceDir);
     this.runGit(workspaceDir, ["add", "-A"]);
     const statusOutput = this.runGit(workspaceDir, ["status", "--porcelain"]);
@@ -783,7 +772,8 @@ export class AppSourceWorkspaceService {
       commitHash = null;
     }
     if (cleanTag && commitHash) {
-      this.runGit(workspaceDir, ["tag", "-f", `v${cleanTag}`]);
+      if (!this.runGit(workspaceDir, ["tag", "--list", `v${cleanTag}`]))
+        this.runGit(workspaceDir, ["tag", `v${cleanTag}`]);
     }
     return {
       committed,
@@ -793,19 +783,20 @@ export class AppSourceWorkspaceService {
     };
   }
 
-  getGitStatus(slug: string): DeveloperWorkspaceGitStatus {
+  async getGitStatus(slug: string): Promise<DeveloperWorkspaceGitStatus> {
     const safeSlug = sanitizeWorkspaceSlug(slug);
     const workspaceDir = this.getWorkspaceDir(safeSlug);
-    const gitAvailable = this.detectGitAvailable();
+    const engine = this.detectGitAvailable() ? "system" : "builtin";
     const meta = NodeFS.existsSync(workspaceDir) ? this.readMetadata(workspaceDir, safeSlug) : null;
     const lastSnapshotAt =
       meta && NodeFS.existsSync(workspaceDir)
         ? this.resolveLatestSnapshotAt(workspaceDir, meta)
         : null;
 
-    if (!gitAvailable || !NodeFS.existsSync(NodePath.join(workspaceDir, ".git"))) {
+    if (!NodeFS.existsSync(NodePath.join(workspaceDir, ".git"))) {
       return {
-        gitAvailable,
+        gitAvailable: true,
+        engine,
         initialized: false,
         branch: null,
         headCommit: null,
@@ -816,6 +807,14 @@ export class AppSourceWorkspaceService {
       };
     }
 
+    if (engine === "builtin")
+      return {
+        gitAvailable: true,
+        engine,
+        initialized: true,
+        lastSnapshotAt,
+        ...(await (await import("./workspaceGit.ts")).status(workspaceDir)),
+      };
     let branch: string | null = null;
     try {
       branch = this.runGit(workspaceDir, ["branch", "--show-current"]) || null;
@@ -860,6 +859,7 @@ export class AppSourceWorkspaceService {
     return {
       gitAvailable: true,
       initialized: true,
+      engine,
       branch,
       headCommit,
       headTag,
@@ -869,7 +869,7 @@ export class AppSourceWorkspaceService {
     };
   }
 
-  private buildWorkspaceStatus(safeSlug: string): DeveloperAppWorkspaceStatus {
+  workspaceInfo(safeSlug: string): Omit<DeveloperAppWorkspaceStatus, "git"> {
     const workspaceDir = this.getWorkspaceDir(safeSlug);
     const meta = this.readMetadata(workspaceDir, safeSlug);
     const storeLinks = this.cp.gateway.getLocalBotStoreLinks();
@@ -892,12 +892,16 @@ export class AppSourceWorkspaceService {
       latestVersion: meta.baseVersion,
       pendingArtifactVersion: meta.pendingArtifactVersion,
       lastArtifactError: meta.lastArtifactError,
-      git: this.getGitStatus(safeSlug),
+
       updatedAt: meta.updatedAt,
     };
   }
 
-  listWorkspaces(): DeveloperAppWorkspaceStatus[] {
+  private async buildWorkspaceStatus(slug: string): Promise<DeveloperAppWorkspaceStatus> {
+    return { ...this.workspaceInfo(slug), git: await this.getGitStatus(slug) };
+  }
+
+  async listWorkspaces(): Promise<DeveloperAppWorkspaceStatus[]> {
     const root = this.getWorkspacesRoot();
     if (!NodeFS.existsSync(root)) return [];
     const out: DeveloperAppWorkspaceStatus[] = [];
@@ -906,12 +910,12 @@ export class AppSourceWorkspaceService {
       if (!WORKSPACE_SLUG_RE.test(entry.name)) continue;
       const dir = NodePath.join(root, entry.name);
       if (!NodeFS.existsSync(NodePath.join(dir, WORKSPACE_METADATA_FILE))) continue;
-      out.push(this.buildWorkspaceStatus(entry.name));
+      out.push(await this.buildWorkspaceStatus(entry.name));
     }
     return out.sort((a, b) => a.slug.localeCompare(b.slug));
   }
 
-  getWorkspace(slug: string): DeveloperAppWorkspaceStatus {
+  async getWorkspace(slug: string): Promise<DeveloperAppWorkspaceStatus> {
     const safeSlug = sanitizeWorkspaceSlug(slug);
     const workspaceDir = this.getWorkspaceDir(safeSlug);
     if (!NodeFS.existsSync(workspaceDir)) {
@@ -1245,112 +1249,122 @@ export class AppSourceWorkspaceService {
     input?: DeveloperWorkspaceSyncInput,
   ): Promise<DeveloperWorkspaceSyncResult> {
     const safeSlug = sanitizeWorkspaceSlug(slug);
-    const workspaceDir = this.getWorkspaceDir(safeSlug);
-    NodeFS.mkdirSync(workspaceDir, { recursive: true });
-    this.ensureGitignore(workspaceDir);
+    return this.withWorkspaceWrite(safeSlug, async () => {
+      const workspaceDir = this.getWorkspaceDir(safeSlug);
+      NodeFS.mkdirSync(workspaceDir, { recursive: true });
+      this.ensureGitignore(workspaceDir);
 
-    const existingMeta = this.readMetadata(workspaceDir, safeSlug);
-    const storeLinkedIds = this.cp.gateway
-      .getLocalBotStoreLinks()
-      .filter((l) => l.role === "published" && l.slug === safeSlug)
-      .map((l) => l.botId);
-    const requestedBotIds = [
-      ...new Set(
-        input?.botIds && input.botIds.length > 0
-          ? input.botIds
-          : existingMeta.linkedBotIds.length > 0
-            ? existingMeta.linkedBotIds
-            : storeLinkedIds,
-      ),
-    ].filter(Boolean);
+      await this.assertCleanWorkspace(workspaceDir);
+      const existingMeta = this.readMetadata(workspaceDir, safeSlug);
+      const storeLinkedIds = this.cp.gateway
+        .getLocalBotStoreLinks()
+        .filter((l) => l.role === "published" && l.slug === safeSlug)
+        .map((l) => l.botId);
+      const requestedBotIds = [
+        ...new Set(
+          input?.botIds && input.botIds.length > 0
+            ? input.botIds
+            : existingMeta.linkedBotIds.length > 0
+              ? existingMeta.linkedBotIds
+              : storeLinkedIds,
+        ),
+      ].filter(Boolean);
 
-    const resolvedBots = requestedBotIds
-      .map((id) => this.cp.store.getBot(id))
-      .filter((b): b is BotProfile => Boolean(b));
+      const resolvedBots = requestedBotIds
+        .map((id) => this.cp.store.getBot(id))
+        .filter((b): b is BotProfile => Boolean(b));
 
-    if (resolvedBots.length > 0) {
-      assertBotsExportable(
-        this.cp,
-        resolvedBots.map((b) => b.id),
-      );
-      this.exportBotsIntoWorkspace(workspaceDir, safeSlug, resolvedBots, {
-        listingId: input?.listingId !== undefined ? input.listingId : existingMeta.listingId,
-        version: input?.tagVersion ?? existingMeta.baseVersion,
+      if (resolvedBots.length !== requestedBotIds.length)
+        throw new ValidationError("Linked Bot missing. Restore or relink before syncing.");
+      if (resolvedBots.length > 0) {
+        assertBotsExportable(
+          this.cp,
+          resolvedBots.map((b) => b.id),
+        );
+        this.exportBotsIntoWorkspace(workspaceDir, safeSlug, resolvedBots, {
+          listingId: input?.listingId !== undefined ? input.listingId : existingMeta.listingId,
+          version: input?.tagVersion ?? existingMeta.baseVersion,
+        });
+      } else {
+        this.writeMetadata(workspaceDir, {
+          ...existingMeta,
+          slug: safeSlug,
+          listingId: input?.listingId !== undefined ? input.listingId : existingMeta.listingId,
+          baseVersion: input?.tagVersion ?? existingMeta.baseVersion,
+          updatedAt: this.cp.nowDate().toISOString(),
+        });
+      }
+
+      const vcs = await this.commitOrSnapshot(workspaceDir, {
+        commitMessage: input?.commitMessage,
+        tagVersion: input?.tagVersion,
       });
-    } else {
-      this.writeMetadata(workspaceDir, {
-        ...existingMeta,
-        slug: safeSlug,
-        listingId: input?.listingId !== undefined ? input.listingId : existingMeta.listingId,
-        baseVersion: input?.tagVersion ?? existingMeta.baseVersion,
-        updatedAt: this.cp.nowDate().toISOString(),
-      });
-    }
 
-    const vcs = this.commitOrSnapshot(workspaceDir, safeSlug, {
-      commitMessage: input?.commitMessage,
-      tagVersion: input?.tagVersion,
+      return {
+        ok: true,
+        workspace: await this.buildWorkspaceStatus(safeSlug),
+        committed: vcs.committed,
+        commitHash: vcs.commitHash,
+        snapshotId: vcs.snapshotId,
+        gitAvailable: vcs.gitAvailable,
+      };
     });
-
-    return {
-      ok: true,
-      workspace: this.buildWorkspaceStatus(safeSlug),
-      committed: vcs.committed,
-      commitHash: vcs.commitHash,
-      snapshotId: vcs.snapshotId,
-      gitAvailable: vcs.gitAvailable,
-    };
   }
 
   async relinkLocalBots(
     input: DeveloperWorkspaceRelinkInput,
   ): Promise<DeveloperWorkspaceRelinkResult> {
     const safeSlug = sanitizeWorkspaceSlug(input.slug);
-    const listingId = input.listingId.trim();
-    if (!listingId) {
-      throw new ValidationError("listingId is required");
-    }
-    const botIds = [...new Set(input.botIds.map((id) => id.trim()).filter(Boolean))];
-    if (botIds.length === 0) {
-      throw new ValidationError("At least one local botId is required");
-    }
-    assertBotsExportable(this.cp, botIds);
-    const bots = botIds.map((id) => {
-      const bot = this.cp.store.getBot(id);
-      if (!bot) throw new NotFoundError(`Local Bot "${id}" not found`);
-      return bot;
-    });
-
-    const workspaceDir = this.getWorkspaceDir(safeSlug);
-    const existingMeta = NodeFS.existsSync(workspaceDir)
-      ? this.readMetadata(workspaceDir, safeSlug)
-      : null;
-    const version = existingMeta?.baseVersion ?? "1.0.0";
-    const syncedAt = this.cp.nowDate().toISOString();
-
-    for (const bot of bots) {
-      this.cp.gateway.upsertLocalBotStoreLink({
-        botId: bot.id,
-        role: "published",
-        listingId,
-        slug: safeSlug,
-        version,
-        syncedAt,
+    return this.withWorkspaceWrite(safeSlug, async () => {
+      const listingId = input.listingId.trim();
+      if (!listingId) {
+        throw new ValidationError("listingId is required");
+      }
+      const botIds = [...new Set(input.botIds.map((id) => id.trim()).filter(Boolean))];
+      if (botIds.length === 0) {
+        throw new ValidationError("At least one local botId is required");
+      }
+      assertBotsExportable(this.cp, botIds);
+      const bots = botIds.map((id) => {
+        const bot = this.cp.store.getBot(id);
+        if (!bot) throw new NotFoundError(`Local Bot "${id}" not found`);
+        return bot;
       });
-    }
 
-    this.exportBotsIntoWorkspace(workspaceDir, safeSlug, bots, {
-      listingId,
-      version,
-    });
-    this.commitOrSnapshot(workspaceDir, safeSlug, {
-      commitMessage: `chore(${safeSlug}): relink local bot(s)`,
-    });
+      const workspaceDir = this.getWorkspaceDir(safeSlug);
+      if (NodeFS.existsSync(this.frozenDir(safeSlug)))
+        throw new ValidationError("Finish pending uploads before relinking");
+      await this.assertCleanWorkspace(workspaceDir);
+      const existingMeta = NodeFS.existsSync(workspaceDir)
+        ? this.readMetadata(workspaceDir, safeSlug)
+        : null;
+      const version = existingMeta?.baseVersion ?? "1.0.0";
+      const syncedAt = this.cp.nowDate().toISOString();
 
-    return {
-      ok: true,
-      workspace: this.buildWorkspaceStatus(safeSlug),
-    };
+      for (const bot of bots) {
+        this.cp.gateway.upsertLocalBotStoreLink({
+          botId: bot.id,
+          role: "published",
+          listingId,
+          slug: safeSlug,
+          version,
+          syncedAt,
+        });
+      }
+
+      this.exportBotsIntoWorkspace(workspaceDir, safeSlug, bots, {
+        listingId,
+        version,
+      });
+      await this.commitOrSnapshot(workspaceDir, {
+        commitMessage: `chore(${safeSlug}): relink local bot(s)`,
+      });
+
+      return {
+        ok: true,
+        workspace: await this.buildWorkspaceStatus(safeSlug),
+      };
+    });
   }
 
   private collectVaultSecretValues(): ReadonlyArray<{
@@ -1435,15 +1449,25 @@ export class AppSourceWorkspaceService {
   }
 
   buildDualBundles(slug: string, versionOverride?: string): BuiltDualBundles {
-    const safeSlug = sanitizeWorkspaceSlug(slug);
-    const workspaceDir = this.getWorkspaceDir(safeSlug);
+    return this.buildBundlesFromDirectory(
+      sanitizeWorkspaceSlug(slug),
+      this.getWorkspaceDir(slug),
+      versionOverride,
+    );
+  }
+
+  private buildBundlesFromDirectory(
+    safeSlug: string,
+    workspaceDir: string,
+    versionOverride?: string,
+  ): BuiltDualBundles {
     if (!NodeFS.existsSync(workspaceDir)) {
       throw new NotFoundError(`Developer workspace "${safeSlug}" not found`);
     }
 
     const meta = this.readMetadata(workspaceDir, safeSlug);
     const version = versionOverride?.trim() || meta.baseVersion || "1.0.0";
-    const excludedCounter = { count: 0 };
+    const excludedCounter = { count: 0, bytes: 0 };
 
     // Count top-level skipped dirs/files for transparency
     const rootItems = NodeFS.readdirSync(workspaceDir, { withFileTypes: true });
@@ -1693,150 +1717,222 @@ export class AppSourceWorkspaceService {
     };
   }
 
-  async publishReleaseArtifacts(
-    input: PublishReleaseArtifactsInput,
-  ): Promise<PublishReleaseArtifactsResult> {
-    if (!shouldManageSourceHosting(this.cp)) {
-      return { ok: true, skipped: true, reason: "not_applicable" };
-    }
-    const safeSlug = sanitizeWorkspaceSlug(input.slug);
-    const workspaceDir = this.getWorkspaceDir(safeSlug);
-    const version = input.version.trim() || "1.0.0";
+  private readonly activeWrites = new Set<string>();
 
-    const botIds = [...new Set(input.botIds ?? [])].filter(Boolean);
-    const bots = botIds
-      .map((id) => this.cp.store.getBot(id))
-      .filter((b): b is BotProfile => Boolean(b) && !isStoreProtectedBot(this.cp, b!));
-
-    if (bots.length > 0) {
-      this.exportBotsIntoWorkspace(workspaceDir, safeSlug, bots, {
-        listingId: input.listingId,
-        version,
-        manifest: input.manifest,
-      });
-    } else {
-      NodeFS.mkdirSync(workspaceDir, { recursive: true });
-      const existing = this.readMetadata(workspaceDir, safeSlug);
-      this.writeMetadata(workspaceDir, {
-        ...existing,
-        slug: safeSlug,
-        listingId: input.listingId,
-        baseVersion: version,
-        updatedAt: this.cp.nowDate().toISOString(),
-      });
-    }
-
-    const vcs = this.commitOrSnapshot(workspaceDir, safeSlug, {
-      commitMessage: `release(v${version}): ${input.changelog?.trim() || "publish release"}`,
-      tagVersion: version,
-    });
-
-    let built: BuiltDualBundles;
+  private async withWorkspaceWrite<T>(slug: string, write: () => Promise<T>): Promise<T> {
+    if (this.activeWrites.has(slug))
+      throw new ValidationError("Workspace operation already in progress");
+    this.activeWrites.add(slug);
     try {
-      built = this.buildDualBundles(safeSlug, version);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const current = this.readMetadata(workspaceDir, safeSlug);
-      this.writeMetadata(workspaceDir, {
-        ...current,
-        pendingArtifactVersion: version,
-        lastArtifactError: message,
-        updatedAt: this.cp.nowDate().toISOString(),
-      });
-      return {
-        ok: false,
-        pendingRetry: true,
-        error: message,
-        commitHash: vcs.commitHash,
-        snapshotId: vcs.snapshotId,
-      };
+      return await write();
+    } finally {
+      this.activeWrites.delete(slug);
     }
+  }
+  private readonly syncTimers = new Map<string, AbortController>();
 
-    if (!built.secretScanPassed) {
-      const blocking = built.secretFindings.filter((f) => f.rule !== "LOCAL_ABS_PATH");
-      const first = blocking[0];
-      const message = first
-        ? `Secret scan blocked artifact upload (${blocking.length} issue(s), first at ${first.file}:${first.line} [${first.rule}]).`
-        : "Secret scan blocked artifact upload.";
-      const current = this.readMetadata(workspaceDir, safeSlug);
-      this.writeMetadata(workspaceDir, {
-        ...current,
-        pendingArtifactVersion: version,
-        lastArtifactError: message,
-        updatedAt: this.cp.nowDate().toISOString(),
-      });
-      return {
-        ok: false,
-        pendingRetry: false,
-        secretScanBlocked: true,
-        secretFindings: built.secretFindings,
-        error: message,
-        commitHash: vcs.commitHash,
-        snapshotId: vcs.snapshotId,
-      };
+  dispose(): void {
+    for (const timer of this.syncTimers.values()) timer.abort();
+    this.syncTimers.clear();
+  }
+
+  scheduleSnapshot(botId: string, reason: string): void {
+    if (!botId || !NodeFS.existsSync(this.getWorkspacesRoot())) return;
+    for (const link of this.cp.gateway.getLocalBotStoreLinks()) {
+      if (link.botId !== botId || link.role !== "published" || !WORKSPACE_SLUG_RE.test(link.slug))
+        continue;
+      const slug = link.slug;
+      if (this.activeWrites.has(slug) || !NodeFS.existsSync(this.getWorkspaceDir(slug))) continue;
+      this.syncTimers.get(slug)?.abort();
+      const timer = new AbortController();
+      this.syncTimers.set(slug, timer);
+      void NodeTimersPromises.setTimeout(1200, undefined, { signal: timer.signal, ref: false })
+        .then(async () => {
+          if (this.syncTimers.get(slug) !== timer) return;
+          this.syncTimers.delete(slug);
+          if (this.activeWrites.has(slug) || !shouldManageSourceHosting(this.cp)) return;
+          const meta = this.readMetadata(this.getWorkspaceDir(slug), slug);
+          if (meta.listingId !== link.listingId || !meta.linkedBotIds.includes(botId)) return;
+          await this.syncWorkspace(slug, { commitMessage: "sync(" + slug + "): " + reason });
+        })
+        .catch(() => {
+          if (!timer.signal.aborted)
+            this.cp.emitter.emit("workspaceSnapshotSkipped", { slug, reason });
+        });
     }
+  }
 
+  private frozenDir(slug: string): string {
+    return NodePath.join(this.cp.dataDirLayout.dataDir, "pending-app-artifacts", slug);
+  }
+
+  async submitWithArtifacts<
+    T extends { listing: { id: string; slug: string }; version: { version: string } },
+  >(
+    slug: string,
+    manifest: BotPackManifestV2,
+    botIds: readonly string[],
+    submit: () => Promise<T>,
+  ): Promise<T & { artifactUpload?: PublishReleaseArtifactsResult }> {
+    if (!shouldManageSourceHosting(this.cp)) return submit();
+    const safeSlug = sanitizeWorkspaceSlug(slug);
+    if (this.activeWrites.has(safeSlug)) throw new ValidationError("Publish already in progress");
+    this.activeWrites.add(safeSlug);
     try {
-      await this.cp.gateway.uploadDeveloperVersionArtifact({
-        listingId: input.listingId,
-        version,
-        kind: "source",
-        zipBuffer: built.sourceZip,
-        sha256: built.sourceSha256,
-        fileCount: built.sourceFiles.length,
-        includedSystems: built.includedSystems,
-        manifestSummary: built.manifestSummary,
+      const version = manifest.version || "1.0.0";
+      const dir = this.getWorkspaceDir(safeSlug);
+      const frozen = this.frozenDir(safeSlug);
+      if (NodeFS.existsSync(frozen) || this.readMetadata(dir, safeSlug).pendingArtifactVersion) {
+        throw new ValidationError(
+          "Finish the pending artifact upload before publishing another version",
+        );
+      }
+      const bots = botIds.map((id) => this.cp.store.getBot(id));
+      if (
+        !bots.length ||
+        !bots.every((b): b is BotProfile => !!b && !isStoreProtectedBot(this.cp, b))
+      ) {
+        throw new ValidationError("Missing or protected source Bot");
+      }
+      await this.assertCleanWorkspace(dir);
+      const before = this.readMetadata(dir, safeSlug);
+      NodeFS.mkdirSync(this.getWorkspacesRoot(), { recursive: true });
+      const scratch = NodeFS.mkdtempSync(NodePath.join(this.getWorkspacesRoot(), ".preflight-"));
+      const candidate = NodePath.join(scratch, "candidate");
+      const previous = NodePath.join(scratch, "previous");
+      let built: BuiltDualBundles;
+      try {
+        if (NodeFS.existsSync(dir))
+          NodeFS.cpSync(dir, candidate, {
+            recursive: true,
+            mode: NodeFS.constants.COPYFILE_FICLONE,
+          });
+        this.exportBotsIntoWorkspace(candidate, safeSlug, bots, { manifest, version });
+        built = this.buildBundlesFromDirectory(safeSlug, candidate, version);
+        if (!built.secretScanPassed) {
+          const issue = built.secretFindings.find((f) => f.rule !== "LOCAL_ABS_PATH");
+          throw new ValidationError(
+            `Secret scan blocked publish at ${issue?.file}:${issue?.line} (${issue?.rule})`,
+          );
+        }
+        if (NodeFS.existsSync(dir)) NodeFS.renameSync(dir, previous);
+        NodeFS.renameSync(candidate, dir);
+      } catch (err) {
+        if (NodeFS.existsSync(previous)) NodeFS.renameSync(previous, dir);
+        throw err;
+      } finally {
+        if (!NodeFS.existsSync(previous) || NodeFS.existsSync(dir))
+          NodeFS.rmSync(scratch, { recursive: true, force: true });
+      }
+      const vcs = await this.commitOrSnapshot(dir, {
+        commitMessage: "prepare release v" + version,
       });
-      await this.cp.gateway.uploadDeveloperVersionArtifact({
-        listingId: input.listingId,
-        version,
-        kind: "release",
-        zipBuffer: built.releaseZip,
-        sha256: built.releaseSha256,
-        fileCount: built.releaseFiles.length,
-        includedSystems: built.includedSystems,
-        manifestSummary: built.manifestSummary,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const current = this.readMetadata(workspaceDir, safeSlug);
-      this.writeMetadata(workspaceDir, {
-        ...current,
-        pendingArtifactVersion: version,
-        lastArtifactError: message,
-        updatedAt: this.cp.nowDate().toISOString(),
-      });
-      return {
-        ok: false,
-        pendingRetry: true,
-        error: message,
-        commitHash: vcs.commitHash,
-        snapshotId: vcs.snapshotId,
-      };
+      const { sourceZip, releaseZip, ...info } = built;
+      NodeFS.mkdirSync(NodePath.dirname(frozen), { recursive: true, mode: 0o700 });
+      NodeFS.mkdirSync(frozen, { mode: 0o700 });
+      let result: T;
+      try {
+        await NodeFS.promises.writeFile(NodePath.join(frozen, "source.zip"), sourceZip, {
+          mode: 0o600,
+        });
+        await NodeFS.promises.writeFile(NodePath.join(frozen, "release.zip"), releaseZip, {
+          mode: 0o600,
+        });
+        writeJsonFile(NodePath.join(frozen, "bundle.json"), info);
+        result = await submit();
+      } catch (err) {
+        NodeFS.rmSync(frozen, { recursive: true, force: true });
+        this.writeMetadata(dir, before);
+        throw err;
+      }
+      if (result.listing.slug !== safeSlug || result.version.version !== version) {
+        return {
+          ...result,
+          artifactUpload: {
+            ok: false,
+            error: "Cloud version mismatch. Frozen files retained at " + frozen,
+          },
+        };
+      }
+      try {
+        writeJsonFile(NodePath.join(frozen, "bundle.json"), {
+          ...info,
+          listingId: result.listing.id,
+        });
+        this.writeMetadata(dir, {
+          ...this.readMetadata(dir, safeSlug),
+          listingId: result.listing.id,
+          pendingArtifactVersion: version,
+        });
+        if (vcs.commitHash && !this.detectGitAvailable()) {
+          await (await import("./workspaceGit.ts")).tag(dir, "v" + version, vcs.commitHash);
+        } else if (vcs.commitHash && !this.runGit(dir, ["tag", "--list", "v" + version])) {
+          this.runGit(dir, ["tag", "v" + version, vcs.commitHash]);
+        }
+        const uploaded = await this.uploadFrozen(safeSlug, built);
+        return {
+          ...result,
+          artifactUpload: {
+            ok: uploaded.ok,
+            pendingRetry: !uploaded.ok,
+            error: uploaded.error,
+            sourceSha256: info.sourceSha256,
+            releaseSha256: info.releaseSha256,
+            sourceSizeBytes: info.sourceSizeBytes,
+            releaseSizeBytes: info.releaseSizeBytes,
+          },
+        };
+      } catch (err) {
+        return {
+          ...result,
+          artifactUpload: {
+            ok: false,
+            pendingRetry: NodeFS.existsSync(frozen),
+            error: String(err),
+          },
+        };
+      }
+    } finally {
+      this.activeWrites.delete(safeSlug);
     }
+  }
 
-    const current = this.readMetadata(workspaceDir, safeSlug);
-    this.writeMetadata(workspaceDir, {
-      ...current,
-      listingId: input.listingId,
-      baseVersion: version,
-      pendingArtifactVersion: null,
-      lastArtifactError: null,
-      updatedAt: this.cp.nowDate().toISOString(),
-    });
-    return {
-      ok: true,
-      sourceSha256: built.sourceSha256,
-      releaseSha256: built.releaseSha256,
-      sourceSizeBytes: built.sourceSizeBytes,
-      releaseSizeBytes: built.releaseSizeBytes,
-      commitHash: vcs.commitHash,
-      snapshotId: vcs.snapshotId,
-    };
+  private async assertCleanWorkspace(dir: string): Promise<void> {
+    if (
+      NodeFS.existsSync(NodePath.join(dir, ".git")) &&
+      (this.detectGitAvailable()
+        ? this.runGit(dir, [
+            "status",
+            "--porcelain",
+            "--",
+            ".",
+            ":(exclude)" + WORKSPACE_METADATA_FILE,
+          ])
+        : (await (await import("./workspaceGit.ts")).changes(dir)).some(
+            ([file]) => file !== WORKSPACE_METADATA_FILE,
+          ))
+    ) {
+      throw new ValidationError(
+        "Uncommitted workspace changes. Commit or back up your edits before replacing the workspace.",
+      );
+    }
   }
 
   async retryPendingArtifacts(slug: string): Promise<RetryPendingArtifactsResult> {
     const safeSlug = sanitizeWorkspaceSlug(slug);
+    if (this.activeWrites.has(safeSlug)) throw new ValidationError("Upload already in progress");
+    this.activeWrites.add(safeSlug);
+    try {
+      return await this.uploadFrozen(safeSlug);
+    } finally {
+      this.activeWrites.delete(safeSlug);
+    }
+  }
+
+  private async uploadFrozen(
+    safeSlug: string,
+    prepared?: BuiltDualBundles,
+  ): Promise<RetryPendingArtifactsResult> {
     const workspaceDir = this.getWorkspaceDir(safeSlug);
     if (!NodeFS.existsSync(workspaceDir)) {
       throw new NotFoundError(`Developer workspace "${safeSlug}" not found`);
@@ -1845,7 +1941,7 @@ export class AppSourceWorkspaceService {
     if (!meta.listingId) {
       throw new ValidationError(`Workspace "${safeSlug}" has no linked cloud listingId`);
     }
-    const version = meta.pendingArtifactVersion ?? meta.baseVersion;
+    const version = meta.pendingArtifactVersion;
     if (!version) {
       throw new ValidationError(`Workspace "${safeSlug}" has no pending artifact version to retry`);
     }
@@ -1855,28 +1951,33 @@ export class AppSourceWorkspaceService {
       );
     }
 
-    const built = this.buildDualBundles(safeSlug, version);
-    if (!built.secretScanPassed) {
-      const blocking = built.secretFindings.filter((f) => f.rule !== "LOCAL_ABS_PATH");
-      const first = blocking[0];
-      const message = first
-        ? `Secret scan blocked upload (${blocking.length} issue(s), first at ${first.file}:${first.line} [${first.rule}]).`
-        : "Secret scan blocked upload.";
-      this.writeMetadata(workspaceDir, {
-        ...meta,
-        pendingArtifactVersion: version,
-        lastArtifactError: message,
-        updatedAt: this.cp.nowDate().toISOString(),
-      });
-      return {
-        ok: false,
-        workspace: this.buildWorkspaceStatus(safeSlug),
-        secretScanBlocked: true,
-        secretFindings: built.secretFindings,
-        error: message,
-      };
+    const frozen = this.frozenDir(safeSlug);
+    const info = readJsonIfExists<
+      Omit<BuiltDualBundles, "sourceZip" | "releaseZip"> & { listingId: string }
+    >(NodePath.join(frozen, "bundle.json"));
+    if (
+      !info ||
+      info.slug !== safeSlug ||
+      info.listingId !== meta.listingId ||
+      info.version !== version ||
+      !info.secretScanPassed
+    ) {
+      throw new ValidationError(
+        "Missing or mismatched frozen release. Refusing to rebuild from current files.",
+      );
     }
-
+    const built = prepared ?? {
+      ...info,
+      sourceZip: await NodeFS.promises.readFile(NodePath.join(frozen, "source.zip")),
+      releaseZip: await NodeFS.promises.readFile(NodePath.join(frozen, "release.zip")),
+    };
+    if (
+      !prepared &&
+      (sha256Hex(built.sourceZip) !== info.sourceSha256 ||
+        sha256Hex(built.releaseZip) !== info.releaseSha256)
+    ) {
+      throw new ValidationError("Frozen release SHA-256 mismatch");
+    }
     try {
       await this.cp.gateway.uploadDeveloperVersionArtifact({
         listingId: meta.listingId,
@@ -1908,7 +2009,7 @@ export class AppSourceWorkspaceService {
       });
       return {
         ok: false,
-        workspace: this.buildWorkspaceStatus(safeSlug),
+        workspace: await this.buildWorkspaceStatus(safeSlug),
         error: message,
       };
     }
@@ -1920,9 +2021,11 @@ export class AppSourceWorkspaceService {
       lastArtifactError: null,
       updatedAt: this.cp.nowDate().toISOString(),
     });
+    NodeFS.rmSync(frozen, { recursive: true, force: true });
+
     return {
       ok: true,
-      workspace: this.buildWorkspaceStatus(safeSlug),
+      workspace: await this.buildWorkspaceStatus(safeSlug),
       sourceSha256: built.sourceSha256,
       releaseSha256: built.releaseSha256,
       sourceSizeBytes: built.sourceSizeBytes,
@@ -1943,11 +2046,51 @@ export class AppSourceWorkspaceService {
       throw new ValidationError("listingId is required");
     }
 
+    if (input.gitRef !== undefined) {
+      const ref = input.gitRef.trim();
+      if (!/^(?:[0-9a-f]{7,40}|v[0-9][a-zA-Z0-9._-]{0,79})$/u.test(ref))
+        throw new ValidationError("Expected a Git commit ID or version tag");
+      const dir = this.getWorkspaceDir(safeSlug);
+      if (
+        !NodeFS.existsSync(NodePath.join(dir, ".git")) ||
+        this.readMetadata(dir, safeSlug).listingId !== listingId
+      )
+        throw new ValidationError("Workspace listing mismatch");
+      if (!this.detectGitAvailable()) {
+        const archive = await (
+          await import("./workspaceGit.ts")
+        ).archive(dir, ref, DEFAULT_MAX_SOURCE_ZIP_BYTES);
+        return this.restoreSource(safeSlug, listingId, ref, archive, false);
+      }
+      const commit = this.runGit(dir, ["rev-parse", "--verify", ref + "^{commit}"]);
+      const buffer = await new Promise<Buffer>((resolve, reject) => {
+        NodeChildProcess.execFile(
+          "git",
+          [
+            "archive",
+            "--format=zip",
+            commit,
+            "--",
+            "members",
+            "systems",
+            STORE_LISTING_FILE,
+            WORKSPACE_METADATA_FILE,
+          ].filter(
+            (name) => name !== "systems" || !!this.runGit(dir, ["ls-tree", commit, "systems"]),
+          ),
+          { cwd: dir, encoding: "buffer", maxBuffer: DEFAULT_MAX_SOURCE_ZIP_BYTES },
+          (err, data) => (err ? reject(err) : resolve(data)),
+        );
+      });
+      return this.restoreSource(safeSlug, listingId, ref, buffer, false);
+    }
     const versionsRes = await this.cp.gateway.listDeveloperAppVersionsWithArtifacts(listingId);
     const targetVersionEntry = input.version?.trim()
       ? versionsRes.versions.find((v) => v.version === input.version!.trim())
       : (versionsRes.versions.find((v) => v.artifacts.source.available) ?? versionsRes.versions[0]);
-    const targetVersion = input.version?.trim() || targetVersionEntry?.version;
+    const targetVersion = targetVersionEntry?.artifacts.source.available
+      ? targetVersionEntry.version
+      : undefined;
     if (!targetVersion) {
       throw new NotFoundError(`No versions available to check out for listing "${listingId}"`);
     }
@@ -1964,324 +2107,435 @@ export class AppSourceWorkspaceService {
       );
     }
     const expectedMetaSha = targetVersionEntry?.artifacts.source.sha256?.toLowerCase() ?? null;
+    if (!expectedMetaSha && !downloaded.sha256) throw new ValidationError("Missing source SHA-256");
     if (expectedMetaSha && expectedMetaSha !== actualSha) {
       throw new ValidationError(
         `Source artifact SHA-256 does not match version metadata (expected ${expectedMetaSha}, got ${actualSha})`,
       );
     }
 
-    // Reject absolute paths, drive letters, null bytes, and .. traversals before extraction.
-    assertSafeZipArchiveEntries(downloaded.buffer);
-    const entries = parseZipBuffer(downloaded.buffer);
+    if (versionsRes.slug && versionsRes.slug !== safeSlug)
+      throw new ValidationError("Listing slug mismatch");
+    return this.restoreSource(safeSlug, listingId, targetVersion, downloaded.buffer, true);
+  }
 
-    const workspaceDir = this.getWorkspaceDir(safeSlug);
-    NodeFS.mkdirSync(workspaceDir, { recursive: true });
-
-    // Remove previous tracked workspace directories except .git and .botvis-snapshots
-    for (const item of NodeFS.readdirSync(workspaceDir)) {
-      if (item === ".git" || item === SNAPSHOTS_DIRNAME) continue;
-      NodeFS.rmSync(NodePath.join(workspaceDir, item), { recursive: true, force: true });
-    }
-
-    for (const [entryPath, data] of entries.entries()) {
-      const resolvedDest = NodePath.resolve(workspaceDir, entryPath);
-      if (!resolvedDest.startsWith(`${workspaceDir}${NodePath.sep}`)) {
-        throw new ValidationError(`Refusing to unpack unsafe archive path "${entryPath}"`);
+  private async restoreSource(
+    safeSlug: string,
+    listingId: string,
+    targetVersion: string,
+    buffer: Buffer,
+    cloud: boolean,
+  ): Promise<DeveloperWorkspaceCheckoutResult> {
+    return this.withWorkspaceWrite(safeSlug, async () => {
+      assertSafeZipArchiveEntries(buffer);
+      const entries = parseZipBuffer(buffer, {
+        maxFiles: DEFAULT_MAX_FILES_PER_ZIP * 2,
+        maxBytes: 256 * 1024 * 1024,
+      });
+      const workspaceDir = this.getWorkspaceDir(safeSlug);
+      const prior = this.readMetadata(workspaceDir, safeSlug);
+      if (prior.listingId && prior.listingId !== listingId)
+        throw new ValidationError("Local workspace belongs to another listing");
+      const actualSha = sha256Hex(buffer);
+      if (
+        NodeFS.existsSync(this.frozenDir(safeSlug)) ||
+        this.readMetadata(workspaceDir, safeSlug).pendingArtifactVersion
+      ) {
+        throw new ValidationError("Finish the pending upload before checkout");
       }
-      NodeFS.mkdirSync(NodePath.dirname(resolvedDest), { recursive: true });
-      NodeFS.writeFileSync(resolvedDest, data);
-    }
-    this.ensureGitignore(workspaceDir);
-
-    const warnings: string[] = [];
-    const restoredSystemSlugs: string[] = [];
-
-    // Restore Managed System repos from systems/<sysSlug>/ into appsBaseDir/<sysSlug>/
-    const systemsRoot = NodePath.join(workspaceDir, "systems");
-    if (NodeFS.existsSync(systemsRoot)) {
-      for (const sysEntry of NodeFS.readdirSync(systemsRoot, { withFileTypes: true })) {
-        if (!sysEntry.isDirectory()) continue;
-        const sysSlug = sysEntry.name;
-        const wsSysDir = NodePath.join(systemsRoot, sysSlug);
-        const targetSysRoot = NodePath.join(this.cp.managedSystems.appsBaseDir, sysSlug);
-        const wsRepo = NodePath.join(wsSysDir, "repo");
-        const wsMig = NodePath.join(wsSysDir, "migrations");
-        const wsAppManifest = NodePath.join(wsSysDir, "botvis-app.json");
-        if (NodeFS.existsSync(wsRepo)) {
-          const dstRepo = NodePath.join(targetSysRoot, "repo");
-          NodeFS.rmSync(dstRepo, { recursive: true, force: true });
-          copyFilteredDir(wsRepo, dstRepo, "source");
+      await this.assertCleanWorkspace(workspaceDir);
+      const warnings: string[] = [];
+      NodeFS.mkdirSync(this.getWorkspacesRoot(), { recursive: true });
+      this.syncTimers.get(safeSlug)?.abort();
+      this.syncTimers.delete(safeSlug);
+      const recovery = NodeFS.mkdtempSync(
+        NodePath.join(this.getWorkspacesRoot(), ".restore-" + safeSlug + "-"),
+      );
+      const stage = NodePath.join(recovery, "incoming");
+      const previous = NodePath.join(recovery, "previous");
+      const existed = NodeFS.existsSync(workspaceDir);
+      try {
+        for (const [entryPath, data] of entries) {
+          const dest = NodePath.resolve(stage, entryPath);
+          if (
+            !dest.startsWith(stage + NodePath.sep) ||
+            !/^(?:members\/|systems\/|store-listing\.json$|botvis-app-workspace\.json$)/u.test(
+              entryPath,
+            ) ||
+            isBlacklistedRelativePath(entryPath, "source")
+          ) {
+            throw new ValidationError("Invalid source archive entry: " + entryPath);
+          }
+          NodeFS.mkdirSync(NodePath.dirname(dest), { recursive: true });
+          NodeFS.writeFileSync(dest, data, { flag: "wx" });
         }
-        if (NodeFS.existsSync(wsMig)) {
-          const dstMig = NodePath.join(targetSysRoot, "repo", "migrations");
-          NodeFS.mkdirSync(dstMig, { recursive: true });
-          copyFilteredDir(wsMig, dstMig, "source");
+        if (![...entries.keys()].some((k) => /^members\/[^/]+\/profile\.json$/u.test(k))) {
+          throw new ValidationError("Missing source Bot profile");
         }
-        if (NodeFS.existsSync(wsAppManifest)) {
-          NodeFS.mkdirSync(NodePath.join(targetSysRoot, "repo"), { recursive: true });
-          NodeFS.copyFileSync(
-            wsAppManifest,
-            NodePath.join(targetSysRoot, "repo", "botvis-app.json"),
-          );
+        for (const [key, bytes] of entries) {
+          if (
+            /^members\/[^/]+\/[^/]+\.json$/u.test(key) ||
+            key === STORE_LISTING_FILE ||
+            key === WORKSPACE_METADATA_FILE
+          )
+            JSON.parse(bytes.toString("utf8"));
         }
-        restoredSystemSlugs.push(sysSlug);
-      }
-    }
-
-    // Restore editable local_share Bot(s) from members/<logicalKey>/
-    const membersRoot = NodePath.join(workspaceDir, "members");
-    const existingLinks = this.cp.gateway
-      .getLocalBotStoreLinks()
-      .filter((l) => l.role === "published" && l.slug === safeSlug);
-    const restoredBotIds: string[] = [];
-    const listingMeta = readJsonIfExists<Record<string, unknown>>(
-      NodePath.join(workspaceDir, STORE_LISTING_FILE),
-    );
-    const syncedAt = this.cp.nowDate().toISOString();
-
-    if (NodeFS.existsSync(membersRoot)) {
-      const memberDirs = NodeFS.readdirSync(membersRoot, { withFileTypes: true })
-        .filter((d) => d.isDirectory())
-        .sort((a, b) => a.name.localeCompare(b.name));
-
-      for (const memberDirEntry of memberDirs) {
-        const logicalKey = memberDirEntry.name;
-        const memberDir = NodePath.join(membersRoot, logicalKey);
-        const profile =
-          readJsonIfExists<Record<string, unknown>>(NodePath.join(memberDir, "profile.json")) ?? {};
-        const instructionsPath = NodePath.join(memberDir, "instructions.md");
-        const instructions = NodeFS.existsSync(instructionsPath)
-          ? NodeFS.readFileSync(instructionsPath, "utf8").trimEnd()
-          : "";
-
-        const starterPrompts = Array.isArray(profile.starterPrompts)
-          ? (profile.starterPrompts as BotStarterPrompt[])
-          : [];
-        const botName =
-          typeof profile.name === "string" && profile.name.trim()
-            ? profile.name.trim()
-            : typeof listingMeta?.name === "string" && listingMeta.name.trim()
-              ? listingMeta.name.trim()
-              : safeSlug;
-
-        // Match existing non-protected local Bot linked to this slug & logicalKey if present
-        const existingBot = existingLinks
+        const linkedBots = this.cp.gateway
+          .getLocalBotStoreLinks()
+          .filter(
+            (link) =>
+              link.slug === safeSlug && link.role === "published" && link.listingId === listingId,
+          )
           .map((link) => this.cp.store.getBot(link.botId))
-          .find(
-            (bot): bot is BotProfile =>
-              Boolean(bot) &&
-              !isStoreProtectedBot(this.cp, bot!) &&
-              (bot!.packLogicalKey === logicalKey ||
-                (memberDirs.length === 1 && existingLinks.length === 1)),
-          );
-
-        const commonFields = {
-          name: botName,
-          customRoleLabel:
-            typeof profile.customRoleLabel === "string" ? profile.customRoleLabel : null,
-          avatar:
-            typeof profile.avatar === "string" && profile.avatar.trim()
-              ? profile.avatar.trim()
-              : typeof listingMeta?.avatar === "string" && listingMeta.avatar.trim()
-                ? listingMeta.avatar.trim()
-                : "sparkles",
-          description:
-            typeof profile.description === "string"
-              ? profile.description
-              : typeof listingMeta?.description === "string"
-                ? listingMeta.description
-                : "",
-          instructions,
-          chatIntro: typeof profile.chatIntro === "string" ? profile.chatIntro : null,
-          starterPrompts,
-          packLogicalKey: logicalKey,
-          protectionMode: "local_share" as const,
-          tags: Array.isArray(profile.tags)
-            ? [
-                ...new Set(
-                  profile.tags.map((t) => String(t)).filter((t) => t !== "pack:store-protected"),
-                ),
-              ]
-            : [],
-          enabledConnectorSlots: Array.isArray(profile.enabledConnectorSlots)
-            ? profile.enabledConnectorSlots.map((s) => String(s))
-            : [],
-          ...(typeof profile.defaultProvider === "string"
-            ? { defaultProvider: profile.defaultProvider }
-            : {}),
-          ...(typeof profile.defaultModel === "string"
-            ? { defaultModel: profile.defaultModel }
-            : {}),
-          ...(profile.uiSurface && typeof profile.uiSurface === "object"
-            ? { uiSurface: profile.uiSurface as BotProfile["uiSurface"] }
-            : {}),
-        };
-
-        const bot = existingBot
-          ? this.cp.updateBot(existingBot.id, commonFields)
-          : this.cp.createBot({
-              ...commonFields,
-              avatar: commonFields.avatar ?? "sparkles",
-              autoOnboard: false,
-            });
-        restoredBotIds.push(bot.id);
-
-        // Restore skills (replace existing with matching names cleanly)
-        const skillsRoot = NodePath.join(memberDir, "skills");
-        if (NodeFS.existsSync(skillsRoot)) {
-          const existingSkills = this.cp.store.governance.listBotSkills(bot.id);
-          const skillEntries = NodeFS.readdirSync(skillsRoot, { withFileTypes: true })
-            .filter((d) => d.isDirectory())
-            .sort((a, b) => a.name.localeCompare(b.name));
-          for (const skDir of skillEntries) {
-            const skFile = NodePath.join(skillsRoot, skDir.name, "SKILL.md");
-            if (!NodeFS.existsSync(skFile)) continue;
-            const parsed = parseSkillMarkdown(skDir.name, NodeFS.readFileSync(skFile, "utf8"));
-            const existingSkill = existingSkills.find((s) => s.name === parsed.name);
-            if (existingSkill) {
-              this.cp.store.governance.updateBotSkill(existingSkill.id, {
-                description: parsed.description,
-                content: parsed.content,
-                enabled: true,
+          .filter((bot): bot is BotProfile => !!bot && !isStoreProtectedBot(this.cp, bot));
+        const systems = this.cp.managedSystems.listSystems();
+        for (const key of entries.keys()) {
+          if (!key.startsWith("systems/")) continue;
+          const slug = key.split("/")[1]!;
+          const owner = systems.find((sys) => sys.slug === slug);
+          if (owner && !linkedBots.some((bot) => bot.id === owner.botId))
+            throw new ValidationError("System belongs to a different Bot: " + slug);
+        }
+        if (linkedBots.length) {
+          const liveBackup = NodePath.join(recovery, "live");
+          this.exportBotsIntoWorkspace(liveBackup, safeSlug, linkedBots, {
+            listingId,
+            version: prior.baseVersion,
+          });
+          warnings.push("Local Bot backup: " + liveBackup);
+        }
+        this.ensureGitignore(stage);
+        if (existed) {
+          for (const name of [".git", SNAPSHOTS_DIRNAME]) {
+            const src = NodePath.join(workspaceDir, name);
+            if (NodeFS.existsSync(src))
+              NodeFS.cpSync(src, NodePath.join(stage, name), {
+                recursive: true,
+                mode: NodeFS.constants.COPYFILE_FICLONE,
               });
-            } else {
-              this.cp.store.governance.saveBotSkill({
+          }
+          NodeFS.renameSync(workspaceDir, previous);
+          warnings.push("Previous workspace backed up at " + previous);
+        }
+        NodeFS.renameSync(stage, workspaceDir);
+      } catch (err) {
+        if (NodeFS.existsSync(previous) && !NodeFS.existsSync(workspaceDir))
+          NodeFS.renameSync(previous, workspaceDir);
+        if (!NodeFS.existsSync(previous)) NodeFS.rmSync(recovery, { recursive: true, force: true });
+        throw err;
+      }
+      if (!existed && !NodeFS.existsSync(NodePath.join(recovery, "live")))
+        NodeFS.rmdirSync(recovery);
+
+      const restoredSystemSlugs: string[] = [];
+
+      // Restore Managed System repos from systems/<sysSlug>/ into appsBaseDir/<sysSlug>/
+      const systemsRoot = NodePath.join(workspaceDir, "systems");
+      if (NodeFS.existsSync(systemsRoot)) {
+        for (const sysEntry of NodeFS.readdirSync(systemsRoot, { withFileTypes: true })) {
+          if (!sysEntry.isDirectory()) continue;
+          const sysSlug = sysEntry.name;
+          const wsSysDir = NodePath.join(systemsRoot, sysSlug);
+          const targetSysRoot = NodePath.join(this.cp.managedSystems.appsBaseDir, sysSlug);
+          const wsRepo = NodePath.join(wsSysDir, "repo");
+          const wsMig = NodePath.join(wsSysDir, "migrations");
+          const wsAppManifest = NodePath.join(wsSysDir, "botvis-app.json");
+          if (NodeFS.existsSync(wsRepo)) {
+            const dstRepo = NodePath.join(targetSysRoot, "repo");
+            const swap = NodeFS.mkdtempSync(
+              NodePath.join(this.getWorkspacesRoot(), ".system-" + safeSlug + "-"),
+            );
+            const incoming = NodePath.join(swap, "incoming");
+            const backup = NodePath.join(swap, "previous");
+            NodeFS.mkdirSync(incoming);
+            copyFilteredDir(wsRepo, incoming, "source");
+            NodeFS.mkdirSync(targetSysRoot, { recursive: true });
+            if (NodeFS.existsSync(dstRepo)) {
+              NodeFS.renameSync(dstRepo, backup);
+              warnings.push("Previous system repo backed up at " + backup);
+            }
+            try {
+              NodeFS.renameSync(incoming, dstRepo);
+            } catch (err) {
+              if (NodeFS.existsSync(backup)) NodeFS.renameSync(backup, dstRepo);
+              throw err;
+            }
+            if (!NodeFS.existsSync(backup)) NodeFS.rmdirSync(swap);
+          }
+          if (NodeFS.existsSync(wsMig)) {
+            const dstMig = NodePath.join(targetSysRoot, "repo", "migrations");
+            NodeFS.mkdirSync(dstMig, { recursive: true });
+            copyFilteredDir(wsMig, dstMig, "source");
+          }
+          if (NodeFS.existsSync(wsAppManifest)) {
+            NodeFS.mkdirSync(NodePath.join(targetSysRoot, "repo"), { recursive: true });
+            NodeFS.copyFileSync(
+              wsAppManifest,
+              NodePath.join(targetSysRoot, "repo", "botvis-app.json"),
+            );
+          }
+          restoredSystemSlugs.push(sysSlug);
+        }
+      }
+
+      // Restore editable local_share Bot(s) from members/<logicalKey>/
+      const membersRoot = NodePath.join(workspaceDir, "members");
+      const existingLinks = this.cp.gateway
+        .getLocalBotStoreLinks()
+        .filter((l) => l.role === "published" && l.slug === safeSlug);
+      const restoredBotIds: string[] = [];
+      const listingMeta = readJsonIfExists<Record<string, unknown>>(
+        NodePath.join(workspaceDir, STORE_LISTING_FILE),
+      );
+      const syncedAt = this.cp.nowDate().toISOString();
+
+      if (NodeFS.existsSync(membersRoot)) {
+        const memberDirs = NodeFS.readdirSync(membersRoot, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        for (const memberDirEntry of memberDirs) {
+          const logicalKey = memberDirEntry.name;
+          const memberDir = NodePath.join(membersRoot, logicalKey);
+          const profile =
+            readJsonIfExists<Record<string, unknown>>(NodePath.join(memberDir, "profile.json")) ??
+            {};
+          const instructionsPath = NodePath.join(memberDir, "instructions.md");
+          const instructions = NodeFS.existsSync(instructionsPath)
+            ? NodeFS.readFileSync(instructionsPath, "utf8").trimEnd()
+            : "";
+
+          const starterPrompts = Array.isArray(profile.starterPrompts)
+            ? (profile.starterPrompts as BotStarterPrompt[])
+            : [];
+          const botName =
+            typeof profile.name === "string" && profile.name.trim()
+              ? profile.name.trim()
+              : typeof listingMeta?.name === "string" && listingMeta.name.trim()
+                ? listingMeta.name.trim()
+                : safeSlug;
+
+          // Match existing non-protected local Bot linked to this slug & logicalKey if present
+          const existingBot = existingLinks
+            .map((link) => this.cp.store.getBot(link.botId))
+            .find(
+              (bot): bot is BotProfile =>
+                Boolean(bot) &&
+                !isStoreProtectedBot(this.cp, bot!) &&
+                (bot!.packLogicalKey === logicalKey ||
+                  (memberDirs.length === 1 && existingLinks.length === 1)),
+            );
+
+          const commonFields = {
+            name: botName,
+            customRoleLabel:
+              typeof profile.customRoleLabel === "string" ? profile.customRoleLabel : null,
+            avatar:
+              typeof profile.avatar === "string" && profile.avatar.trim()
+                ? profile.avatar.trim()
+                : typeof listingMeta?.avatar === "string" && listingMeta.avatar.trim()
+                  ? listingMeta.avatar.trim()
+                  : "sparkles",
+            description:
+              typeof profile.description === "string"
+                ? profile.description
+                : typeof listingMeta?.description === "string"
+                  ? listingMeta.description
+                  : "",
+            instructions,
+            chatIntro: typeof profile.chatIntro === "string" ? profile.chatIntro : null,
+            starterPrompts,
+            packLogicalKey: logicalKey,
+            protectionMode: "local_share" as const,
+            tags: Array.isArray(profile.tags)
+              ? [
+                  ...new Set(
+                    profile.tags.map((t) => String(t)).filter((t) => t !== "pack:store-protected"),
+                  ),
+                ]
+              : [],
+            enabledConnectorSlots: Array.isArray(profile.enabledConnectorSlots)
+              ? profile.enabledConnectorSlots.map((s) => String(s))
+              : [],
+            ...(typeof profile.defaultProvider === "string"
+              ? { defaultProvider: profile.defaultProvider }
+              : {}),
+            ...(typeof profile.defaultModel === "string"
+              ? { defaultModel: profile.defaultModel }
+              : {}),
+            ...(profile.uiSurface && typeof profile.uiSurface === "object"
+              ? { uiSurface: profile.uiSurface as BotProfile["uiSurface"] }
+              : {}),
+          };
+
+          const bot = existingBot
+            ? this.cp.updateBot(existingBot.id, commonFields)
+            : this.cp.createBot({
+                ...commonFields,
+                avatar: commonFields.avatar ?? "sparkles",
+                autoOnboard: false,
+              });
+          restoredBotIds.push(bot.id);
+
+          // Restore skills (replace existing with matching names cleanly)
+          const skillsRoot = NodePath.join(memberDir, "skills");
+          if (NodeFS.existsSync(skillsRoot)) {
+            const existingSkills = this.cp.store.governance.listBotSkills(bot.id);
+            const skillEntries = NodeFS.readdirSync(skillsRoot, { withFileTypes: true })
+              .filter((d) => d.isDirectory())
+              .sort((a, b) => a.name.localeCompare(b.name));
+            for (const skDir of skillEntries) {
+              const skFile = NodePath.join(skillsRoot, skDir.name, "SKILL.md");
+              if (!NodeFS.existsSync(skFile)) continue;
+              const parsed = parseSkillMarkdown(skDir.name, NodeFS.readFileSync(skFile, "utf8"));
+              const existingSkill = existingSkills.find((s) => s.name === parsed.name);
+              if (existingSkill) {
+                this.cp.store.governance.updateBotSkill(existingSkill.id, {
+                  description: parsed.description,
+                  content: parsed.content,
+                  enabled: true,
+                });
+              } else {
+                this.cp.store.governance.saveBotSkill({
+                  botId: bot.id,
+                  name: parsed.name,
+                  description: parsed.description,
+                  content: parsed.content,
+                  enabled: true,
+                });
+              }
+            }
+          }
+
+          // Restore schedules (paused by default for safety)
+          const schedules =
+            readJsonIfExists<Array<Record<string, unknown>>>(
+              NodePath.join(memberDir, "schedules.json"),
+            ) ?? [];
+          if (schedules.length > 0) {
+            const existingScheds = this.cp.store.schedules.listSchedules(bot.id);
+            for (const sc of schedules) {
+              const name = typeof sc.name === "string" ? sc.name.trim() : "";
+              const cron = typeof sc.cron === "string" ? sc.cron.trim() : "";
+              const promptTemplate = typeof sc.promptTemplate === "string" ? sc.promptTemplate : "";
+              if (!name || !cron || !promptTemplate) continue;
+              if (existingScheds.some((s) => s.name === name)) continue;
+              this.cp.store.schedules.createSchedule({
+                name,
+                promptTemplate,
+                cron,
+                timezone: typeof sc.timezone === "string" ? sc.timezone : "Asia/Shanghai",
+                enabled: false,
+                targetScope: "bot",
+                projectScopeMode: "inherit_bot",
+                targetProjectIds: [],
                 botId: bot.id,
-                name: parsed.name,
-                description: parsed.description,
-                content: parsed.content,
-                enabled: true,
+                concurrencyPolicy: "skip",
+                misfirePolicy: "skip",
+                notifyPolicy:
+                  sc.notifyPolicy === "always" || sc.notifyPolicy === "on_report"
+                    ? sc.notifyPolicy
+                    : "on_failure",
+                maxActiveOccurrences: 1,
               });
             }
           }
-        }
 
-        // Restore schedules (paused by default for safety)
-        const schedules =
-          readJsonIfExists<Array<Record<string, unknown>>>(
-            NodePath.join(memberDir, "schedules.json"),
-          ) ?? [];
-        if (schedules.length > 0) {
-          const existingScheds = this.cp.store.schedules.listSchedules(bot.id);
-          for (const sc of schedules) {
-            const name = typeof sc.name === "string" ? sc.name.trim() : "";
-            const cron = typeof sc.cron === "string" ? sc.cron.trim() : "";
-            const promptTemplate = typeof sc.promptTemplate === "string" ? sc.promptTemplate : "";
-            if (!name || !cron || !promptTemplate) continue;
-            if (existingScheds.some((s) => s.name === name)) continue;
-            this.cp.store.schedules.createSchedule({
-              name,
-              promptTemplate,
-              cron,
-              timezone: typeof sc.timezone === "string" ? sc.timezone : "Asia/Shanghai",
-              enabled: false,
-              targetScope: "bot",
-              projectScopeMode: "inherit_bot",
-              targetProjectIds: [],
-              botId: bot.id,
-              concurrencyPolicy: "skip",
-              misfirePolicy: "skip",
-              notifyPolicy:
-                sc.notifyPolicy === "always" || sc.notifyPolicy === "on_report"
-                  ? sc.notifyPolicy
-                  : "on_failure",
-              maxActiveOccurrences: 1,
-            });
-          }
-        }
-
-        // Restore quick commands
-        const quickCommands =
-          readJsonIfExists<Array<Record<string, unknown>>>(
-            NodePath.join(memberDir, "quick-commands.json"),
-          ) ?? [];
-        if (quickCommands.length > 0) {
-          const existingQcs = this.cp.store.quickCommands.listCommands({
-            scope: "bot",
-            botId: bot.id,
-          });
-          for (const qc of quickCommands) {
-            const name = typeof qc.name === "string" ? qc.name.trim() : "";
-            const command = typeof qc.command === "string" ? qc.command : "";
-            if (!name || !command) continue;
-            if (existingQcs.some((q) => q.name === name)) continue;
-            this.cp.store.quickCommands.createCommand({
+          // Restore quick commands
+          const quickCommands =
+            readJsonIfExists<Array<Record<string, unknown>>>(
+              NodePath.join(memberDir, "quick-commands.json"),
+            ) ?? [];
+          if (quickCommands.length > 0) {
+            const existingQcs = this.cp.store.quickCommands.listCommands({
               scope: "bot",
               botId: bot.id,
-              name,
-              description: typeof qc.description === "string" ? qc.description : null,
-              command,
-              category:
-                qc.category === "dev" ||
-                qc.category === "test" ||
-                qc.category === "build" ||
-                qc.category === "lint" ||
-                qc.category === "deploy" ||
-                qc.category === "ops" ||
-                qc.category === "custom"
-                  ? qc.category
-                  : "ops",
-              confirmBeforeRun: qc.confirmBeforeRun !== false,
-              source: "manual",
             });
-          }
-        }
-
-        // Restore data models best-effort
-        const dataModels =
-          readJsonIfExists<DataModel[]>(NodePath.join(memberDir, "data-models.json")) ?? [];
-        if (dataModels.length > 0) {
-          try {
-            applyDataModels(
-              {
+            for (const qc of quickCommands) {
+              const name = typeof qc.name === "string" ? qc.name.trim() : "";
+              const command = typeof qc.command === "string" ? qc.command : "";
+              if (!name || !command) continue;
+              if (existingQcs.some((q) => q.name === name)) continue;
+              this.cp.store.quickCommands.createCommand({
+                scope: "bot",
                 botId: bot.id,
-                models: dataModels,
-                confirm: true,
-              },
-              (action, payload) => this.cp.assetHub.executeData(action, payload, bot.id),
-            );
-          } catch (err) {
-            warnings.push(
-              `Data model restoration skipped for "${bot.name}": ${err instanceof Error ? err.message : String(err)}`,
-            );
+                name,
+                description: typeof qc.description === "string" ? qc.description : null,
+                command,
+                category:
+                  qc.category === "dev" ||
+                  qc.category === "test" ||
+                  qc.category === "build" ||
+                  qc.category === "lint" ||
+                  qc.category === "deploy" ||
+                  qc.category === "ops" ||
+                  qc.category === "custom"
+                    ? qc.category
+                    : "ops",
+                confirmBeforeRun: qc.confirmBeforeRun !== false,
+                source: "manual",
+              });
+            }
           }
+
+          // Restore data models best-effort
+          const dataModels =
+            readJsonIfExists<DataModel[]>(NodePath.join(memberDir, "data-models.json")) ?? [];
+          if (dataModels.length > 0) {
+            try {
+              applyDataModels(
+                {
+                  botId: bot.id,
+                  models: dataModels,
+                  confirm: true,
+                },
+                (action, payload) => this.cp.assetHub.executeData(action, payload, bot.id),
+              );
+            } catch (err) {
+              warnings.push(
+                `Data model restoration skipped for "${bot.name}": ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
+
+          this.cp.gateway.upsertLocalBotStoreLink({
+            botId: bot.id,
+            role: "published",
+            listingId,
+            slug: safeSlug,
+            version: cloud ? targetVersion : (prior.baseVersion ?? "1.0.0"),
+            syncedAt,
+          });
         }
-
-        this.cp.gateway.upsertLocalBotStoreLink({
-          botId: bot.id,
-          role: "published",
-          listingId,
-          slug: safeSlug,
-          version: targetVersion,
-          syncedAt,
-        });
       }
-    }
 
-    const updatedMeta: WorkspaceMetadataFile = {
-      slug: safeSlug,
-      listingId,
-      linkedBotIds: restoredBotIds,
-      baseVersion: targetVersion,
-      pendingArtifactVersion: null,
-      lastArtifactError: null,
-      updatedAt: syncedAt,
-    };
-    this.writeMetadata(workspaceDir, updatedMeta);
+      this.syncTimers.get(safeSlug)?.abort();
+      this.syncTimers.delete(safeSlug);
+      const updatedMeta: WorkspaceMetadataFile = {
+        slug: safeSlug,
+        listingId,
+        linkedBotIds: restoredBotIds,
+        baseVersion: cloud ? targetVersion : prior.baseVersion,
+        pendingArtifactVersion: null,
+        lastArtifactError: null,
+        updatedAt: syncedAt,
+      };
+      this.writeMetadata(workspaceDir, updatedMeta);
 
-    this.commitOrSnapshot(workspaceDir, safeSlug, {
-      commitMessage: `chore(checkout): restored ${safeSlug} v${targetVersion} from cloud`,
-      tagVersion: targetVersion,
+      await this.commitOrSnapshot(workspaceDir, {
+        commitMessage: `chore(checkout): restored ${safeSlug} ${targetVersion} from ${cloud ? "cloud" : "Git"}`,
+        tagVersion: cloud ? targetVersion : undefined,
+      });
+
+      return {
+        ok: true,
+        workspace: await this.buildWorkspaceStatus(safeSlug),
+        version: targetVersion,
+        sha256: actualSha,
+        restoredBotIds,
+        restoredSystemSlugs,
+        warnings,
+      };
     });
-
-    return {
-      ok: true,
-      workspace: this.buildWorkspaceStatus(safeSlug),
-      version: targetVersion,
-      sha256: actualSha,
-      restoredBotIds,
-      restoredSystemSlugs,
-      warnings,
-    };
   }
 }

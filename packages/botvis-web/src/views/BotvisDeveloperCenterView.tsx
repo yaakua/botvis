@@ -153,6 +153,7 @@ export default function BotvisDeveloperCenterView() {
   const [bundlePreview, setBundlePreview] = useState<DeveloperWorkspaceBundlePreview | null>(null);
 
   // Checkout / Relink / Launch Sandbox dialog states
+  const [gitRef, setGitRef] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [checkoutVersion, setCheckoutVersion] = useState("");
   const [relinkOpen, setRelinkOpen] = useState(false);
@@ -394,7 +395,7 @@ export default function BotvisDeveloperCenterView() {
     return map;
   }, [appVersions]);
 
-  const handleCheckoutSource = async (version?: string) => {
+  const handleCheckoutSource = async (version?: string, localRef?: string | null) => {
     if (!selectedApp || workbenchBusy) return;
     setWorkbenchBusy("checkout");
     setWorkbenchError(null);
@@ -404,14 +405,16 @@ export default function BotvisDeveloperCenterView() {
       const res = await api.checkoutDeveloperWorkspace(selectedApp.slug, {
         listingId: selectedApp.listingId,
         slug: selectedApp.slug,
-        ...(targetVer ? { version: targetVer } : {}),
+        ...(localRef ? { gitRef: localRef } : targetVer ? { version: targetVer } : {}),
       });
       setCheckoutOpen(false);
       setWorkbenchNotice(
         t(
-          `Checked out v${res.version} into local workspace (${res.restoredBotIds.length} Bot(s) restored).`,
-          `已检出 v${res.version} 源码至本机工作区（还原 ${res.restoredBotIds.length} 个 Bot）。`,
-        ),
+          `Checked out ${res.version} into local workspace (${res.restoredBotIds.length} Bot(s) restored).`,
+          `已检出 ${res.version} 源码至本机工作区（还原 ${res.restoredBotIds.length} 个 Bot）。`,
+        ) +
+          " " +
+          res.warnings.join(" "),
       );
       await refreshWorkspacesAndSandboxes();
     } catch (err) {
@@ -619,6 +622,7 @@ export default function BotvisDeveloperCenterView() {
   };
 
   const openCheckoutDialog = () => {
+    setGitRef(null);
     const defaultVer =
       resolveDefaultCheckoutVersion(appVersions) ?? selectedApp?.latestVersion ?? "";
     setCheckoutVersion(defaultVer);
@@ -956,6 +960,19 @@ export default function BotvisDeveloperCenterView() {
                         />
                         <span>{t("Sync Git Snapshot", "同步 Git 快照")}</span>
                       </Button>
+                      {selectedWorkspace?.git.initialized && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={workbenchBusy !== null}
+                          onClick={() => {
+                            setGitRef("");
+                            setCheckoutOpen(true);
+                          }}
+                        >
+                          {t("Restore Git version", "恢复 Git 版本")}
+                        </Button>
+                      )}
                       <Button
                         size="xs"
                         variant="outline"
@@ -1048,7 +1065,9 @@ export default function BotvisDeveloperCenterView() {
                   <div>
                     <div className="text-[11px] text-muted-foreground">
                       {selectedWorkspace.git.gitAvailable
-                        ? t("Git Status", "Git 状态")
+                        ? selectedWorkspace.git.engine === "builtin"
+                          ? t("Built-in Git", "内置 Git")
+                          : t("Git Status", "Git 状态")
                         : t("Snapshot Fallback (No Git)", "快照模式（无 Git）")}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-foreground">
@@ -1909,36 +1928,59 @@ export default function BotvisDeveloperCenterView() {
       <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
         <DialogPopup className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{t("Checkout Source from Cloud", "从云端检出源码")}</DialogTitle>
+            <DialogTitle>
+              {gitRef !== null
+                ? t("Restore Git version", "恢复 Git 版本")
+                : t("Checkout Source from Cloud", "从云端检出源码")}
+            </DialogTitle>
             <DialogDescription>
-              {t(
-                "Restore source.zip into a local workspace, initialize Git if available, and create an editable local_share Bot.",
-                "将云端托管的源码包解压到本机工作区（自动初始化 Git），并还原为可编辑的源码 Bot。",
-              )}
+              {gitRef !== null
+                ? t(
+                    "Restore a commit or tag to the linked Bot. The current workspace will be backed up.",
+                    "将提交或标签恢复到关联 Bot，当前工作区会先备份。",
+                  )
+                : t(
+                    "Restore source.zip into a local workspace, initialize Git if available, and create an editable local_share Bot.",
+                    "将云端托管的源码包解压到本机工作区（自动初始化 Git），并还原为可编辑的源码 Bot。",
+                  )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="space-y-3 text-xs">
             <label className="block space-y-1">
-              <span className="font-medium text-foreground">{t("Target Version", "目标版本")}</span>
-              <select
-                value={checkoutVersion}
-                onChange={(e) => setCheckoutVersion(e.target.value)}
-                className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
-              >
-                <option value="">{t("Latest available version", "最新可用版本")}</option>
-                {appVersions.map((ver) => (
-                  <option
-                    key={ver.versionId}
-                    value={ver.version}
-                    disabled={!ver.artifacts.source.available}
+              {gitRef !== null ? (
+                <input
+                  className="w-full rounded border p-2"
+                  aria-label={t("Commit or tag", "提交号或标签")}
+                  placeholder="v1.0.0 / a1b2c3d"
+                  value={gitRef}
+                  onChange={(e) => setGitRef(e.target.value)}
+                />
+              ) : (
+                <>
+                  <span className="font-medium text-foreground">
+                    {t("Target Version", "目标版本")}
+                  </span>
+                  <select
+                    value={checkoutVersion}
+                    onChange={(e) => setCheckoutVersion(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
                   >
-                    v{ver.version} ·{" "}
-                    {ver.artifacts.source.available
-                      ? formatArtifactBytes(ver.artifacts.source.sizeBytes)
-                      : t("No source archive", "无源码包")}
-                  </option>
-                ))}
-              </select>
+                    <option value="">{t("Latest available version", "最新可用版本")}</option>
+                    {appVersions.map((ver) => (
+                      <option
+                        key={ver.versionId}
+                        value={ver.version}
+                        disabled={!ver.artifacts.source.available}
+                      >
+                        v{ver.version} ·{" "}
+                        {ver.artifacts.source.available
+                          ? formatArtifactBytes(ver.artifacts.source.sizeBytes)
+                          : t("No source archive", "无源码包")}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
             </label>
           </DialogPanel>
           <DialogFooter>
@@ -1947,8 +1989,8 @@ export default function BotvisDeveloperCenterView() {
             </DialogClose>
             <Button
               size="sm"
-              disabled={workbenchBusy !== null}
-              onClick={() => void handleCheckoutSource(checkoutVersion || undefined)}
+              disabled={workbenchBusy !== null || (gitRef !== null && !gitRef.trim())}
+              onClick={() => void handleCheckoutSource(checkoutVersion || undefined, gitRef)}
             >
               <CloudDownloadIcon className="size-3.5" />
               <span>{t("Checkout", "立即检出")}</span>

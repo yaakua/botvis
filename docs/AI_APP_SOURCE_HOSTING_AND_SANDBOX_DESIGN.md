@@ -129,8 +129,8 @@ flowchart LR
   - **日常更新**：当开发者或 AI 通过工具修改 Bot 指令、Skills、Schedules、Data Models 或 Managed System `repo/` 时，自动将变更导出同步到 `app-workspaces/<slug>/` 并生成语义化提交（如 `feat(skills): add cover safe-zone checker`）。
   - **发版打标**：`botvis_store_submit` 成功后，自动打 Git Tag `v<version>`，方便随时对比 `git diff v1.0.0..HEAD` 自动生成下个版本的 `changelog` 与 `recommendedBump`。
   - **一键回滚**：支持回退到任意本机 Git commit 或历史版本 tag。
-- **无 Git 时（优雅降级）**：
-  - 自动跳过 `git` 命令，改用工作区内 `.botvis-snapshots/<timestamp>/` 保存最近 N 次轻量快照；发版与 R2 托管流程完全正常执行，不受影响。
+- **未安装系统 Git 时**：
+  - 自动加载随客户端打包的 `isomorphic-git`，离线管理标准 `.git` 仓库，支持提交、状态检查、版本标签和按提交号或标签恢复。保留已有 `.botvis-snapshots/`，内置引擎提交失败时额外保存应急快照并报告错误。
 
 ---
 
@@ -364,7 +364,7 @@ readonly installChannel?: BotAppInstallChannel | undefined; // 默认 "store_pro
 
 - **交付范围**：
   1. `botvis.dev`：`bot_store_version_artifacts` 表迁移 + R2 私有前缀上传/鉴权下载 API + Cloudflare `/private/*` 公网阻断规则配置与探针脚本。
-  2. `botvis`：`appSourceWorkspace.ts`（Git 管理与无 Git 降级）+ 纯净双包打包器（严格白名单/黑名单 + Secret Scanner）+ `botStorePublisher.ts` 发版联动上传 + 开发者中心「检出源码 / 重绑本地 Bot / 版本源码找回」UI。
+  2. `botvis`：`appSourceWorkspace.ts`（系统 Git 与内置 Git 自动切换）+ 纯净双包打包器（严格白名单/黑名单 + Secret Scanner）+ `botStorePublisher.ts` 发版联动上传 + 开发者中心「检出源码 / 重绑本地 Bot / 版本源码找回」UI。
 - **核心验收标准**：
   - 仅已登录开发者上架/更新时触发，普通本地 Bot 零影响；
   - 有 Git 本机修改应用后自动产生干净 commit；删除本机整个 Bot 后，通过开发者中心一键拉回历史任意版本源码并可继续修改发版；

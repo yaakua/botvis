@@ -110,7 +110,10 @@ export function createZipBuffer(entries: ReadonlyArray<ZipArchiveEntry>): Buffer
 /**
  * Pure zero-dependency ZIP archive reader supporting STORE (0) and DEFLATE (8).
  */
-export function parseZipBuffer(buffer: Buffer): Map<string, Buffer> {
+export function parseZipBuffer(
+  buffer: Buffer,
+  limits?: { maxFiles: number; maxBytes: number },
+): Map<string, Buffer> {
   if (buffer.length < 22) {
     throw new ValidationError("Invalid ZIP archive: file too small");
   }
@@ -131,6 +134,8 @@ export function parseZipBuffer(buffer: Buffer): Map<string, Buffer> {
   const centralDirOffset = buffer.readUInt32LE(eocdOffset + 16);
   const entries = new Map<string, Buffer>();
 
+  if (limits && totalEntries > limits.maxFiles) throw new ValidationError("Too many ZIP entries");
+  let remaining = limits?.maxBytes ?? Number.MAX_SAFE_INTEGER;
   let ptr = centralDirOffset;
   for (let i = 0; i < totalEntries; i += 1) {
     if (ptr + 46 > buffer.length || buffer.readUInt32LE(ptr) !== 0x02014b50) {
@@ -139,6 +144,7 @@ export function parseZipBuffer(buffer: Buffer): Map<string, Buffer> {
     const method = buffer.readUInt16LE(ptr + 10);
     const expectedCrc = buffer.readUInt32LE(ptr + 16);
     const compressedSize = buffer.readUInt32LE(ptr + 20);
+    const expandedSize = buffer.readUInt32LE(ptr + 24);
     const nameLen = buffer.readUInt16LE(ptr + 28);
     const extraLen = buffer.readUInt16LE(ptr + 30);
     const commentLen = buffer.readUInt16LE(ptr + 32);
@@ -161,15 +167,22 @@ export function parseZipBuffer(buffer: Buffer): Map<string, Buffer> {
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
     const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
 
+    if (limits && (entries.has(safeName) || expandedSize > remaining))
+      throw new ValidationError("Duplicate or oversized ZIP entry");
     let data: Buffer;
     if (method === 0) {
       data = Buffer.from(compressed);
     } else if (method === 8) {
-      data = NodeZlib.inflateRawSync(compressed);
+      data = NodeZlib.inflateRawSync(
+        compressed,
+        limits ? { maxOutputLength: Math.max(1, remaining) } : undefined,
+      );
     } else {
       throw new ValidationError(`Unsupported ZIP compression method ${method} for "${safeName}"`);
     }
 
+    remaining -= data.length;
+    if (remaining < 0) throw new ValidationError("Expanded ZIP exceeds limit");
     const actualCrc = crc32(data);
     if (expectedCrc !== 0 && actualCrc !== expectedCrc) {
       throw new ValidationError(`ZIP CRC32 mismatch for "${safeName}"`);

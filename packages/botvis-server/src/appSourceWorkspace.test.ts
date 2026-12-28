@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   AppSourceWorkspaceService,
   sanitizeWorkspaceSlug,
@@ -418,12 +418,16 @@ describe("AppSourceWorkspaceService", () => {
 
     await cpUser.gateway.connectPersonalApiKey("bv_user_key");
     expect(shouldManageSourceHosting(cpUser)).toBe(false);
-    const skipped = await svcUser.publishReleaseArtifacts({
-      slug: "local-only-app",
-      listingId: "listing_local",
-      version: "1.0.0",
-    });
-    expect(skipped.skipped).toBe(true);
+    const skipped = await svcUser.submitWithArtifacts(
+      "local-only-app",
+      {} as Parameters<typeof svcUser.submitWithArtifacts>[1],
+      [],
+      async () => ({
+        listing: { id: "local", slug: "local-only-app" },
+        version: { version: "1.0.0" },
+      }),
+    );
+    expect(skipped.artifactUpload).toBeUndefined();
     expect(userCloud.uploadCalls).toHaveLength(0);
 
     const devDir = createTempDir("botvis-ws-dev-");
@@ -476,32 +480,114 @@ describe("AppSourceWorkspaceService", () => {
     );
   });
 
-  it("falls back cleanly to .botvis-snapshots when git is unavailable", async () => {
-    const dataDir = createTempDir("botvis-ws-nogit-");
-    const cp = createTestControlPlane({ dataDir });
+  it("coalesces edits for linked developers and leaves local-only bots alone", async () => {
+    const cloud = createMockArtifactCloud("developer");
+    const cp = createTestControlPlane({
+      dataDir: createTempDir("auto-sync-"),
+      fetchImpl: cloud.mockFetch,
+    });
+    await cp.gateway.connectPersonalApiKey("bv_dev_key");
+    const bot = createSampleLocalBot(cp);
+    const slug = "auto-sync";
+    const listingId = "listing_auto-sync";
+    await cp.appSourceWorkspace.syncWorkspace(slug, { listingId, botIds: [bot.id] });
+    cp.gateway.upsertLocalBotStoreLink({
+      role: "published",
+      listingId,
+      slug,
+      botId: bot.id,
+      version: "1.0.0",
+      syncedAt: FIXED_NOW,
+    });
+    cp.updateBot(bot.id, { instructions: "first change" });
+    cp.updateBot(bot.id, { instructions: "final change" });
+    const local = createSampleLocalBot(cp, "Local only");
+    cp.updateBot(local.id, { instructions: "private" });
+    const ws = cp.appSourceWorkspace.getWorkspaceDir(slug);
+    await vi.waitFor(
+      async () => {
+        expect(
+          NodeFS.readFileSync(NodePath.join(ws, "members/main/instructions.md"), "utf8").trim(),
+        ).toBe("final change");
+        expect((await cp.appSourceWorkspace.getWorkspace(slug)).git.dirtyFileCount).toBe(0);
+      },
+      { timeout: 5000 },
+    );
+    expect(await cp.appSourceWorkspace.listWorkspaces()).toHaveLength(1);
+    expect(cloud.uploadCalls).toHaveLength(0);
+  });
+
+  it("restores a Git tag without cloud access and retains the previous workspace", async () => {
+    const cp = createTestControlPlane({ dataDir: createTempDir("git-restore-") });
+    const svc = cp.appSourceWorkspace;
+    const bot = createSampleLocalBot(cp);
+    const slug = "local-version";
+    const listingId = "listing_local-version";
+    await svc.syncWorkspace(slug, { listingId, botIds: [bot.id], tagVersion: "1.0.0" });
+    cp.gateway.upsertLocalBotStoreLink({
+      role: "published",
+      listingId,
+      slug,
+      botId: bot.id,
+      version: "1.0.0",
+      syncedAt: FIXED_NOW,
+    });
+    cp.updateBot(bot.id, { instructions: "second version" });
+    await svc.syncWorkspace(slug);
+    const restored = await svc.checkoutFromCloud({ listingId, slug, gitRef: "v1.0.0" });
+    expect(cp.store.getBot(bot.id)?.instructions).toBe(bot.instructions);
+    expect(restored.warnings.join(" ")).toContain("backed up");
+    await expect(svc.checkoutFromCloud({ listingId, slug, gitRef: "--help" })).rejects.toThrow(
+      /Git commit/,
+    );
+  });
+
+  it("uses built-in Git for offline commits, status, tags and restore without a Git executable", async () => {
+    const cp = createTestControlPlane({ dataDir: createTempDir("botvis-ws-nogit-") });
     const svc = new AppSourceWorkspaceService(cp, { gitAvailableOverride: false });
     const bot = createSampleLocalBot(cp, "NoGit Bot");
-
-    const synced = await svc.syncWorkspace("nogit-app", {
+    const slug = "nogit-app";
+    const listingId = "listing_nogit-app";
+    cp.gateway.upsertLocalBotStoreLink({
+      role: "published",
+      listingId,
+      slug,
+      botId: bot.id,
+      version: "1.0.0",
+      syncedAt: FIXED_NOW,
+    });
+    const first = await svc.syncWorkspace(slug, {
+      listingId,
       botIds: [bot.id],
-      commitMessage: "chore: snapshot without git",
       tagVersion: "1.0.0",
     });
-
-    expect(synced.ok).toBe(true);
-    expect(synced.gitAvailable).toBe(false);
-    expect(synced.committed).toBe(false);
-    expect(synced.snapshotId).toBeTruthy();
-    expect(synced.workspace.git.gitAvailable).toBe(false);
-    expect(synced.workspace.git.lastSnapshotAt).toBeTruthy();
-
-    const snapPath = NodePath.join(
-      svc.getWorkspaceDir("nogit-app"),
-      ".botvis-snapshots",
-      synced.snapshotId!,
-      "snapshot.json",
+    expect(first.workspace.git).toMatchObject({
+      engine: "builtin",
+      gitAvailable: true,
+      initialized: true,
+      branch: "main",
+      headTag: "v1.0.0",
+      dirtyFileCount: 0,
+    });
+    expect(first.committed).toBe(true);
+    cp.updateBot(bot.id, { instructions: "second version" });
+    const second = await svc.syncWorkspace(slug, { tagVersion: "1.1.0" });
+    expect(second.commitHash).not.toBe(first.commitHash);
+    const file = NodePath.join(svc.getWorkspaceDir(slug), "notes.md");
+    NodeFS.writeFileSync(file, "unsaved");
+    await expect(svc.checkoutFromCloud({ slug, listingId, gitRef: "v1.0.0" })).rejects.toThrow(
+      /Uncommitted/,
     );
-    expect(NodeFS.existsSync(snapPath)).toBe(true);
+    NodeFS.unlinkSync(file);
+    await svc.checkoutFromCloud({ slug, listingId, gitRef: "v1.0.0" });
+    expect(cp.store.getBot(bot.id)?.instructions).toBe(bot.instructions);
+    await svc.checkoutFromCloud({ slug, listingId, gitRef: second.commitHash!.slice(0, 9) });
+    expect(cp.store.getBot(bot.id)?.instructions).toBe("second version");
+    if (cp.appSourceWorkspace.detectGitAvailable()) {
+      expect((await cp.appSourceWorkspace.getGitStatus(slug)).headCommit).toBe(
+        (await svc.getGitStatus(slug)).headCommit?.slice(0, 7),
+      );
+    }
   });
 
   it("builds deterministic clean dual bundles strictly excluding blacklisted files and dirs", async () => {
@@ -643,13 +729,16 @@ describe("AppSourceWorkspaceService", () => {
       ]),
     );
 
-    const publishResult = await svc.publishReleaseArtifacts({
-      slug: "secret-app",
-      listingId: "listing_secret-app",
-      version: "1.0.0",
-    });
-    expect(publishResult.ok).toBe(false);
-    expect(publishResult.secretScanBlocked).toBe(true);
+    await expect(
+      svc.submitWithArtifacts(
+        "secret-app",
+        { version: "1.0.0" } as Parameters<typeof svc.submitWithArtifacts>[1],
+        [bot.id],
+        async () => {
+          throw new Error("unexpected submit");
+        },
+      ),
+    ).rejects.toThrow(/Uncommitted/);
     expect(cloud.uploadCalls).toHaveLength(0);
   });
 
@@ -667,109 +756,133 @@ describe("AppSourceWorkspaceService", () => {
     expect(() => svc.buildDualBundles("huge-app", "1.0.0")).toThrow(/Top-5 largest files/u);
   });
 
-  it("integrates with submitStorePack, survives upload flaps, retries pending, and checks out deleted Bot", async () => {
-    const dataDir = createTempDir("botvis-ws-e2e-");
-    const cloud = createMockArtifactCloud("developer");
-    const cp = createTestControlPlane({ dataDir, fetchImpl: cloud.mockFetch });
-    await cp.gateway.connectPersonalApiKey("bv_dev_key");
-    const svc = new AppSourceWorkspaceService(cp);
-    (cp as unknown as { appSourceWorkspace: AppSourceWorkspaceService }).appSourceWorkspace = svc;
+  it.each([false, true])(
+    "publishes, retries pending, and restores deleted Bot (built-in Git: %s)",
+    async (builtin) => {
+      const dataDir = createTempDir("botvis-ws-e2e-");
+      const cloud = createMockArtifactCloud("developer");
+      const cp = createTestControlPlane({ dataDir, fetchImpl: cloud.mockFetch });
+      await cp.gateway.connectPersonalApiKey("bv_dev_key");
+      const svc = new AppSourceWorkspaceService(cp, builtin ? { gitAvailableOverride: false } : {});
+      (cp as unknown as { appSourceWorkspace: AppSourceWorkspaceService }).appSourceWorkspace = svc;
 
-    const bot = createSampleLocalBot(cp, "影匠工作室");
-    const prepared = await prepareStorePackDraft(cp, {
-      mode: "publish",
-      botIds: [bot.id],
-      slug: "clipcraft-pro",
-      category: "media",
-      version: "1.0.0",
-      supportedLocales: ["zh"],
-      i18n: {
-        zh: {
-          name: "影匠",
-          customRoleLabel: "视频工作室",
-          description: "AI 全平台视频制作工具",
-          overview: "支持脚本、封面安全区和定时巡检",
-          highlights: ["一键生成脚本", "安全区校验", "定时巡检"],
-          starterPrompts: ["帮我规划一条 60 秒产品视频"],
+      const bot = createSampleLocalBot(cp, "影匠工作室");
+      const prepared = await prepareStorePackDraft(cp, {
+        mode: "publish",
+        botIds: [bot.id],
+        slug: "clipcraft-pro",
+        category: "media",
+        version: "1.0.0",
+        supportedLocales: ["zh"],
+        i18n: {
+          zh: {
+            name: "影匠",
+            customRoleLabel: "视频工作室",
+            description: "AI 全平台视频制作工具",
+            overview: "支持脚本、封面安全区和定时巡检",
+            highlights: ["一键生成脚本", "安全区校验", "定时巡检"],
+            starterPrompts: ["帮我规划一条 60 秒产品视频"],
+          },
         },
-      },
-    });
+      });
 
-    // Simulate transient upload failure during submitStorePack
-    cloud.setFailNextUpload(true);
-    const submitRes = await submitStorePack(cp, { draftId: prepared.draftId, mode: "publish" });
-    expect(submitRes.ok).toBe(true);
-    expect(submitRes.artifactUpload?.ok).toBe(false);
-    expect(submitRes.artifactUpload?.pendingRetry).toBe(true);
+      const original = bot.instructions;
+      cp.updateBot(bot.id, { instructions: "sk-1234567890abcdefghijklmnop" });
+      await expect(
+        submitStorePack(cp, { draftId: prepared.draftId, mode: "publish" }),
+      ).rejects.toThrow(/Secret scan/);
+      expect(cloud.listings.size).toBe(0);
+      cp.updateBot(bot.id, { instructions: original });
+      // Simulate transient upload failure during submitStorePack
+      cloud.setFailNextUpload(true);
+      const submitRes = await submitStorePack(cp, { draftId: prepared.draftId, mode: "publish" });
+      expect(submitRes.ok).toBe(true);
+      expect(submitRes.artifactUpload?.ok).toBe(false);
+      expect(submitRes.artifactUpload?.pendingRetry).toBe(true);
 
-    const pendingWs = svc.getWorkspace("clipcraft-pro");
-    expect(pendingWs.pendingArtifactVersion).toBe("1.0.0");
-    expect(pendingWs.lastArtifactError).toContain("Simulated transient network flap");
+      const pendingWs = await svc.getWorkspace("clipcraft-pro");
+      expect(pendingWs.git.headTag).toBe("v1.0.0");
+      expect(pendingWs.pendingArtifactVersion).toBe("1.0.0");
+      expect(pendingWs.lastArtifactError).toContain("Simulated transient network flap");
 
-    // Retry pending upload succeeds and clears pendingArtifactVersion
-    const retried = await svc.retryPendingArtifacts("clipcraft-pro");
-    expect(retried.ok).toBe(true);
-    expect(retried.workspace.pendingArtifactVersion).toBeNull();
-    expect(cloud.uploadCalls.filter((c) => c.kind === "source")).toHaveLength(1);
-    expect(cloud.uploadCalls.filter((c) => c.kind === "release")).toHaveLength(1);
+      // Retry pending upload succeeds and clears pendingArtifactVersion
+      const ws = svc.getWorkspaceDir("clipcraft-pro");
+      const edit = NodePath.join(ws, "members", "main", "instructions.md");
+      NodeFS.writeFileSync(edit, "next version");
+      const retried = await new AppSourceWorkspaceService(
+        cp,
+        builtin ? { gitAvailableOverride: false } : {},
+      ).retryPendingArtifacts("clipcraft-pro");
+      expect(retried.sourceSha256).toBe(submitRes.artifactUpload?.sourceSha256);
+      await expect(svc.retryPendingArtifacts("clipcraft-pro")).rejects.toThrow(/no pending/);
+      await expect(
+        svc.checkoutFromCloud({ listingId: "listing_clipcraft-pro", slug: "clipcraft-pro" }),
+      ).rejects.toThrow(/Uncommitted/);
+      expect(NodeFS.readFileSync(edit, "utf8")).toBe("next version");
+      expect(retried.ok).toBe(true);
+      expect(retried.workspace.pendingArtifactVersion).toBeNull();
+      expect(cloud.uploadCalls.filter((c) => c.kind === "source")).toHaveLength(1);
+      expect(cloud.uploadCalls.filter((c) => c.kind === "release")).toHaveLength(1);
 
-    // Verify listDeveloperAppVersions reports both artifacts available
-    const versions = await svc.listDeveloperAppVersions("listing_clipcraft-pro");
-    expect(versions.versions[0]?.artifacts.source.available).toBe(true);
-    expect(versions.versions[0]?.artifacts.release.available).toBe(true);
+      // Verify listDeveloperAppVersions reports both artifacts available
+      const versions = await svc.listDeveloperAppVersions("listing_clipcraft-pro");
+      expect(versions.versions[0]?.artifacts.source.available).toBe(true);
+      expect(versions.versions[0]?.artifacts.release.available).toBe(true);
 
-    // Delete local Bot AND workspace completely to simulate new device / lost source
-    cp.deleteBot(bot.id);
-    NodeFS.rmSync(svc.getWorkspaceDir("clipcraft-pro"), { recursive: true, force: true });
-    expect(cp.store.getBot(bot.id)).toBeNull();
+      // Delete local Bot AND workspace completely to simulate new device / lost source
+      cp.deleteBot(bot.id);
+      NodeFS.rmSync(svc.getWorkspaceDir("clipcraft-pro"), { recursive: true, force: true });
+      expect(cp.store.getBot(bot.id)).toBeNull();
 
-    // Corrupt header SHA-256 check
-    cloud.setCorruptNextDownloadHeader(true);
-    await expect(
-      svc.checkoutFromCloud({ listingId: "listing_clipcraft-pro", slug: "clipcraft-pro" }),
-    ).rejects.toThrow(/SHA-256 mismatch/u);
-    cloud.setCorruptNextDownloadHeader(false);
+      // Corrupt header SHA-256 check
+      cloud.setCorruptNextDownloadHeader(true);
+      await expect(
+        svc.checkoutFromCloud({ listingId: "listing_clipcraft-pro", slug: "clipcraft-pro" }),
+      ).rejects.toThrow(/SHA-256 mismatch/u);
+      cloud.setCorruptNextDownloadHeader(false);
 
-    // Restore from cloud
-    const checkedOut = await svc.checkoutFromCloud({
-      listingId: "listing_clipcraft-pro",
-      slug: "clipcraft-pro",
-    });
-    expect(checkedOut.ok).toBe(true);
-    expect(checkedOut.version).toBe("1.0.0");
-    expect(checkedOut.restoredBotIds).toHaveLength(1);
+      // Restore from cloud
+      const checkedOut = await svc.checkoutFromCloud({
+        listingId: "listing_clipcraft-pro",
+        slug: "clipcraft-pro",
+      });
+      expect(checkedOut.ok).toBe(true);
+      expect(checkedOut.version).toBe("1.0.0");
+      expect(checkedOut.restoredBotIds).toHaveLength(1);
 
-    const restoredBot = cp.store.getBot(checkedOut.restoredBotIds[0]!);
-    expect(restoredBot).toBeTruthy();
-    expect(restoredBot?.protectionMode).toBe("local_share");
-    expect(restoredBot?.instructions).toContain("edit crisp 4K short videos");
-    const restoredSkills = cp.store.governance.listBotSkills(restoredBot!.id);
-    expect(restoredSkills.some((s) => s.name === "cover-safe-zone")).toBe(true);
-    const restoredScheds = cp.store.schedules.listSchedules(restoredBot!.id);
-    expect(restoredScheds[0]?.enabled).toBe(false);
-    const link = cp.gateway
-      .getLocalBotStoreLinks()
-      .find((l) => l.botId === restoredBot!.id && l.role === "published");
-    expect(link?.listingId).toBe("listing_clipcraft-pro");
-    expect(link?.slug).toBe("clipcraft-pro");
-
-    // Relink test
-    const anotherBot = createSampleLocalBot(cp, "Manual Relink Bot");
-    const relinked = await svc.relinkLocalBots({
-      listingId: "listing_clipcraft-pro",
-      slug: "clipcraft-pro",
-      botIds: [anotherBot.id],
-    });
-    expect(relinked.ok).toBe(true);
-    expect(relinked.workspace.linkedBotIds).toContain(anotherBot.id);
-    expect(
-      cp.gateway
+      const restoredBot = cp.store.getBot(checkedOut.restoredBotIds[0]!);
+      expect(restoredBot).toBeTruthy();
+      expect(restoredBot?.protectionMode).toBe("local_share");
+      expect(restoredBot?.instructions).toContain("edit crisp 4K short videos");
+      const restoredSkills = cp.store.governance.listBotSkills(restoredBot!.id);
+      expect(restoredSkills.some((s) => s.name === "cover-safe-zone")).toBe(true);
+      const restoredScheds = cp.store.schedules.listSchedules(restoredBot!.id);
+      expect(restoredScheds[0]?.enabled).toBe(false);
+      const link = cp.gateway
         .getLocalBotStoreLinks()
-        .some(
-          (l) => l.botId === anotherBot.id && l.role === "published" && l.slug === "clipcraft-pro",
-        ),
-    ).toBe(true);
-  });
+        .find((l) => l.botId === restoredBot!.id && l.role === "published");
+      expect(link?.listingId).toBe("listing_clipcraft-pro");
+      expect(link?.slug).toBe("clipcraft-pro");
+
+      // Relink test
+      const anotherBot = createSampleLocalBot(cp, "Manual Relink Bot");
+      const relinked = await svc.relinkLocalBots({
+        listingId: "listing_clipcraft-pro",
+        slug: "clipcraft-pro",
+        botIds: [anotherBot.id],
+      });
+      expect(relinked.ok).toBe(true);
+      expect(relinked.workspace.linkedBotIds).toContain(anotherBot.id);
+      expect(
+        cp.gateway
+          .getLocalBotStoreLinks()
+          .some(
+            (l) =>
+              l.botId === anotherBot.id && l.role === "published" && l.slug === "clipcraft-pro",
+          ),
+      ).toBe(true);
+    },
+  );
 
   it("rejects path traversal zip entries during checkoutFromCloud", async () => {
     const dataDir = createTempDir("botvis-ws-zipslip-");

@@ -77,7 +77,10 @@ export function toSqlIdentifierSlug(slug: string): string {
 
 export function sandboxSchemaPrefix(): string {
   if (process.env.BOTVIS_SANDBOX_MODE !== "1") return "";
-  const rawProfile = process.env.BOTVIS_SANDBOX_PROFILE_ID?.trim() || "default";
+  const profile = process.env.BOTVIS_SANDBOX_PROFILE_ID?.trim() || "default";
+  const rawProfile =
+    process.env.BOTVIS_SANDBOX_SCHEMA_ID?.trim() ||
+    (process.env.BOTVIS_SANDBOX_ENV_MODE === "fresh" ? profile.split("-").at(-1)! : profile);
   const sanitized = rawProfile
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, "_")

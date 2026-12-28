@@ -4561,6 +4561,25 @@ export class BotvisGatewayService {
   ): Promise<{
     readonly listing: CloudBotStoreListing;
     readonly version: CloudBotStoreVersion;
+    readonly artifactUpload?: import("./appSourceWorkspace.ts").PublishReleaseArtifactsResult;
+  }> {
+    assertManifestExportable(manifest);
+    const submit = () => this.publishBotPackToCloudStoreRequest(manifest, localBotIds);
+    if (!localBotIds?.length) return submit();
+    return this.cp.appSourceWorkspace.submitWithArtifacts(
+      manifest.slug,
+      manifest,
+      localBotIds,
+      submit,
+    );
+  }
+
+  private async publishBotPackToCloudStoreRequest(
+    manifest: BotPackManifestV2,
+    localBotIds?: ReadonlyArray<string>,
+  ): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly version: CloudBotStoreVersion;
   }> {
     assertManifestExportable(manifest);
     const cloudManifest = toCloudStoreManifestPayload(manifest);
@@ -4631,6 +4650,21 @@ export class BotvisGatewayService {
   }
 
   async updateBotPackInCloudStore(
+    slugOrId: string,
+    manifest: BotPackManifestV2,
+    localBotIds?: ReadonlyArray<string>,
+  ): Promise<{
+    readonly listing: CloudBotStoreListing;
+    readonly version: CloudBotStoreVersion;
+    readonly artifactUpload?: import("./appSourceWorkspace.ts").PublishReleaseArtifactsResult;
+  }> {
+    assertManifestExportable(manifest);
+    const submit = () => this.updateBotPackInCloudStoreRequest(slugOrId, manifest, localBotIds);
+    if (!localBotIds?.length) return submit();
+    return this.cp.appSourceWorkspace.submitWithArtifacts(slugOrId, manifest, localBotIds, submit);
+  }
+
+  private async updateBotPackInCloudStoreRequest(
     slugOrId: string,
     manifest: BotPackManifestV2,
     localBotIds?: ReadonlyArray<string>,
