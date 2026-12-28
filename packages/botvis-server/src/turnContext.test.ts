@@ -5,10 +5,11 @@ import * as NodePath from "node:path";
 import { it as effectIt } from "@effect/vitest";
 import type { DomainEvent } from "@botvis/contracts";
 import { MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { describe, expect } from "vite-plus/test";
+import { describe, expect, vi } from "vite-plus/test";
 import { ThreadManagementService } from "../../../apps/server/src/extensionApi.ts";
 import {
   turnContextFor,
@@ -24,6 +25,7 @@ import {
   type TurnContextThreadsLike,
 } from "./turnContext.ts";
 import { BotvisControlPlane, makeBotvisControlPlaneLayer } from "./runtime.ts";
+import { renderWorkingMemory } from "./turnWorkingMemory.ts";
 
 function setupHarness() {
   const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-turn-ctx-"));
@@ -328,6 +330,231 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
   );
 
   effectIt.effect(
+    "rebuilds a scoped working block from the user's runs, including after compaction",
+    () =>
+      Effect.gen(function* () {
+        const { tmpDir, cp, alpha } = setupHarness();
+        try {
+          const bot = cp.store.saveBot({
+            id: "web",
+            name: "Web",
+            enabled: true,
+            projectScope: { mode: "all" },
+          });
+          const conv = cp.store.inbox.createConversation({ botId: bot.id, title: "Site" });
+          const projectId = ProjectId.make(alpha.id);
+          const siteRule = cp.store.governance.saveBotMemory({
+            scope: "global",
+            botId: null,
+            recallMode: "on_demand",
+            topics: ["网站"],
+            category: "preference",
+            sourceRef: "synthetic",
+            contentRef: "inline:website",
+            summary: "Site guidelines",
+            content: "Synthetic site guidelines",
+          });
+          for (const threadId of [
+            ThreadId.make("web-project"),
+            ThreadId.make(`botvis:conv:${conv.id}`),
+          ]) {
+            const inputs: TurnContextInput[] = [];
+            const linked = new Set<MessageId>();
+            const fresh = new Set<MessageId>();
+            const threads: TurnContextThreadsLike = {
+              getThreadShell: () => Effect.succeed({ projectId, worktreePath: null }),
+              getThreadRecords: (_, __, { latestRunLimit }) =>
+                Effect.succeed({
+                  runs: inputs
+                    .map((input, i) => ({
+                      ordinal: i + 1,
+                      freshContext: fresh.has(input.messageId),
+                      userMessageId: input.messageId,
+                      status: "completed" as const,
+                    }))
+                    .slice(-latestRunLimit),
+                }),
+              getMessagesById: (_, ids) =>
+                Effect.succeed(
+                  new Map(
+                    inputs
+                      .filter((input) => ids.includes(input.messageId))
+                      .map((input) => [
+                        input.messageId,
+                        {
+                          ...input,
+                          role: "user" as const,
+                          ...(linked.has(input.messageId)
+                            ? { senderThreadId: ThreadId.make("sender") }
+                            : {}),
+                        },
+                      ]),
+                  ),
+                ),
+            };
+            const turn = (
+              text: string,
+              deliveredMarker?: string,
+              createdBy: TurnContextInput["createdBy"] = "user",
+            ) => {
+              const input = makeTurnInput({
+                threadId,
+                projectId,
+                text,
+                deliveredMarker,
+                createdBy,
+                messageId: MessageId.make(`m-${inputs.length}`),
+              });
+              inputs.push(input);
+              return resolveBotvisTurnContext(cp, input, Option.none(), Option.some(threads));
+            };
+            const first = yield* turn("做个图片压缩网站，本次默认浅色，token=mock-secret");
+            expect(first.text).toContain("[Working memory");
+            expect(first.text).toContain("image compression");
+            expect(first.text).toContain("theme=light");
+            expect(first.text).toContain(siteRule.id);
+            expect(first.text).not.toContain("mock-secret");
+            const edit = yield* turn("按钮改圆角", first.marker);
+            expect(edit.text).toContain("theme=light");
+            expect(edit.text).toContain(siteRule.id);
+            expect(edit.update).toBe("");
+            const rebuilt = yield* turn("继续建站");
+            expect(rebuilt.update).toBeUndefined();
+            expect(rebuilt.text).toContain("image compression");
+            expect(rebuilt.text).toContain(siteRule.id);
+            expect(rebuilt.text).toContain("theme=light");
+            const deploy = yield* turn("部署一下", rebuilt.marker);
+            expect(deploy.text).toContain("image compression");
+            expect(deploy.text).not.toContain(siteRule.id);
+            const resume = yield* turn("继续", deploy.marker);
+            expect(resume.text).toContain("image compression");
+            expect(resume.text.slice(resume.text.indexOf("[Working memory"))).not.toMatch(
+              /deploy|部署|mock-secret/iu,
+            );
+            const other = yield* turn("new_task:写一首诗", resume.marker);
+            const retry = yield* resolveBotvisTurnContext(
+              cp,
+              inputs[1]!,
+              Option.none(),
+              Option.some(threads),
+            );
+            expect(retry.marker).toBe(first.marker);
+            expect(other.update).toContain("Clear the previous memories");
+            expect(other.text).not.toContain("[Working memory");
+            expect((yield* turn("继续", other.marker)).text).not.toContain("[Working memory");
+            for (const text of [
+              "不要建网站，只解释图片压缩原理",
+              "解释一下网站为什么要做多语言",
+              "网站是什么",
+            ]) {
+              expect((yield* turn(text)).text).not.toContain("[Working memory");
+            }
+            yield* turn("做网站", undefined, "agent");
+            expect((yield* turn("按钮改圆角")).text).not.toContain("[Working memory");
+            yield* turn("帮我搭一个在线图片瘦身站点");
+            const changed = yield* turn("主题改成深色");
+            expect(changed.text).toContain("theme=dark");
+            expect(changed.text).not.toContain("theme=light");
+            const next = yield* turn("新任务：做网站", changed.marker);
+            expect(next.text).not.toContain("theme=dark");
+            expect(next.text).not.toContain("image compression");
+            linked.add(MessageId.make(`m-${inputs.length}`));
+            expect((yield* turn("按钮改圆角")).text).not.toContain("[Working memory");
+            expect((yield* turn("继续")).text).not.toContain("[Working memory");
+            yield* turn("做网站");
+            fresh.add(MessageId.make(`m-${inputs.length}`));
+            expect((yield* turn("继续")).text).not.toContain("[Working memory");
+            expect((yield* turn("按钮改圆角")).text).not.toContain("[Working memory");
+            if (threadId.startsWith("botvis:conv:")) {
+              const selected = yield* turn("@alpha-web 做网站，本次默认浅色");
+              const scopedEdit = yield* turn("按钮改圆角", selected.marker);
+              expect(scopedEdit.text).toContain("theme=light");
+              expect(
+                cp.store.inbox.getThreadTurnProjectId(threadId, inputs.at(-1)!.messageId),
+              ).toBe(alpha.id);
+              const switched = yield* turn("@beta-api 按钮改圆角");
+              expect(switched.text).not.toContain("[Working memory");
+              const ambiguous = yield* turn("@alpha-web @beta-api 做网站");
+              expect(ambiguous.text).not.toContain("[Working memory");
+            }
+          }
+          expect(cp.store.governance.listBotMemories({ includeAll: true })).toHaveLength(1);
+          const off = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({ projectId, text: "做网站" }),
+          ).pipe(
+            Effect.provide(
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ BOTVIS_MEMORY_TURN_HINTS: "0" })),
+            ),
+          );
+          expect(off.text).not.toContain("[Working memory");
+        } finally {
+          cp.close();
+          NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  effectIt("counts separators and preserves the original render when L1 cannot fit", () => {
+    for (const limit of [3000, 6000] as const) {
+      const rendered = { stableText: "x".repeat(limit - 10), dynamicText: "rule" };
+      expect(renderWorkingMemory(rendered, "ab", limit)).toBe("ab\n\nrule");
+      expect(renderWorkingMemory(rendered, "abc", limit)).toBe("rule");
+      expect(
+        renderWorkingMemory({ stableText: "", dynamicText: "" }, "x".repeat(limit / 10 + 1), limit),
+      ).toBe("");
+    }
+  });
+
+  effectIt.effect("cites the full rendered clause while keeping ordinary references brief", () =>
+    Effect.gen(function* () {
+      const { tmpDir, cp, alpha } = setupHarness();
+      try {
+        const threadId = ThreadId.make("clause-thread");
+        const projectId = ProjectId.make(alpha.id);
+        const memory = cp.store.governance.saveBotMemory({
+          scope: "project",
+          projectId,
+          botId: null,
+          sourceRef: "synthetic",
+          contentRef: "inline:test",
+          recallMode: "on_demand",
+          content: "Bilingual pages with a dark default.",
+          summary: "Website preference",
+        });
+        const render = cp.contextAssembler.assembleForTurn.bind(cp.contextAssembler);
+        using _render = vi
+          .spyOn(cp.contextAssembler, "assembleForTurn")
+          .mockImplementation((scope) => {
+            const result = render(scope);
+            result.context.projectMemories = [
+              { ...memory, recallReason: "clause:web.create" },
+              { ...memory, id: "summary-only", recallReason: "text" },
+            ];
+            return { ...result, dynamicText: memory.content! };
+          });
+        const first = yield* resolveBotvisTurnContext(
+          cp,
+          makeTurnInput({ threadId, projectId, text: "做网站" }),
+        );
+        expect(first.text).toContain(memory.content);
+        expect(cp.store.inbox.listThreadTurnContexts(threadId)[0]?.citations).toMatchObject([
+          {
+            id: memory.id,
+            content: memory.content,
+            summary: memory.summary,
+            recallReason: "clause:web.create",
+          },
+          { id: "summary-only", content: memory.summary, recallReason: "text" },
+        ]);
+      } finally {
+        cp.close();
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  effectIt.effect(
     "uses the task's scope and respects scheduled memory opt-out without learning from prompts",
     () =>
       Effect.gen(function* () {
@@ -344,7 +571,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             inheritBotMemory: false,
           });
           const task = cp.store.inbox.createTask({
-            title: "Run checks",
+            title: "做个图片压缩网站",
             scope: "project",
             primaryProjectId: alpha.id,
             assignedBotId: bot.id,
@@ -401,6 +628,9 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             });
             cp.store.schedules.updateSchedule(schedule.id, { inheritBotMemory: false });
             const off = yield* resolveBotvisTurnContext(cp, input);
+            expect(
+              (yield* resolveBotvisTurnContext(cp, { ...input, text: "做网站" })).text,
+            ).not.toContain("[Working memory");
             expect(off.text).not.toContain("Run task checks");
             expect(off.text).not.toContain("Read project checks");
             expect(yield* searchThreadMemories(cp, id, "checks")).toHaveLength(0);
@@ -410,6 +640,18 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             expect(on.text.includes("Run task checks")).toBe(!id.endsWith(child.id));
             expect(on.text).toContain("Read project checks");
           }
+          const taskTurn = makeTurnInput({
+            threadId: ThreadId.make(`botvis:task:${task.id}`),
+            text: "继续",
+          });
+          const active = yield* resolveBotvisTurnContext(cp, taskTurn);
+          expect(active.text).toContain("image compression");
+          cp.store.inbox.transitionTask(task.id, "cancel");
+          const ended = yield* resolveBotvisTurnContext(cp, {
+            ...taskTurn,
+            deliveredMarker: active.marker!,
+          });
+          expect(ended.text).not.toContain("[Working memory");
           const other = cp.store.inbox.createConversation({
             botId: bot.id,
             title: "Existing thread",
@@ -422,6 +664,32 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             kind: "text",
             content: "",
           });
+          const privateTask = cp.store.inbox.createTask({
+            title: "做网站",
+            assignedBotId: bot.id,
+            primaryProjectId: alpha.id,
+            metadata: { includeMemories: false },
+            source: "chat",
+          });
+          const privateReply = cp.store.inbox.addConversationMessage({
+            conversationId: other.id,
+            senderType: "bot",
+            senderId: bot.id,
+            taskId: privateTask.id,
+            kind: "text",
+            content: "",
+          });
+          const isolated = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId: ThreadId.make(`botvis:conv:${other.id}`),
+              messageId: MessageId.make(`botvis:msg:${privateReply.id}`),
+              text: "做网站 checks",
+              deliveredMarker: active.marker,
+            }),
+          );
+          expect(isolated.text).not.toContain("Read project checks");
+          expect(isolated.text).not.toContain("[Working memory");
           const activeRunId = RunId.make("run:delegate");
           const mock = Layer.mock(ThreadManagementService)({
             getThreadShell: () => Effect.succeed({ activeRunId } as never),
