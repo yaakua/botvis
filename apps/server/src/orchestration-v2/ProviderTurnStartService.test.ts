@@ -1552,7 +1552,7 @@ effectIt.effect(
           failure: {
             class: "unknown",
             message:
-              "Up.computer could not start this turn. Send the message again; if it keeps failing, check the server logs.",
+              "Botvis could not start this turn. Send the message again; if it keeps failing, check the server logs.",
           },
         },
       ]);
@@ -3194,7 +3194,7 @@ effectIt.effect("retries a failed turn context, then fails the run in plain word
           failure: {
             code: "turn_context_failed",
             retryable: true,
-            message: "Up.computer couldn't prepare this message for the agent. Send it again.",
+            message: "Botvis couldn't prepare this message for the agent. Send it again.",
             detail: "database is locked",
           },
         },
