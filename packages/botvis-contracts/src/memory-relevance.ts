@@ -8,7 +8,7 @@ const STOP_WORDS = new Set(
 export const MEMORY_CONCEPTS = [
   {
     topic: "delivery/deployment",
-    pattern: /部署|上线|发布|发版|\b(?:deploy(?:ment|ing|s|ed)?|rollout|release[sd]?)\b/u,
+    pattern: /部署|上线|发布|发版|\b(?:deploy(?:ment|ing|s|ed)?|rollouts?|release[sd]?)\b/u,
   },
   {
     topic: "access/authentication",
@@ -45,13 +45,27 @@ function features(raw: string) {
   return terms;
 }
 
-export function memoryRelevance(query: string) {
+export function memoryRelevance(query: string, mode: "search" | "automatic" = "search") {
   const terms = features(query.slice(0, 4096));
   return (text: string) => {
     if (!terms.size) return 0;
     const candidate = features(text.slice(0, 8192));
     let overlap = 0;
-    for (const term of terms) if (candidate.has(term)) overlap++;
+    let match = "";
+    for (const term of terms) {
+      if (!candidate.has(term)) continue;
+      overlap++;
+      match = term;
+    }
+    // A single shared CJK bigram in a longer sentence is too weak for automatic injection.
+    if (
+      mode === "automatic" &&
+      terms.size > 1 &&
+      candidate.size > 1 &&
+      overlap === 1 &&
+      /\p{Script=Han}/u.test(match)
+    )
+      return 0;
     return overlap ? overlap / Math.sqrt(terms.size * candidate.size) : 0;
   };
 }

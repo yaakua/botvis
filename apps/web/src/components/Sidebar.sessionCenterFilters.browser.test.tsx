@@ -65,7 +65,20 @@ it("opens Session Center secondary sidebar from the fixed menu and More actions 
   const menu = screen.getByRole("button", { name: "Session Center", exact: true });
   await expect.element(menu).toHaveAttribute("aria-expanded", "false");
   const recent = screen.getByTestId("session-center-menu-count");
-  await expect.element(recent).toHaveTextContent("2");
+  await expect.element(recent).toHaveTextContent("1/1");
+  await expect.element(recent).toHaveAttribute("data-badge-tone", "attention");
+  await expect.element(recent).toHaveAttribute("data-attention", "1");
+  await expect.element(recent).toHaveAttribute("data-running", "0");
+  await expect.element(recent).toHaveAttribute("data-unread", "1");
+  expect(
+    Array.from(recent.element().querySelectorAll("[data-status-tone]")).map((el) => ({
+      tone: el.getAttribute("data-status-tone"),
+      text: el.textContent,
+    })),
+  ).toEqual([
+    { tone: "attention", text: "1" },
+    { tone: "unread", text: "1" },
+  ]);
   await userEvent.click(recent);
 
   const panel = page.getByRole("complementary", { name: "Session Center" });

@@ -21,7 +21,6 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FolderPlusIcon,
-  MessageSquareTextIcon,
   PanelLeftOpenIcon,
   PinIcon,
   PinOffIcon,
@@ -129,8 +128,8 @@ import { useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
-import { SessionCenterMenu } from "./SessionCenterMenu.tsx";
-import { handlePrimaryBotSwitched, openSessionCenter } from "./sessionCenterStore.ts";
+import { SessionCenterCompactButton, SessionCenterMenu } from "./SessionCenterMenu.tsx";
+import { handlePrimaryBotSwitched } from "./sessionCenterStore.ts";
 import { BreathingStatusDot, SidebarStatusPill } from "./StatusBadges.tsx";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
@@ -1063,18 +1062,7 @@ function BotvisBotsSidebarSection() {
                 <SearchIcon className="size-3.5" />
               </button>
             </SidebarCompactTooltip>
-            <SidebarCompactTooltip label={t("Session Center", "会话中心")}>
-              <button
-                type="button"
-                aria-label={t("Session Center", "会话中心")}
-                data-testid="botvis-sidebar-compact-session-center"
-                data-track="sidebar.botvis.session_center"
-                onClick={() => openSessionCenter()}
-                className="inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/60 bg-sidebar-row-hover/35 text-sidebar-muted-foreground transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
-              >
-                <MessageSquareTextIcon className="size-3.5" />
-              </button>
-            </SidebarCompactTooltip>
+            <SessionCenterCompactButton />
             <SidebarInboxButton variant="compact-tile" />
           </div>
         </div>

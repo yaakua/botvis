@@ -745,7 +745,7 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
     expect(helloTurn.dynamicText).not.toContain("[Relevant memories ·");
     const loginTurn = assembler.assembleForTurn({ ...deploy, userMessage: "修改登录逻辑" });
     expect(loginTurn.context.botMemories.some((m) => m.id === linkedOnly.id)).toBe(false);
-    expect(loginTurn.dynamicText.split("[Other memories in scope")[0]).not.toContain("Ed25519");
+    expect(loginTurn.dynamicText).not.toContain("Ed25519");
     const unrelated = store.governance.saveBotMemory({
       scope: "project",
       projectId: projWeb.id,
@@ -753,34 +753,48 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       contentRef: "inline:stationery",
       sourceRef: "manual",
     });
+    const publishing = store.governance.saveBotMemory({
+      scope: "global",
+      content: "全平台视频发布降频规范，用户指令，晚间发布",
+      topics: ["Publishing"],
+      linkedEntityIds: [webEnt.id],
+      contentRef: "inline:posting",
+      sourceRef: "manual",
+    });
+    const continuation = assembler.assembleForTurn({
+      ...deploy,
+      userMessage: "如果对话聊了很多轮，用户就简单回答继续",
+    });
+    expect(continuation.dynamicText).not.toContain(publishing.id);
+    expect(assembler.search({ bot, userMessage: "用户" }).map((m) => m.id)).toContain(
+      publishing.id,
+    );
+    expect(
+      assembler.assembleForTurn({ ...deploy, userMessage: "视频发布频率" }).dynamicText,
+    ).toContain(publishing.id);
     const webMentionTurn = assembler.assembleForTurn({
       ...deploy,
       userMessage: `@${webEnt.name} 修改登录逻辑`,
     });
     expect(webMentionTurn.context.projectMemories.some((m) => m.id === unrelated.id)).toBe(false);
-    expect(webMentionTurn.dynamicText.split("[Other memories in scope")[0]).not.toContain(
-      unrelated.id,
-    );
+    expect(webMentionTurn.dynamicText).not.toContain(unrelated.id);
+    expect(webMentionTurn.dynamicText).not.toContain(publishing.id);
     expect(assembler.assembleForTurn({ ...deploy, includeMemories: false }).dynamicText).toBe("");
     const disallowedTurn = assembler.assembleForTurn({
       ...deploy,
       allowedProjectIds: new Set(),
     });
     expect(disallowedTurn.context.botMemories.some((m) => m.id === linkedOnly.id)).toBe(false);
-    expect(disallowedTurn.dynamicText.split("[Other memories in scope")[0]).not.toContain(
-      "Ed25519",
-    );
+    expect(disallowedTurn.dynamicText).not.toContain("Ed25519");
     // Delete entity cascades relations & memory links
     expect(store.ontology.deleteEntity(env1.id)).toBe(true);
     expect(store.ontology.listMemoryEntityLinks({ entityId: env1.id })).toHaveLength(0);
     expect(store.ontology.listRelations({ entityId: env1.id })).toHaveLength(0);
     const afterDelete = assembler.assembleForTurn(deploy);
     expect(afterDelete.context.botMemories.some((m) => m.id === linkedOnly.id)).toBe(false);
-    expect(afterDelete.dynamicText.split("[Other memories in scope")[0]).not.toContain("Ed25519");
+    expect(afterDelete.dynamicText).not.toContain("Ed25519");
     expect(
-      assembler
-        .assembleForTurn({ ...deploy, userMessage: "流水线/签名" })
-        .dynamicText.split("[Other memories in scope")[0],
+      assembler.assembleForTurn({ ...deploy, userMessage: "流水线/签名" }).dynamicText,
     ).toContain("Ed25519");
 
     store.close();
@@ -915,8 +929,8 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       expect(plain.permanentOverflow).toBe(false);
       expect(plain.dynamicText).toContain("[Relevant memories");
       expect(plain.dynamicText).toContain(longStanding.id);
-      // Unmatched on-demand memories remain discoverable in the bounded scope index without inflating citations.
-      expect(plain.dynamicText).toContain("[Other memories in scope");
+      expect(plain.dynamicText).not.toContain("Concise proofreading");
+      expect(plain.dynamicText).not.toContain("部署流程");
       expect(plain.context.botMemories.map((m) => m.id)).not.toContain(long.id);
       const related = assembler.assembleForTurn({ bot, userMessage: "release" });
       expect(related.stableText).toBe(plain.stableText);
@@ -928,10 +942,9 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       const doc = assembler.assembleForTurn({ bot, userMessage: "发布文档" });
       expect(doc.dynamicText).toContain(long.id);
       expect(doc.dynamicText).not.toContain("y".repeat(100));
-      // Large scope (>24 remaining entries) collapses into a bounded topic map instead of flat lines.
       for (let i = 0; i < 30; i++) save(`运维记录 ${i}`, { category: "fact" });
       const large = assembler.assembleForTurn({ bot, userMessage: "你好" });
-      expect(large.dynamicText).toContain("[More memory topics");
+      expect(large.dynamicText).toBe(plain.dynamicText);
       expect(large.dynamicText.length).toBeLessThanOrEqual(4000);
       const tiny = assembler.assembleForTurn({ bot, userMessage: "proofreading", maxChars: 200 });
       expect(tiny.stableText).toContain(rule);
@@ -1039,7 +1052,10 @@ describe("@botvis/execution v3: Cross-Bot Shared Memory, OntologyStore & Graph-A
       expect(turn.permanentOverflow).toBe(false);
       expect(turn.stableText).not.toContain(shortRule);
       expect(turn.stableText).toContain(lockedLong.trim());
-      expect(turn.dynamicText).toContain("录屏规则");
+      expect(turn.dynamicText).not.toContain("录屏规则");
+      expect(assembler.assembleForTurn({ bot, userMessage: "录屏规则" }).dynamicText).toContain(
+        "录屏规则",
+      );
       expect(turn.dynamicText).toContain("mem_long_always");
       expect(turn.dynamicText).not.toContain("翻越AI 详细规则与说明。".repeat(10));
     } finally {

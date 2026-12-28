@@ -11,6 +11,11 @@ import type {
   TaskStatus,
 } from "@botvis/contracts";
 
+import type {
+  SessionCenterStatusBadgeTone,
+  SessionCenterTabBadgeTone,
+} from "@t3tools/client-runtime/state/session-center";
+
 import { BreathingStatusDot } from "~/components/BreathingStatusDot";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
@@ -27,6 +32,23 @@ export const SIDEBAR_STATUS_DOT_CLASS: Readonly<Record<BotSidebarStatusKind, str
   unread: "bg-emerald-500",
   waiting: "bg-muted-foreground",
   idle: "bg-muted-foreground/60",
+};
+
+export const SESSION_CENTER_TAB_BADGE_TONE_CLASS: Readonly<
+  Record<SessionCenterTabBadgeTone, string>
+> = {
+  attention: "bg-amber-500 text-white ring-1 ring-sidebar",
+  running: "bg-sky-500 text-white ring-1 ring-sidebar",
+  unread: "bg-emerald-500 text-white ring-1 ring-sidebar",
+  waiting: "bg-muted-foreground text-background ring-1 ring-sidebar",
+};
+
+export const SESSION_CENTER_STATUS_COUNT_TEXT_CLASS: Readonly<
+  Record<SessionCenterStatusBadgeTone, string>
+> = {
+  attention: "text-amber-600 dark:text-amber-400",
+  running: "text-sky-600 dark:text-sky-400",
+  unread: "text-emerald-600 dark:text-emerald-400",
 };
 
 const SIDEBAR_STATUS_PILL_SURFACE: Readonly<Record<BotSidebarStatusKind, string>> = {

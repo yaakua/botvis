@@ -328,11 +328,26 @@ export type SessionCenterTabCounts = Readonly<
 >;
 
 export type SessionCenterTabBadgeTone = "attention" | "running" | "unread" | "waiting";
+export type SessionCenterStatusBadgeTone = Exclude<SessionCenterTabBadgeTone, "waiting">;
 
 export interface SessionCenterTabBadgeDisplay {
   readonly tone: SessionCenterTabBadgeTone;
   readonly total: number;
   readonly text: string;
+  readonly counts: SessionCenterCounts;
+}
+
+export interface SessionCenterStatusCountSegment {
+  readonly tone: SessionCenterStatusBadgeTone;
+  readonly count: number;
+  readonly text: string;
+}
+
+export interface SessionCenterStatusBreakdownDisplay {
+  readonly tone: SessionCenterStatusBadgeTone;
+  readonly total: number;
+  readonly text: string;
+  readonly segments: ReadonlyArray<SessionCenterStatusCountSegment>;
   readonly counts: SessionCenterCounts;
 }
 
@@ -410,6 +425,14 @@ export function computeSessionCenterTabCounts(input: {
   };
 }
 
+function normalizeBadgeCount(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
+function formatBadgeCount(count: number): string {
+  return count > 99 ? "99+" : String(count);
+}
+
 /**
  * Resolves the corner badge label and highest-priority tone (`attention` > `running` > `unread` > `waiting`)
  * for a Session Center tab. Returns `null` when no actionable/running/unread/waiting items exist.
@@ -417,10 +440,10 @@ export function computeSessionCenterTabCounts(input: {
 export function resolveSessionCenterTabBadgeDisplay(
   counts: SessionCenterCounts,
 ): SessionCenterTabBadgeDisplay | null {
-  const attentionCount = Math.max(0, Math.floor(counts.attentionCount));
-  const runningCount = Math.max(0, Math.floor(counts.runningCount));
-  const unreadCount = Math.max(0, Math.floor(counts.unreadCount));
-  const waitingCount = Math.max(0, Math.floor(counts.waitingCount));
+  const attentionCount = normalizeBadgeCount(counts.attentionCount);
+  const runningCount = normalizeBadgeCount(counts.runningCount);
+  const unreadCount = normalizeBadgeCount(counts.unreadCount);
+  const waitingCount = normalizeBadgeCount(counts.waitingCount);
   const total = attentionCount + runningCount + unreadCount + waitingCount;
   if (total <= 0) return null;
 
@@ -436,12 +459,63 @@ export function resolveSessionCenterTabBadgeDisplay(
   return {
     tone,
     total,
-    text: total > 99 ? "99+" : String(total),
+    text: formatBadgeCount(total),
     counts: {
       attentionCount,
       runningCount,
       unreadCount,
       waitingCount,
+    },
+  };
+}
+
+/**
+ * Resolves the 3-status breakdown (`attention` / `running` / `unread`, omitting zero counts)
+ * for sidebar Session Center entries where each active status number is rendered in its own color.
+ */
+export function resolveSessionCenterStatusBreakdownDisplay(
+  counts: Pick<SessionCenterCounts, "attentionCount" | "runningCount" | "unreadCount">,
+): SessionCenterStatusBreakdownDisplay | null {
+  const attentionCount = normalizeBadgeCount(counts.attentionCount);
+  const runningCount = normalizeBadgeCount(counts.runningCount);
+  const unreadCount = normalizeBadgeCount(counts.unreadCount);
+  const segments: SessionCenterStatusCountSegment[] = [];
+
+  if (attentionCount > 0) {
+    segments.push({
+      tone: "attention",
+      count: attentionCount,
+      text: formatBadgeCount(attentionCount),
+    });
+  }
+  if (runningCount > 0) {
+    segments.push({
+      tone: "running",
+      count: runningCount,
+      text: formatBadgeCount(runningCount),
+    });
+  }
+  if (unreadCount > 0) {
+    segments.push({
+      tone: "unread",
+      count: unreadCount,
+      text: formatBadgeCount(unreadCount),
+    });
+  }
+
+  const first = segments[0];
+  if (!first) return null;
+
+  return {
+    tone: first.tone,
+    total: attentionCount + runningCount + unreadCount,
+    text: segments.map((segment) => segment.text).join("/"),
+    segments,
+    counts: {
+      attentionCount,
+      runningCount,
+      unreadCount,
+      waitingCount: 0,
     },
   };
 }

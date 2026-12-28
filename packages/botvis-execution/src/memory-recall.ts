@@ -21,7 +21,6 @@ export interface RankedMemory {
   readonly reason: string;
   readonly matchReason: string | null;
   readonly topic: string;
-  readonly related: boolean;
 }
 
 export function memoryEntries(context: Candidates) {
@@ -63,7 +62,6 @@ export function rankedMemories(
   relevance: (text: string) => number,
   options: {
     search?: boolean;
-    includeAll?: boolean;
     graph?: ReadonlyMap<string, MemoryGraphHit>;
     query?: string | undefined;
   } = {},
@@ -78,11 +76,15 @@ export function rankedMemories(
     if (!body) continue;
     const topics = effectiveMemoryTopics(entry);
     const exact = topics.find((topic) => topic.length > 1 && query.includes(topic.toLowerCase()));
-    // Mentioning the current project sets scope. Only explicit bindings or a traversed edge rank a memory.
+    // A project alone sets scope. Explicit searches may also browse its direct links.
     const graphHit =
       options.graph &&
       memoryConnections(entry, options.graph).find(
-        (hit) => hit.selected && (hit.hop > 0 || entry.linkedEntityIds?.includes(hit.entityId)),
+        (hit) =>
+          hit.selected &&
+          (hit.hop > 0 ||
+            ((options.search || hit.entityKind !== "project") &&
+              entry.linkedEntityIds?.includes(hit.entityId))),
       );
     const intent = topics.find(
       (topic) =>
@@ -100,7 +102,7 @@ export function rankedMemories(
             ? "text"
             : null));
     const score = (exact ? 5 : graphHit ? 4 : intent ? 2 : 0) + Math.max(topicScore, textScore);
-    if (!always && score === 0 && !options.includeAll) continue;
+    if (!always && score === 0) continue;
     const reason = always ? "always" : (matchReason ?? "index");
     const priority: 0 | 1 | 2 | 3 = !always
       ? 0
@@ -117,7 +119,6 @@ export function rankedMemories(
       reason,
       matchReason,
       topic: exact ?? intent ?? topics[0] ?? `${entry.scope}/${entry.category ?? "fact"}`,
-      related,
     });
   }
   return ranked.sort(

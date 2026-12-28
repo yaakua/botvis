@@ -35,7 +35,6 @@ import {
   sessionCenterLabels,
   type SessionCenterItem,
   type SessionCenterSourceFilter,
-  type SessionCenterTabBadgeTone,
 } from "@t3tools/client-runtime/state/session-center";
 import {
   ArrowLeftIcon,
@@ -99,7 +98,7 @@ import {
   toggleSessionCenterProjectExpanded,
   useSessionCenterState,
 } from "./sessionCenterStore.ts";
-import { SidebarStatusPill } from "./StatusBadges.tsx";
+import { SESSION_CENTER_TAB_BADGE_TONE_CLASS, SidebarStatusPill } from "./StatusBadges.tsx";
 import { useSessionCenterModel, type SessionCenterProjectEntry } from "./useSessionCenterModel.ts";
 
 function subscribeViewport(onChange: () => void): () => void {
@@ -368,13 +367,6 @@ function BucketFooterRow({
     </div>
   );
 }
-
-const TAB_BADGE_TONE_CLASS: Readonly<Record<SessionCenterTabBadgeTone, string>> = {
-  attention: "bg-amber-500 text-white ring-1 ring-sidebar",
-  running: "bg-sky-500 text-white ring-1 ring-sidebar",
-  unread: "bg-emerald-500 text-white ring-1 ring-sidebar",
-  waiting: "bg-muted-foreground text-background ring-1 ring-sidebar",
-};
 
 interface ResizeDrag {
   readonly pointerId: number;
@@ -1358,7 +1350,7 @@ export function SessionCenterSidebar() {
                           data-waiting={badge.counts.waitingCount}
                           className={cn(
                             "pointer-events-none absolute -top-1.5 -right-0.5 z-10 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] leading-none font-semibold tabular-nums",
-                            TAB_BADGE_TONE_CLASS[badge.tone],
+                            SESSION_CENTER_TAB_BADGE_TONE_CLASS[badge.tone],
                           )}
                         >
                           {badge.text}

@@ -121,9 +121,7 @@ function memoryText(memory: BotMemoryEntry): string {
   return `${memory.summary ?? ""}\n${memory.content ?? memory.contentRef}`.trim();
 }
 
-const FLAT_CATALOG_LIMIT = 24;
 const MAX_RELEVANT_ON_DEMAND_SLOTS = 8;
-const MAX_TOPIC_MAP_ROWS = 16;
 
 function formatMatchHint(matchReason: string | null): string {
   if (!matchReason || matchReason === "text") return "";
@@ -158,11 +156,10 @@ function renderContext(
     return true;
   };
 
-  // Reserve budget so short L0 guardrails never starve L1 progressive summaries/catalog.
+  // Reserve budget so short L0 guardrails never starve matching summaries.
   let inlineBudget = Math.max(320, Math.floor(remaining * 0.45));
   const foldedStanding: RankedMemory[] = [];
   const relevantOnDemand: RankedMemory[] = [];
-  const catalogCandidates: RankedMemory[] = [];
 
   for (const item of ranked) {
     const key = item.body.normalize("NFKC").replace(/\s+/gu, " ");
@@ -199,16 +196,10 @@ function renderContext(
       continue;
     }
 
-    if (item.score > 0) {
-      seen.add(key);
-      relevantOnDemand.push(item);
-    } else if (!item.related) {
-      seen.add(key);
-      catalogCandidates.push(item);
-    }
+    seen.add(key);
+    relevantOnDemand.push(item);
   }
 
-  // L1-A: Graph/topic-ranked folded standing rules + matched on-demand summaries.
   foldedStanding.sort(
     (a, b) =>
       (b.score > 0 ? 1 : 0) - (a.score > 0 ? 1 : 0) ||
@@ -243,79 +234,14 @@ function renderContext(
   let relevantBudget = Math.min(1800, Math.floor(maxChars * 0.45));
   let relevantSlots = MAX_RELEVANT_ON_DEMAND_SLOTS;
   for (const item of relevantOnDemand) {
-    if (relevantSlots < 1) {
-      if (!item.related) catalogCandidates.push(item);
-      continue;
-    }
+    if (relevantSlots < 1) break;
     const hint = formatMatchHint(item.matchReason);
     const line = `- [${item.topic} | ${item.entry.id}${hint}] ${memoryBrief(item.entry)}`;
     const cost = line.length + 2;
-    if (cost > relevantBudget || !ensureRelevantHeader() || !add(dynamic, line)) {
-      if (!item.related) catalogCandidates.push(item);
-      continue;
-    }
+    if (cost > relevantBudget || !ensureRelevantHeader() || !add(dynamic, line)) continue;
     relevantBudget -= cost;
     relevantSlots -= 1;
     included.set(item.entry.id, item.reason);
-  }
-
-  // L1-B: Bounded scope panorama catalog (flat titles when small, topic map when large)
-  // so the AI never misses standing or domain rules that graph/keyword matching didn't predict.
-  if (catalogCandidates.length > 0 && remaining > 120) {
-    const catalogBudget = Math.min(1600, Math.floor(remaining * 0.7));
-    let renderedFlat = false;
-    if (catalogCandidates.length <= FLAT_CATALOG_LIMIT) {
-      const flatHeader = "[Other memories in scope · botvis_read_memory(id)]";
-      const flatLines = catalogCandidates.map(
-        (item) => `- [${item.topic} | ${item.entry.id}] ${memoryBrief(item.entry)}`,
-      );
-      const totalFlatChars =
-        flatHeader.length + 2 + flatLines.reduce((sum, line) => sum + line.length + 2, 0);
-      if (totalFlatChars <= Math.min(catalogBudget, remaining)) {
-        dynamic.push(flatHeader, ...flatLines);
-        remaining -= totalFlatChars;
-        renderedFlat = true;
-      }
-    }
-    if (!renderedFlat) {
-      const grouped = new Map<string, RankedMemory[]>();
-      for (const item of catalogCandidates) {
-        const list = grouped.get(item.topic) ?? [];
-        list.push(item);
-        grouped.set(item.topic, list);
-      }
-      const sortedTopics = [...grouped.entries()].sort(
-        ([topicA, listA], [topicB, listB]) =>
-          listB.length - listA.length || topicA.localeCompare(topicB),
-      );
-      const mapHeader = "[More memory topics · botvis_get_memory_topic(topic)]";
-      if (mapHeader.length + 2 <= Math.min(catalogBudget, remaining)) {
-        let used = mapHeader.length + 2;
-        const mapLines: string[] = [];
-        let omittedTopics = 0;
-        for (const [topic, list] of sortedTopics) {
-          if (mapLines.length >= MAX_TOPIC_MAP_ROWS) {
-            omittedTopics += 1;
-            continue;
-          }
-          const extra = list.length > 1 ? ` (+${list.length - 1})` : "";
-          const line = `- ${topic} (${list.length}): ${memoryBrief(list[0]!.entry)}${extra}`;
-          if (used + line.length + 2 > Math.min(catalogBudget, remaining)) {
-            omittedTopics += 1;
-            continue;
-          }
-          mapLines.push(line);
-          used += line.length + 2;
-        }
-        if (mapLines.length > 0) {
-          dynamic.push(mapHeader, ...mapLines);
-          remaining -= used;
-          if (omittedTopics > 0) {
-            add(dynamic, `- … and ${omittedTopics} more topics (call botvis_list_memory_topics)`);
-          }
-        }
-      }
-    }
   }
 
   let highlightBudget = Math.min(600, Math.max(0, remaining));
@@ -534,15 +460,12 @@ export class BotContextAssembler {
 
   assembleForTurn(input: AssembleContextInput) {
     const candidates = this.candidates(input, input.userMessage !== undefined);
-    const relevance = memoryRelevance(input.userMessage ?? "");
+    const relevance = memoryRelevance(input.userMessage ?? "", "automatic");
     const ranked = rankedMemories(candidates, relevance, {
-      includeAll: true,
       graph: candidates.graph,
       query: input.userMessage,
     });
-    const matching = new Set(
-      ranked.filter((item) => item.priority > 0 || item.score > 0).map(({ entry }) => entry.id),
-    );
+    const matching = new Set(ranked.map(({ entry }) => entry.id));
     const matched = (m: BotMemoryEntry) => matching.has(m.id);
     const globalMemories = candidates.globalMemories.filter(matched);
     const projectMemories = candidates.projectMemories.filter(matched);

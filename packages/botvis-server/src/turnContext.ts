@@ -12,11 +12,7 @@ import type {
   ThreadProjectHint,
 } from "@botvis/contracts";
 import { parseMentionsAndPaths } from "@botvis/discovery";
-import {
-  getSecretExpirationInfo,
-  normalizeWorkspacePath,
-  type MemoryLookup,
-} from "@botvis/execution";
+import { normalizeWorkspacePath, type MemoryLookup } from "@botvis/execution";
 import { effectiveMemoryTopics, memoryBrief } from "@botvis/contracts/memory-topics";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -110,37 +106,51 @@ function hashText(value: string): string {
   return NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 24);
 }
 
-function composeMarker(stableText: string, dynamicText: string): string {
-  return `${hashText(stableText)}:${hashText(dynamicText)}`;
-}
+// Marker positions are persisted across turns. Bump the version if their meaning changes.
+const sectionNames = [
+  "fleet",
+  "store",
+  "system",
+  "memories",
+  "projects",
+  "bots",
+  "schedules",
+  "connector",
+  "briefing",
+] as const;
+type DynamicSections = Partial<Record<(typeof sectionNames)[number], string>>;
 
-function splitMarker(marker: string | undefined): readonly [string, string] | null {
-  if (!marker) return null;
-  const parts = marker.split(":");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-  return [parts[0], parts[1]];
-}
-
-function resolveDeltaUpdate(
+function assembleTurnContext(
   deliveredMarker: string | undefined,
   stableText: string,
-  dynamicText: string,
-): string | undefined {
-  const previous = splitMarker(deliveredMarker);
-  if (!previous) return undefined;
-  const [prevStable, prevDynamic] = previous;
-  const nextStable = hashText(stableText);
-  const nextDynamic = hashText(dynamicText);
-  if (prevStable !== nextStable)
-    return [
-      "[Botvis] Replace previous instructions and memories from Botvis with this context.",
-      stableText,
-      dynamicText,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-  if (prevDynamic === nextDynamic) return "";
-  return dynamicText || "[Botvis] No additional task-specific context applies to this turn.";
+  sections: DynamicSections,
+  captureNote: string,
+  overflow: boolean,
+): TurnContext {
+  const values = sectionNames.map((name) => sections[name] ?? "");
+  const hashes = values.map((value) => (value ? hashText(value) : ""));
+  const stable = hashText(stableText);
+  const marker = ["v2", stable, ...hashes].join(":");
+  const text = [stableText, ...values, captureNote].filter(Boolean).join("\n\n");
+  const full = { text, marker, ...memoryOverflowNotice(overflow) };
+  if (!deliveredMarker) return full;
+  const [version, previousStable, ...previous] = deliveredMarker.split(":");
+  if (version !== "v2" || previousStable !== stable || previous.length !== hashes.length) {
+    return {
+      ...full,
+      update:
+        "[Botvis] Replace previous instructions and memories from Botvis with this context.\n\n" +
+        text,
+    };
+  }
+  const changes: string[] = [];
+  for (const [index, name] of sectionNames.entries()) {
+    if (hashes[index] === previous[index]) continue;
+    if (previous[index]) changes.push(`[Botvis] Clear the previous ${name} hints for this turn.`);
+    if (sections[name]) changes.push(sections[name]);
+  }
+  if (captureNote) changes.push(captureNote);
+  return { ...full, update: changes.join("\n\n") };
 }
 
 function memoryOverflowNotice(overflow: boolean) {
@@ -510,7 +520,7 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_submit_inbox_item`: submit a high-impact Finding or Proposed Task that genuinely requires human judgment to the Botvis Decision Inbox (do not file routine progress updates or safe actions you can execute directly).",
     "- `botvis_proactive_list` / `botvis_proactive_upsert_loop` / `botvis_proactive_resolve`: inspect open loops & proactive suggestions, record follow-up reminders or long-term goals, and resolve pending briefing items when the user responds naturally.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
-    "- `botvis_read_memory` / `botvis_get_memory_topic` / `botvis_list_memory_topics` / `botvis_search_memories` / `botvis_related_memories`: progressive memory recall tools. Context includes short guardrails plus a bounded summary/topic index; before acting on a listed rule or topic, call `botvis_read_memory` (supports `id` or batch `ids`) or `botvis_get_memory_topic` to load the full clauses.",
+    "- `botvis_read_memory` / `botvis_get_memory_topic` / `botvis_list_memory_topics` / `botvis_search_memories` / `botvis_related_memories`: progressive memory recall tools. Search or list topics on demand. Before acting on a relevant rule, call `botvis_read_memory` (supports `id` or batch `ids`) or `botvis_get_memory_topic` to load the full clauses.",
     '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` for rules shared across all Bots and projects). Save genuinely reusable standing preferences, rules, or lessons directly without asking the user to confirm: Botvis writes them as on-demand progressive recall (`on_demand`) and shows a lightweight one-click Undo bar in chat. Always write a crisp one-line `summary` and `topics`; reserve `recallMode: "always"` strictly for rare short guardrails (<=240 chars, never for global auto-saves). Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
     "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain); if `request_secret` returns an `expiresAt` chosen by the user, pass it to `botvis_save_secret`. Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, never print secret values in chat, and if a secret is marked expired, explicitly inform the user it has expired and needs to be renewed.",
   ].join("\n");
@@ -519,8 +529,7 @@ function buildProjectViewBasePrompt(input: {
 function buildBotMemoryGuidance(): string {
   return [
     "[Botvis Layered Memory]",
-    "Botvis provides layered memory in three tiers: short locked/core guardrails inline, graph/topic-ranked `[Relevant memories]` summaries, and a bounded `[Other memories in scope]` or `[More memory topics]` index so standing rules stay discoverable without bloating context.",
-    "Before making decisions or taking actions that may touch any listed rule, product, workflow, or topic, call `botvis_read_memory` (`id` or batch `ids`) or `botvis_get_memory_topic` / `botvis_search_memories` / `botvis_related_memories` to read the full details first.",
+    "Short guardrails are inline. Use botvis_search_memories or botvis_list_memory_topics for prior context. Before applying a relevant summary, load its details via botvis_read_memory (id or ids), botvis_get_memory_topic or botvis_related_memories.",
     'When you notice a genuinely reusable standing preference, habit, workflow rule, constraint, or lesson (or when the user asks you to remember something), save it directly via `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` for a project-specific rule or `scope: "global"` for a cross-Bot rule) and use `botvis_forget_memory` to remove outdated unlocked entries. Do not interrupt the user with confirmation dialogs or plain-text "should I save this?" questions: Botvis saves automatically as `on_demand` progressive recall and gives the user a lightweight one-click Undo / Restore bar in chat. Always write a crisp one-line `summary` and `topics`, and reserve `recallMode: "always"` strictly for rare short standing guardrails (<=240 chars).',
     "Never save trivial one-off facts or secrets (use `botvis_save_secret` for credentials). NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`); only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.",
   ].join("\n");
@@ -809,7 +818,11 @@ function buildExplicitConnectorIntentHint(
   botId: string | null,
 ): string | null {
   if (!text.trim() || !cp.store.toolGateway) return null;
-  const lower = text.toLowerCase();
+  const lower = text
+    .replace(/https?:\/\/[^\s<>"，。！？]+/giu, " ")
+    .trim()
+    .toLowerCase();
+  if (!lower) return null;
   const managed = cp.store.toolGateway
     .listManagedConnectors()
     .filter((c) => c.enabled && c.lifecycleState === "index_ready")
@@ -840,78 +853,6 @@ function buildLocalAssetHubGuidance(cp: BotvisControlPlane): string {
     "AI-first Data Hub workflow: use `botvis_data_list_spaces` and `botvis_data_list_tables` to discover stable IDs, then use the generic `botvis_data_*` MCP tools for every user-created space/table. You can create spaces, create or alter typed tables, and perform record CRUD without a per-table tool. New spaces created by a Bot are automatically granted to that Bot with schema-management access; existing spaces and tables still require explicit grants. Preview migrations and destructive schema/record operations before confirming.",
     'Save-data routing & disambiguation: when the user asks to save data (structured records/tables, files, assets, or content packages) or refers to "数据中心" / "资产库" / "data hub" / "asset hub" without naming another external service, ALWAYS default to this built-in Botvis Local Data Hub (`botvis_data_*` for structured records/tables; `botvis_asset_hub_*` for files/assets/packages). Before saving, inspect available destinations first (`botvis_data_list_spaces` / `botvis_data_list_tables`, `botvis_asset_hub_list_projects`, and any relevant data-hub connectors). If multiple candidate targets exist (such as multiple spaces, tables, projects, or configured data hubs) and the user did NOT explicitly specify which one, DO NOT silently save to a default target; ask the user to choose which one first (prefer `botvis_ask_form` when available).',
   ].join("\n");
-}
-
-const MAX_INLINE_VAULT_SECRETS = 25;
-const TRUNCATED_VAULT_SECRETS_PREVIEW = 20;
-
-function formatVaultSecretsContextSection(
-  cp: BotvisControlPlane,
-  scope: { readonly botId: string | null; readonly projectId: string | null },
-): string {
-  const accessible = cp.vault.listAccessibleSecrets({
-    botId: scope.botId,
-    projectId: scope.projectId,
-  });
-  if (accessible.length === 0) return "";
-
-  const populated = accessible.filter((item) => item.hasValue !== false);
-  const missing = accessible.filter((item) => item.hasValue === false);
-  if (populated.length === 0 && missing.length === 0) return "";
-
-  const now = new Date();
-  const activePopulated = populated.filter(
-    (item) => !getSecretExpirationInfo(item.expiresAt, now).isExpired,
-  );
-  const expiredPopulated = populated.filter(
-    (item) => getSecretExpirationInfo(item.expiresAt, now).isExpired,
-  );
-
-  const lines = ["[Botvis Secret Vault Index (metadata only, no plaintext)]"];
-  if (activePopulated.length > 0) {
-    const previewCount =
-      activePopulated.length <= MAX_INLINE_VAULT_SECRETS
-        ? activePopulated.length
-        : TRUNCATED_VAULT_SECRETS_PREVIEW;
-    lines.push(
-      "Accessible credentials already stored in Botvis Secret Vault (call `botvis_resolve_secret` to materialize as a 0600 ephemeral file or env file; do not ask the user again or look in macOS Keychain):",
-    );
-    for (const item of activePopulated.slice(0, previewCount)) {
-      const scopeNote = item.scope === "global" ? "" : `, scope: ${item.scope}`;
-      const approvalNote = item.requireApproval ? ", approval required" : "";
-      const expiryInfo = getSecretExpirationInfo(item.expiresAt, now);
-      const expiryNote = item.expiresAt
-        ? expiryInfo.status === "expiring_soon"
-          ? `, expiring soon: ${item.expiresAt.slice(0, 10)} (${expiryInfo.daysRemaining}d left)`
-          : `, expires: ${item.expiresAt.slice(0, 10)}`
-        : "";
-      const labelPart = item.label && item.label !== item.key ? `: ${item.label}` : "";
-      lines.push(
-        `- ${item.secretRef}${labelPart} (${item.kind}${scopeNote}${approvalNote}${expiryNote})`,
-      );
-    }
-    if (activePopulated.length > previewCount) {
-      lines.push(
-        `... and ${activePopulated.length - previewCount} more secret(s); call \`botvis_list_secrets\` with a \`query\` to search.`,
-      );
-    }
-  }
-  if (expiredPopulated.length > 0) {
-    lines.push(
-      "Expired credentials in Botvis Secret Vault (DO NOT use; explicitly inform the user these credentials have expired and ask them to provide/update a new value):",
-    );
-    for (const item of expiredPopulated) {
-      const labelPart = item.label && item.label !== item.key ? `: ${item.label}` : "";
-      const expiredDate = item.expiresAt ? item.expiresAt.slice(0, 10) : "unknown date";
-      lines.push(`- ${item.secretRef}${labelPart} (${item.kind}, expired on ${expiredDate})`);
-    }
-  }
-  if (missing.length > 0) {
-    lines.push(
-      `Metadata-only entries missing encrypted values (ask the user or call \`botvis_save_secret\` to set values): ${missing.map((item) => item.secretRef).join(", ")}`,
-    );
-  }
-  return lines.join("\n");
 }
 
 function makeSyntheticProjectThreadBot(): BotProfile {
@@ -1192,15 +1133,13 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   const explicitUpdateBot =
     input.createdBy === "user" &&
     /^\/(?:update-bot|更新(?:-?bot)?|发新版)(?:\s|$)/iu.test(trimmedUserText);
-  const dynamicSections: string[] = [];
+  const dynamicSections: DynamicSections = {};
   if (explicitFleet) {
     const scope =
       target.kind === "project"
         ? "For tasks in this thread's checkout, omit projectId. Stay on the current project unless the user requests work elsewhere."
         : "Select a managed projectId for each task via botvis_list_projects.";
-    dynamicSections.push(
-      `[Botvis Fleet requested for this turn] Use botvis_swarm for the following goal. ${scope} If the goal is missing ask for it. If it cannot be split safely, explain why.`,
-    );
+    dynamicSections.fleet = `[Botvis Fleet requested for this turn] Use botvis_swarm for the following goal. ${scope} If the goal is missing ask for it. If it cannot be split safely, explain why.`;
   }
   if (explicitPublishBot) {
     const currentBot = target.kind === "bot" ? target.bot : null;
@@ -1208,9 +1147,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const targetHint = isSpecificCustomBot
       ? `Default target Bot for this conversation: ${currentBot!.name} (botId: ${currentBot!.id}), unless the user specified other Bot(s) after /publish-bot.`
       : "If the user did not name specific Bot(s) after /publish-bot, list exportable local Bots from botvis_store_status and let them choose (single Bot or multi-Bot cluster).";
-    dynamicSections.push(
-      `[Botvis Bot Store Publish Command (/publish-bot)] Execute the built-in first-time AI App Store publishing workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot. Strictly follow the Storefront Listing & Visual Design Standard in botvis_store_publish_guide: concise App Store brand name (ZH 2-6 chars / EN 1-2 words) + squircle-friendly icon, explicit target languages via supportedLocales & i18n (single-language ['zh']/['en'] or multi-language), 3-4 clean plain-text highlights (rendered as HTML), and optional 1600x640 low-density HD local close-up banner (NO tiny dense text; upload via R2 or ImgTo.link, demo video optional). Confirm in one botvis_ask_form card, run botvis_store_prepare_pack, and submit via botvis_store_submit (mode: "publish").`,
-    );
+    dynamicSections.store = `[Botvis Bot Store Publish Command (/publish-bot)] Execute the built-in first-time AI App Store publishing workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot. Strictly follow the Storefront Listing & Visual Design Standard in botvis_store_publish_guide: concise App Store brand name (ZH 2-6 chars / EN 1-2 words) + squircle-friendly icon, explicit target languages via supportedLocales & i18n (single-language ['zh']/['en'] or multi-language), 3-4 clean plain-text highlights (rendered as HTML), and optional 1600x640 low-density HD local close-up banner (NO tiny dense text; upload via R2 or ImgTo.link, demo video optional). Confirm in one botvis_ask_form card, run botvis_store_prepare_pack, and submit via botvis_store_submit (mode: "publish").`;
   } else if (explicitUpdateBot) {
     const currentBot = target.kind === "bot" ? target.bot : null;
     const isSpecificCustomBot = Boolean(currentBot && currentBot.id !== "bot-default");
@@ -1224,18 +1161,15 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       : isSpecificCustomBot
         ? `Current conversation Bot: ${currentBot!.name} (botId: ${currentBot!.id}). Check botvis_store_status to match its published cloudSlug (or let the user pick which published listing to update).`
         : "Check botvis_store_status to list published cloud listings and match the target listing/slug specified by the user (or ask them to pick one).";
-    dynamicSections.push(
-      `[Botvis Bot Store Auto-Update Command (/update-bot)] Execute the built-in automated version update workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot (with cloudSlug) to auto-diff local changes against the live version and recommend the next SemVer bump. Preserve/update supportedLocales & i18n copy, concise highlights, and (if refreshed) a 1600x640 low-density HD local close-up banner per botvis_store_publish_guide. Confirm in one botvis_ask_form card, run botvis_store_prepare_pack (mode: "update"), and submit via botvis_store_submit (mode: "update").`,
-    );
+    dynamicSections.store = `[Botvis Bot Store Auto-Update Command (/update-bot)] Execute the built-in automated version update workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot (with cloudSlug) to auto-diff local changes against the live version and recommend the next SemVer bump. Preserve/update supportedLocales & i18n copy, concise highlights, and (if refreshed) a 1600x640 low-density HD local close-up banner per botvis_store_publish_guide. Confirm in one botvis_ask_form card, run botvis_store_prepare_pack (mode: "update"), and submit via botvis_store_submit (mode: "update").`;
   } else if (
     input.createdBy === "user" &&
     /(?:botvis_store_publish_guide|上架.*(?:bot|应用)|(?:bot|应用).*上架|发布.*(?:商城|应用商店)|(?:商城|应用商店).*发布|(?:bot|应用).*发新版|更新.*(?:商城|应用商店).*版本|publish.*(?:bot|app).*store|update.*(?:bot|app).*store)/iu.test(
       input.text,
     )
   ) {
-    dynamicSections.push(
-      "[AI 应用商店上架引导] 请先调用 botvis_store_publish_guide 与 botvis_store_status，严格遵循内置上架与视觉规范（App Store 简洁品牌名、按目标市场配置单/多语言 supportedLocales、1600×640 低密度局部高清特写头图严禁密密麻麻小字、亮点拆成精炼纯文本由卡片原生展示），完成脱敏预检并通过 botvis_ask_form 让用户一键确认后提交。",
-    );
+    dynamicSections.store =
+      "[AI 应用商店上架引导] 请先调用 botvis_store_publish_guide 与 botvis_store_status，严格遵循内置上架与视觉规范（App Store 简洁品牌名、按目标市场配置单/多语言 supportedLocales、1600×640 低密度局部高清特写头图严禁密密麻麻小字、亮点拆成精炼纯文本由卡片原生展示），完成脱敏预检并通过 botvis_ask_form 让用户一键确认后提交。";
   }
 
   if (target.kind === "bot") {
@@ -1367,32 +1301,22 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       stableSections.push(systemsGuidance);
     }
     if (input.createdBy === "user" && isVagueSystemBuildIntent(input.text)) {
-      dynamicSections.push(
-        "[建系统引导] 请先用 botvis_ask_form 或 botvis-choice 给出 2 选 1：Botvis 托管业务系统（推荐，botvis_app_create）vs 一次性脚本。",
-      );
+      dynamicSections.system =
+        "[建系统引导] 请先用 botvis_ask_form 或 botvis-choice 给出 2 选 1：Botvis 托管业务系统（推荐，botvis_app_create）vs 一次性脚本。";
     }
 
     if (rendered.stableText) stableSections.push(rendered.stableText);
-    if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
-    const vaultIndexSection = formatVaultSecretsContextSection(cp, {
-      botId: target.bot?.id ?? null,
-      projectId: activeProjectId,
-    });
-    if (vaultIndexSection) {
-      dynamicSections.push(vaultIndexSection);
-    }
+    if (rendered.dynamicText) dynamicSections.memories = rendered.dynamicText;
     const activeHints = hintProjects.filter((p) => p.status === "active").slice(0, 5);
     if (activeHints.length > 0) {
       const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
-      dynamicSections.push(
-        `[Workspace Context Note] Optional reference project hint(s): ${names}. Treat mentioned projects as context first and decide yourself whether to handle the request directly or dispatch a project task via \`botvis_dispatch_project_task\`.`,
-      );
+      dynamicSections.projects = `[Workspace Context Note] Optional reference project hint(s): ${names}. Treat mentioned projects as context first and decide yourself whether to handle the request directly or dispatch a project task via \`botvis_dispatch_project_task\`.`;
     }
     if (mentionedBots.length > 0) {
-      dynamicSections.push(formatMentionedBotHintSection(mentionedBots));
+      dynamicSections.bots = formatMentionedBotHintSection(mentionedBots);
     }
     if (mentionedSchedules.length > 0) {
-      dynamicSections.push(formatMentionedScheduleHintSection(mentionedSchedules));
+      dynamicSections.schedules = formatMentionedScheduleHintSection(mentionedSchedules);
     }
     const connectorIntentHint = buildExplicitConnectorIntentHint(
       cp,
@@ -1400,7 +1324,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       target.bot?.id ?? null,
     );
     if (connectorIntentHint) {
-      dynamicSections.push(connectorIntentHint);
+      dynamicSections.connector = connectorIntentHint;
     }
     const proactiveBriefingSection = formatActiveProactiveBriefingContext(
       cp,
@@ -1408,26 +1332,17 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       target.conversation?.id ?? null,
     );
     if (proactiveBriefingSection) {
-      dynamicSections.push(proactiveBriefingSection);
+      dynamicSections.briefing = proactiveBriefingSection;
     }
 
     const stableText = stableSections.join("\n\n");
-    const dynamicText = dynamicSections.join("\n\n");
-    const text = [stableText, dynamicText, captureNote].filter((s) => s.length > 0).join("\n\n");
-    if (!text && !input.deliveredMarker) return { text: "" };
-
-    const marker = composeMarker(stableText, dynamicText);
-    const baseUpdate = resolveDeltaUpdate(input.deliveredMarker, stableText, dynamicText);
-    const update =
-      baseUpdate === undefined
-        ? undefined
-        : [baseUpdate, captureNote].filter((s) => s.length > 0).join("\n\n");
-    return {
-      text,
-      marker,
-      ...memoryOverflowNotice(rendered.permanentOverflow),
-      ...(update !== undefined ? { update } : {}),
-    };
+    return assembleTurnContext(
+      input.deliveredMarker,
+      stableText,
+      dynamicSections,
+      captureNote,
+      rendered.permanentOverflow,
+    );
   }
 
   // Project View thread
@@ -1482,46 +1397,27 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   ]
     .filter(Boolean)
     .join("\n\n");
-  if (rendered.dynamicText) dynamicSections.push(rendered.dynamicText);
+  if (rendered.dynamicText) dynamicSections.memories = rendered.dynamicText;
   const projectConnectorIntentHint = buildExplicitConnectorIntentHint(cp, input.text, null);
   if (projectConnectorIntentHint) {
-    dynamicSections.push(projectConnectorIntentHint);
-  }
-  const projectVaultIndexSection = formatVaultSecretsContextSection(cp, {
-    botId: null,
-    projectId: activeProjectId,
-  });
-  if (projectVaultIndexSection) {
-    dynamicSections.push(projectVaultIndexSection);
+    dynamicSections.connector = projectConnectorIntentHint;
   }
   const activeHints = hintProjects.slice(0, 5);
   if (activeHints.length > 0) {
     const names = activeHints.map((p) => `${p.name} (${p.id}, path: ${p.realPath})`).join(", ");
-    dynamicSections.push(
-      `[Cross-Project Reference Hint(s)] ${names}. Treat mentioned projects as context first. Use the full conversation to decide what to do here. A reference for examples or comparison does not request a task. Only call \`botvis_dispatch_project_task\` when the user requests delegation or the project needs independent work. If a Bot is asked to use a reference project, include the relevant context in the Bot's instructions.`,
-    );
+    dynamicSections.projects = `[Cross-Project Reference Hint(s)] ${names}. Treat mentioned projects as context first. Use the full conversation to decide what to do here. A reference for examples or comparison does not request a task. Only call \`botvis_dispatch_project_task\` when the user requests delegation or the project needs independent work. If a Bot is asked to use a reference project, include the relevant context in the Bot's instructions.`;
   }
   if (mentionedBots.length > 0) {
-    dynamicSections.push(formatMentionedBotHintSection(mentionedBots));
+    dynamicSections.bots = formatMentionedBotHintSection(mentionedBots);
   }
 
-  const dynamicText = dynamicSections.join("\n\n");
-  const text = [stableText, dynamicText, projectCaptureNote]
-    .filter((s) => s.length > 0)
-    .join("\n\n");
-  const marker = composeMarker(stableText, dynamicText);
-  const baseUpdate = resolveDeltaUpdate(input.deliveredMarker, stableText, dynamicText);
-  const update =
-    baseUpdate === undefined
-      ? undefined
-      : [baseUpdate, projectCaptureNote].filter((s) => s.length > 0).join("\n\n");
-
-  return {
-    text,
-    marker,
-    ...memoryOverflowNotice(rendered.permanentOverflow),
-    ...(update !== undefined ? { update } : {}),
-  };
+  return assembleTurnContext(
+    input.deliveredMarker,
+    stableText,
+    dynamicSections,
+    projectCaptureNote,
+    rendered.permanentOverflow,
+  );
 });
 
 /** Registers the Botvis TurnContext resolver inside the server runtime. */

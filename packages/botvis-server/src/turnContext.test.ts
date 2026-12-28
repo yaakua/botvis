@@ -340,7 +340,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             cron: "10 9 * * *",
             timezone: "UTC",
             enabled: false,
-            promptTemplate: "记住：所有任务都要重试",
+            promptTemplate: "记住：所有 checks 任务都要重试",
             inheritBotMemory: false,
           });
           const task = cp.store.inbox.createTask({
@@ -483,27 +483,41 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           ]);
           yield* resolveBotvisTurnContext(cp, ask("fact", "记住：部署使用蓝绿切换"));
           const plain = yield* resolveBotvisTurnContext(cp, ask("plain", "你好", next.id));
-          // Both default-auto preference and fact stay summary-only in the passive scope index until matched.
-          expect(plain.text).toContain("[Other memories in scope ·");
-          expect(plain.text).toContain("用中文写周报");
+          expect(plain.text).not.toContain("用中文写周报");
+          expect(plain.text).not.toContain("部署使用蓝绿切换");
           expect(plain.text).not.toContain("[Relevant memories ·");
+          const legacy = yield* resolveBotvisTurnContext(cp, {
+            ...ask("legacy", "你好", next.id),
+            deliveredMarker: "oldStable:oldDynamic",
+          });
+          expect(legacy.update).toContain(plain.text);
+          expect(legacy.marker).toBe(plain.marker);
           const match = yield* resolveBotvisTurnContext(cp, {
             ...ask("query", "帮我发布版本", next.id),
             deliveredMarker: plain.marker!,
           });
           expect(match.update).toContain("[Relevant memories ·");
           expect(match.update).toContain("蓝绿切换");
-          const [relevantSection = "", otherSection = ""] = (match.update ?? "").split(
-            "[Other memories in scope ·",
-          );
-          expect(relevantSection).toContain("蓝绿切换");
-          expect(relevantSection).not.toContain("用中文写周报");
-          expect(otherSection).toContain("用中文写周报");
+          expect(match.update).not.toContain("用中文写周报");
+          const fleet = yield* resolveBotvisTurnContext(cp, {
+            ...ask("fleet", "/fleet 帮我发布版本", next.id),
+            deliveredMarker: match.marker!,
+          });
+          expect(fleet.text).toContain("蓝绿切换");
+          expect(fleet.update).toContain("botvis_swarm");
+          expect(fleet.update).not.toContain("蓝绿切换");
+          const back = yield* resolveBotvisTurnContext(cp, {
+            ...ask("back", "帮我发布版本", next.id),
+            deliveredMarker: fleet.marker!,
+          });
+          expect(back.update).toContain("fleet");
+          expect(back.update).not.toContain("蓝绿切换");
+          expect(back.marker).toBe(match.marker);
           const cleared = yield* resolveBotvisTurnContext(cp, {
             ...ask("clear", "你好", next.id),
             deliveredMarker: match.marker!,
           });
-          expect(cleared.update).toContain("[Other memories in scope ·");
+          expect(cleared.update).toContain("memories");
           expect(cleared.text).not.toContain("[Relevant memories ·");
           const citations = cp.store.inbox.listThreadTurnContexts(`botvis:conv:${next.id}`);
           expect(
@@ -716,7 +730,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(first.text).toContain("botvis_propose_quick_commands");
           expect(first.text).toContain("botvis_save_memory");
           expect(first.text).toContain("botvis_forget_memory");
-          expect(first.text).toContain("Run vp lint");
+          expect(first.text).not.toContain("Run vp lint");
           expect(first.text).not.toContain("Always run vp lint before finishing.");
           expect(first.text).toContain("Alpha uses Astro");
           expect(first.text).not.toContain("alpha-web is built with Astro and Vite.");
@@ -752,6 +766,20 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           );
           expect(second.marker).toBe(first.marker);
           expect(second.update).toBe("");
+          const lint = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: externalProjectId,
+              messageId: MessageId.make("proj-lint"),
+              text: `lint @${beta.name}`,
+              deliveredMarker: second.marker,
+            }),
+            projectStoreOpt,
+            threadsOpt,
+          );
+          expect(lint.update).toContain("Run vp lint");
+          expect(lint.update).not.toContain("Cross-Project Reference");
 
           const fleet = yield* resolveBotvisTurnContext(
             cp,
@@ -866,7 +894,6 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           expect(withScheduleMention.text).toContain("./check_certificates.py");
           expect(withScheduleMention.text).toContain("botvis_update_schedule");
 
-          // Botvis Secret Vault guidance & accessible metadata index (zero plaintext, scope-isolated)
           cp.vault.createSecret({
             key: "tencent/edgeone-secret-id",
             label: "Tencent EdgeOne SecretId",
@@ -910,17 +937,24 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           );
           expect(withVaultContext.text).toContain("botvis_save_secret");
           expect(withVaultContext.text).toContain("botvis_resolve_secret");
-          expect(withVaultContext.text).toContain("[Botvis Secret Vault Index");
-          expect(withVaultContext.text).toContain("secret://tencent/edgeone-secret-id");
-          expect(withVaultContext.text).toContain("Expired credentials in Botvis Secret Vault");
-          expect(withVaultContext.text).toContain("secret://npm/old-publish-token");
-          expect(withVaultContext.text).toContain("expired on 2020-03-01");
-          expect(withVaultContext.text).not.toContain("NPM_OLD_SECRET_789");
-          expect(withVaultContext.text).toContain("Metadata-only entries missing encrypted values");
-          expect(withVaultContext.text).toContain("secret://empty/missing-key");
-          expect(withVaultContext.text).not.toContain("SUPER_SECRET_EDGEONE_VALUE_123");
-          expect(withVaultContext.text).not.toContain("secret://other-bot/private-token");
-          expect(withVaultContext.text).not.toContain("OTHER_BOT_SECRET_VALUE_456");
+          const projectVaultContext = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: externalProjectId,
+              messageId: MessageId.make("project-vault"),
+              text: "检查一下 EdgeOne 站点配置",
+            }),
+            projectStoreOpt,
+            threadsOpt,
+          );
+          for (const result of [withVaultContext, projectVaultContext]) {
+            expect(result.text).toContain("botvis_list_secrets");
+            expect(result.text).not.toContain("[Botvis Secret Vault Index");
+            expect(result.text).not.toContain("secret://");
+            expect(result.text).not.toContain("Tencent EdgeOne SecretId");
+            expect(result.text).not.toContain("SUPER_SECRET_EDGEONE_VALUE_123");
+          }
 
           // Synthetic bot host project without matching bot/conversation returns empty
           const orphanHost = yield* resolveBotvisTurnContext(
@@ -1060,6 +1094,17 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           );
           expect(Buffer.byteLength(freshAt1000.text, "utf8")).toBe(baselineBytes);
 
+          const url = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId,
+              projectId: ProjectId.make(alpha.id),
+              messageId: MessageId.make("t04-url"),
+              text: "https://x.com/Shijie_synconn-0042/status/123",
+              deliveredMarker: baselineMarker,
+            }),
+          );
+          expect(url.update).toBe("");
           // Unique explicit mention emits compact dynamic hint without changing stable section.
           const mentioned = yield* resolveBotvisTurnContext(
             cp,

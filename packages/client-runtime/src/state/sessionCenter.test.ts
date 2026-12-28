@@ -25,6 +25,7 @@ import {
   resolveSessionCenterBotDefaultExpanded,
   resolveSessionCenterProjectDefaultExpanded,
   resolveSessionCenterProjectExpandKey,
+  resolveSessionCenterStatusBreakdownDisplay,
   resolveSessionCenterStatusFilterUpdate,
   resolveSessionCenterTabBadgeDisplay,
   resolveSessionIdentity,
@@ -1416,6 +1417,54 @@ describe("sessionCenter", () => {
         waitingCount: 0,
       })?.text,
     ).toBe("99+");
+
+    expect(resolveSessionCenterStatusBreakdownDisplay(desktopTabs.recent)).toEqual({
+      tone: "attention",
+      total: 4,
+      text: "1/2/1",
+      segments: [
+        { tone: "attention", count: 1, text: "1" },
+        { tone: "running", count: 2, text: "2" },
+        { tone: "unread", count: 1, text: "1" },
+      ],
+      counts: { attentionCount: 1, runningCount: 2, unreadCount: 1, waitingCount: 0 },
+    });
+    expect(
+      resolveSessionCenterStatusBreakdownDisplay({
+        attentionCount: 0,
+        runningCount: 3,
+        unreadCount: 0,
+      }),
+    ).toEqual({
+      tone: "running",
+      total: 3,
+      text: "3",
+      segments: [{ tone: "running", count: 3, text: "3" }],
+      counts: { attentionCount: 0, runningCount: 3, unreadCount: 0, waitingCount: 0 },
+    });
+    expect(
+      resolveSessionCenterStatusBreakdownDisplay({
+        attentionCount: 2,
+        runningCount: 0,
+        unreadCount: 120,
+      }),
+    ).toEqual({
+      tone: "attention",
+      total: 122,
+      text: "2/99+",
+      segments: [
+        { tone: "attention", count: 2, text: "2" },
+        { tone: "unread", count: 120, text: "99+" },
+      ],
+      counts: { attentionCount: 2, runningCount: 0, unreadCount: 120, waitingCount: 0 },
+    });
+    expect(
+      resolveSessionCenterStatusBreakdownDisplay({
+        attentionCount: 0,
+        runningCount: 0,
+        unreadCount: 0,
+      }),
+    ).toBeNull();
 
     expect(formatSessionCenterCountsSummary(desktopTabs.recent, (_en, zh) => zh)).toBe(
       "待我处理 1 · 运行中 2 · 排队中 1 · 未读 1",
