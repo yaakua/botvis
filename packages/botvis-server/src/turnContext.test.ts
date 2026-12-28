@@ -9,7 +9,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { describe, expect, vi } from "vite-plus/test";
+import { describe, expect } from "vite-plus/test";
 import { ThreadManagementService } from "../../../apps/server/src/extensionApi.ts";
 import {
   turnContextFor,
@@ -413,6 +413,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             expect(first.text).toContain("image compression");
             expect(first.text).toContain("theme=light");
             expect(first.text).toContain(siteRule.id);
+            expect(first.text).toContain(siteRule.content);
             expect(first.text).not.toContain("mock-secret");
             const edit = yield* turn("按钮改圆角", first.marker);
             expect(edit.text).toContain("theme=light");
@@ -488,6 +489,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             ),
           );
           expect(off.text).not.toContain("[Working memory");
+          expect(off.text).not.toContain(siteRule.content);
         } finally {
           cp.close();
           NodeFS.rmSync(tmpDir, { recursive: true, force: true });
@@ -522,31 +524,33 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           content: "Bilingual pages with a dark default.",
           summary: "Website preference",
         });
-        const render = cp.contextAssembler.assembleForTurn.bind(cp.contextAssembler);
-        using _render = vi
-          .spyOn(cp.contextAssembler, "assembleForTurn")
-          .mockImplementation((scope) => {
-            const result = render(scope);
-            result.context.projectMemories = [
-              { ...memory, recallReason: "clause:web.create" },
-              { ...memory, id: "summary-only", recallReason: "text" },
-            ];
-            return { ...result, dynamicText: memory.content! };
-          });
+        const long = cp.store.governance.saveBotMemory({
+          scope: "project",
+          projectId,
+          botId: null,
+          sourceRef: "synthetic",
+          contentRef: "inline:long",
+          recallMode: "on_demand",
+          content: "Long clause ".repeat(100),
+          summary: "建站规范",
+        });
         const first = yield* resolveBotvisTurnContext(
           cp,
           makeTurnInput({ threadId, projectId, text: "做网站" }),
         );
         expect(first.text).toContain(memory.content);
-        expect(cp.store.inbox.listThreadTurnContexts(threadId)[0]?.citations).toMatchObject([
-          {
-            id: memory.id,
-            content: memory.content,
-            summary: memory.summary,
-            recallReason: "clause:web.create",
-          },
-          { id: "summary-only", content: memory.summary, recallReason: "text" },
-        ]);
+        expect(first.text).not.toContain(long.content);
+        const citations = cp.store.inbox.listThreadTurnContexts(threadId)[0]?.citations;
+        expect(citations?.find((row) => row.id === memory.id)).toMatchObject({
+          id: memory.id,
+          content: memory.content,
+          summary: memory.summary,
+          recallReason: "clause:web.create",
+        });
+        expect(citations?.find((row) => row.id === long.id)).toMatchObject({
+          content: long.summary,
+          recallReason: "summary:web.create",
+        });
       } finally {
         cp.close();
         NodeFS.rmSync(tmpDir, { recursive: true, force: true });

@@ -76,7 +76,11 @@ function inspect(layout: ExternalDataDirLayout, path: string, expected: string |
 
 export type MemoryDetail = readonly [path: string, expected: string | null];
 
-export function inspectMemoryFiles(layout: ExternalDataDirLayout, details: Iterable<MemoryDetail>) {
+export function inspectMemoryFiles(
+  layout: ExternalDataDirLayout,
+  details: Iterable<MemoryDetail>,
+  blocked: (path: string) => boolean,
+) {
   const report = {
     unchanged: 0,
     missing: 0,
@@ -90,6 +94,10 @@ export function inspectMemoryFiles(layout: ExternalDataDirLayout, details: Itera
   const known = new Set<string>();
   for (const [path, expected] of details) {
     known.add(path);
+    if (blocked(path)) {
+      report.unsafe++;
+      continue;
+    }
     try {
       const { state } = inspect(layout, path, expected);
       if (state !== "absent") report[state]++;

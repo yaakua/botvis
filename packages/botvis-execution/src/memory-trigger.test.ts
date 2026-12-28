@@ -39,6 +39,11 @@ it("delivers full visible web preferences on the first turn even without shared 
     contentRef: "inline:page",
     content: "页面支持中英文，首次访问默认深色。",
   });
+  const preview = f.assembler.search(
+    { ...f.input, userMessage: "web/create" },
+    { summariesOnly: true },
+  );
+  expect(preview.find((item) => item.id === f.memory.id)?.content).toHaveLength(96);
   for (const message of [
     "做个图片压缩网站",
     "帮我搭一个在线图片瘦身站点",
@@ -199,6 +204,8 @@ it("discards a detail that moved outside the visible revision after ranking", ()
     const turn = f.turn("创建网站");
     expect(turn.dynamicText).toBe("");
     expect(turn.triggerDiagnostics.stale).toBe(1);
+    read.mockReturnValueOnce(replacement);
+    expect(f.assembler.lookup(f.input, { kind: "read", id: f.memory.id }).items).toEqual([]);
   }
 });
 

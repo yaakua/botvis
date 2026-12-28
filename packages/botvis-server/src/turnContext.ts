@@ -15,6 +15,7 @@ import { parseMentionsAndPaths } from "@botvis/discovery";
 import { normalizeWorkspacePath, type MemoryLookup } from "@botvis/execution";
 import { effectiveMemoryTopics, memoryBrief } from "@botvis/contracts/memory-topics";
 import { ProjectId, ThreadId } from "@t3tools/contracts";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1095,10 +1096,11 @@ export const searchThreadMemories = Effect.fn("BotvisTurnContext.searchMemories"
   cp: BotvisControlPlane,
   threadId: string,
   query: string,
+  options: { summariesOnly?: boolean } = {},
 ) {
   if (!query.trim()) return [];
   const scope = yield* threadMemoryScope(cp, threadId, query);
-  return scope ? cp.contextAssembler.search(scope) : [];
+  return scope ? cp.contextAssembler.search(scope, options) : [];
 });
 
 export const lookupThreadMemories = Effect.fn("BotvisTurnContext.lookupMemories")(function* (
@@ -1134,6 +1136,9 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     return { text: "" };
   }
 
+  const turnHints =
+    (yield* Config.String("BOTVIS_MEMORY_TURN_HINTS").pipe(Effect.orElseSucceed(() => "1"))) !==
+    "0";
   const allBots = cp.store.listBots();
   const allProjects = cp.store.listProjects();
   const explicitFleet =
@@ -1208,6 +1213,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const mentionedSchedules = extractScheduleHintsFromText(input.text, botSchedules);
     let workingProjectId = scope.projectId;
     const working =
+      turnHints &&
       scope.includeMemories &&
       workingScopeValid &&
       !ambiguousProject &&
@@ -1251,6 +1257,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const captureNote = formatCapturedMemoryNote(capturedMemory);
     const rendered = cp.contextAssembler.assembleForTurn({
       ...scope,
+      turnHints,
       projectId: activeProjectId,
       userMessage: working?.recallGoal ? `${working.recallGoal}\n${input.text}` : input.text,
     });
@@ -1415,21 +1422,19 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
   );
   const mentionedBots = extractBotHintsFromText(input.text, allBots, activeProjects);
 
-  const working = yield* resolveWorkingMemory(
-    input,
-    Option.getOrUndefined(threadsOpt),
-    null,
-    (id) => {
-      const previousProjectId = cp.store.inbox.getThreadTurnProjectId(threadId, id);
-      return !previousProjectId || previousProjectId === activeProjectId;
-    },
-  );
+  const working = turnHints
+    ? yield* resolveWorkingMemory(input, Option.getOrUndefined(threadsOpt), null, (id) => {
+        const previousProjectId = cp.store.inbox.getThreadTurnProjectId(threadId, id);
+        return !previousProjectId || previousProjectId === activeProjectId;
+      })
+    : undefined;
   const capturedProjectMemory = recordTurnMemory(cp, input, null, null, activeProjectId);
   const proposalIds = capturedProjectMemory.proposalIds;
   const projectCaptureNote = formatCapturedMemoryNote(capturedProjectMemory);
   const rendered = cp.contextAssembler.assembleForTurn({
     bot: makeSyntheticProjectThreadBot(),
     projectId: activeProjectId,
+    turnHints,
     userMessage: working?.recallGoal ? `${working.recallGoal}\n${input.text}` : input.text,
     includeSkills: false,
     maxChars: 3000,

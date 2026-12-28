@@ -5,7 +5,6 @@ import type {
   OrchestrationV2Run,
   ThreadId,
 } from "@t3tools/contracts";
-import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import type { TurnContextInput } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 
@@ -118,10 +117,6 @@ export const resolveWorkingMemory = Effect.fn("BotvisTurnContext.workingMemory")
     return;
   const current = classify(input.text);
   if (!current) return;
-  const hints = yield* Config.String("BOTVIS_MEMORY_TURN_HINTS").pipe(
-    Effect.orElseSucceed(() => "1"),
-  );
-  if (hints === "0") return;
   const decisions = [current];
   const fromTask = task && (classify(task.title) ?? classify(task.description));
   const runs = history?.getThreadRecords

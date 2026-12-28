@@ -100,6 +100,16 @@ export class MemoryIndexFiles {
     return root;
   }
 
+  withdrawBlocked(blocked: (path: string) => boolean, roots: Set<string>) {
+    for (const [root, rows] of this.scopes) {
+      for (const [id, row] of rows) {
+        if (!blocked(row.detail)) continue;
+        rows.delete(id);
+        roots.add(root);
+      }
+    }
+  }
+
   flush(root: string) {
     const rows = this.scopes.get(root);
     if (!rows) return;

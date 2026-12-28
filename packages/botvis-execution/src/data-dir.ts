@@ -258,6 +258,40 @@ function memoryDetailPath(layout: ExternalDataDirLayout, memory: BotMemoryEntry)
   return NodePath.join(scopeDir, `${safeFileSlug(memory.id)}.md`);
 }
 
+// Slug conversion and case-insensitive volumes can alias different records or whole scopes.
+function memoryPathOwners(layout: ExternalDataDirLayout) {
+  const owners = new Map<string, string | null>();
+  const claim = (key: string, owner: string) => {
+    const previous = owners.get(key);
+    if (previous === undefined) owners.set(key, owner);
+    else if (previous !== null && previous !== owner) {
+      owners.set(key, null);
+      return true;
+    }
+    return false;
+  };
+  return {
+    register(entries: readonly BotMemoryEntry[]) {
+      let collision = false;
+      for (const entry of entries) {
+        const path = memoryDetailPath(layout, entry).toLowerCase();
+        const scope = JSON.stringify([
+          entry.scope,
+          entry.botId,
+          entry.scope === "project" ? entry.projectId : null,
+        ]);
+        if (claim(NodePath.dirname(path), scope)) collision = true;
+        if (claim(path, entry.id)) collision = true;
+      }
+      return collision;
+    },
+    blocked(path: string) {
+      const key = path.toLowerCase().replace(/\.json$/u, ".md");
+      return owners.get(key) === null || owners.get(NodePath.dirname(key)) === null;
+    },
+  };
+}
+
 function memoryDetails(memory: BotMemoryEntry, mdPath: string): MemoryDetail[] {
   const jsonPath = mdPath.slice(0, -3) + ".json";
   if (memory.status && memory.status !== "active")
@@ -320,19 +354,24 @@ export class AssetFileMirror {
 
   // Avoid constructing the mirror here, since its constructor creates the layout.
   static preflightMemoryStore(layout: ExternalDataDirLayout, store: BotvisProjectionsStore) {
+    const entries = store.governance.listBotMemories({ includeAll: true });
+    const owners = memoryPathOwners(layout);
+    owners.register(entries);
     function* details() {
-      for (const entry of store.governance.listBotMemories({ includeAll: true })) {
+      for (const entry of entries) {
         yield* memoryDetails(entry, memoryDetailPath(layout, entry));
       }
     }
-    return inspectMemoryFiles(layout, details());
+    return inspectMemoryFiles(layout, details(), owners.blocked);
   }
 
   bindMemoryStore(store: BotvisProjectionsStore) {
     const indexes = new MemoryIndexFiles(this.layout.dataDir);
     const files = new MemoryMirrorFiles(this.layout);
+    const owners = memoryPathOwners(this.layout);
     const sync = (entries: readonly BotMemoryEntry[]) => {
       const roots = new Set<string>();
+      if (owners.register(entries)) indexes.withdrawBlocked(owners.blocked, roots);
       let preserved = 0;
       let failed = 0;
       for (const entry of entries) {
@@ -340,6 +379,7 @@ export class AssetFileMirror {
           const detail = this.memoryDetailPath(entry);
           let available = false;
           try {
+            if (owners.blocked(detail)) throw new Error("Ambiguous memory mirror ownership.");
             preserved += files.sync(memoryDetails(entry, detail));
             available = true;
           } finally {

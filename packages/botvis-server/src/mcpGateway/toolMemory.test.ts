@@ -47,7 +47,7 @@ it.effect(
             sourceRef: "manual",
             contentRef: "inline:" + tool,
           });
-        const clause = "部署前应核实目标环境。";
+        const clause = "部署前应核实目标环境。" + "x".repeat(100) + "完整条款结束。";
         const visible = save(projectId, "mock.deploy", clause);
         save(
           cp.store.listProjects().find((p) => p.name === "private")!.id,

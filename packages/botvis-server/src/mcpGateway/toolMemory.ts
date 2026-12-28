@@ -49,7 +49,9 @@ export function makeToolMemoryDiscovery(cp: BotvisControlPlane) {
       ),
     );
     const query = [...names, ...concepts].join(" ");
-    const matches = (yield* searchThreadMemories(cp, threadId, query)).filter((entry) => {
+    const matches = (yield* searchThreadMemories(cp, threadId, query, {
+      summariesOnly: true,
+    })).filter((entry) => {
       const topics = entry.topics ?? [];
       return (
         topics.some((t) => names.includes(t) || ids.includes(t) || concepts.has(t)) ||
@@ -72,8 +74,8 @@ export function makeToolMemoryDiscovery(cp: BotvisControlPlane) {
       kind: "read",
       ids: matches.map((m) => m.id),
     });
-    const revisions = new Map(
-      visible.items.flatMap((row) => ("id" in row ? [[row.id, row.updatedAt] as const] : [])),
+    const details = new Map(
+      visible.items.flatMap((row) => ("content" in row ? [[row.id, row] as const] : [])),
     );
     const live = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     if (
@@ -93,9 +95,11 @@ export function makeToolMemoryDiscovery(cp: BotvisControlPlane) {
     for (const entry of matches) {
       const { id, updatedAt: revision } = entry;
       const delivery = JSON.stringify([providerInstanceId, providerSessionId, id, revision]);
-      if (turn.sent.has(delivery) || revisions.get(id) !== revision) continue;
+      const detail = details.get(id);
+      if (turn.sent.has(delivery) || detail?.updatedAt !== revision) continue;
       const base = { id, revision, reason: "discover" };
-      const full = entry.content;
+      // The ranked candidate may contain only the first 96 characters.
+      const full = entry.content ? detail.content : undefined;
       if (!full?.trim() && !entry.summary?.trim()) continue;
       const clause = { ...base, level: "clause" as const, text: full ?? "", complete: true };
       const hint: ToolMemoryHint =

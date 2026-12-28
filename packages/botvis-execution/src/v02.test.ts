@@ -251,6 +251,49 @@ describe("@botvis/execution v0.2: DataDir, Vault, Memory Evolution, Context Prec
     }
   });
 
+  it("quarantines colliding legacy paths before startup writes and subsequent changes", () => {
+    const layout = resolveExternalDataDir({ cliDataDir: makeTempDir("botvis-collision-") });
+    const store = new BotvisProjectionsStore({ now: () => FIXED_NOW });
+    try {
+      const mirror = new AssetFileMirror(layout);
+      const save = (id: string, botId = "local") =>
+        store.governance.saveBotMemory({
+          id,
+          scope: "bot",
+          botId,
+          sourceRef: "manual",
+          contentRef: "inline",
+          content: "Record " + id,
+          topics: ["Design"],
+        });
+      const first = save("legacy/a");
+      const md = mirror.writeMemory(first);
+      const json = md.slice(0, -3) + ".json";
+      NodeFS.writeFileSync(md, "Hand edited");
+      const second = save("legacy:a");
+      expect(mirror.memoryDetailPath(second)).toBe(md);
+      const a = save("one", "bot:a");
+      const b = save("two", "bot/a");
+      expect(AssetFileMirror.preflightMemoryStore(layout, store).unsafe).toBe(8);
+      const stop = mirror.bindMemoryStore(store);
+      store.governance.updateBotMemory(first.id, { status: "forgotten" });
+      store.governance.updateBotMemory(second.id, { content: "Edited" });
+      expect(NodeFS.readFileSync(md, "utf8")).toBe("Hand edited");
+      expect(JSON.parse(NodeFS.readFileSync(json, "utf8"))).toEqual(first);
+      expect(NodeFS.existsSync(NodePath.join(NodePath.dirname(md), "TOPICS.md"))).toBe(false);
+      for (const row of [a, b]) expect(NodeFS.existsSync(mirror.memoryDetailPath(row))).toBe(false);
+      const safe = save("normal");
+      const path = mirror.memoryDetailPath(safe);
+      expect(NodeFS.readFileSync(path, "utf8")).toContain("Record normal");
+      save("normal!");
+      expect(NodeFS.readFileSync(path, "utf8")).toContain("Record normal");
+      expect(NodeFS.existsSync(NodePath.join(NodePath.dirname(path), "TOPICS.md"))).toBe(false);
+      stop();
+    } finally {
+      store.close();
+    }
+  });
+
   it("skips links in details, scope directories, backups and generated indexes", () => {
     const layout = resolveExternalDataDir({ cliDataDir: makeTempDir("botvis-links-") });
     const outside = makeTempDir("botvis-outside-");

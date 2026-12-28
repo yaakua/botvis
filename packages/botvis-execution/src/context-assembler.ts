@@ -488,21 +488,22 @@ export class BotContextAssembler {
     const entries = memoryEntries(candidates);
     if (request.kind === "read") {
       const requestedIds = request.ids?.length ? request.ids : request.id ? [request.id] : [];
-      const visibleIds = new Set(entries.map((m) => m.id));
+      const visible = new Map(entries.map((m) => [m.id, m]));
       const details: BotMemoryEntry[] = [];
       for (const memoryId of requestedIds) {
-        if (!visibleIds.has(memoryId)) continue;
+        const entry = visible.get(memoryId);
+        if (!entry) continue;
         const detail = this.governance.getBotMemory(memoryId);
-        if (detail?.status === "active") details.push(detail);
+        if (sameVisibleRevision(entry, detail)) details.push(detail);
       }
       return lookupMemories(details, candidates.graph, request);
     }
     return lookupMemories(entries, candidates.graph, request);
   }
 
-  search(input: AssembleContextInput) {
+  search(input: AssembleContextInput, options: { summariesOnly?: boolean } = {}) {
     const relevance = memoryRelevance(input.userMessage ?? "");
-    const candidates = this.candidates(input);
+    const candidates = this.candidates(input, options.summariesOnly);
     return rankedMemories(candidates, relevance, {
       search: true,
       graph: candidates.graph,
