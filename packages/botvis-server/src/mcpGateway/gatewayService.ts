@@ -22,6 +22,11 @@ import {
   type ExternalToolGateway,
   type ToolResultStore,
 } from "../../../../apps/server/src/extensionApi.ts";
+import type {
+  ToolPreflight,
+  PreflightBlock,
+} from "../../../../apps/server/src/mcp/ToolPreflight.ts";
+import { makeToolMemoryDiscovery } from "./toolMemory.ts";
 import { classifyMcpConnectorDomain } from "../mcpConnectors.ts";
 import type { BotvisControlPlane } from "../runtime.ts";
 import {
@@ -109,6 +114,8 @@ export interface GatewayCallerInfo {
   readonly botId: string | null;
   readonly bot: BotProfile | null;
   readonly projectId: string | null;
+  readonly sessionId?: string | undefined;
+  readonly taskId?: string | undefined;
   readonly isProjectThread: boolean;
   readonly isBatchOrScheduled: boolean;
   readonly isLinkedCaller: boolean;
@@ -148,6 +155,8 @@ export interface BotvisExternalMcpGatewayOptions {
     | ((fn: () => void, ms: number) => ReturnType<typeof setTimeout>)
     | undefined;
   readonly clearTimer?: ((timer: ReturnType<typeof setTimeout>) => void) | undefined;
+  readonly preflight?: ToolPreflight | undefined;
+  readonly toolHints?: boolean | undefined;
   readonly approvalGrantChecker?: ApprovalGrantChecker | undefined;
   readonly now?: (() => Date) | undefined;
   readonly callTimeoutMs?: number | undefined;
@@ -224,6 +233,14 @@ function buildCompactError(code: string, message: string): McpSchema.CallToolRes
   });
 }
 
+function preflightError(block: PreflightBlock) {
+  return new McpSchema.CallToolResult({
+    isError: true,
+    structuredContent: block,
+    content: [{ type: "text", text: JSON.stringify(block) }],
+  });
+}
+
 function extractSecretRef(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.startsWith("secret://")) return trimmed;
@@ -235,6 +252,8 @@ export class BotvisExternalMcpGateway {
   private readonly now: () => Date;
   private readonly catalogTtlMs: number;
   private readonly callTimeoutMs: number;
+  private readonly preflight: ToolPreflight | undefined;
+  private readonly discoverMemoryHints: ExternalToolGateway["discoverMemoryHints"];
   private readonly approvalGrantChecker: ApprovalGrantChecker | undefined;
   private readonly pool: ExternalMcpConnectionPool;
   private readonly inflightRefreshes = new Map<string, Promise<IndexRefreshResult>>();
@@ -247,6 +266,9 @@ export class BotvisExternalMcpGateway {
     this.environmentId = options.environmentId ?? "local";
     this.catalogTtlMs = options.catalogTtlMs ?? DEFAULT_CATALOG_TTL_MS;
     this.callTimeoutMs = options.callTimeoutMs ?? 30_000;
+    this.preflight = options.preflight;
+    this.discoverMemoryHints =
+      options.toolHints === false ? undefined : makeToolMemoryDiscovery(cp);
     this.approvalGrantChecker = options.approvalGrantChecker;
     this.pool = new ExternalMcpConnectionPool({
       environmentId: this.environmentId,
@@ -1205,6 +1227,7 @@ export class BotvisExternalMcpGateway {
     readonly arguments: Record<string, unknown>;
     readonly expectedVersion?: string | undefined;
     readonly callId?: string | undefined;
+    readonly receipt?: string | undefined;
   }): Promise<McpSchema.CallToolResult> {
     // 1. Authenticated caller check
     const { caller } = input;
@@ -1264,6 +1287,25 @@ export class BotvisExternalMcpGateway {
 
     if (resolved.kind === "external") {
       const { connector, record, scopeKey } = resolved;
+      const args = input.arguments;
+      const check = this.preflight?.has(record.toolId)
+        ? this.preflight.check({
+            toolId: record.toolId,
+            schemaVersion,
+            args,
+            callId: input.callId,
+            receipt: input.receipt,
+            caller: {
+              environmentId: caller.environmentId,
+              threadId: caller.threadId,
+              botId: caller.botId,
+              projectId: caller.projectId,
+              sessionId: caller.sessionId ?? "",
+              taskId: caller.taskId ?? "",
+            },
+          })
+        : undefined;
+      if (check && check.status !== "allow") return preflightError(check);
       const secrets = this.resolveSecretsForConnector(
         connector,
         { botId: caller.botId, projectId: caller.projectId },
@@ -1311,7 +1353,7 @@ export class BotvisExternalMcpGateway {
         readonly structuredContent?: unknown;
       };
       try {
-        rawResult = await this.pool.withConnection(
+        const outcome = await this.pool.withConnection(
           {
             connector,
             scopeKey,
@@ -1322,13 +1364,34 @@ export class BotvisExternalMcpGateway {
               void this.indexManagedConnector(connector.id).catch(() => undefined);
             },
           },
-          (conn) =>
-            conn.callTool({
-              name: record.upstreamName,
-              arguments: input.arguments,
-              timeoutMs: this.callTimeoutMs,
-            }),
+          async (conn) => {
+            if (!check && this.preflight?.has(record.toolId)) {
+              return { block: preflightError({ status: "unavailable", executed: false }) };
+            }
+            if (check) {
+              const live = this.resolveManagedToolById(record.toolId, caller);
+              if (
+                live?.kind !== "external" ||
+                live.record.schemaVersion !== schemaVersion ||
+                live.connector.configRevision !== connector.configRevision ||
+                live.scopeKey !== scopeKey
+              ) {
+                return { block: preflightError({ status: "unavailable", executed: false }) };
+              }
+              const block = check.commit();
+              if (block) return { block: preflightError(block) };
+            }
+            return {
+              result: await conn.callTool({
+                name: record.upstreamName,
+                arguments: args,
+                timeoutMs: this.callTimeoutMs,
+              }),
+            };
+          },
         );
+        if (outcome.block) return outcome.block;
+        rawResult = outcome.result;
       } catch (err) {
         const safeMsg = secrets.redact(err instanceof Error ? err.message : String(err));
         const isUnknownOutcome =
@@ -1490,6 +1553,7 @@ export class BotvisExternalMcpGateway {
   asExposureGateway(): ExternalToolGateway {
     const self = this;
     return {
+      ...(this.discoverMemoryHints ? { discoverMemoryHints: this.discoverMemoryHints } : {}),
       searchExternal: Effect.fn("BotvisExternalMcpGateway.searchExternal")(function* (input) {
         const caller = yield* self.resolveCallerEffect(input.threadId);
         return self.searchExternalForCaller({
@@ -1516,11 +1580,36 @@ export class BotvisExternalMcpGateway {
       }),
       callTool: Effect.fn("BotvisExternalMcpGateway.callTool")(function* (input) {
         const caller = yield* self.resolveCallerEffect(input.threadId);
+        let bound = caller;
+        if (caller && self.preflight?.has(input.toolId)) {
+          const scope = Option.getOrUndefined(yield* Effect.serviceOption(McpInvocationContext));
+          const threads = Option.getOrUndefined(
+            yield* Effect.serviceOption(ThreadManagementService),
+          );
+          if (scope?.thread && scope.thread.threadId === input.threadId && threads) {
+            const shell = yield* threads
+              .getThreadShell(scope.thread.threadId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (
+              shell?.activeRunId &&
+              shell.providerInstanceId === scope.thread.providerInstanceId &&
+              !shell.archivedAt &&
+              !shell.deletedAt
+            ) {
+              bound = {
+                ...caller,
+                sessionId: scope.thread.providerSessionId,
+                taskId: shell.activeRunId,
+              };
+            }
+          }
+        }
         return yield* Effect.promise(() =>
           self.callToolForCaller({
-            caller,
+            caller: bound,
             toolId: input.toolId,
             arguments: input.arguments,
+            receipt: input.receipt,
             expectedVersion: input.expectedVersion,
             callId: input.callId,
           }),

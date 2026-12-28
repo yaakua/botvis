@@ -23,8 +23,10 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
+import { ToolPreflight } from "./ToolPreflight.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 
+const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
 const fullAccessThreadId = ThreadId.make("thread:full-access");
@@ -509,4 +511,113 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
       "reads_as_caller acts as its calling thread",
     );
   }),
+);
+
+it.effect("checks the validated direct builtin call and consumes a bound receipt only once", () =>
+  Effect.gen(function* () {
+    const deploy = Tool.make("mock.deploy", {
+      ...probe,
+      parameters: Schema.Struct({
+        environment: Schema.String,
+        callId: Schema.String,
+        receipt: Schema.optional(Schema.String),
+      }),
+    }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+    let revision = "1";
+    let text = "部署前应核实目标环境。";
+    let readComplete = false;
+    let now = 0;
+    let executions = 0;
+    const registry = new ToolPreflight(
+      new Map([
+        [
+          "builtin:mock.deploy",
+          ({ args }) =>
+            args.environment !== "staging"
+              ? { status: "deny", parameter: "environment" }
+              : {
+                  status: "allow",
+                  revision: "policy-1",
+                  clause: { id: "D", revision, text, readComplete },
+                },
+        ],
+      ]),
+      () => now,
+    );
+    const toolkit = Toolkit.make(deploy);
+    const handlers = McpToolAccess.toLayer(toolkit, {
+      "mock.deploy": McpToolAccess.preflightAsCaller(deploy, registry, () =>
+        Effect.sync(() => {
+          executions++;
+          return { ran: "once" };
+        }),
+      ),
+    });
+    const built = yield* toolkit.pipe(Effect.provide(McpToolAccess.HandlersLayer.layer(handlers)));
+    const callDeploy = (environment: string, callId: string, receipt?: string) =>
+      built.handle("mock.deploy", { environment, callId, ...(receipt ? { receipt } : {}) }).pipe(
+        Stream.unwrap,
+        Stream.run(Sink.last()),
+        Effect.flatMap(Effect.fromOption),
+        Effect.map(({ result }) =>
+          isOrchestratorMcpFailure(result)
+            ? (JSON.parse(result.message) as { status: string; receipt?: string })
+            : result,
+        ),
+      );
+    expect(yield* callDeploy("production", "one")).toMatchObject({
+      status: "deny",
+      executed: false,
+    });
+    const stale = yield* callDeploy("staging", "one");
+    expect(stale).toMatchObject({
+      status: "needs_context",
+      executed: false,
+      clause: { id: "D", complete: true },
+    });
+    revision = "2";
+    expect(
+      yield* callDeploy("staging", "one", "receipt" in stale ? stale.receipt : undefined),
+    ).toMatchObject({ status: "deny" });
+    const prompt = yield* callDeploy("staging", "two");
+    const receipt = "receipt" in prompt ? prompt.receipt : undefined;
+    expect(receipt).toBeTruthy();
+    expect(yield* callDeploy("production", "two", receipt)).toMatchObject({ status: "deny" });
+    expect(executions).toBe(0);
+    expect(yield* callDeploy("staging", "two", receipt)).toEqual({ ran: "once" });
+    expect(yield* callDeploy("staging", "two", receipt)).toMatchObject({ status: "deny" });
+    expect(executions).toBe(1);
+    text = "长".repeat(5000);
+    revision = "3";
+    const long = yield* callDeploy("staging", "long");
+    expect(long).toMatchObject({
+      status: "needs_context",
+      clause: { id: "D", complete: false, read: "botvis_read_memory" },
+    });
+    expect(JSON.stringify(long)).not.toContain("长");
+    expect(
+      yield* callDeploy("staging", "long", "receipt" in long ? long.receipt : undefined),
+    ).toMatchObject({ status: "deny" });
+    expect(yield* callDeploy("staging", "long")).toMatchObject({ status: "deny" });
+    const expiring = yield* callDeploy("staging", "expiring");
+    now = 60_001;
+    readComplete = true;
+    expect(
+      yield* callDeploy(
+        "staging",
+        "expiring",
+        "receipt" in expiring ? expiring.receipt : undefined,
+      ),
+    ).toMatchObject({ status: "deny" });
+    expect(executions).toBe(1);
+    expect(yield* callDeploy("staging", "confirmed")).toEqual({ ran: "once" });
+    expect(executions).toBe(2);
+  }).pipe(
+    Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccess),
+    Effect.provide(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+      }),
+    ),
+  ),
 );

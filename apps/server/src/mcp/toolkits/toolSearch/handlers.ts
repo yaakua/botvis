@@ -8,6 +8,10 @@ import * as McpToolExposure from "../../McpToolExposure.ts";
 import * as ToolResultStore from "../../ToolResultStore.ts";
 import { ToolGatewayResultToolkit, ToolSearchToolkit } from "./tools.ts";
 
+const skipsRecall = (name: string) =>
+  McpToolExposure.GATEWAY_TOOL_NAMES.has(name) ||
+  /^(?:bot_(?:memory|remember)|botvis_.*memor(?:y|ies).*)$/u.test(name);
+
 const runSearch = Effect.fn("ToolSearch.runSearch")(function* (
   operation: string,
   input: {
@@ -22,7 +26,7 @@ const runSearch = Effect.fn("ToolSearch.runSearch")(function* (
     Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, operation)),
   );
   const exposure = yield* McpToolExposure.McpToolExposure;
-  return yield* exposure.searchUnified({
+  const result = yield* exposure.searchUnified({
     threadId: thread.threadId,
     query: input.query,
     scope: input.scope,
@@ -30,6 +34,23 @@ const runSearch = Effect.fn("ToolSearch.runSearch")(function* (
     limit: input.limit,
     cursor: input.cursor,
   });
+  const discover = exposure.getExternalGateway()?.discoverMemoryHints;
+  if (
+    !discover ||
+    input.cursor ||
+    !result.tools.length ||
+    skipsRecall(input.query.trim().toLowerCase())
+  )
+    return result;
+  const ids = result.tools.flatMap(({ name, toolId, loaded }) => {
+    if (loaded === false || skipsRecall(name)) return [];
+    return [toolId ?? "builtin:" + name];
+  });
+  if (!ids.length) return result;
+  const memoryHints = yield* Effect.suspend(() => discover(ids)).pipe(
+    Effect.catchCause(() => Effect.succeed([])),
+  );
+  return memoryHints.length ? { ...result, memoryHints } : result;
 });
 
 export const layer = McpToolAccess.toLayer(ToolSearchToolkit, {
@@ -113,6 +134,7 @@ export const gatewayResultLayer = McpToolAccess.toLayer(ToolGatewayResultToolkit
         arguments: args,
         expectedVersion,
         callId,
+        receipt: typeof raw.receipt === "string" ? raw.receipt : undefined,
       });
     }),
   ),

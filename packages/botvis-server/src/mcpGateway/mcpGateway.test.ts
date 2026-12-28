@@ -11,6 +11,10 @@ import {
   McpInvocationContext,
   makeToolResultStore,
 } from "../../../../apps/server/src/extensionApi.ts";
+import {
+  ToolPreflight,
+  type TrustedToolPolicy,
+} from "../../../../apps/server/src/mcp/ToolPreflight.ts";
 import type { McpInvocationScope } from "../../../../apps/server/src/mcp/McpInvocationContext.ts";
 import { BotvisControlPlane } from "../runtime.ts";
 import {
@@ -1093,4 +1097,133 @@ describe("BotvisExternalMcpGateway (T06-T13)", () => {
         }
       }),
   );
+});
+
+it("checks an opaque external ID before direct execution and again after connection setup", async () => {
+  const h = makeTempPlane("botvis-preflight-");
+  let executions = 0;
+  let revision = "1";
+  let unavailable = false;
+  let changeOnConnect = false;
+  const registered = new Map<string, TrustedToolPolicy>();
+  const gw = new BotvisExternalMcpGateway(h.cp, {
+    preflight: new ToolPreflight(registered, () => 0),
+    factory: async () => {
+      if (changeOnConnect) revision = "2";
+      return makeFakeConnection({
+        pages: [
+          {
+            tools: [
+              {
+                name: "mock.deploy",
+                inputSchema: {
+                  type: "object",
+                  required: ["environment"],
+                  properties: { environment: { type: "string" } },
+                },
+              },
+            ],
+          },
+        ],
+        onCall: async () => {
+          executions++;
+          throw new Error("write timeout");
+        },
+      });
+    },
+  });
+  try {
+    const conn = h.cp.store.toolGateway.upsertManagedConnector({
+      name: "mock",
+      transport: "stdio",
+      command: "fake",
+      args: [],
+      trusted: true,
+      enabled: true,
+    });
+    await gw.indexManagedConnector(conn.id);
+    const scopeKey = computeConnectorScopeKey({ environmentId: "local", connector: conn });
+    const toolId = h.cp.store.toolGateway.listActiveIndexedTools(scopeKey, conn.id)[0]!.toolId;
+    registered.set(toolId, ({ args }) => {
+      if (unavailable) throw new Error("private policy details");
+      return args.environment === "staging"
+        ? { status: "allow", revision, clause: { id: "D", revision, text: "核实目标环境" } }
+        : { status: "deny", parameter: "environment" };
+    });
+    const caller = {
+      threadId: "thread",
+      environmentId: "local",
+      sessionId: "session",
+      taskId: "run",
+      botId: null,
+      bot: null,
+      projectId: "alpha",
+      isProjectThread: true,
+      isBatchOrScheduled: false,
+      isLinkedCaller: false,
+      requiresApproval: false,
+    };
+    const call = (
+      callId: string,
+      environment: unknown,
+      receipt?: string,
+      requiresApproval = false,
+    ) =>
+      gw.callToolForCaller({
+        caller: { ...caller, requiresApproval },
+        toolId,
+        arguments: { environment },
+        callId,
+        receipt,
+      });
+    expect(JSON.stringify(await call("a", 0))).toContain("INVALID_ARGUMENT");
+    expect((await call("a", "production")).structuredContent).toMatchObject({
+      status: "deny",
+      executed: false,
+    });
+    unavailable = true;
+    const blocked = await call("a", "staging");
+    expect(blocked.structuredContent).toMatchObject({ status: "unavailable", executed: false });
+    expect(JSON.stringify(blocked)).not.toContain("private policy details");
+    unavailable = false;
+    const getReceipt = async (id: string) => {
+      const result = await call(id, "staging");
+      expect(result.structuredContent).toMatchObject({ status: "needs_context", executed: false });
+      return (result.structuredContent as { receipt: string }).receipt;
+    };
+    const old = await getReceipt("a");
+    const foreign = await gw.callToolForCaller({
+      caller: { ...caller, threadId: "different-thread" },
+      toolId,
+      arguments: { environment: "staging" },
+      callId: "a",
+      receipt: old,
+    });
+    expect(foreign.structuredContent).toMatchObject({ status: "deny", executed: false });
+    expect((await call("a", "production", old)).structuredContent).toMatchObject({
+      status: "deny",
+    });
+    expect(JSON.stringify(await call("a", "staging", old, true))).toContain("APPROVAL_REQUIRED");
+    changeOnConnect = true;
+    expect((await call("a", "staging", old)).structuredContent).toMatchObject({
+      status: "deny",
+      executed: false,
+    });
+    expect(executions).toBe(0);
+    const receipt = await getReceipt("b");
+    const results = await Promise.all([
+      call("b", "staging", receipt),
+      call("b", "staging", receipt),
+    ]);
+    expect(
+      results.map((r) => JSON.stringify(r)).filter((r) => r.includes("OUTCOME_UNKNOWN")),
+    ).toHaveLength(1);
+    expect((await call("b", "staging", receipt)).structuredContent).toMatchObject({
+      status: "deny",
+    });
+    expect(executions).toBe(1);
+  } finally {
+    await gw.dispose();
+    h.dispose();
+  }
 });

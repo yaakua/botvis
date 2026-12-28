@@ -28,6 +28,18 @@ const ToolSearchSuccess = Schema.Struct({
       loaded: Schema.optional(Schema.Boolean),
     }),
   ),
+  memoryHints: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        revision: Schema.String,
+        reason: Schema.String,
+        level: Schema.Literals(["summary", "clause"]),
+        text: Schema.String,
+        complete: Schema.Boolean,
+      }),
+    ),
+  ),
   nextCursor: Schema.optional(Schema.String),
   hint: Schema.optional(Schema.String),
 });
@@ -41,7 +53,11 @@ const ToolSearchTool = Tool.make(McpToolExposure.TOOL_SEARCH, {
   success: ToolSearchSuccess,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies: [McpInvocationContext.McpInvocationContext, McpToolExposure.McpToolExposure],
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    McpToolExposure.McpToolExposure,
+    ThreadManagementService.ThreadManagementService,
+  ],
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
@@ -53,7 +69,11 @@ const ConnectorToolSearchTool = Tool.make(McpToolExposure.CONNECTOR_TOOL_SEARCH_
   success: ToolSearchSuccess,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies: [McpInvocationContext.McpInvocationContext, McpToolExposure.McpToolExposure],
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    McpToolExposure.McpToolExposure,
+    ThreadManagementService.ThreadManagementService,
+  ],
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
@@ -94,6 +114,7 @@ const ToolCallTool = Tool.dynamic(McpToolExposure.TOOL_CALL, {
       toolId: { type: "string", description: "Opaque toolId returned by tool_search" },
       arguments: { type: "object", description: "Tool arguments matching tool_describe schema" },
       expectedVersion: { type: "string", description: "Optional schemaVersion guard" },
+      receipt: { type: "string", description: "One-time context receipt for the same callId" },
       callId: { type: "string", description: "Optional logical call ID for deduplication" },
     },
     required: ["toolId"],
