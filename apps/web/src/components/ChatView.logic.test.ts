@@ -1747,6 +1747,38 @@ describe("deriveThreadPendingBackgroundTasks", () => {
       ),
     ).toEqual([{ taskId: "task-1", kind: "background_task" }]);
   });
+
+  it("surfaces a live run's background command once the assistant reply has completed", () => {
+    expect(
+      deriveThreadPendingBackgroundTasks(
+        projection({
+          runs: [run(1, "running")],
+          turnItems: [
+            { ...item(1, "command_execution", "call_watch", "gh run watch 123"), ordinal: 1 },
+            {
+              id: TurnItemId.make("item-reply"),
+              type: "assistant_message",
+              status: "completed",
+              title: null,
+              runId: RunId.make("run-1"),
+              ordinal: 2,
+              text: "Monitoring CI in the background.",
+            },
+            { ...item(1, "command_execution", "call_fg", "git status"), ordinal: 3 },
+          ],
+        }),
+      ),
+    ).toEqual([
+      {
+        taskId: "call_watch",
+        description: "gh run watch 123",
+        kind: "command",
+        command: "gh run watch 123",
+        runId: RunId.make("run-1"),
+        awaited: true,
+      },
+    ]);
+  });
 });
 
 describe("prepareRevertedMessageAttachments", () => {

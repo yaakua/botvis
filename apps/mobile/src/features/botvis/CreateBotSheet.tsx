@@ -18,6 +18,7 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
 import { buildModelOptions, groupByProvider, type ModelOption } from "../../lib/modelOptions";
@@ -38,12 +39,15 @@ import {
   encodeBotMobileAvatar,
   getDefaultNewBotMobileAvatar,
   getRandomBotMobileAvatar,
+  isCustomBotAvatar,
+  resolveBotAppearance,
   type BotMobileColor,
   type BotMobileShape,
 } from "./BotvisMobileBotAvatar";
 import {
   buildCreateBotInput,
   flattenBotGroupOptions,
+  normalizeBotvisProviderDriver,
   type CreateBotGroupSelection,
   type CreateBotScopeMode,
 } from "./createBot.logic";
@@ -55,12 +59,19 @@ export interface CreateBotSheetProps {
   readonly environmentId: EnvironmentId | null;
   readonly projects: ReadonlyArray<ProjectInstance>;
   readonly groups?: ReadonlyArray<BotSidebarGroup> | undefined;
+  readonly editingBot?: BotRosterItem | null | undefined;
+  readonly initialGroupId?: string | null | undefined;
+  readonly isDefaultBot?: boolean | undefined;
   readonly onClose: () => void;
   readonly onDismiss?: (() => void) | undefined;
   readonly onCreated: (
     bot: BotRosterItem,
     groupSelection: CreateBotGroupSelection,
   ) => void | Promise<void>;
+  readonly onUpdated?:
+    | ((bot: BotRosterItem, groupSelection: CreateBotGroupSelection) => void | Promise<void>)
+    | undefined;
+  readonly onDeleted?: ((bot: BotRosterItem) => void | Promise<void>) | undefined;
 }
 
 function resolveErrorMessage(error: unknown, fallback: string): string {
@@ -82,13 +93,19 @@ export function CreateBotSheet(props: CreateBotSheetProps) {
     >
       {props.visible ? (
         <CreateBotSheetContent
+          key={props.editingBot ? `edit:${props.editingBot.id}` : "create"}
           environmentId={props.environmentId}
           projects={props.projects}
           groups={props.groups ?? []}
+          editingBot={props.editingBot ?? null}
+          initialGroupId={props.initialGroupId ?? null}
+          isDefaultBot={props.isDefaultBot === true}
           submitting={submitting}
           setSubmitting={setSubmitting}
           onClose={props.onClose}
           onCreated={props.onCreated}
+          onUpdated={props.onUpdated}
+          onDeleted={props.onDeleted}
         />
       ) : null}
     </Modal>
@@ -99,6 +116,9 @@ function CreateBotSheetContent(props: {
   readonly environmentId: EnvironmentId | null;
   readonly projects: ReadonlyArray<ProjectInstance>;
   readonly groups: ReadonlyArray<BotSidebarGroup>;
+  readonly editingBot: BotRosterItem | null;
+  readonly initialGroupId: string | null;
+  readonly isDefaultBot: boolean;
   readonly submitting: boolean;
   readonly setSubmitting: (submitting: boolean) => void;
   readonly onClose: () => void;
@@ -106,33 +126,67 @@ function CreateBotSheetContent(props: {
     bot: BotRosterItem,
     groupSelection: CreateBotGroupSelection,
   ) => void | Promise<void>;
+  readonly onUpdated?:
+    | ((bot: BotRosterItem, groupSelection: CreateBotGroupSelection) => void | Promise<void>)
+    | undefined;
+  readonly onDeleted?: ((bot: BotRosterItem) => void | Promise<void>) | undefined;
 }) {
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
   const serverConfig = useEnvironmentServerConfig(props.environmentId);
+  const editingBot = props.editingBot;
+  const isEditing = editingBot !== null;
+  const isProtectedInstructions = editingBot?.protectionMode === "store_protected";
 
-  const defaultAvatar = useMemo(() => getDefaultNewBotMobileAvatar(), []);
-  const [shape, setShape] = useState<BotMobileShape>(defaultAvatar.shape);
-  const [color, setColor] = useState<BotMobileColor>(defaultAvatar.color);
-  const [name, setName] = useState("");
+  const initialAppearance = useMemo(
+    () =>
+      editingBot
+        ? resolveBotAppearance(editingBot.avatar, editingBot.id)
+        : getDefaultNewBotMobileAvatar(),
+    [editingBot],
+  );
+  const hasCustomInitialAvatar = Boolean(editingBot && isCustomBotAvatar(editingBot.avatar));
+  const [avatarModified, setAvatarModified] = useState(false);
+  const [shape, setShape] = useState<BotMobileShape>(initialAppearance.shape);
+  const [color, setColor] = useState<BotMobileColor>(initialAppearance.color);
+  const [name, setName] = useState(editingBot?.name ?? "");
 
   // Default Agent & Model (null = follow system default)
-  const [modelSelection, setModelSelection] = useState<ModelSelection | null>(null);
+  const initialModelSelection = useMemo<ModelSelection | null>(() => {
+    if (!editingBot?.defaultModel) return null;
+    const rawOptions = editingBot.defaultModelOptions;
+    return {
+      instanceId: (editingBot.defaultInstanceId ?? editingBot.defaultProvider ?? "") as any,
+      model: editingBot.defaultModel,
+      ...(rawOptions && rawOptions.length > 0
+        ? { options: rawOptions.map((item) => ({ id: item.id, value: item.value })) }
+        : {}),
+    } as ModelSelection;
+  }, [editingBot]);
+  const [modelSelection, setModelSelection] = useState<ModelSelection | null>(
+    initialModelSelection,
+  );
   const [modelPickerExpanded, setModelPickerExpanded] = useState(false);
 
   // Bot Group selection
-  const [groupMode, setGroupMode] = useState<"none" | "existing" | "new">("none");
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [groupMode, setGroupMode] = useState<"none" | "existing" | "new">(
+    props.initialGroupId ? "existing" : "none",
+  );
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(props.initialGroupId);
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupParentId, setNewGroupParentId] = useState<string | null>(null);
 
   // Collapsible advanced fields
-  const [advancedExpanded, setAdvancedExpanded] = useState(false);
-  const [roleLabel, setRoleLabel] = useState("");
-  const [description, setDescription] = useState("");
-  const [instructions, setInstructions] = useState("");
-  const [scopeMode, setScopeMode] = useState<CreateBotScopeMode>("all");
-  const [selectedProjectIds, setSelectedProjectIds] = useState<ReadonlyArray<string>>([]);
+  const [advancedExpanded, setAdvancedExpanded] = useState(isEditing);
+  const [roleLabel, setRoleLabel] = useState(editingBot?.customRoleLabel ?? "");
+  const [description, setDescription] = useState(editingBot?.description ?? "");
+  const [instructions, setInstructions] = useState(editingBot?.instructions ?? "");
+  const [scopeMode, setScopeMode] = useState<CreateBotScopeMode>(
+    editingBot?.projectScope?.mode === "explicit" ? "explicit" : "all",
+  );
+  const [selectedProjectIds, setSelectedProjectIds] = useState<ReadonlyArray<string>>(
+    editingBot?.projectScope?.mode === "explicit" ? (editingBot.projectScope.projectIds ?? []) : [],
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const modelOptions = useMemo(
@@ -229,7 +283,10 @@ function CreateBotSheetContent(props: {
     [groupOptions],
   );
 
-  const avatarCode = encodeBotMobileAvatar(shape, color);
+  const avatarCode =
+    hasCustomInitialAvatar && !avatarModified && editingBot?.avatar
+      ? editingBot.avatar
+      : encodeBotMobileAvatar(shape, color);
   const trimmedName = name.trim();
   const isNewGroupValid = groupMode !== "new" || newGroupName.trim().length > 0;
   const canSubmit =
@@ -242,6 +299,7 @@ function CreateBotSheetContent(props: {
   const handleRandomizeAvatar = () => {
     void Haptics.selectionAsync();
     const next = getRandomBotMobileAvatar();
+    setAvatarModified(true);
     setShape(next.shape);
     setColor(next.color);
   };
@@ -300,15 +358,83 @@ function CreateBotSheetContent(props: {
           ? { kind: "new", name: newGroupName.trim(), parentId: newGroupParentId }
           : { kind: "none" };
 
+    const defaultProvider = normalizeBotvisProviderDriver(selectedModelOption?.providerDriver);
+    const defaultModelOptions =
+      modelSelection?.options && modelSelection.options.length > 0
+        ? modelSelection.options.map((opt) => ({ id: opt.id, value: opt.value }))
+        : [];
+    const updatePayload = {
+      name: trimmedName,
+      avatar: avatarCode,
+      customRoleLabel: roleLabel.trim() || null,
+      description: description.trim(),
+      ...(!isProtectedInstructions ? { instructions: instructions.trim() } : {}),
+      projectScope:
+        scopeMode === "explicit"
+          ? { mode: "explicit" as const, projectIds: [...selectedProjectIds] }
+          : { mode: "all" as const },
+      defaultInstanceId: modelSelection?.instanceId ? String(modelSelection.instanceId) : null,
+      defaultProvider: modelSelection ? (defaultProvider ?? null) : null,
+      defaultModel: modelSelection?.model ?? null,
+      defaultModelOptions: modelSelection ? defaultModelOptions : [],
+    };
+    const saveFailedFallback = editingBot
+      ? t("Failed to save Bot", "保存 Bot 失败")
+      : t("Failed to create Bot", "创建 Bot 失败");
+
     try {
+      if (editingBot) {
+        const updated = await botvisMobileApi.updateBot(
+          props.environmentId,
+          editingBot.id,
+          updatePayload,
+        );
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        if (props.onUpdated) {
+          await props.onUpdated(updated, groupSelection);
+        }
+        props.setSubmitting(false);
+        return;
+      }
       const created = await botvisMobileApi.createBot(props.environmentId, payload);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await props.onCreated(created, groupSelection);
       props.setSubmitting(false);
     } catch (error) {
-      setErrorMessage(resolveErrorMessage(error, t("Failed to create Bot", "创建 Bot 失败")));
+      setErrorMessage(resolveErrorMessage(error, saveFailedFallback));
       props.setSubmitting(false);
     }
+  };
+
+  const handleDelete = () => {
+    if (!editingBot || !props.environmentId || props.submitting || props.isDefaultBot) return;
+    Dialog.confirm({
+      title: t("Delete Bot", "删除 Bot"),
+      message: t(
+        `Delete "${editingBot.name}"? Its configuration will be removed.`,
+        `确定删除「${editingBot.name}」吗？删除后将移除该 Bot 配置。`,
+      ),
+      cancelText: t("Cancel", "取消"),
+      confirmText: t("Delete", "删除"),
+      destructive: true,
+      onConfirm: () => {
+        if (!props.environmentId) return;
+        props.setSubmitting(true);
+        setErrorMessage(null);
+        void botvisMobileApi
+          .deleteBot(props.environmentId, editingBot.id)
+          .then(async () => {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            await props.onDeleted?.(editingBot);
+          })
+          .catch((error) => {
+            setErrorMessage(resolveErrorMessage(error, t("Failed to delete Bot", "删除 Bot 失败")));
+          })
+          .finally(() => {
+            props.setSubmitting(false);
+          });
+      },
+    });
   };
 
   return (
@@ -320,7 +446,7 @@ function CreateBotSheetContent(props: {
         >
           <SheetHeader
             presentation="inline"
-            title={t("Create New Bot", "新建 Bot")}
+            title={isEditing ? t("Edit Bot", "编辑 Bot") : t("Create New Bot", "新建 Bot")}
             onClose={() => {
               if (!props.submitting) props.onClose();
             }}
@@ -401,6 +527,7 @@ function CreateBotSheetContent(props: {
                       disabled={props.submitting}
                       onPress={() => {
                         void Haptics.selectionAsync();
+                        setAvatarModified(true);
                         setShape(item.id);
                       }}
                       style={{ width: "15.5%" }}
@@ -436,6 +563,7 @@ function CreateBotSheetContent(props: {
                       hitSlop={6}
                       onPress={() => {
                         void Haptics.selectionAsync();
+                        setAvatarModified(true);
                         setColor(item.id);
                       }}
                       style={{ width: "16.6%" }}
@@ -986,16 +1114,26 @@ function CreateBotSheetContent(props: {
                       <TextInput
                         value={instructions}
                         onChangeText={setInstructions}
-                        placeholder={t(
-                          "Standing rules, tone, or workflow preferences...",
-                          "常驻规则、输出风格或默认工作流要求...",
-                        )}
+                        placeholder={
+                          isProtectedInstructions
+                            ? t(
+                                "Protected store instructions cannot be edited directly.",
+                                "商店加密应用的工作指令受保护，不可直接修改。",
+                              )
+                            : t(
+                                "Standing rules, tone, or workflow preferences...",
+                                "常驻规则、输出风格或默认工作流要求...",
+                              )
+                        }
                         placeholderTextColor="#8e8e93"
-                        editable={!props.submitting}
+                        editable={!props.submitting && !isProtectedInstructions}
                         multiline
                         numberOfLines={3}
                         textAlignVertical="top"
-                        className="min-h-[88px] rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground"
+                        className={cn(
+                          "min-h-[88px] rounded-2xl border border-border-subtle bg-grouped-card px-4 py-3 text-base text-foreground",
+                          isProtectedInstructions && "opacity-60",
+                        )}
                       />
                     </View>
 
@@ -1115,19 +1253,38 @@ function CreateBotSheetContent(props: {
                 ) : null}
               </View>
 
-              <Text textRole="micro" className="px-2 text-center text-foreground-muted">
-                {t(
-                  "After creating, AI will guide you to refine its role.",
-                  "创建后 AI 会根据名称自动提问引导你完善职责。",
-                )}
-              </Text>
+              {!isEditing ? (
+                <Text textRole="micro" className="px-2 text-center text-foreground-muted">
+                  {t(
+                    "After creating, AI will guide you to refine its role.",
+                    "创建后 AI 会根据名称自动提问引导你完善职责。",
+                  )}
+                </Text>
+              ) : !props.isDefaultBot ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={props.submitting}
+                  onPress={handleDelete}
+                  className="mt-2 items-center justify-center rounded-2xl border border-danger-border bg-danger py-3 active:opacity-75"
+                >
+                  <Text textRole="footnote" className="font-t3-semibold text-danger-foreground">
+                    {t("Delete Bot", "删除 Bot")}
+                  </Text>
+                </Pressable>
+              ) : null}
             </ScrollView>
 
             <View className="border-t border-border-subtle px-5 py-3.5">
               <Button
                 tone="primary"
                 label={
-                  props.submitting ? t("Creating...", "创建中...") : t("Create Bot", "创建 Bot")
+                  props.submitting
+                    ? isEditing
+                      ? t("Saving...", "保存中...")
+                      : t("Creating...", "创建中...")
+                    : isEditing
+                      ? t("Save Changes", "保存修改")
+                      : t("Create Bot", "创建 Bot")
                 }
                 disabled={!canSubmit}
                 onPress={() => void handleSubmit()}

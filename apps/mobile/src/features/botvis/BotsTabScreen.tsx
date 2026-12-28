@@ -53,7 +53,6 @@ import {
 } from "../layout/workspace/WorkspaceTabsContext";
 import type { WorkspaceSearchTab } from "../layout/workspace/workspace-tabs-state";
 import { openSettings } from "../settings/settings-navigation";
-import { ActionPillButton } from "./ActionPillButton";
 import { botvisMobileApi } from "./api";
 import { BotConversationsSheet } from "./BotConversationsSheet";
 import { BotsHeaderControls } from "./BotsHeaderControls";
@@ -282,11 +281,7 @@ function PinnedBotCompactStatus(props: { readonly status: BotRowStatus }) {
   const { kind, count } = props.status;
   const { animated, pillOpacity } = useBreathingStatusMotion(kind === "running");
   if (kind === "idle") {
-    return (
-      <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
-        {t("Idle", "空闲")}
-      </Text>
-    );
+    return null;
   }
 
   if (kind === "running") {
@@ -373,7 +368,7 @@ function PinnedBotTile(props: {
   const pressScale = useSpringPressScale(MOBILE_PRESS_SCALE.button, busy);
 
   return (
-    <View className="w-[23%] max-w-[96px]">
+    <View className="w-1/4 px-1">
       <Animated.View style={pressScale.animatedStyle}>
         <Pressable
           accessibilityRole="button"
@@ -535,6 +530,8 @@ function BotActionSheetModal(props: {
   readonly onRemoveFromGroup: (bot: BotRosterItem) => void;
   readonly onMarkRead: (bot: BotRosterItem) => void;
   readonly onMarkUnread: (bot: BotRosterItem) => void;
+  readonly onEditBot: (bot: BotRosterItem) => void;
+  readonly onDeleteBot: (bot: BotRosterItem) => void;
 }) {
   const t = useBotvisMobileText();
   const entry = props.entry;
@@ -780,6 +777,44 @@ function BotActionSheetModal(props: {
                           />
                           <Text textRole="body" className="font-t3-medium text-foreground">
                             {t("Mark as Unread", "标为未读")}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          props.onClose();
+                          props.onEditBot(bot);
+                        }}
+                        className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                      >
+                        <SymbolView
+                          name="slider.horizontal.3"
+                          size={18}
+                          tintColorClassName="accent-icon"
+                        />
+                        <Text textRole="body" className="font-t3-medium text-foreground">
+                          {t("Edit Bot", "编辑 Bot")}
+                        </Text>
+                      </Pressable>
+
+                      {!props.isDefaultBot ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            props.onClose();
+                            props.onDeleteBot(bot);
+                          }}
+                          className="flex-row items-center gap-3 border-t border-border-subtle px-4 py-3.5 active:bg-subtle"
+                        >
+                          <SymbolView
+                            name="trash"
+                            size={18}
+                            tintColorClassName="accent-danger-foreground"
+                          />
+                          <Text textRole="body" className="font-t3-medium text-danger-foreground">
+                            {t("Delete Bot", "删除 Bot")}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -1250,7 +1285,10 @@ export function BotsTabScreen(
     readonly conversationId?: string | undefined;
   } | null>(null);
   const [createBotSheetOpen, setCreateBotSheetOpen] = useState(false);
-  useEnsureBotvisProjects(primaryEnv.environmentId, createBotSheetOpen, { maxAgeMs: 5 * 60_000 });
+  const [editingBot, setEditingBot] = useState<BotRosterItem | null>(null);
+  useEnsureBotvisProjects(primaryEnv.environmentId, createBotSheetOpen || editingBot !== null, {
+    maxAgeMs: 5 * 60_000,
+  });
   const createBotSheetDismiss = useAfterModalDismiss();
   const botActionSheetDismiss = useAfterModalDismiss();
   const groupActionSheetDismiss = useAfterModalDismiss();
@@ -1712,7 +1750,38 @@ export function BotsTabScreen(
   const handleOpenCreateBot = () => {
     if (!canCreateBot) return;
     void Haptics.selectionAsync();
+    setEditingBot(null);
     setCreateBotSheetOpen(true);
+  };
+
+  const handleDeleteBot = (bot: BotRosterItem) => {
+    if (!primaryEnv.environmentId || bot.id === DEFAULT_BOT_ID) return;
+    Dialog.confirm({
+      title: t("Delete Bot", "删除 Bot"),
+      message: t(
+        `Delete "${bot.name}"? Its configuration will be removed.`,
+        `确定删除「${bot.name}」吗？删除后将移除该 Bot 配置。`,
+      ),
+      cancelText: t("Cancel", "取消"),
+      confirmText: t("Delete", "删除"),
+      destructive: true,
+      onConfirm: () => {
+        if (!primaryEnv.environmentId) return;
+        void botvisMobileApi
+          .deleteBot(primaryEnv.environmentId, bot.id)
+          .then(() => {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            bumpBotvisMobileRefresh();
+            void snapshot.refresh();
+          })
+          .catch((error) => {
+            Dialog.alert(
+              t("Failed to delete Bot", "删除 Bot 失败"),
+              resolveErrorMessage(error, t("Request failed", "请求失败")),
+            );
+          });
+      },
+    });
   };
   const isFiltered = searchQuery.trim().length > 0 || unreadFilterOnly;
 
@@ -1729,30 +1798,57 @@ export function BotsTabScreen(
               onOpenEnvironments={openEnvironments}
             />
           }
-          trailing={
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("AI App Store", "AI 应用商店")}
-              className="size-11 items-center justify-center active:opacity-75"
-              onPress={() => {
-                void Haptics.selectionAsync();
-                (navigation as any).navigate("BotStore");
-              }}
-            >
-              <StoreShortcutIcon size={20} />
-            </Pressable>
-          }
-          actions={
-            canCreateBot
-              ? [
-                  {
-                    accessibilityLabel: t("Create Bot", "创建 Bot"),
-                    icon: "plus" as const,
-                    onPress: handleOpenCreateBot,
+          menus={[
+            {
+              title: t("More", "更多"),
+              icon: "ellipsis",
+              items: [
+                {
+                  id: "bots-filter:all",
+                  title: t("All Bots", "全部 Bot"),
+                  selected: !unreadFilterOnly,
+                  onPress: () => setBotvisUnreadFilterOnly(false),
+                },
+                {
+                  id: "bots-filter:unread",
+                  title: t("Unread only", "仅看未读"),
+                  selected: unreadFilterOnly,
+                  onPress: () => setBotvisUnreadFilterOnly(true),
+                },
+                {
+                  id: "bots-action:bot-store",
+                  title: t("AI App Store", "AI 应用商店"),
+                  icon: "storefront",
+                  onPress: () => {
+                    void Haptics.selectionAsync();
+                    (navigation as any).navigate("BotStore");
                   },
-                ]
-              : []
-          }
+                },
+                ...(canCreateBot
+                  ? [
+                      {
+                        id: "bots-action:create-bot",
+                        title: t("Create Bot", "创建 Bot"),
+                        icon: "plus" as const,
+                        onPress: handleOpenCreateBot,
+                      },
+                    ]
+                  : []),
+                {
+                  id: "bots-action:new-group",
+                  title: t("New Group", "新建分组"),
+                  icon: "folder.badge.plus",
+                  onPress: () => openCreateGroupModal(null),
+                },
+                {
+                  id: "bots-action:refresh",
+                  title: t("Refresh", "刷新"),
+                  icon: "arrow.clockwise",
+                  onPress: () => void handleRefresh(),
+                },
+              ],
+            },
+          ]}
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,
@@ -1954,28 +2050,45 @@ export function BotsTabScreen(
                         </Text>
                       ) : null}
                     </View>
-                    <View className="flex-row flex-wrap items-center gap-1.5">
-                      <ActionPillButton
-                        customIcon={<StoreShortcutIcon size={14} />}
+                    <View className="flex-row items-center gap-1.5">
+                      <Pressable
+                        accessibilityRole="button"
                         accessibilityLabel={t("AI App Store", "AI 应用商店")}
-                        label={t("Store", "商城")}
-                        onPress={() => (navigation as any).navigate("BotStore")}
-                      />
-                      <ActionPillButton
-                        icon="folder.badge.plus"
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          (navigation as any).navigate("BotStore");
+                        }}
+                        className="size-8 items-center justify-center rounded-full border border-border-subtle bg-card active:opacity-75"
+                      >
+                        <StoreShortcutIcon size={15} />
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
                         accessibilityLabel={t("New Group", "新建分组")}
-                        label={t("Group", "分组")}
-                        onPress={() => openCreateGroupModal(null)}
-                      />
-                      <ActionPillButton
-                        tone="primary"
-                        icon="plus"
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          openCreateGroupModal(null);
+                        }}
+                        className="size-8 items-center justify-center rounded-full border border-border-subtle bg-card active:opacity-75"
+                      >
+                        <SymbolView
+                          name="folder.badge.plus"
+                          size={15}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
                         accessibilityLabel={t("Create Bot", "创建 Bot")}
-                        label={t("New Bot", "新建 Bot")}
                         disabled={!canCreateBot}
                         onPress={handleOpenCreateBot}
-                        haptics={false}
-                      />
+                        className={cn(
+                          "size-8 items-center justify-center rounded-full border border-border-subtle bg-card active:opacity-75",
+                          !canCreateBot && "opacity-45",
+                        )}
+                      >
+                        <SymbolView name="plus" size={15} tintColorClassName="accent-icon" />
+                      </Pressable>
                     </View>
                   </View>
 
@@ -2078,7 +2191,7 @@ export function BotsTabScreen(
                             "mb-2 border-b border-border-subtle pb-3",
                         )}
                       >
-                        <View className="flex-row flex-wrap items-start gap-x-[2.5%] gap-y-2">
+                        <View className="-mx-1 flex-row flex-wrap items-start gap-y-2">
                           {partitioned.pinnedEntries.map((entry) => (
                             <PinnedBotTile
                               key={entry.bot.id}
@@ -2117,20 +2230,20 @@ export function BotsTabScreen(
                         return null;
                       }
                       const isExpanded = isFiltered ? true : !group.collapsed;
-                      const hasRunning = subtreeEntries.some(
-                        (entry) => entry.rowStatus.kind === "running",
+                      const hasAttention = subtreeEntries.some(
+                        (entry) => entry.rowStatus.kind === "attention",
                       );
+                      const hasRunning =
+                        !hasAttention &&
+                        subtreeEntries.some((entry) => entry.rowStatus.kind === "running");
                       const hasWaiting =
+                        !hasAttention &&
                         !hasRunning &&
                         subtreeEntries.some((entry) => entry.rowStatus.kind === "waiting");
-                      const hasAttention =
-                        !hasRunning &&
-                        !hasWaiting &&
-                        subtreeEntries.some((entry) => entry.rowStatus.kind === "attention");
                       const hasUnread =
+                        !hasAttention &&
                         !hasRunning &&
                         !hasWaiting &&
-                        !hasAttention &&
                         subtreeEntries.some((entry) => entry.isUnread);
 
                       return (
@@ -2173,14 +2286,14 @@ export function BotsTabScreen(
                             >
                               {group.name}
                             </Text>
-                            {!isExpanded && hasRunning ? (
-                              <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
-                            ) : !isExpanded && hasWaiting ? (
+                            {!isExpanded && hasAttention ? (
                               <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
-                            ) : !isExpanded && hasAttention ? (
-                              <View className="size-1.5 rounded-full bg-[#e54826]" />
+                            ) : !isExpanded && hasRunning ? (
+                              <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+                            ) : !isExpanded && hasWaiting ? (
+                              <View className="size-1.5 rounded-full bg-foreground-tertiary" />
                             ) : !isExpanded && hasUnread ? (
-                              <View className="size-1.5 rounded-full bg-sky-500" />
+                              <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
                             ) : null}
                             <Text
                               textRole="micro"
@@ -2198,7 +2311,7 @@ export function BotsTabScreen(
                               )}
                             >
                               {botLayoutMode === "cards" && directEntries.length > 0 ? (
-                                <View className="flex-row flex-wrap items-start gap-x-[2.5%] gap-y-2 px-2 py-2">
+                                <View className="-mx-1 flex-row flex-wrap items-start gap-y-2 px-2 py-2">
                                   {directEntries.map((entry) => (
                                     <PinnedBotTile
                                       key={entry.bot.id}
@@ -2266,7 +2379,7 @@ export function BotsTabScreen(
                         {partitioned.ungroupedEntries.length > 0 ? (
                           botLayoutMode === "cards" ? (
                             <View className="px-3.5 pt-1 pb-2">
-                              <View className="flex-row flex-wrap items-start gap-x-[2.5%] gap-y-2">
+                              <View className="-mx-1 flex-row flex-wrap items-start gap-y-2">
                                 {partitioned.ungroupedEntries.map((entry) => (
                                   <PinnedBotTile
                                     key={entry.bot.id}
@@ -2407,11 +2520,19 @@ export function BotsTabScreen(
       />
 
       <CreateBotSheet
-        visible={createBotSheetOpen}
+        visible={createBotSheetOpen || editingBot !== null}
         environmentId={primaryEnv.environmentId}
         projects={snapshot.projects}
         groups={sidebarPreferences.layout.groups}
-        onClose={() => setCreateBotSheetOpen(false)}
+        editingBot={editingBot}
+        initialGroupId={
+          editingBot ? (sidebarPreferences.layout.botGroupById[editingBot.id] ?? null) : null
+        }
+        isDefaultBot={editingBot?.id === DEFAULT_BOT_ID}
+        onClose={() => {
+          setCreateBotSheetOpen(false);
+          setEditingBot(null);
+        }}
         onDismiss={createBotSheetDismiss.onDismiss}
         onCreated={async (createdBot, groupSelection) => {
           if (primaryEnv.environmentId && groupSelection.kind !== "none") {
@@ -2426,11 +2547,38 @@ export function BotsTabScreen(
             });
           }
           setCreateBotSheetOpen(false);
+          setEditingBot(null);
           bumpBotvisMobileRefresh();
           void snapshot.refresh();
           createBotSheetDismiss.schedule(() => {
             void handleOpenLatest(createdBot);
           });
+        }}
+        onUpdated={async (updatedBot, groupSelection) => {
+          if (primaryEnv.environmentId) {
+            updateBotvisMobileSidebarPreferences(primaryEnv.environmentId, (prev) => {
+              if (groupSelection.kind === "none") {
+                return { layout: moveBotToGroup(prev.layout, updatedBot.id, null) };
+              }
+              const nextLayout = applyCreatedBotGroupSelection(
+                prev.layout,
+                updatedBot.id,
+                groupSelection,
+                createGroupId,
+              );
+              return nextLayout ? { layout: nextLayout } : {};
+            });
+          }
+          setCreateBotSheetOpen(false);
+          setEditingBot(null);
+          bumpBotvisMobileRefresh();
+          void snapshot.refresh();
+        }}
+        onDeleted={async () => {
+          setCreateBotSheetOpen(false);
+          setEditingBot(null);
+          bumpBotvisMobileRefresh();
+          void snapshot.refresh();
         }}
       />
 
@@ -2471,6 +2619,16 @@ export function BotsTabScreen(
         onRemoveFromGroup={(bot) => handleMoveBotToGroup(bot.id, null)}
         onMarkRead={handleMarkRead}
         onMarkUnread={handleMarkUnread}
+        onEditBot={(bot) => {
+          botActionSheetDismiss.schedule(() => {
+            setEditingBot(bot);
+          });
+        }}
+        onDeleteBot={(bot) => {
+          botActionSheetDismiss.schedule(() => {
+            handleDeleteBot(bot);
+          });
+        }}
       />
 
       <GroupActionSheetModal

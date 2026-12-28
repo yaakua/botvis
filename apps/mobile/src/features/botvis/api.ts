@@ -22,6 +22,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import {
   createDemoBot,
   createDemoConversation,
+  deleteDemoBot,
   getDemoBots,
   getDemoBotSidebarPreferences,
   getDemoConversations,
@@ -30,6 +31,7 @@ import {
   getDemoSchedules,
   isBotvisDemoEnvironmentId,
   triggerDemoSchedule,
+  updateDemoBot,
   updateDemoBotSidebarPreferences,
   updateDemoSchedule,
 } from "./demoWorkspace";
@@ -437,6 +439,21 @@ export interface CreateBotInput {
   readonly locale?: "zh" | "en" | undefined;
 }
 
+export interface UpdateBotInput {
+  readonly name?: string | undefined;
+  readonly avatar?: string | null | undefined;
+  readonly customRoleLabel?: string | null | undefined;
+  readonly description?: string | undefined;
+  readonly instructions?: string | undefined;
+  readonly projectScope?: BotProjectScope | undefined;
+  readonly defaultInstanceId?: string | null | undefined;
+  readonly defaultProvider?: string | null | undefined;
+  readonly defaultModel?: string | null | undefined;
+  readonly defaultModelOptions?:
+    | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+    | undefined;
+}
+
 export const botvisMobileApi = {
   async listBots(environmentId: EnvironmentId): Promise<BotRosterItem[]> {
     if (isBotvisDemoEnvironmentId(environmentId)) {
@@ -628,6 +645,63 @@ export const botvisMobileApi = {
       }),
     );
     return normalizeBotRosterItem(asRecord(raw.bot ?? raw));
+  },
+
+  async updateBot(
+    environmentId: EnvironmentId,
+    botId: string,
+    input: UpdateBotInput,
+  ): Promise<BotRosterItem> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return updateDemoBot(botId, input);
+    }
+    const body: Record<string, unknown> = {};
+    if (input.name !== undefined) {
+      const trimmed = input.name.trim();
+      if (!trimmed) {
+        throw new Error(m(msg("Bot name is required")));
+      }
+      body.name = trimmed;
+    }
+    if (input.avatar !== undefined) body.avatar = input.avatar;
+    if (input.customRoleLabel !== undefined) body.customRoleLabel = input.customRoleLabel;
+    if (input.description !== undefined) body.description = input.description;
+    if (input.instructions !== undefined) body.instructions = input.instructions;
+    if (input.projectScope !== undefined) body.projectScope = input.projectScope;
+    if (input.defaultInstanceId !== undefined) body.defaultInstanceId = input.defaultInstanceId;
+    if (input.defaultProvider !== undefined) {
+      body.defaultProvider = input.defaultProvider;
+      body.provider = input.defaultProvider;
+    }
+    if (input.defaultModel !== undefined) {
+      body.defaultModel = input.defaultModel;
+      body.model = input.defaultModel;
+    }
+    if (input.defaultModelOptions !== undefined) {
+      body.defaultModelOptions = input.defaultModelOptions.map((item) => ({
+        id: item.id,
+        value: item.value,
+      }));
+    }
+    const raw = asRecord(
+      await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/bots/${encodeURIComponent(botId)}`,
+        method: "PATCH",
+        body,
+      }),
+    );
+    return normalizeBotRosterItem(asRecord(raw.bot ?? raw));
+  },
+
+  async deleteBot(environmentId: EnvironmentId, botId: string): Promise<void> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      deleteDemoBot(botId);
+      return;
+    }
+    await requestEnvironmentJson<unknown>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bots/${encodeURIComponent(botId)}`,
+      method: "DELETE",
+    });
   },
 
   async markBotRead(

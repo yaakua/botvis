@@ -363,9 +363,17 @@ export function createMobileThemeVariables(
       groupedCard === c.surface ? (appearance === "dark" ? 0.46 : 0.54) : 0.8,
     ),
     "--color-foreground": c.text,
-    "--color-foreground-secondary": themeColorWithContrast(c.textMuted, textSurfaces),
+    "--color-foreground-secondary": themeColorWithContrast(
+      c.textMuted === c.mutedForeground
+        ? flattenThemeColor(themeColorWithAlpha(c.text, 0.34), c.textMuted)
+        : c.textMuted,
+      textSurfaces,
+    ),
     "--color-foreground-muted": themeColorWithContrast(c.mutedForeground, textSurfaces),
-    "--color-foreground-tertiary": c.secondaryLabel,
+    "--color-foreground-tertiary":
+      c.secondaryLabel === c.mutedForeground
+        ? flattenThemeColor(themeColorWithAlpha(c.canvas, 0.24), c.secondaryLabel)
+        : c.secondaryLabel,
     "--color-border": c.border,
     "--color-focus": c.focus,
     "--color-border-subtle": withAlpha(c.border, 0.7),

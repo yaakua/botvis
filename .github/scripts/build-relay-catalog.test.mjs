@@ -189,6 +189,8 @@ NodeTest.test(
         "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
         "7dc2936e5aa1e2e61c1c29855a15680097513f86",
         "7625cb0117a410e2b811d48cfb7e5e5969f48d2c",
+        "d0275e0b6f8771946359bcc6e15f01f2881b78e9",
+        "81a2f098e3966961ae5dbc0adb0a2f857d73c9d1",
       ]);
     }
     for (const file of [

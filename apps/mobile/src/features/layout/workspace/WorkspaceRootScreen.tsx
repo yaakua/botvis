@@ -122,7 +122,7 @@ function WorkspaceRootContent() {
   const m = useMessages();
   const navigation = useNavigation();
   const { width: windowWidth } = useWindowDimensions();
-  const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { layout } = useAdaptiveWorkspaceLayout();
   const primaryColumn = use(NativePrimaryColumnContext);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = useNativeLayoutMetrics();
@@ -171,6 +171,11 @@ function WorkspaceRootContent() {
             : 16
           : WORKSPACE_DOCK.height + WORKSPACE_DOCK.bottomGap + 16);
   const context = { ...workspace, bottomClearance };
+  const sessionCenterVisible =
+    !headerOnly &&
+    !settingsOpen &&
+    enabled.length > 0 &&
+    (state.selectedTab === "threads" || state.selectedTab === "projects");
 
   return (
     <WorkspaceTabsContext value={context}>
@@ -216,14 +221,14 @@ function WorkspaceRootContent() {
           ) : state.selectedTab === "schedules" ? (
             <SchedulesTabScreen />
           ) : (
-            <SessionCenterScreen embedded />
+            <SessionCenterScreen embedded Toolbar={WorkspaceToolbar} />
           )}
         </SafeAreaInsetsContext>
         {deviceType !== "pad" && deviceType !== "phone" && sidebarPicker ? (
           <WorkspaceSidebarTabs />
         ) : null}
-        {enabled.length === 0 && !settingsOpen ? null : (
-          <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
+        {sessionCenterVisible || (enabled.length === 0 && !settingsOpen) ? null : (
+          <WorkspaceToolbar sidebar={sidebarNavigation} />
         )}
         <QuickSettingsDrawer />
       </View>

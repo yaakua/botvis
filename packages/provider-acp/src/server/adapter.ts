@@ -633,6 +633,12 @@ export interface AcpAdapterV2Flavor {
    * tool ends. With `deferFinalizeForBackgroundWork`, the turn stays open until then.
    */
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
+  /**
+   * A tool that keeps running after its turn completes without holding the turn open
+   * (e.g. Antigravity `IsDaemon: true` commands). Completed turns leave it running so
+   * background-work surfaces keep showing it until it exits or is stopped.
+   */
+  readonly toolSurvivesTurnCompletion?: (toolCall: AcpToolCallState) => boolean;
   readonly isProviderWakeNotification?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => boolean;
@@ -1835,13 +1841,17 @@ function acpPostSettleMonitorPromptShouldSuppress(
 
 export function acpCompletedTurnShouldTerminalizeTool(
   tool: AcpToolCallState & { readonly backgroundCommandTaskId?: string },
-  flavor: Pick<AcpAdapterV2Flavor, "extractBackgroundTaskId" | "extractSubagentUpdate">,
+  flavor: Pick<
+    AcpAdapterV2Flavor,
+    "extractBackgroundTaskId" | "extractSubagentUpdate" | "toolSurvivesTurnCompletion"
+  >,
 ): boolean {
   const status = toolStatus(tool.status);
   if (status !== "pending" && status !== "running") return false;
   // Progress output replaces the start ACK, so the registered task id outlives it.
   if (tool.backgroundCommandTaskId !== undefined) return false;
   if (flavor.extractBackgroundTaskId?.(tool) !== undefined) return false;
+  if (status === "running" && flavor.toolSurvivesTurnCompletion?.(tool) === true) return false;
   return flavor.extractSubagentUpdate?.(tool) === undefined;
 }
 
@@ -2571,6 +2581,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const detachedBackgroundCommands = yield* Ref.make<ReadonlyMap<string, ActiveAcpTurn>>(
           new Map(),
         );
+        // Running tools that survived turn completion (e.g. daemon commands) so Stop or
+        // runtime exit can terminalize them cleanly.
+        const survivingCompletedTurnTools = yield* Ref.make<
+          ReadonlyMap<string, { readonly turn: ActiveAcpTurn; readonly tool: AcpToolCallState }>
+        >(new Map());
         const endedDetachedBackgroundCommandLimit = 16;
         const detachedBackgroundCommandTurn = (taskId: string) =>
           Ref.get(detachedBackgroundCommands).pipe(Effect.map((turns) => turns.get(taskId)));
@@ -2706,6 +2721,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             Effect.gen(function* () {
               yield* Ref.set(runtimeRestartRequired, true);
               if (!followsAgentWorkState) {
+                const surviving = yield* Ref.getAndSet(survivingCompletedTurnTools, new Map());
+                for (const entry of surviving.values()) {
+                  yield* emitTool(entry.turn, entry.tool, "failed");
+                }
                 // An open prompt fails with its transport. A turn held open for a running tool
                 // has no prompt, so nothing else ends it.
                 const held = yield* Ref.get(activeTurn);
@@ -4411,6 +4430,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             (toolCall.status === "failed" && context.stoppedToolCallIds.has(toolCall.toolCallId)
               ? "interrupted"
               : undefined);
+          const resolvedToolStatus = stoppedStatus ?? toolStatus(toolCall.status);
+          if (resolvedToolStatus !== "pending" && resolvedToolStatus !== "running") {
+            yield* Ref.update(survivingCompletedTurnTools, (current) => {
+              if (!current.has(toolCall.toolCallId)) return current;
+              const next = new Map(current);
+              next.delete(toolCall.toolCallId);
+              return next;
+            });
+          }
           if (
             followsAgentWorkState &&
             projectedStatus === undefined &&
@@ -7921,6 +7949,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* Ref.set(continuationRequested, false);
                 yield* Ref.set(runningBackgroundTaskIds, new Set());
                 yield* Ref.set(detachedBackgroundCommands, new Map());
+                yield* Ref.set(survivingCompletedTurnTools, new Map());
                 yield* Ref.set(endedBackgroundTaskIds, new Set());
                 yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
                 yield* Ref.set(handledBackgroundTaskIdsInActiveTurn, new Set());
@@ -8484,6 +8513,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* Ref.set(continuationRequested, false);
               yield* Ref.set(runningBackgroundTaskIds, new Set());
               yield* Ref.set(detachedBackgroundCommands, new Map());
+              yield* Ref.set(survivingCompletedTurnTools, new Map());
               yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
               yield* Ref.set(carryoverSubagents, null);
               yield* Ref.set(lastTurnRoute, null);
@@ -8527,6 +8557,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           if (settledStatus === "completed") {
             yield* terminalizeOpenForegroundTools(context);
+            if (flavor.toolSurvivesTurnCompletion !== undefined) {
+              const survivingEntries = [...context.tools.values()].filter(
+                (tool) =>
+                  toolStatus(tool.status) === "running" &&
+                  flavor.toolSurvivesTurnCompletion!(tool) === true,
+              );
+              if (survivingEntries.length > 0) {
+                yield* Ref.update(survivingCompletedTurnTools, (current) => {
+                  const next = new Map(current);
+                  for (const tool of survivingEntries) {
+                    next.set(tool.toolCallId, { turn: context, tool });
+                  }
+                  return next;
+                });
+              }
+            }
           } else if (settledStatus === "interrupted") {
             yield* terminalizeOpenRunOwnedItems(context, {
               terminalizeSubagents: directStopQuarantine,
@@ -10146,6 +10192,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       }
                       const context = interruptContext;
                       if (context?.providerTurnId !== turnInput.providerTurnId) {
+                        const survivingToStop =
+                          context === null && turnInput.requestRuntimeRestart === true
+                            ? yield* Ref.getAndSet(survivingCompletedTurnTools, new Map())
+                            : new Map();
+                        if (survivingToStop.size > 0) {
+                          yield* quarantineStoppedRun();
+                          yield* cancelPendingRuntimeRequests();
+                          yield* runtime.cancel.pipe(Effect.ignore);
+                          for (const entry of survivingToStop.values()) {
+                            yield* emitTool(entry.turn, entry.tool, "interrupted");
+                          }
+                          return undefined;
+                        }
                         // Contain orphan runtimes on Stop; session-wide teardown must not touch another active turn.
                         const containOrphanRuntime =
                           context === null &&

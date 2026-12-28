@@ -67,6 +67,7 @@ export interface MultiProjectComposerBarProps {
   readonly conversationId?: string | null | undefined;
   readonly botId?: string | null | undefined;
   readonly hasMessages: boolean;
+  readonly hideStarterPrompts?: boolean | undefined;
   readonly disabled?: boolean | undefined;
   readonly preselectProjects?: string | undefined;
   readonly mentionPicker?: string | undefined;
@@ -376,9 +377,9 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   );
 
   const starterPrompts = useMemo(() => {
-    if (props.hasMessages || !resolvedBot) return [];
+    if (props.hasMessages || props.hideStarterPrompts || !resolvedBot) return [];
     return resolveBotEmptyWelcomeState({ bot: resolvedBot }).starterPrompts;
-  }, [props.hasMessages, resolvedBot]);
+  }, [props.hasMessages, props.hideStarterPrompts, resolvedBot]);
 
   const openPicker = (tab: MentionPickerTab = "projects") => {
     if (props.disabled) return;

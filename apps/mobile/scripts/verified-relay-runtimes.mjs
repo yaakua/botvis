@@ -4,9 +4,10 @@ import * as NodePath from "node:path";
 import { classifyChangedFiles, listChangedFiles } from "../../../scripts/detect-release-mode.mjs";
 
 // App Store 1.1.34 (9) and 2.0.0 (10) have distinct embedded EXUpdates fingerprints.
-// Android fingerprints come from assets/fingerprint in the v2.0.0, v26.1227.5 and v26.1228.1 APKs.
-// The Android markdown optimizations leave the JS bridge unchanged.
-const reviewedCommit = "f79d22e69d78ee132d5291dbbc47e11468c26ed6";
+// Android fingerprints come from assets/fingerprint in the v2.0.0, v26.1227.5, v26.1228.1,
+// v26.1228.4, and v26.1228.6 APKs. The app.config.ts Play distribution flag and server-only
+// isomorphic-git lockfile additions leave the mobile JS bridge unchanged.
+const reviewedCommit = "4d47879044328dc885a0579fec3c5bd90ca01d88";
 const runtimes = {
   "ios-runtime": [
     "fc4b76790a210a098b87589161b14ad532d2b993",
@@ -16,6 +17,8 @@ const runtimes = {
     "a3d847cf93a3d4b857764d624fa1929914fe6c0c",
     "7dc2936e5aa1e2e61c1c29855a15680097513f86",
     "7625cb0117a410e2b811d48cfb7e5e5969f48d2c",
+    "d0275e0b6f8771946359bcc6e15f01f2881b78e9",
+    "81a2f098e3966961ae5dbc0adb0a2f857d73c9d1",
   ],
 };
 

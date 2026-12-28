@@ -14,7 +14,10 @@ export interface WorkspaceAppBarProps {
   /** Stays trailing while searching, so it never moves and still narrows the results. */
   readonly filter?: {
     readonly accessibilityLabel: string;
-    readonly customized: boolean;
+    readonly icon:
+      | "ellipsis"
+      | "line.3.horizontal.decrease.circle"
+      | "line.3.horizontal.decrease.circle.fill";
     readonly actions: MenuAction[];
     readonly onSelect: (id: string) => void;
   };
@@ -101,7 +104,7 @@ export function areWorkspaceAppBarPropsEquivalent(
   if ((prev.filter === undefined) !== (next.filter === undefined)) return false;
   if (prev.filter && next.filter) {
     if (prev.filter.accessibilityLabel !== next.filter.accessibilityLabel) return false;
-    if (prev.filter.customized !== next.filter.customized) return false;
+    if (prev.filter.icon !== next.filter.icon) return false;
     if (!areMenuActionsEqual(prev.filter.actions, next.filter.actions)) return false;
   }
 

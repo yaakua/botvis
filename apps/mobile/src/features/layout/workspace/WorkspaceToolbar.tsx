@@ -1,5 +1,7 @@
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../../state/active-new-task";
+import type { SessionToolbarControls } from "../../botvis/SessionCenterScreen";
+import { createNativeHeaderMenu } from "../../../components/ui/nativeHeaderMenu.ios";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { useFocusEffect, useIsFocused, useNavigationState } from "@react-navigation/native";
 import { use, useCallback, useEffect, useRef } from "react";
@@ -35,7 +37,7 @@ const SEARCH_LABELS = {
 } as const;
 
 export function WorkspaceToolbar(props: {
-  readonly onNewTask: () => void;
+  readonly sessionControls?: SessionToolbarControls;
   readonly sidebar?: boolean;
 }) {
   const gt = useGT();
@@ -71,9 +73,11 @@ export function WorkspaceToolbar(props: {
   const primaryColumn = use(NativePrimaryColumnContext);
   // UIKit hosts integrated search outside the sidebar's sliding content.
   // Mount it after native appearance so it cannot precede the pane's reveal.
-  const searchVisible = foldedSearch
-    ? tab.searchMode !== "resting"
-    : deviceType !== "duo-unfolded" || primaryColumn?.presented !== false;
+  const searchVisible =
+    !props.sessionControls &&
+    (foldedSearch
+      ? tab.searchMode !== "resting"
+      : deviceType !== "duo-unfolded" || primaryColumn?.presented !== false);
   const enterSearch = useCallback(() => {
     workspace.dispatch({
       type: "scroll",
@@ -85,6 +89,10 @@ export function WorkspaceToolbar(props: {
   }, [workspace, selectedTab, props.sidebar, panes.primarySidebarVisible, togglePrimarySidebar]);
   const focusSearch = () => {
     if (!isTabActive(selectedTab)) return false;
+    if (props.sessionControls) {
+      props.sessionControls.search?.onPress();
+      return !!props.sessionControls.search;
+    }
     if (duoSearch || !NATIVE_LIQUID_GLASS_SUPPORTED) enterSearch();
     searchRef.current?.focus();
     return true;
@@ -141,15 +149,16 @@ export function WorkspaceToolbar(props: {
       separateBackground
     />
   ) : null;
-  const searchButton = foldedSearch ? (
-    <Toolbar.Button
-      identifier="workspace-search"
-      accessibilityLabel={searchVisible ? gt("Close search") : searchLabel}
-      icon={searchVisible ? "xmark" : "magnifyingglass"}
-      onPress={searchVisible ? () => searchRef.current?.cancelSearch() : focusSearch}
-      separateBackground
-    />
-  ) : null;
+  const searchButton =
+    foldedSearch && !props.sessionControls ? (
+      <Toolbar.Button
+        identifier="workspace-search"
+        accessibilityLabel={searchVisible ? gt("Close search") : searchLabel}
+        icon={searchVisible ? "xmark" : "magnifyingglass"}
+        onPress={searchVisible ? () => searchRef.current?.cancelSearch() : focusSearch}
+        separateBackground
+      />
+    ) : null;
   return (
     <>
       <NativeStackScreenOptions
@@ -202,6 +211,15 @@ export function WorkspaceToolbar(props: {
         ) : null
       ) : (
         <Toolbar placement="right">
+          {props.sessionControls?.menu ? createNativeHeaderMenu(props.sessionControls.menu) : null}
+          {props.sessionControls?.search ? (
+            <Toolbar.Button
+              identifier="session-search"
+              accessibilityLabel={props.sessionControls.search.label}
+              icon="magnifyingglass"
+              onPress={props.sessionControls.search.onPress}
+            />
+          ) : null}
           {searchButton}
           {selectedTab === "bots" ? (
             <Toolbar.Button
@@ -226,7 +244,7 @@ export function WorkspaceToolbar(props: {
               onPress={compose.onPress}
             />
           )}
-          {NATIVE_LIQUID_GLASS_SUPPORTED ? null : (
+          {props.sessionControls || NATIVE_LIQUID_GLASS_SUPPORTED ? null : (
             <Toolbar.Button
               accessibilityLabel={searchLabel}
               icon="magnifyingglass"

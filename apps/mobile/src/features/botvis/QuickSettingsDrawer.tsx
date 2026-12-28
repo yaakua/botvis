@@ -28,6 +28,7 @@ import { useDefaultAgentSummaryValue } from "../settings/SettingsDefaultAgentRou
 import { useAppUpdateStatus } from "../updates/useAppUpdateStatus";
 import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
 import { AppDiagnosticsSheet } from "./AppDiagnosticsSheet";
+import { botvisMobileApi } from "./api";
 import { DeveloperCenterSheet } from "./DeveloperCenterSheet";
 import { StoreShortcutIcon } from "./StoreShortcutIcon";
 import { useBotvisMobileText } from "./i18n";
@@ -287,11 +288,64 @@ function QuickSettingsDrawerContent(props: {
   const defaultAgentValue = useDefaultAgentSummaryValue();
   const noServerTargets = selectedTargets.length === 0;
   const envCount = Object.keys(savedConnectionsById).length;
+  const [accountBalanceState, setAccountBalanceState] = useState<{
+    readonly environmentId: string;
+    readonly data: {
+      readonly connected: boolean;
+      readonly balanceCredits: number | null;
+      readonly frozenCredits: number;
+      readonly spentTodayCredits: number;
+    } | null;
+  } | null>(null);
+  const [refreshingCredits, setRefreshingCredits] = useState(false);
+
+  const accountBalance =
+    primaryEnv.isConnected &&
+    primaryEnv.environmentId &&
+    accountBalanceState?.environmentId === primaryEnv.environmentId
+      ? accountBalanceState.data
+      : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Botvis official account credit balance when drawer mounts against a connected host
+  useEffect(() => {
+    const environmentId = primaryEnv.environmentId;
+    if (!environmentId || !primaryEnv.isConnected) {
+      return;
+    }
+    let cancelled = false;
+    void botvisMobileApi.getAccountBalance(environmentId).then((res) => {
+      if (!cancelled) {
+        setAccountBalanceState({ environmentId, data: res });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryEnv.environmentId, primaryEnv.isConnected]);
+
+  const handleRefreshCredits = () => {
+    const environmentId = primaryEnv.environmentId;
+    if (!environmentId || !primaryEnv.isConnected || refreshingCredits) return;
+    void Haptics.selectionAsync();
+    setRefreshingCredits(true);
+    void botvisMobileApi
+      .refreshAccountWallet(environmentId)
+      .then((res) => {
+        if (res) {
+          setAccountBalanceState({ environmentId, data: res });
+        }
+      })
+      .finally(() => {
+        setRefreshingCredits(false);
+      });
+  };
 
   const navigateDirect = (
     route:
       | "Settings"
       | "SettingsEnvironments"
+      | "SettingsUsage"
+      | "SettingsArchive"
       | "SettingsLanguage"
       | "SettingsAppearance"
       | "SettingsFollowUp"
@@ -366,6 +420,20 @@ function QuickSettingsDrawerContent(props: {
   ];
 
   const systemItems: ReadonlyArray<QuickSettingItem> = [
+    {
+      id: "usage",
+      icon: "chart.bar.xaxis",
+      label: t("Usage & Limits", "用量与限额"),
+      disabled: noServerTargets,
+      onPress: () => navigateDirect("SettingsUsage"),
+    },
+    {
+      id: "archived",
+      icon: "archivebox",
+      label: t("Archived Sessions", "已归档会话"),
+      disabled: noServerTargets,
+      onPress: () => navigateDirect("SettingsArchive"),
+    },
     {
       id: "default-agent",
       icon: "robot",
@@ -521,6 +589,66 @@ function QuickSettingsDrawerContent(props: {
                       tintColorClassName="accent-icon-muted"
                     />
                   </Pressable>
+
+                  {/* Botvis Official Account & Credits Card (mirrors PC More Menu) */}
+                  {primaryEnv.isConnected && accountBalance ? (
+                    <View className="flex-row items-center gap-3 rounded-[18px] border border-border-subtle bg-card px-3.5 py-3">
+                      <View className="size-9 items-center justify-center rounded-xl bg-screen">
+                        <SymbolView
+                          name="person.crop.circle"
+                          size={18}
+                          tintColorClassName={
+                            accountBalance.connected ? "accent-primary-text" : "accent-icon-muted"
+                          }
+                        />
+                      </View>
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <Text
+                          textRole="footnote"
+                          numberOfLines={1}
+                          className="font-t3-semibold text-foreground"
+                        >
+                          {accountBalance.connected
+                            ? t("Botvis Credits", "Botvis 积分账户")
+                            : t("Botvis Account", "Botvis 官网账号")}
+                        </Text>
+                        <Text
+                          textRole="micro"
+                          numberOfLines={1}
+                          className="tabular-nums text-foreground-muted"
+                        >
+                          {accountBalance.connected && accountBalance.balanceCredits !== null
+                            ? t(
+                                `${Math.round(accountBalance.balanceCredits).toLocaleString()} credits · Today ${Math.round(accountBalance.spentTodayCredits).toLocaleString()}`,
+                                `可用 ${Math.round(accountBalance.balanceCredits).toLocaleString()} 积分 · 今日 ${Math.round(accountBalance.spentTodayCredits).toLocaleString()}`,
+                              )
+                            : t(
+                                "Sign in on host desktop to sync credits",
+                                "在主机端登录可同步积分与云端能力",
+                              )}
+                        </Text>
+                      </View>
+                      {accountBalance.connected ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t("Refresh credits", "刷新积分")}
+                          disabled={refreshingCredits}
+                          hitSlop={8}
+                          onPress={handleRefreshCredits}
+                          className={cn(
+                            "size-8 items-center justify-center rounded-full bg-subtle active:opacity-70",
+                            refreshingCredits && "opacity-50",
+                          )}
+                        >
+                          <SymbolView
+                            name="arrow.clockwise"
+                            size={13}
+                            tintColorClassName="accent-icon-muted"
+                          />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : null}
                 </View>
 
                 {/* Relocated Workspace Views (when optional tabs are hidden in PC Appearance) */}

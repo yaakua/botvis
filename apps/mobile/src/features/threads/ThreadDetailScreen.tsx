@@ -48,6 +48,7 @@ import {
 import type {
   EnvironmentId,
   MessageId,
+  OrchestrationV2PendingBackgroundTask,
   RuntimeRequestId,
   ScopedThreadRef,
   ServerConfig as T3ServerConfig,
@@ -357,6 +358,7 @@ export interface ThreadDetailScreenProps {
   readonly onSubmitUserInput: () => Promise<unknown>;
   readonly onDismissUserInput: () => Promise<unknown>;
   readonly showContent?: boolean;
+  readonly emptyPlaceholder?: React.ReactNode;
 }
 
 // iOS questions overlay the controls; Android questions stack with child approvals.
@@ -431,6 +433,10 @@ const COMPOSER_HEIGHT_SETTLE_MS = 220;
 const NO_RUN_STOP_ATOM = Atom.make<RunStopPresentation | null>(null).pipe(
   Atom.withLabel("mobile-thread-run-stop:empty"),
 );
+const NO_PENDING_BACKGROUND_TASKS_ATOM =
+  Atom.make<ReadonlyArray<OrchestrationV2PendingBackgroundTask> | null>(null).pipe(
+    Atom.withLabel("mobile-thread-pending-background:empty"),
+  );
 
 // Anchors, the submitted message, follow state and pending scrolls belong to
 // one thread, so the body remounts when the thread changes.
@@ -611,11 +617,16 @@ function ThreadDetailBody(
       ? NO_RUN_STOP_ATOM
       : environmentThreadDetails.runStopAtom(props.selectedThreadDetailRef),
   );
+  const detailPendingBackgroundTasks = useAtomValue(
+    props.selectedThreadDetailRef === null
+      ? NO_PENDING_BACKGROUND_TASKS_ATOM
+      : environmentThreadDetails.pendingBackgroundTasksAtom(props.selectedThreadDetailRef),
+  );
+  const effectivePendingBackgroundTasks =
+    detailPendingBackgroundTasks ?? props.selectedThread.pendingBackgroundTasks;
   // A background Stop matters only while that work is still pending.
   const runStop =
-    anyRunStop?.background && props.selectedThread.pendingBackgroundTasks.length === 0
-      ? null
-      : anyRunStop;
+    anyRunStop?.background && effectivePendingBackgroundTasks.length === 0 ? null : anyRunStop;
   const forceStopThread = useAtomCommand(orchestrationEnvironment.forceStopThread, {
     reportFailure: false,
   });
@@ -657,7 +668,7 @@ function ThreadDetailBody(
   const statusPending = isBackgroundWorkStopPending(
     statusRequest,
     selectedThreadKey,
-    props.selectedThread.pendingBackgroundTasks,
+    effectivePendingBackgroundTasks,
     useDeadlinePassed(statusRequest?.retryAt ?? null),
   );
   const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
@@ -745,10 +756,7 @@ function ThreadDetailBody(
     if (statusPending || !props.canOperateThread) return;
     const request: BackgroundWorkStopRequest = {
       threadKey: selectedThreadKey,
-      taskIds:
-        action === "stop"
-          ? props.selectedThread.pendingBackgroundTasks.map((task) => task.taskId)
-          : [],
+      taskIds: action === "stop" ? effectivePendingBackgroundTasks.map((task) => task.taskId) : [],
       retryAt: null,
     };
     props.setStatusRequests((current) => ({ ...current, [request.threadKey]: request }));
@@ -820,7 +828,7 @@ function ThreadDetailBody(
     setGoalCommandPending(false);
   };
   const pendingBackgroundWork = presentPendingBackgroundWork(
-    props.selectedThread.pendingBackgroundTasks,
+    effectivePendingBackgroundTasks,
     messages,
   );
   const extensionStatus = props.extensionStatuses?.length
@@ -834,7 +842,9 @@ function ThreadDetailBody(
     if (pendingBackgroundWork === null || contentPresentationKind !== "ready") return null;
     return {
       key: "background",
-      icon: pendingBackgroundWork.waiting ? "person.2" : "terminal",
+      icon: pendingBackgroundWork.items.every((item) => item.kind !== "subagent")
+        ? "terminal"
+        : "person.2",
       label: pendingBackgroundWork.title,
       accessibilityLabel: `${pendingBackgroundWork.title}: ${pendingBackgroundWork.items
         .map((item) => item.label)
@@ -1677,6 +1687,7 @@ function ThreadDetailBody(
                   onUseArtifactTemplate={handleUseArtifactTemplate}
                   renderAssistantMessageFooter={props.renderAssistantMessageFooter}
                   assistantMessageFooterVersion={props.assistantMessageFooterVersion}
+                  emptyPlaceholder={props.emptyPlaceholder}
                 />
               </ColumnWidth>
             </WorkspaceMutationIdProvider>
@@ -2066,6 +2077,7 @@ function ThreadDetailBody(
                             conversationId={props.botConversationId}
                             botId={props.botId}
                             hasMessages={props.selectedThreadFeed.length > 0}
+                            hideStarterPrompts={Boolean(props.emptyPlaceholder)}
                             disabled={!props.canOperateThread || props.isSavingQueuedEdit}
                             preselectProjects={props.botPreselectProjects}
                             mentionPicker={props.botMentionPicker}

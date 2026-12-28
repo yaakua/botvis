@@ -54,6 +54,12 @@ export function antigravityCommandOutlivesPrompt(toolCall: AcpToolCallState): bo
   return toolCall.kind === "execute" && !(Predicate.isObject(input) && input.IsDaemon === true);
 }
 
+/** Daemon commands keep running after their turn settles without holding the turn open. */
+export function antigravityDaemonCommand(toolCall: AcpToolCallState): boolean {
+  const input = toolCall.data.rawInput;
+  return toolCall.kind === "execute" && Predicate.isObject(input) && input.IsDaemon === true;
+}
+
 /** Native questions share the permission method, but their choices are not approvals. */
 export function isAntigravityUserInputRequest(
   request: EffectAcpSchema.RequestPermissionRequest,

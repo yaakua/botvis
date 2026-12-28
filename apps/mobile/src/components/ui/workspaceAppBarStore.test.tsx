@@ -35,7 +35,7 @@ describe("createWorkspaceAppBarStore", () => {
       },
       filter: {
         accessibilityLabel: "Filter Bots",
-        customized: false,
+        icon: "line.3.horizontal.decrease.circle",
         actions: [{ id: "all", title: "All Bots", state: "on" }],
         onSelect,
       },
@@ -63,7 +63,7 @@ describe("createWorkspaceAppBarStore", () => {
       makeProps(secondOpen, secondSelect, {
         filter: {
           accessibilityLabel: "Filter Bots",
-          customized: true,
+          icon: "line.3.horizontal.decrease.circle.fill",
           actions: [{ id: "all", title: "All Bots", state: "off" }],
           onSelect: secondSelect,
         },

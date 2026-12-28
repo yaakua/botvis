@@ -2,6 +2,7 @@ import {
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2TurnItem,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ThreadProjection,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -16,6 +17,7 @@ import {
 } from "./threadWorkflows.ts";
 import { deriveThreadTurnSubagents, type ThreadTurnSubagents } from "./threadSubagents.ts";
 import {
+  deriveThreadPendingBackgroundTasks,
   deriveUsageLimitNoticeRows,
   presentRunStop,
   withoutUsageLimitNoticeRows,
@@ -473,6 +475,49 @@ export function createEnvironmentThreadDetailAtoms<E>(
       return stop;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-run-stop:${key}`));
   });
+  const pendingBackgroundTasksAtomFamily = Atom.family((key: string) => {
+    let previous: Pick<
+      OrchestrationV2ThreadProjection,
+      "thread" | "runs" | "providerThreads" | "providerSessions" | "turnItems"
+    > | null = null;
+    let tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask> | null = null;
+    return Atom.make((get) => {
+      const projection = Option.getOrNull(get(threadStateValueAtomFamily(key)).data);
+      if (projection === null) {
+        previous = null;
+        tasks = null;
+      } else if (
+        projection.thread !== previous?.thread ||
+        projection.runs !== previous?.runs ||
+        projection.providerThreads !== previous?.providerThreads ||
+        projection.providerSessions !== previous?.providerSessions ||
+        projection.turnItems !== previous?.turnItems
+      ) {
+        const { thread, runs, providerThreads, providerSessions, turnItems } = projection;
+        previous = { thread, runs, providerThreads, providerSessions, turnItems };
+        const next = deriveThreadPendingBackgroundTasks(projection);
+        if (
+          tasks === null ||
+          tasks.length !== next.length ||
+          tasks.some((entry, index) => {
+            const candidate = next[index];
+            return (
+              candidate === undefined ||
+              entry.taskId !== candidate.taskId ||
+              entry.kind !== candidate.kind ||
+              entry.description !== candidate.description ||
+              entry.command !== candidate.command ||
+              entry.runId !== candidate.runId ||
+              entry.awaited !== candidate.awaited
+            );
+          })
+        ) {
+          tasks = next;
+        }
+      }
+      return tasks;
+    }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-pending-background:${key}`));
+  });
   const queuedCountAtomFamily = Atom.family((key: string) => {
     let previous: Pick<OrchestrationV2ThreadProjection, "runs" | "messages"> | null = null;
     let count = 0;
@@ -640,6 +685,8 @@ export function createEnvironmentThreadDetailAtoms<E>(
     queueWorkflowAtom: (ref: ScopedThreadRef) => queueWorkflowAtomFamily(threadKey(ref)),
     queuedCountAtom: (ref: ScopedThreadRef) => queuedCountAtomFamily(threadKey(ref)),
     runStopAtom: (ref: ScopedThreadRef) => runStopAtomFamily(threadKey(ref)),
+    pendingBackgroundTasksAtom: (ref: ScopedThreadRef) =>
+      pendingBackgroundTasksAtomFamily(threadKey(ref)),
     turnSubagentsAtom: (ref: ScopedThreadRef) => turnSubagentsAtomFamily(threadKey(ref)),
     checkpointSummariesAtom: (ref: ScopedThreadRef) =>
       checkpointSummariesAtomFamily(threadKey(ref)),

@@ -192,7 +192,7 @@ function SessionRowItem({
     ) : null;
   })();
 
-  const identity = compact ? null : identityFor(item);
+  const identity = identityFor(item);
   const metaParts: string[] = [];
   if (item.sourceKind === "task") {
     metaParts.push(t("Task", "任务"));
@@ -238,8 +238,32 @@ function SessionRowItem({
           : "hover:bg-sidebar-row-hover",
       )}
     >
-      {!compact ? (
-        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-muted/70 text-muted-foreground">
+      {compact ? (
+        <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded bg-muted/70 text-muted-foreground">
+          {identity?.project?.rawEnvironmentProject ? (
+            <ProjectFavicon project={identity.project.rawEnvironmentProject} className="size-3.5" />
+          ) : identity?.bot ? (
+            <BotvisBotAvatar
+              botId={identity.bot.id}
+              avatar={identity.bot.avatar}
+              state="idle"
+              size={16}
+              decorative
+              devApp={isDevLocalAiApp(identity.bot)}
+              storeApp={isStoreInstalledAiApp(identity.bot)}
+            />
+          ) : item.sourceKind === "schedule" ? (
+            <CalendarClockIcon className="size-3" />
+          ) : item.sourceKind === "task" ? (
+            <ListTodoIcon className="size-3" />
+          ) : item.projectName && !item.botId ? (
+            <FolderIcon className="size-3" />
+          ) : (
+            <MessagesSquareIcon className="size-3" />
+          )}
+        </span>
+      ) : (
+        <span className="relative mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-muted/70 text-muted-foreground">
           {identity?.bot ? (
             <BotvisBotAvatar
               botId={identity.bot.id}
@@ -261,8 +285,16 @@ function SessionRowItem({
           ) : (
             <MessagesSquareIcon className="size-3" />
           )}
+          {identity?.bot && identity.project?.rawEnvironmentProject ? (
+            <span className="absolute -right-1 -bottom-1 flex size-3 items-center justify-center rounded-[3px] border border-sidebar bg-background">
+              <ProjectFavicon
+                project={identity.project.rawEnvironmentProject}
+                className="size-2.5"
+              />
+            </span>
+          ) : null}
         </span>
-      ) : null}
+      )}
       <span className="min-w-0 flex-1">
         <span className="flex items-center justify-between gap-1.5">
           <span

@@ -123,6 +123,7 @@ interface ThreadLifecycleInput {
   readonly isWorking: boolean;
   /** Also true while the server prepares, starts, or queues a run this client did not send. */
   readonly runIsLive: boolean;
+  readonly activeRunId?: string | null | undefined;
   readonly pendingBackgroundTasks: Parameters<typeof backgroundWorkNowItem>[0]["tasks"];
   readonly turnItems: Parameters<typeof backgroundWorkNowItem>[0]["turnItems"];
   readonly activePendingApproval: PendingThreadRequests["activePendingApproval"];
@@ -177,6 +178,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     runtimeMode,
     isWorking,
     runIsLive,
+    activeRunId = null,
     pendingBackgroundTasks,
     turnItems,
     activePendingApproval,
@@ -643,6 +645,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           onForceStop: () => void forceStop.forceStopThread(activeThread.id, runStop.runId),
         })
       : null;
+  const liveRunOwnsBackgroundWork =
+    activeRunId !== null && activeBackgroundTasks.some((task) => task.runId === activeRunId);
   const backgroundWorkNow = activeThread
     ? backgroundWorkNowItem(
         {
@@ -650,8 +654,12 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           threadId: activeThread.id,
           tasks: activeBackgroundTasks,
           turnItems,
-          // Interrupt stops the active run first, not this work; the composer owns that Stop.
-          stopDisabled: runIsLive || !canOperateThread || isStoppingBackgroundWork,
+          // Interrupt stops the active run first; allow Stop here when that held-open live run
+          // itself owns this background work, otherwise the composer owns Stop for the foreground run.
+          stopDisabled:
+            (runIsLive && !liveRunOwnsBackgroundWork) ||
+            !canOperateThread ||
+            isStoppingBackgroundWork,
           stopping: isStoppingBackgroundWork,
           onStop: handleStopBackgroundWorkStable,
           onOpenThread: onOpenRelatedThreadStable,

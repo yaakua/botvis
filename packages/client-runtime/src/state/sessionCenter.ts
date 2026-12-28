@@ -17,11 +17,14 @@ export function resolveSessionIdentity<Bot, Project>(
   item: Pick<SessionCenterItem, "botId" | "projectKey">,
   bots: ReadonlyMap<string, Bot>,
   projects: ReadonlyMap<string, Project>,
-) {
+): { readonly bot?: Bot; readonly project?: Project } | null {
   const bot = item.botId ? bots.get(item.botId) : undefined;
-  if (bot) return { bot };
   const project = item.projectKey ? projects.get(item.projectKey) : undefined;
-  return project ? { project } : null;
+  if (!bot && !project) return null;
+  return {
+    ...(bot ? { bot } : {}),
+    ...(project ? { project } : {}),
+  };
 }
 
 export type SessionCenterSourceFilter = "all" | "chat" | "task" | "schedule";

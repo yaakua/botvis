@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProviderInstanceId, ProviderThreadId } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  deriveLiveRunBackgroundWork,
   derivePendingBackgroundWork,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
@@ -517,5 +518,92 @@ describe("derivePendingBackgroundWork kinds", () => {
         }),
       ).toEqual([]);
     });
+  });
+});
+
+describe("deriveLiveRunBackgroundWork", () => {
+  it("surfaces running commands started before a completed reply in a live run and skips foreground or pending tools", () => {
+    const tasks = deriveLiveRunBackgroundWork({
+      liveRunIds: new Set(["run-1"]),
+      turnItems: [
+        {
+          id: "item-bg" as never,
+          type: "command_execution",
+          status: "running",
+          title: "Watch release CI",
+          runId: "run-1",
+          ordinal: 1,
+          nativeItemRef: { nativeId: "call_watch" },
+          input: "gh run watch 52261834491 --exit-status",
+        },
+        {
+          id: "item-pending" as never,
+          type: "command_execution",
+          status: "pending",
+          title: "Needs approval",
+          runId: "run-1",
+          ordinal: 2,
+          nativeItemRef: { nativeId: "call_pending" },
+          input: "rm -rf /tmp/x",
+        },
+        {
+          id: "item-reply" as never,
+          type: "assistant_message",
+          status: "completed",
+          title: null,
+          runId: "run-1",
+          ordinal: 3,
+          text: "Monitoring CI in the background.",
+        },
+        {
+          id: "item-fg" as never,
+          type: "command_execution",
+          status: "running",
+          title: "Foreground check",
+          runId: "run-1",
+          ordinal: 4,
+          nativeItemRef: { nativeId: "call_fg" },
+          input: "git status",
+        },
+      ],
+    });
+    expect(tasks).toEqual([
+      {
+        taskId: "call_watch",
+        description: "Watch release CI",
+        kind: "command",
+        command: "gh run watch 52261834491 --exit-status",
+        runId: "run-1",
+        awaited: true,
+      },
+    ]);
+  });
+
+  it("ignores empty completed assistant messages", () => {
+    const tasks = deriveLiveRunBackgroundWork({
+      liveRunIds: new Set(["run-1"]),
+      turnItems: [
+        {
+          id: "item-cmd" as never,
+          type: "command_execution",
+          status: "running",
+          title: "Run tests",
+          runId: "run-1",
+          ordinal: 1,
+          nativeItemRef: { nativeId: "call_tests" },
+          input: "vp test",
+        },
+        {
+          id: "item-empty" as never,
+          type: "assistant_message",
+          status: "completed",
+          title: null,
+          runId: "run-1",
+          ordinal: 2,
+          text: "   ",
+        },
+      ],
+    });
+    expect(tasks).toEqual([]);
   });
 });

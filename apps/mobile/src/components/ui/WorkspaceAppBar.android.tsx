@@ -117,14 +117,10 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
       onPressAction={({ nativeEvent }) => filter.onSelect(nativeEvent.event)}
     >
       {(open) =>
-        searching ? (
+        searching || filter.icon === "ellipsis" ? (
           <AndroidHeaderIconButton
             accessibilityLabel={filter.accessibilityLabel}
-            icon={
-              filter.customized
-                ? "line.3.horizontal.decrease.circle.fill"
-                : "line.3.horizontal.decrease.circle"
-            }
+            icon={filter.icon}
             onPress={open}
           />
         ) : (
@@ -174,9 +170,13 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
               </IconButton>
               <Box contentAlignment="center" modifiers={[size(ACTION_SIZE, ACTION_SIZE)]}>
                 <Icon
-                  source={filter?.customized ? FILTER_FILLED_ICON : FILTER_ICON}
+                  source={
+                    filter?.icon === "line.3.horizontal.decrease.circle.fill"
+                      ? FILTER_FILLED_ICON
+                      : FILTER_ICON
+                  }
                   size={24}
-                  tint={filter ? tint : "transparent"}
+                  tint={filter && filter.icon !== "ellipsis" ? tint : "transparent"}
                 />
               </Box>
             </>

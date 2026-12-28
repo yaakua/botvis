@@ -138,7 +138,12 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
           menu
             ? {
                 accessibilityLabel: menu.title,
-                customized: icon?.endsWith(".fill") === true,
+                icon:
+                  icon === "ellipsis"
+                    ? icon
+                    : icon?.endsWith(".fill")
+                      ? "line.3.horizontal.decrease.circle.fill"
+                      : "line.3.horizontal.decrease.circle",
                 actions: menuActionsFromAppBarItems(menu.items),
                 onSelect: (id) => selectMenuItem(menu.items, id),
               }
@@ -151,6 +156,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
   const menuView = props.menus?.map((menu) => (
     <Menu
       key={menu.title}
+      accessibilityLabel={menu.title}
       actions={menuActionsFromAppBarItems(menu.items)}
       isAnchoredToRight
       title={menu.status ?? menu.title}

@@ -446,6 +446,7 @@ export interface ThreadFeedProps {
       }) => ReactNode)
     | undefined;
   readonly assistantMessageFooterVersion?: string | number | undefined;
+  readonly emptyPlaceholder?: ReactNode;
 }
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
@@ -2946,6 +2947,25 @@ function renderFeedEntry(
             <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
               {timestampLabel}
             </Text>
+            {(() => {
+              const createdMs = Date.parse(message.createdAt);
+              const updatedMs = Date.parse(message.updatedAt);
+              const diffMs =
+                Number.isFinite(createdMs) && Number.isFinite(updatedMs)
+                  ? updatedMs - createdMs
+                  : 0;
+              if (diffMs < 1000) return null;
+              const secs = diffMs / 1000;
+              const label =
+                secs < 60
+                  ? `${secs.toFixed(secs < 10 ? 1 : 0)}s`
+                  : `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s`;
+              return (
+                <Text className="font-t3-medium text-xs tabular-nums text-foreground-tertiary">
+                  {`· ${label}`}
+                </Text>
+              );
+            })()}
           </View>
         ) : null}
       </Animated.View>
@@ -4960,20 +4980,42 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           !props.worktreeSetup &&
           props.activeWorkStartedAt === null &&
           props.contentPresentation.kind === "ready" ? (
-          <View
-            pointerEvents="none"
-            style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
-          >
-            <ThreadFeedPlaceholder
-              title={gt("No conversation yet")}
-              detail={gt(
-                "Ask the agent to inspect the repo, run a command, or continue the active thread.",
-              )}
-              topInset={topContentInset}
-              bottomInset={bottomContentInset}
-              horizontalPadding={horizontalPadding}
-            />
-          </View>
+          props.emptyPlaceholder ? (
+            <View
+              pointerEvents="box-none"
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  left: contentLeftInset,
+                  right: contentRightInset,
+                  paddingTop: topContentInset,
+                  paddingBottom: bottomContentInset,
+                  paddingHorizontal: horizontalPadding,
+                  justifyContent: "center",
+                },
+              ]}
+            >
+              {props.emptyPlaceholder}
+            </View>
+          ) : (
+            <View
+              pointerEvents="none"
+              style={[
+                StyleSheet.absoluteFill,
+                { left: contentLeftInset, right: contentRightInset },
+              ]}
+            >
+              <ThreadFeedPlaceholder
+                title={gt("No conversation yet")}
+                detail={gt(
+                  "Ask the agent to inspect the repo, run a command, or continue the active thread.",
+                )}
+                topInset={topContentInset}
+                bottomInset={bottomContentInset}
+                horizontalPadding={horizontalPadding}
+              />
+            </View>
+          )
         ) : null}
         <VideoPreviewModal source={expandedVideo} onRequestClose={closeVideoPreview} />
         {setupDetailsOpen && props.worktreeSetup ? (

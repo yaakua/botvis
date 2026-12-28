@@ -35,6 +35,7 @@ type OverlayFrame = {
 };
 
 export type AndroidAnchoredMenuProps = {
+  readonly accessibilityLabel?: string | undefined;
   readonly actions: readonly MenuAction[];
   readonly title?: string;
   readonly onPressAction?: MenuComponentProps["onPressAction"];
@@ -156,6 +157,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         <Pressable
           ref={setAnchorNode}
           accessibilityRole="button"
+          accessibilityLabel={props.accessibilityLabel}
           className={props.className}
           collapsable={false}
           style={props.style}

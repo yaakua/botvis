@@ -241,12 +241,12 @@ function useSettingsIndexSections(): SettingsListSection[] {
     label: string,
     extra?: Pick<SettingsListRow, "value">,
   ) => page(target, icon, label, { disabled: noServerTargets, ...extra });
-  // Mobile-focused settings: keep essential device preferences, host providers, and app info.
-  // Redundant tab views (Projects, Scheduled tasks) and desktop-only Git/server controls are hidden.
+  // Mobile-focused settings: keep essential device preferences, usage, archive, host providers, and app info.
   return [
     {
       rows: [
         page("SettingsOrganization", "gearshape", gt("General")),
+        serverPage("SettingsUsage", "chart.bar.xaxis", gt("Usage")),
         page("SettingsAppearance", "paintbrush", gt("Appearance")),
         page("SettingsFollowUp", "bubble.left.and.bubble.right", gt("Chat")),
         page("SettingsVoice", "mic", gt("Voice")),
@@ -263,6 +263,11 @@ function useSettingsIndexSections(): SettingsListSection[] {
     },
     {
       rows: [
+        serverPage(
+          "SettingsArchive",
+          "archivebox",
+          gt("Archive", { $context: "noun, settings page of archived threads" }),
+        ),
         page(
           "SettingsAbout",
           "info.circle",

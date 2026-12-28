@@ -30,7 +30,9 @@ import {
   type ReactNode,
 } from "react";
 import * as Haptics from "expo-haptics";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
+import { AppText as Text } from "../../components/ui/AppText";
+import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
 import {
@@ -139,6 +141,7 @@ import {
 import { ThreadHeader } from "./ThreadHeader";
 import { buildThreadHeaderActions } from "./threadHeader.logic";
 import { botvisMobileApi } from "../botvis/api";
+import { BotvisMobileBotAvatar } from "../botvis/BotvisMobileBotAvatar";
 import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { resolveActiveBotForThread } from "../botvis/botConversations.logic";
 import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
@@ -2060,6 +2063,66 @@ function ThreadRouteContent(
             hasInteractiveMessageCards ? renderAssistantMessageFooter : undefined
           }
           assistantMessageFooterVersion={assistantMessageFooterVersion}
+          emptyPlaceholder={
+            isBotThread && activeBot ? (
+              <View className="items-center px-3 py-4">
+                <BotvisMobileBotAvatar
+                  botId={activeBot.id}
+                  avatar={activeBot.avatar}
+                  size={68}
+                  state="idle"
+                  active
+                  storeApp={isStoreInstalledAiApp(activeBot)}
+                />
+                <Text
+                  textRole="title"
+                  numberOfLines={1}
+                  className="mt-3 text-center font-t3-bold text-foreground"
+                >
+                  {activeBot.name}
+                </Text>
+                {activeBot.customRoleLabel ? (
+                  <View className="mt-1 rounded-full bg-subtle px-2.5 py-0.5">
+                    <Text textRole="micro" className="font-t3-medium text-foreground-secondary">
+                      {activeBot.customRoleLabel}
+                    </Text>
+                  </View>
+                ) : null}
+                {activeBot.chatIntro || activeBot.description ? (
+                  <Text
+                    textRole="footnote"
+                    numberOfLines={3}
+                    className="mt-2 max-w-[300px] text-center leading-relaxed text-foreground-muted"
+                  >
+                    {activeBot.chatIntro || activeBot.description}
+                  </Text>
+                ) : null}
+                {activeBot.starterPrompts && activeBot.starterPrompts.length > 0 ? (
+                  <View className="mt-4 w-full max-w-[360px] flex-row flex-wrap justify-center gap-2">
+                    {activeBot.starterPrompts.slice(0, 4).map((starter) => (
+                      <Pressable
+                        key={`${starter.label}:${starter.prompt}`}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          composer.onChangeDraftMessage(starter.prompt);
+                        }}
+                        className="w-[48%] rounded-2xl border border-border-subtle bg-card px-3 py-2.5 active:bg-subtle"
+                      >
+                        <Text
+                          textRole="caption"
+                          numberOfLines={2}
+                          className="font-t3-medium leading-snug text-foreground"
+                        >
+                          {starter.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            ) : undefined
+          }
           botPendingActions={
             <>
               <BotThreadPendingBanner

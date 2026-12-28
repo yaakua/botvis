@@ -1204,6 +1204,70 @@ export function createDemoBot(input: {
   return created;
 }
 
+export function updateDemoBot(
+  botId: string,
+  input: {
+    readonly name?: string | undefined;
+    readonly avatar?: string | null | undefined;
+    readonly customRoleLabel?: string | null | undefined;
+    readonly description?: string | undefined;
+    readonly instructions?: string | undefined;
+    readonly projectScope?: BotRosterItem["projectScope"] | undefined;
+    readonly defaultInstanceId?: string | null | undefined;
+    readonly defaultProvider?: string | null | undefined;
+    readonly defaultModel?: string | null | undefined;
+    readonly defaultModelOptions?:
+      | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+      | undefined;
+  },
+): BotRosterItem {
+  const existing = demoBotsState.find((b) => b.id === botId);
+  if (!existing) {
+    throw new Error(`Demo bot ${botId} not found`);
+  }
+  const now = new Date().toISOString();
+  const updated: BotRosterItem = {
+    ...existing,
+    ...(input.name !== undefined ? { name: input.name.trim() || existing.name } : {}),
+    ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+    ...(input.customRoleLabel !== undefined ? { customRoleLabel: input.customRoleLabel } : {}),
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+    ...(input.projectScope !== undefined ? { projectScope: input.projectScope } : {}),
+    ...(input.defaultInstanceId !== undefined
+      ? { defaultInstanceId: input.defaultInstanceId }
+      : {}),
+    ...(input.defaultProvider !== undefined
+      ? {
+          defaultProvider: input.defaultProvider ?? undefined,
+          provider: input.defaultProvider ?? undefined,
+        }
+      : {}),
+    ...(input.defaultModel !== undefined
+      ? {
+          defaultModel: input.defaultModel ?? undefined,
+          model: input.defaultModel ?? undefined,
+        }
+      : {}),
+    ...(input.defaultModelOptions !== undefined
+      ? { defaultModelOptions: input.defaultModelOptions }
+      : {}),
+    updatedAt: now,
+  };
+  demoBotsState = demoBotsState.map((b) => (b.id === botId ? updated : b));
+  notifyDemoListeners();
+  return updated;
+}
+
+export function deleteDemoBot(botId: string): void {
+  if (botId === "bot-default") {
+    throw new Error("Default bot cannot be deleted");
+  }
+  demoBotsState = demoBotsState.filter((b) => b.id !== botId);
+  demoConversationsState = demoConversationsState.filter((c) => c.botId !== botId);
+  notifyDemoListeners();
+}
+
 export function getDemoProjects(): ProjectInstance[] {
   return [...DEMO_PROJECTS_INITIAL];
 }

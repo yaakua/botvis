@@ -19,9 +19,9 @@
       --color-composer-surface: rgba(244, 244, 240, 0.94);
       --color-composer-border: rgba(230, 230, 225, 0.8);
       --color-foreground: #171719;
-      --color-foreground-secondary: #5c5c62;
+      --color-foreground-secondary: #454549;
       --color-foreground-muted: #5c5c62;
-      --color-foreground-tertiary: #5c5c62;
+      --color-foreground-tertiary: #838388;
       --color-border: #e6e6e1;
       --color-focus: #c93b1d;
       --color-border-subtle: rgba(230, 230, 225, 0.7);
@@ -182,9 +182,9 @@
       --color-composer-surface: rgba(34, 34, 37, 0.9);
       --color-composer-border: rgba(43, 43, 47, 0.8);
       --color-foreground: #f2f2f0;
-      --color-foreground-secondary: #94949b;
+      --color-foreground-secondary: #b4b4b8;
       --color-foreground-muted: #94949b;
-      --color-foreground-tertiary: #94949b;
+      --color-foreground-tertiary: #76767c;
       --color-border: #2b2b2f;
       --color-focus: #ff5a36;
       --color-border-subtle: rgba(43, 43, 47, 0.7);
@@ -508,9 +508,9 @@
       --color-composer-surface: rgba(41, 35, 45, 0.9);
       --color-composer-border: rgba(39, 36, 44, 0.46);
       --color-foreground: #f9f8fb;
-      --color-foreground-secondary: #e7d0dd;
+      --color-foreground-secondary: #eddee7;
       --color-foreground-muted: #e7d0dd;
-      --color-foreground-tertiary: #e7d0dd;
+      --color-foreground-tertiary: #b7a4b1;
       --color-border: #27242c;
       --color-focus: #db2777;
       --color-border-subtle: rgba(39, 36, 44, 0.7);

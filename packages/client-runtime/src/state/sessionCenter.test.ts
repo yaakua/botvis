@@ -122,11 +122,17 @@ const BOTS: SessionCenterBotLike[] = [
 ];
 
 describe("sessionCenter", () => {
-  it("uses the Bot avatar before a scoped project and never borrows another environment's project icon", () => {
+  it("resolves both Bot and scoped project identities while never borrowing another environment's project icon", () => {
     const bots = new Map(BOTS.map((bot) => [bot.id, bot]));
     const projects = new Map(PROJECTS.map((project) => [project.projectKey, project]));
     const item = makeItem({ id: "chat", botId: "bot-rd", projectKey: "env-mac:p-web" });
-    expect(resolveSessionIdentity(item, bots, projects)).toEqual({ bot: BOTS[0] });
+    expect(resolveSessionIdentity(item, bots, projects)).toEqual({
+      bot: BOTS[0],
+      project: PROJECTS[0],
+    });
+    expect(
+      resolveSessionIdentity({ ...item, projectKey: "env-other:p-web" }, bots, projects),
+    ).toEqual({ bot: BOTS[0] });
     expect(resolveSessionIdentity({ ...item, botId: null }, bots, projects)).toEqual({
       project: PROJECTS[0],
     });

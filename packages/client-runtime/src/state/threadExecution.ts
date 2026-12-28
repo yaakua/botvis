@@ -28,6 +28,7 @@ import {
 } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  deriveLiveRunBackgroundWork,
   derivePendingBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
@@ -57,6 +58,8 @@ import type { MFunctionType } from "gt-i18n/types";
 
 const ACTIVITY_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const INTERRUPTIBLE_RUN_STATUSES = new Set(["preparing", "starting", "running"]);
+// Excludes `waiting`: that is post-terminal checkpoint drain, so its agent turn is over.
+const LIVE_BACKGROUND_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]);
 // Preparing runs show their workspace setup instead.
 const PROVIDER_STARTING_RUN_STATUSES = new Set(["starting", "running"]);
 
@@ -658,6 +661,60 @@ export function presentRunStop(
     requestedAt: DateTime.formatIso(request.startedAt ?? request.updatedAt),
     background: active === null,
   };
+}
+
+export function deriveThreadPendingBackgroundTasks(
+  projection: ThreadStructure | null,
+): Array<OrchestrationV2PendingBackgroundTask> {
+  if (projection === null) return [];
+  const sessionError =
+    projection.providerSessions.findLast(
+      (session) => session.providerInstanceId === projection.thread.providerInstanceId,
+    )?.lastError ?? null;
+  const liveRunIds = new Set(
+    projection.runs
+      .filter((run) => LIVE_BACKGROUND_RUN_STATUSES.has(run.status))
+      .map((run) => run.id),
+  );
+  const liveRunBackgroundTasks = deriveLiveRunBackgroundWork({
+    liveRunIds,
+    turnItems: projection.turnItems,
+  });
+  const liveBackgroundTaskIds = new Set(liveRunBackgroundTasks.map((task) => task.taskId));
+  const foregroundTaskIds = new Set<string>();
+  for (const item of projection.turnItems) {
+    if (item.runId === null || !liveRunIds.has(item.runId)) continue;
+    const nativeId = item.nativeItemRef?.nativeId;
+    if (nativeId && !liveBackgroundTaskIds.has(nativeId)) foregroundTaskIds.add(nativeId);
+  }
+  const latestRun =
+    usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
+    latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
+  const settledTasks = derivePendingBackgroundWork({
+    latestRun,
+    providerThreads: projection.providerThreads.map((thread) => ({
+      ...thread,
+      pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
+        (task) => !foregroundTaskIds.has(task.taskId),
+      ),
+    })),
+    turnItems: projection.turnItems.filter(
+      (item) => item.runId === null || !liveRunIds.has(item.runId),
+    ),
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+    hasActiveRun: false,
+    runs: projection.runs,
+    pullRequests: projection.thread.pullRequests,
+  });
+  if (liveRunBackgroundTasks.length === 0) return [...settledTasks];
+  const merged = [...settledTasks];
+  const seen = new Set(merged.map((task) => task.taskId));
+  for (const task of liveRunBackgroundTasks) {
+    if (seen.has(task.taskId)) continue;
+    seen.add(task.taskId);
+    merged.push(task);
+  }
+  return merged;
 }
 
 export interface PendingBackgroundWorkItem {

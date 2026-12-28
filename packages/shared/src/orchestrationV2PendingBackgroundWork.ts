@@ -4,6 +4,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
+  RunId,
   ThreadId,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -162,6 +163,8 @@ type PendingBackgroundWorkTurnItem = {
   /** Shell readers join the owner, even when its provider thread belongs to a child app thread. */
   readonly owningProviderInstanceId?: OrchestrationV2ProviderThread["providerInstanceId"];
   readonly runId?: OrchestrationV2Run["id"] | string | null;
+  readonly ordinal?: number | undefined;
+  readonly text?: string | undefined;
   readonly nativeItemRef?: {
     readonly nativeId: string | null;
   } | null;
@@ -319,6 +322,66 @@ export function derivePendingBackgroundWork(input: {
 
   for (const task of pullRequestWatchTasks(input.pullRequests)) byTaskId.set(task.taskId, task);
 
+  return Array.from(byTaskId.values());
+}
+
+/**
+ * Background-eligible work still running inside a live run after that run already delivered
+ * a completed assistant reply (for example, an Antigravity `run_command` or Grok monitor
+ * holding the run open after `end_turn`). Items started after the latest completed reply are
+ * active foreground work and stay excluded.
+ */
+export function deriveLiveRunBackgroundWork(input: {
+  readonly liveRunIds: ReadonlySet<string>;
+  readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
+}): ReadonlyArray<PendingBackgroundWorkTask> {
+  if (input.liveRunIds.size === 0) return [];
+  const lastCompletedAssistantPosByRun = new Map<string, number>();
+  for (let index = 0; index < input.turnItems.length; index += 1) {
+    const item = input.turnItems[index];
+    if (!item || item.runId == null) continue;
+    const runId = String(item.runId);
+    if (!input.liveRunIds.has(runId)) continue;
+    if (
+      item.type === "assistant_message" &&
+      item.status === "completed" &&
+      typeof item.text === "string" &&
+      item.text.trim().length > 0
+    ) {
+      const pos = typeof item.ordinal === "number" ? item.ordinal : index;
+      const prev = lastCompletedAssistantPosByRun.get(runId);
+      if (prev === undefined || pos > prev) {
+        lastCompletedAssistantPosByRun.set(runId, pos);
+      }
+    }
+  }
+  if (lastCompletedAssistantPosByRun.size === 0) return [];
+
+  const byTaskId = new Map<string, PendingBackgroundWorkTask>();
+  for (let index = 0; index < input.turnItems.length; index += 1) {
+    const item = input.turnItems[index];
+    if (!item || item.runId == null) continue;
+    const runId = String(item.runId);
+    const replyPos = lastCompletedAssistantPosByRun.get(runId);
+    if (replyPos === undefined) continue;
+    if (!BACKGROUND_TURN_ITEM_TYPES.has(item.type)) continue;
+    if (item.status !== "running") continue;
+    if (item.type === "dynamic_tool" && isPersistentDynamicToolInput(item.input)) continue;
+    const pos = typeof item.ordinal === "number" ? item.ordinal : index;
+    if (pos >= replyPos) continue;
+    const taskId = nativeTaskIdFromTurnItem(item);
+    if (byTaskId.has(taskId)) continue;
+    const command =
+      item.type === "command_execution" && typeof item.input === "string" && item.input.trim()
+        ? item.input.trim()
+        : undefined;
+    byTaskId.set(taskId, {
+      ...pendingTaskFromTurnItem(taskId, item),
+      ...(command === undefined ? {} : { command }),
+      ...(typeof item.runId === "string" ? { runId: item.runId as RunId } : {}),
+      awaited: true,
+    });
+  }
   return Array.from(byTaskId.values());
 }
 

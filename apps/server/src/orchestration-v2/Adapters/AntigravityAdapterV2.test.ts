@@ -1218,8 +1218,19 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       const { command, usage, offers, send, startTurn, throughTerminal, requestPermission } =
         yield* openSessionWithRunningCommand({ IsDaemon: true, WaitMsBeforeAsync: 500 });
       yield* startTurn(1, false);
-      const promptTerminal = (yield* throughTerminal).at(-1);
+      const firstRun = yield* throughTerminal;
+      const promptTerminal = firstRun.at(-1);
       assert.equal(promptTerminal?.type === "turn.terminal" && promptTerminal.status, "completed");
+      const daemonAfterTurn1 = firstRun.findLast(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+      );
+      assert.equal(
+        daemonAfterTurn1?.type === "turn_item.updated" && daemonAfterTurn1.turnItem.status,
+        "running",
+        "a surviving daemon command must stay running after its turn completes",
+      );
 
       yield* send({
         sessionUpdate: "tool_call_update",
@@ -1279,6 +1290,33 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       );
       assert.equal(finished?.type === "turn_item.updated" && finished.turnItem.status, "completed");
       assert.lengthOf(offers, 1, "one wake is one run");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("stops a surviving daemon command after its turn completes", () =>
+    Effect.gen(function* () {
+      const opened = yield* openSessionWithRunningCommand({
+        IsDaemon: true,
+        WaitMsBeforeAsync: 500,
+      });
+      yield* opened.startTurn(1, false);
+      const firstRun = yield* opened.throughTerminal;
+      const turn = firstRun.find((event) => event.type === "provider_turn.updated");
+      if (turn?.type !== "provider_turn.updated") return assert.fail("the turn must start");
+
+      yield* opened.session.interruptTurn({
+        providerThread: opened.providerThread,
+        providerTurnId: turn.providerTurn.id,
+        requestRuntimeRestart: true,
+      });
+      const interrupted = yield* opened.until(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === opened.command.toolCallId &&
+          event.turnItem.status === "interrupted",
+      );
+      assert.isAtLeast(interrupted.length, 1);
+      assert.equal(opened.cancels(), 1, "Stop must cancel a surviving daemon command");
     }).pipe(Effect.provide(layerSession)),
   );
 
