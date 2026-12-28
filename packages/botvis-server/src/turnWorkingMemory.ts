@@ -1,4 +1,5 @@
 import type { Task } from "@botvis/contracts";
+import { webCreateRequested } from "@botvis/execution";
 import type {
   MessageId,
   OrchestrationV2ConversationMessage,
@@ -39,10 +40,8 @@ export interface WorkingHistory {
   ) => Effect.Effect<ReadonlyMap<MessageId, Message>, Error>;
 }
 
-const webGoal =
-  /(?:做|搭|建|开发|创建|制作)[^。！？\n]{0,48}(?:网站|站点|网页)|建站|\b(?:build|make|create|design)\b[^.!?\n]{0,64}\b(?:web\s?site|web\s?page|site)\b/iu;
 const observation =
-  /不要|不用|不需要|禁止|别建|取消|停止|不做|为什么|解释|原理|如何|怎么|是什么|[?？]|\b(?:don['’]t|never|not|stop|cancel|explain|why|how|what)\b/iu;
+  /不要|不用|不需要|无需|不必|不想|不打算|不希望|禁止|别|取消|停止|不做|为什么|解释|原理|如何|怎么|是什么|[?？]|\b(?:don['’]t|never|not|without|avoid|stop|cancel|explain|why|how|what)\b/iu;
 const continuation =
   /^(?:请|帮我|再|please\s+)*(?:继续(?:建站|做|吧)?|下一步|部署(?:一下)?|上线|发布|continue|go on|deploy(?: it)?)[。！!\s]*$/iu;
 const uiTarget =
@@ -52,9 +51,9 @@ const release = /部署|上线|发布|\bdeploy\b/iu;
 
 function classify(text: string) {
   const value = text.slice(0, 4096).trim();
-  if (observation.test(value)) return null;
   const continuingSite = /^(?:继续建站|continue building)/iu.test(value);
-  const start = !continuingSite && webGoal.test(value);
+  const start = !continuingSite && webCreateRequested(value);
+  if (!start && observation.test(value)) return null;
   if (
     !start &&
     (value.length > 80 ||
@@ -62,16 +61,21 @@ function classify(text: string) {
       (!continuation.test(value) && !(uiTarget.test(value) && edit.test(value))))
   )
     return null;
+  // A valid build request can also rule out an action, e.g. “做网站，不要部署”.
+  const decisions = value
+    .split(/[,，。.!！？?;；\n]/u)
+    .filter((part) => !observation.test(part))
+    .join(" ");
   return {
     start,
-    image: /图片(?:压缩|瘦身)|图像压缩|image compress/iu.test(value),
-    theme: /(?:默认|用|改成|改为|换成)浅色|\blight (?:theme|mode)\b/iu.test(value)
+    image: /图片(?:压缩|瘦身)|图像压缩|image compress/iu.test(decisions),
+    theme: /(?:默认|用|改成|改为|换成)浅色|\blight (?:theme|mode)\b/iu.test(decisions)
       ? "light"
-      : /(?:默认|用|改成|改为|换成)深色|\bdark (?:theme|mode)\b/iu.test(value)
+      : /(?:默认|用|改成|改为|换成)深色|\bdark (?:theme|mode)\b/iu.test(decisions)
         ? "dark"
         : undefined,
-    bilingual: /中英文|双语|\bbilingual\b/iu.test(value),
-    release: release.test(value),
+    bilingual: /中英文|双语|\bbilingual\b/iu.test(decisions),
+    release: release.test(decisions),
   };
 }
 

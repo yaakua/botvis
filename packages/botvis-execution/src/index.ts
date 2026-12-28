@@ -7,6 +7,7 @@ export * from "./secret-vault.ts";
 export * from "./ontology-store.ts";
 export * from "./memory-organizer.ts";
 export * from "./context-assembler.ts";
+export { webCreateRequested } from "./memory-trigger.ts";
 export * from "./providers/adapter.ts";
 export * from "./providers/local-cli-provider.ts";
 export * from "./account-broker.ts";

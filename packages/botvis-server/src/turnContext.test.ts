@@ -447,8 +447,19 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
               "不要建网站，只解释图片压缩原理",
               "解释一下网站为什么要做多语言",
               "网站是什么",
+              "无需建站",
+              "我不打算做网站",
             ]) {
               expect((yield* turn(text)).text).not.toContain("[Working memory");
+            }
+            const rejected = yield* turn("按钮改圆角");
+            expect(rejected.text).not.toContain(siteRule.content);
+            for (const request of ["搭建一个落地页", "做网站，不要部署", "Create a landing page"]) {
+              const created = yield* turn(request);
+              expect(created.text).not.toContain("next: verify target environment");
+              const followUp = yield* turn("按钮改圆角");
+              expect(followUp.text, request).toContain(siteRule.content);
+              expect(followUp.text).not.toContain("next: verify target environment");
             }
             yield* turn("做网站", undefined, "agent");
             expect((yield* turn("按钮改圆角")).text).not.toContain("[Working memory");
