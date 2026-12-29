@@ -16,7 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import { describe, expect } from "vite-plus/test";
+import { describe, expect, vi } from "vite-plus/test";
 import { readInboxProposal, type DomainEvent } from "@botvis/contracts";
 import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/ScheduledTaskService.ts";
 import { liveThreadShell } from "../../../apps/server/src/mcp/McpToolAccess.testkit.ts";
@@ -85,6 +85,7 @@ describe("botvis MCP tools & clean prompt builders", () => {
           "botvis_manage_webhook",
           "botvis_list_memory_topics",
           "botvis_get_memory_topic",
+          "botvis_recall_memory",
           "botvis_read_memory",
           "botvis_related_memories",
           "botvis_search_memories",
@@ -1634,7 +1635,7 @@ describe("botvis MCP tools & clean prompt builders", () => {
           });
 
           const invoke = (
-            toolName: "botvis_save_memory" | "botvis_forget_memory",
+            toolName: "botvis_recall_memory" | "botvis_save_memory" | "botvis_forget_memory",
             args: Record<string, unknown>,
             threadId: ThreadId,
             options?: { subagent?: boolean },
@@ -1680,8 +1681,23 @@ describe("botvis MCP tools & clean prompt builders", () => {
                   }
                   return Effect.succeed(liveThreadShell(tid));
                 },
+                getMessagesById: (tid, ids) =>
+                  Effect.succeed(
+                    new Map(
+                      ids.map((id) => [
+                        id,
+                        {
+                          role: "user",
+                          createdBy: "user",
+                          threadId: tid,
+                          text: "Remember this workflow rule",
+                        },
+                      ]),
+                    ) as never,
+                  ),
                 getThreadRecords: (tid) =>
                   Effect.succeed({
+                    turnItems: [],
                     runs: [
                       {
                         id: "run:mcp-test",
@@ -2023,6 +2039,37 @@ describe("botvis MCP tools & clean prompt builders", () => {
                 opts,
               );
               expect(blocked.isError).toBe(true);
+            }
+
+            vi.stubEnv("BOTVIS_MEMORY_V3", "1");
+            try {
+              const original = "Remember this workflow rule";
+              const saved = yield* invoke(
+                "botvis_save_memory",
+                { content: original, summary: "Workflow", topics: ["Workflow"] },
+                botThreadId,
+              );
+              const savedText = (saved.content[0] as { text: string }).text;
+              expect(saved.isError, savedText).toBe(false);
+              expect(savedText).not.toContain(original);
+              const id = JSON.parse(savedText).memory.id;
+              const read = yield* invoke("botvis_recall_memory", { memoryIds: [id] }, botThreadId);
+              const result = JSON.parse((read.content[0] as { text: string }).text);
+              expect(result.items).toMatchObject([{ id, content: original }]);
+              const repeated = yield* invoke(
+                "botvis_recall_memory",
+                { memoryIds: [id], receipt: result.receipt },
+                botThreadId,
+              );
+              expect(JSON.parse((repeated.content[0] as { text: string }).text).items).toEqual([]);
+              const blocked = yield* invoke(
+                "botvis_save_memory",
+                { content: original, summary: "Workflow", topics: ["Workflow"] },
+                planThreadId,
+              );
+              expect(blocked.isError).toBe(true);
+            } finally {
+              vi.unstubAllEnvs();
             }
           }).pipe(Effect.provide(layer));
         } finally {

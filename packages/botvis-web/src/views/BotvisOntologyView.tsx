@@ -1380,40 +1380,38 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       ) : null}
 
       {/* Top Summary Strip */}
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="workspace-card p-3">
-          <div className="text-[11px] text-muted-foreground">
-            {t("Ontology Entities", "本体实体")}
-          </div>
+      <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-border/80 bg-card sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-border/70">
+        <div className="border-r border-b border-border/70 p-3 lg:border-r-0 lg:border-b-0 lg:p-3.5">
+          <div className="text-xs text-muted-foreground">{t("Ontology Entities", "本体实体")}</div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
             {graph.stats.entityCount}
           </div>
         </div>
-        <div className="workspace-card p-3">
-          <div className="text-[11px] text-muted-foreground">{t("Relations", "关系边数")}</div>
+        <div className="border-b border-border/70 p-3 sm:border-r lg:border-r-0 lg:border-b-0 lg:p-3.5">
+          <div className="text-xs text-muted-foreground">{t("Relations", "关系边数")}</div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
             {graph.stats.relationCount}
           </div>
         </div>
-        <div className="workspace-card p-3">
-          <div className="text-[11px] text-muted-foreground">
+        <div className="border-r border-b border-border/70 p-3 sm:border-r-0 lg:border-b-0 lg:p-3.5">
+          <div className="text-xs text-muted-foreground">
             {t("Global Shared Memories", "全局共享记忆")}
           </div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
             {Math.max(graph.stats.globalMemoryCount, globalMemories.length)}
           </div>
         </div>
-        <div className="workspace-card p-3">
-          <div className="text-[11px] text-muted-foreground">
+        <div className="border-b border-border/70 p-3 sm:border-r sm:border-b-0 lg:border-r-0 lg:p-3.5">
+          <div className="text-xs text-muted-foreground">
             {t("Project Shared Memories", "跨 Bot 项目记忆")}
           </div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
             {graph.stats.sharedProjectMemoryCount}
           </div>
         </div>
-        <div className="workspace-card p-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] text-muted-foreground">
+        <div className="col-span-2 p-3 sm:col-span-2 lg:col-span-1 lg:p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
               {t("Pending Memory Proposals", "待确认记忆提案")}
             </span>
             {pendingProposals.length > 0 ? (
@@ -1443,7 +1441,7 @@ export function BotvisOntologyContent({ embedded = false }: { readonly embedded?
       />
 
       {/* Main Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 workspace-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-muted/35 p-3">
         <div className="flex flex-wrap items-center gap-2">
           {/* View mode switcher */}
           <div className="inline-flex items-center rounded-lg border border-border bg-background p-0.5">

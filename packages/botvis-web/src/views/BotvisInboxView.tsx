@@ -797,7 +797,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                   {t("To do's", "待你拍板")}
                 </h3>
                 {totalPendingInboxCount > 0 ? (
-                  <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-amber-500/15 px-1.5 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                  <span className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-md bg-amber-500/15 px-1.5 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
                     {totalPendingInboxCount}
                   </span>
                 ) : null}
@@ -820,26 +820,22 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
             ) : totalPendingInboxCount === 0 ? (
               <div
                 data-testid="botvis-inbox-quiet-empty"
-                className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-border bg-card/50 px-4 py-4"
+                className="flex items-start gap-3 rounded-xl border border-border/80 bg-card px-4 py-3.5"
               >
-                <div className="flex items-center gap-3">
-                  <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2Icon className="size-4" />
-                  </div>
-                  <div className="space-y-0.5">
-                    <p className="text-xs font-medium text-foreground">
-                      {t(
-                        "All clear. Nothing needs your decision right now.",
-                        "一切安好，暂无需要你拍板的事项。",
-                      )}
-                    </p>
-                    <p className="text-[11px] text-muted-foreground">
-                      {t(
-                        "When Bots submit findings, proposals, approvals, or when Botvis support replies to your feedback, they will surface here.",
-                        "当 Bot 提交洞察、任务提案、待审批操作，或官方回复了你的问题反馈时，会集中出现在这里。",
-                      )}
-                    </p>
-                  </div>
+                <CheckCircle2Icon className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <div className="space-y-0.5">
+                  <p className="text-xs font-medium text-foreground">
+                    {t(
+                      "All clear. Nothing needs your decision right now.",
+                      "一切安好，暂无需要你拍板的事项。",
+                    )}
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t(
+                      "When Bots submit findings, proposals, approvals, or when Botvis support replies to your feedback, they will surface here.",
+                      "当 Bot 提交洞察、任务提案、待审批操作，或官方回复了你的问题反馈时，会集中出现在这里。",
+                    )}
+                  </p>
                 </div>
               </div>
             ) : (
@@ -868,7 +864,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
                               <BrainIcon className="size-3" />
                               {t("Memory optimization", "记忆优化建议")}
                             </span>
@@ -1021,7 +1017,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
                               <ShieldAlertIcon className="size-3" />
                               {t("Approval", "待审批")}
                             </span>

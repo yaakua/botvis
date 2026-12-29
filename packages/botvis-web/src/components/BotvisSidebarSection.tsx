@@ -124,7 +124,7 @@ import {
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
-import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { localizeBuiltInBotRoleLabel, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
 import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
@@ -1227,7 +1227,7 @@ function BotvisBotsSidebarSection() {
           data-bot-interactive=""
           data-active={active ? "true" : undefined}
           onClick={() => openBot(bot.id)}
-          className={`relative flex min-w-0 flex-1 cursor-pointer select-none items-center gap-3 rounded-2xl px-2.5 py-2.5 text-left transition-[background-color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.985] ${
+          className={`relative flex min-w-0 flex-1 cursor-pointer select-none items-center gap-3 rounded-xl p-2 text-left transition-[background-color,transform] duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.985] ${
             active
               ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
               : "text-sidebar-foreground hover:bg-sidebar-row-hover/75"
@@ -1306,7 +1306,9 @@ function BotvisBotsSidebarSection() {
               ) : null}
             </div>
             <p className="mt-0.5 truncate text-xs leading-snug text-sidebar-muted-foreground">
-              {preview}
+              {!hasCustomBots && status.kind === "idle" && !bot.lastMessagePreview
+                ? (localizeBuiltInBotRoleLabel(bot.customRoleLabel, locale) ?? preview)
+                : preview}
             </p>
           </div>
         </button>
@@ -1853,10 +1855,17 @@ function BotvisBotsSidebarSection() {
         {/* Adaptive Pinned Bots Grid (hybrid layout: fixed above the scrollable bot list) */}
         {sidebarBotLayout === "hybrid" && pinnedBots.length > 0 ? (
           <div
-            className="grid max-h-[30dvh] grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] overflow-y-auto gap-1.5 px-2.5 pt-1 pb-2"
+            className={cn(
+              "grid max-h-[30dvh] gap-1.5 overflow-y-auto px-2.5 pt-1 pb-2",
+              hasCustomBots ? "grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))]" : "grid-cols-1",
+            )}
             data-botvis-pinned-grid=""
           >
-            {pinnedBots.map((bot) => renderBotCard(bot, { isPinned: true, groupId: null }))}
+            {pinnedBots.map((bot) =>
+              hasCustomBots
+                ? renderBotCard(bot, { isPinned: true, groupId: null })
+                : renderBotRow(bot, null, { isPinned: true }),
+            )}
           </div>
         ) : null}
       </div>
@@ -2041,25 +2050,29 @@ function SidebarNewUserGuide(props: {
     <div
       data-botvis-empty-custom-bots=""
       className={cn(
-        "mx-0.5 flex flex-col gap-3 rounded-xl border border-sidebar-border/80 bg-sidebar-row-hover/35 p-3 text-left",
-        props.hasGroups ? "mt-2" : "mt-1.5",
+        "@container/guide mx-3 flex flex-col gap-4 text-left",
+        props.hasGroups ? "mt-6" : "mt-4",
       )}
     >
       <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-sidebar-foreground">
-            <StoreIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-            <span className="truncate">{gt("Ready-to-Use Apps")}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => props.onOpenStore()}
-            className="shrink-0 cursor-pointer text-[11px] font-medium text-primary/90 transition-colors hover:text-primary"
-          >
-            {gt("All")}
-          </button>
-        </div>
-        <p className="text-[11px] leading-relaxed text-sidebar-muted-foreground">
+        <button
+          type="button"
+          data-testid="botvis-sidebar-empty-open-store"
+          data-track="sidebar.botvis.empty_open_store"
+          onClick={() => props.onOpenStore()}
+          className="flex min-h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md text-left text-xs font-semibold text-sidebar-foreground hover:text-primary focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <StoreIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
+            <span className="hidden @[170px]/guide:inline">{gt("Ready-to-Use Apps")}</span>
+            <span className="@[170px]/guide:hidden">{gt("Browse App Store")}</span>
+          </span>
+          <span className="flex shrink-0 items-center font-medium text-sidebar-muted-foreground">
+            <span className="hidden @[170px]/guide:inline">{gt("All")}</span>
+            <ChevronRightIcon className="size-3.5" />
+          </span>
+        </button>
+        <p className="text-xs leading-relaxed text-sidebar-muted-foreground">
           {gt("Install from the App Store and open to use right away.")}
         </p>
 
@@ -2077,12 +2090,12 @@ function SidebarNewUserGuide(props: {
                 data-testid="botvis-sidebar-recommended-app"
                 data-track={`sidebar.botvis.recommended_app.${app.storeSlug}`}
                 onClick={() => props.onOpenStore(app.id)}
-                className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-sidebar-border/70 bg-background/70 px-2 py-2 text-left transition-colors hover:border-primary/40 hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="group -mx-2 flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
                 <BotvisBotAvatar
                   avatar={app.avatar}
                   botId={app.id}
-                  size={28}
+                  size={32}
                   state="idle"
                   storeApp
                   decorative
@@ -2091,7 +2104,7 @@ function SidebarNewUserGuide(props: {
                   <div className="truncate text-xs font-medium text-sidebar-foreground">
                     {app.name}
                   </div>
-                  <div className="truncate text-[10.5px] text-sidebar-muted-foreground">
+                  <div className="truncate text-[11px] text-sidebar-muted-foreground">
                     {app.description || app.customRoleLabel || gt("Open and use right away")}
                   </div>
                 </div>
@@ -2100,45 +2113,29 @@ function SidebarNewUserGuide(props: {
             ))}
           </div>
         ) : null}
-
-        <Button
-          type="button"
-          size="sm"
-          variant={recommendedApps.length > 0 ? "ghost" : "outline"}
-          data-testid="botvis-sidebar-empty-open-store"
-          data-track="sidebar.botvis.empty_open_store"
-          onClick={() => props.onOpenStore()}
-          className={cn(
-            "w-full justify-center gap-1.5 text-xs",
-            recommendedApps.length > 0 && "h-7 text-[11.5px] text-sidebar-muted-foreground",
-          )}
-        >
-          <StoreIcon className="size-3.5 shrink-0" />
-          <span>{gt("Browse App Store")}</span>
-        </Button>
       </div>
 
       <div className="border-t border-sidebar-border/60" />
 
       <div className="flex flex-col gap-2">
         <div className="space-y-1">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-sidebar-foreground">
-            <Code2Icon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+          <div className="flex items-center gap-2 text-xs font-semibold text-sidebar-foreground">
+            <Code2Icon className="size-4 shrink-0 text-sidebar-muted-foreground" />
             <span>{gt("For Developers")}</span>
           </div>
-          <p className="text-[11px] leading-relaxed text-sidebar-muted-foreground">
+          <p className="text-xs leading-relaxed text-sidebar-muted-foreground">
             {gt("Create a custom Bot or import your own project.")}
           </p>
         </div>
-        <div className="flex flex-col gap-1.5">
+        <div className="-mx-2 flex flex-col gap-1">
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="botvis-sidebar-empty-create-bot"
             data-track="sidebar.botvis.empty_create_bot"
             onClick={props.onCreateBot}
-            className="w-full justify-start gap-2 text-xs"
+            className="w-full justify-start"
           >
             <PlusIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
             <span>{gt("Create Bot")}</span>
@@ -2146,11 +2143,11 @@ function SidebarNewUserGuide(props: {
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="ghost"
             data-testid="botvis-sidebar-empty-import-project"
             data-track="sidebar.botvis.empty_import_project"
             onClick={props.onImportProject}
-            className="w-full justify-start gap-2 text-xs"
+            className="w-full justify-start"
           >
             <FolderPlusIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
             <span>{gt("Import Project")}</span>

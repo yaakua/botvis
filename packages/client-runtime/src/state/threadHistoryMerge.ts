@@ -1,11 +1,13 @@
 import type {
   OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ThreadHistoryPage,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import { isOrchestrationV2TurnItemVisible } from "@t3tools/shared/orchestrationV2Timeline";
 
 export type ThreadHistoryMeta = {
+  readonly performance?: OrchestrationV2ThreadHistoryPage["performance"];
   readonly historyCursor: string | null;
   readonly hasMoreHistory: boolean;
   readonly loading: boolean;
@@ -212,10 +214,23 @@ export function applyHistoryPageMeta(
   current: ThreadHistoryMeta,
   page: {
     readonly nextCursor: string | null;
+    readonly performance?: OrchestrationV2ThreadHistoryPage["performance"];
     readonly hasMoreHistory: boolean;
   },
 ): ThreadHistoryMeta {
   return {
+    ...(current.performance || page.performance
+      ? {
+          performance: [
+            ...new Map(
+              [...(current.performance ?? []), ...(page.performance ?? [])].map((row) => [
+                row.id,
+                row,
+              ]),
+            ).values(),
+          ],
+        }
+      : {}),
     historyCursor: page.nextCursor,
     hasMoreHistory: page.hasMoreHistory,
     loading: false,

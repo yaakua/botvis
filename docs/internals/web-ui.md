@@ -1,5 +1,7 @@
 # Web UI
 
+All pages and visual components must follow [UI Design Guidelines](./ui-design-guidelines.md) and pass its multi-screen screenshot verification gate (Desktop `1440×900`, Tablet `820×1180`, Mobile `390×844`).
+
 ## Primitives
 
 Controls come from [`components/ui`](../../apps/web/src/components/ui).

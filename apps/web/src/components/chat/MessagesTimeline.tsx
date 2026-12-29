@@ -1652,8 +1652,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
         <>
           {activityAnnouncer}
           <div
-            className="flex h-full min-h-0 flex-col overflow-y-auto ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
-            style={{ paddingBottom: emptyPlaceholderInset }}
+            className="flex min-h-0 flex-col overflow-y-auto ps-(--chat-lane-inset-start) pe-(--chat-lane-inset-end)"
+            style={{ height: `calc(100% - ${emptyPlaceholderInset}px)` }}
           >
             {emptyStateContent}
           </div>

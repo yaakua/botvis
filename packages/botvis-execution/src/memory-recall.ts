@@ -1,6 +1,6 @@
 import { resolveMemoryRecallMode } from "@botvis/contracts";
 import { effectiveMemoryTopics, topicsForText } from "@botvis/contracts/memory-topics";
-import { webCreateRule } from "./memory-trigger.ts";
+import { matchTurnMemory, type memoryIntent } from "./memory-trigger.ts";
 import type { MemoryGraphHit } from "./memory-graph.ts";
 import type { AssembledBotContext, BotMemoryEntry } from "./types.ts";
 
@@ -16,7 +16,7 @@ type Candidates = Pick<
 
 export interface RankedMemory {
   readonly entry: BotMemoryEntry;
-  readonly trigger?: "web.create";
+  readonly trigger?: "intent";
   readonly clause?: string;
   readonly body: string;
   readonly priority: 0 | 1 | 2 | 3;
@@ -65,20 +65,22 @@ export function rankedMemories(
   relevance: (text: string) => number,
   options: {
     search?: boolean;
-    turn?: { webCreate: boolean; projectId?: string | null | undefined };
+    standingOnly?: boolean;
+    turn?: { intent: ReturnType<typeof memoryIntent>; projectId?: string | null | undefined };
     graph?: ReadonlyMap<string, MemoryGraphHit>;
     query?: string | undefined;
   } = {},
 ): RankedMemory[] {
   const ranked: RankedMemory[] = [];
   const query = options.query?.normalize("NFKC").toLowerCase().slice(0, 4096) ?? "";
-  const intents = new Set(topicsForText(query));
+  const intents = new Set(options.standingOnly ? [] : topicsForText(query));
   for (const entry of memoryEntries(context)) {
     const related = "sourceProjectName" in entry;
     const always = !options.search && !related && resolveMemoryRecallMode(entry) === "always";
+    if (options.standingOnly && !always) continue;
     const body = (entry.content ?? entry.summary ?? entry.contentRef).trim();
     if (!body) continue;
-    const topics = effectiveMemoryTopics(entry);
+    const topics = options.standingOnly ? [] : effectiveMemoryTopics(entry);
     const exact = topics.find((topic) => topic.length > 1 && query.includes(topic.toLowerCase()));
     // A project alone sets scope. Explicit searches may also browse its direct links.
     const graphHit =
@@ -106,21 +108,16 @@ export function rankedMemories(
             ? "text"
             : null));
     const score = (exact ? 5 : graphHit ? 4 : intent ? 2 : 0) + Math.max(topicScore, textScore);
-    const triggered =
-      !always &&
-      !options.search &&
-      options.turn &&
-      (score > 0 || options.turn.webCreate) &&
-      webCreateRule(entry);
-    if (
-      triggered &&
-      (!options.turn?.webCreate ||
-        related ||
-        (entry.projectId && entry.projectId !== options.turn.projectId))
-    )
+    const match =
+      !always && !options.search && options.turn
+        ? matchTurnMemory(entry, options.turn.intent, score)
+        : "legacy";
+    if (match === "omit") continue;
+    const triggered = match === "full";
+    if (triggered && (related || (entry.projectId && entry.projectId !== options.turn?.projectId)))
       continue;
     if (!always && !triggered && score === 0) continue;
-    const reason = always ? "always" : triggered ? "summary:web.create" : (matchReason ?? "index");
+    const reason = always ? "always" : triggered ? "summary:intent" : (matchReason ?? "index");
     const priority: 0 | 1 | 2 | 3 = !always
       ? 0
       : entry.userLocked && entry.category === "constraint"
@@ -130,7 +127,7 @@ export function rankedMemories(
           : 1;
     ranked.push({
       entry,
-      ...(triggered ? { trigger: "web.create" as const } : {}),
+      ...(triggered ? { trigger: "intent" as const } : {}),
       body,
       priority,
       score,

@@ -504,7 +504,8 @@ export class BotvisControlPlane {
     });
     this.mcpGateway = new BotvisExternalMcpGateway(this, {
       now: options.now,
-      toolHints: process.env.BOTVIS_MEMORY_TOOL_HINTS !== "0",
+      toolHints:
+        process.env.BOTVIS_MEMORY_V3 !== "1" && process.env.BOTVIS_MEMORY_TOOL_HINTS !== "0",
     });
     this.contextAssembler = new BotContextAssembler(this.store.governance, this.store.ontology);
     this.artifacts = new ArtifactStore({ baseDir: artifactsDir, db: this.store.database });

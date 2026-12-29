@@ -1375,6 +1375,7 @@ export class GovernanceStore {
    * - Conflicting facts generate a pending MemoryProposal instead of overwriting.
    */
   autoRecordRoutineMemory(input: {
+    topics?: string[];
     botId: string;
     scope: BotMemoryScope;
     content: string;
@@ -1431,7 +1432,11 @@ export class GovernanceStore {
         return noChange;
       }
 
-      const conflicting = detectRoutineMemoryConflict(active, normalized);
+      // A language choice for one subject must not replace another subject's preference.
+      const relevant = input.topics?.length
+        ? active.filter((entry) => entry.topics?.some((t) => input.topics!.includes(t)))
+        : active;
+      const conflicting = detectRoutineMemoryConflict(relevant, normalized);
       if (
         conflicting &&
         (input.memoryPolicy?.confirmOnConflictUpdate === true ||
@@ -1484,7 +1489,7 @@ export class GovernanceStore {
         recallMode:
           input.scope === "global" ? "on_demand" : (conflicting?.recallMode ?? "on_demand"),
         ownerId: conflicting?.ownerId,
-        topics: conflicting?.topics,
+        topics: input.topics ?? conflicting?.topics,
         linkedEntityIds: conflicting?.linkedEntityIds,
       });
       if (conflicting) {
@@ -1617,6 +1622,7 @@ export class GovernanceStore {
 
   listBotMemories(
     query: {
+      ids?: readonly string[] | undefined;
       botId?: string | null | undefined;
       ownerId?: string | undefined;
       scope?: BotMemoryScope | undefined;
@@ -1634,6 +1640,11 @@ export class GovernanceStore {
     const params: NodeSqlite.SQLInputValue[] = [];
     const sharedProject = query.sharedProject !== false;
 
+    if (query.ids) {
+      if (!query.ids.length) return [];
+      clauses.push("id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(query.ids));
+    }
     if (query.status) {
       clauses.push("status = ?");
       params.push(query.status);

@@ -118,7 +118,7 @@ function AllSessionStatusBadge({
     return <SidebarStatusPill kind="waiting" label={t("Queued", "排队中")} />;
   }
   return (
-    <span className="inline-flex shrink-0 items-center rounded-full bg-muted/70 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center rounded-md bg-muted/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
       {t("Read", "已读")}
     </span>
   );
@@ -180,17 +180,17 @@ function AllSessionListRow({
       data-session-status={item.status}
       onClick={() => onSelect(item)}
       className={cn(
-        "group flex w-full cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group flex w-full cursor-pointer items-start gap-3 px-4 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         item.status === "attention"
-          ? "border-amber-500/30 bg-amber-500/[0.04] hover:border-amber-500/50 hover:bg-amber-500/[0.08]"
+          ? "bg-amber-500/[0.04] hover:bg-amber-500/[0.08]"
           : item.status === "running"
-            ? "border-sky-500/25 bg-sky-500/[0.03] hover:border-sky-500/45 hover:bg-sky-500/[0.07]"
+            ? "bg-sky-500/[0.03] hover:bg-sky-500/[0.07]"
             : item.status === "unread" && !item.isSilent
-              ? "border-emerald-500/25 bg-emerald-500/[0.04] hover:border-emerald-500/45 hover:bg-emerald-500/[0.08]"
-              : "border-border/65 bg-card/45 hover:border-border hover:bg-accent/40",
+              ? "bg-emerald-500/[0.04] hover:bg-emerald-500/[0.08]"
+              : "bg-card hover:bg-accent/45",
       )}
     >
-      <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/50 text-muted-foreground">
+      <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/45 text-muted-foreground">
         {identity?.bot ? (
           <BotvisBotAvatar
             botId={identity.bot.id}
@@ -816,11 +816,11 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
       className="mx-auto flex w-full max-w-[1280px] flex-col gap-4"
     >
       {/* Top Status Tabs + Summary */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label={t("Filter sessions by status", "按状态筛选会话")}
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex flex-wrap items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1"
         >
           {statusTabs.map((tab) => {
             const selected = filterState.status === tab.id;
@@ -833,26 +833,20 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
                 data-testid={`all-sessions-status-${tab.id}`}
                 onClick={() => updateRouteAndFilter({ status: tab.id }, { resetPage: true })}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors",
                   selected
-                    ? "bg-foreground text-background shadow-xs"
-                    : "bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground",
+                    ? "bg-background font-medium text-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-background/60 hover:text-foreground",
                 )}
               >
                 {tab.dotClass ? (
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      selected ? "bg-background" : tab.dotClass,
-                    )}
-                  />
+                  <span aria-hidden="true" className={cn("size-1.5 rounded-full", tab.dotClass)} />
                 ) : null}
                 <span>{tab.label}</span>
                 <span
                   className={cn(
                     "font-mono text-[11px] tabular-nums",
-                    selected ? "opacity-85" : "opacity-70",
+                    selected ? "text-foreground/75" : "text-muted-foreground/75",
                   )}
                 >
                   {tab.count}
@@ -864,8 +858,8 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
 
         <div className="flex items-center gap-2">
           {model.isOffline ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-200">
-              <WifiOffIcon className="size-3" />
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/12 px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-200">
+              <WifiOffIcon className="size-3.5" />
               <span>{t("Offline · Cached sessions", "已离线 · 显示缓存")}</span>
             </span>
           ) : null}
@@ -902,9 +896,9 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
         </div>
       </div>
 
-      {/* Multi-Dimensional Filter Card */}
-      <div className="space-y-3 rounded-xl border border-border/75 bg-card/55 p-3.5">
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
+      {/* Multi-Dimensional Filter Bar */}
+      <div className="space-y-3 rounded-xl bg-muted/35 p-3">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
           {/* Keyword Search */}
           <div className="relative min-w-0 flex-1">
             <SearchIcon
@@ -937,9 +931,9 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
             ) : null}
           </div>
 
-          {/* Time Range Pills */}
+          {/* Time Range Switch */}
           <div
-            className="inline-flex shrink-0 items-center gap-0.5 self-start rounded-lg border border-border/75 bg-background/80 p-0.5 lg:self-auto"
+            className="inline-flex shrink-0 items-center gap-0.5 self-start rounded-lg border border-border/75 bg-background p-0.5 lg:self-auto"
             data-testid="all-sessions-time-range"
           >
             <ClockIcon className="mx-1.5 size-3.5 text-muted-foreground" />
@@ -961,9 +955,9 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
                     updateRouteAndFilter({ timeRange: option.id }, { resetPage: true })
                   }
                   className={cn(
-                    "cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                    "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors",
                     selected
-                      ? "bg-foreground text-background"
+                      ? "bg-primary font-medium text-primary-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -1223,7 +1217,10 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
           ) : null}
         </div>
       ) : (
-        <div className="space-y-2" data-testid="all-sessions-list">
+        <div
+          className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80 bg-card"
+          data-testid="all-sessions-list"
+        >
           {pageResult.items.map((item) => (
             <AllSessionListRow
               key={item.id}
@@ -1242,7 +1239,7 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
       {/* Pagination Bar */}
       <div
         data-testid="all-sessions-pagination"
-        className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-background/95 px-3.5 py-2.5 text-xs shadow-sm backdrop-blur-sm"
+        className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-border/70 bg-background/95 py-3 text-xs backdrop-blur-sm"
       >
         <div className="flex items-center gap-2 text-muted-foreground">
           <span className="tabular-nums">
@@ -1292,7 +1289,7 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
                 className={cn(
                   "inline-flex h-7 min-w-7 cursor-pointer items-center justify-center rounded-md px-2 text-xs font-medium tabular-nums transition-colors",
                   token === pageResult.page
-                    ? "bg-foreground text-background"
+                    ? "bg-primary text-primary-foreground"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground",
                 )}
               >

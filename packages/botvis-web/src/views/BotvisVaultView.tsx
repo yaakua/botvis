@@ -603,8 +603,17 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
     <div className="flex items-center gap-1.5">
       <Button size="xs" onClick={openCreateSecret}>
         <PlusIcon className="size-3.5" />
-        {t("Add Secret", "新增密钥")}
+        <span>{t("Add Secret", "新增密钥")}</span>
       </Button>
+      <Button size="xs" variant="ghost" disabled={loading} onClick={() => void loadAll()}>
+        <RefreshCwIcon className="size-3.5" />
+        <span className="hidden sm:inline">{t("Refresh", "刷新")}</span>
+      </Button>
+    </div>
+  );
+
+  const vaultImportExportActions = (
+    <div className="flex flex-wrap items-center gap-1.5">
       <Button
         size="xs"
         variant="outline"
@@ -614,19 +623,15 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
         }}
       >
         <DownloadIcon className="size-3.5" />
-        {t("Export .enc", "加密导出")}
+        <span>{t("Export .enc", "加密导出")}</span>
       </Button>
       <Button size="xs" variant="outline" onClick={() => openImportModal("keychain")}>
         <KeyRoundIcon className="size-3.5" />
-        {t("Import Keychain", "从钥匙串导入")}
+        <span>{t("Import Keychain", "从钥匙串导入")}</span>
       </Button>
       <Button size="xs" variant="outline" onClick={() => openImportModal("dotenv")}>
         <UploadIcon className="size-3.5" />
-        {t("Import Secrets", "导入密钥")}
-      </Button>
-      <Button size="xs" variant="ghost" disabled={loading} onClick={() => void loadAll()}>
-        <RefreshCwIcon className="size-3.5" />
-        {t("Refresh", "刷新")}
+        <span>{t("Import Secrets", "导入密钥")}</span>
       </Button>
     </div>
   );
@@ -690,10 +695,10 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
 
         {/* External Data Directory & Asset Migration Panel */}
         <section className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
-          <div className="space-y-3 workspace-card p-4">
+          <div className="min-w-0 space-y-3 workspace-card p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <HardDriveIcon className="size-4 text-muted-foreground" />
+                <HardDriveIcon className="size-4 shrink-0 text-muted-foreground" />
                 <h2 className="text-sm font-semibold text-foreground">
                   {t("External Data Directory", "外部独立数据目录")}
                 </h2>
@@ -718,38 +723,38 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             </div>
 
             {dataDirStatus ? (
-              <div className="grid gap-2 sm:grid-cols-2">
-                <div className="rounded-lg border border-border bg-background p-2.5">
+              <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg bg-muted/35 p-3">
                   <div className="text-[11px] text-muted-foreground">
                     {t("Root Data Directory", "数据根目录")}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-foreground">
+                  <div className="mt-1 truncate font-mono text-xs text-foreground">
                     {dataDirStatus.dataDir}
                   </div>
                 </div>
-                <div className="rounded-lg border border-border bg-background p-2.5">
+                <div className="min-w-0 rounded-lg bg-muted/35 p-3">
                   <div className="text-[11px] text-muted-foreground">
                     {t("Encrypted Vault File (0600)", "加密保险箱文件 (0600)")}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-foreground">
+                  <div className="mt-1 truncate font-mono text-xs text-foreground">
                     {dataDirStatus.vaultFilePath}
                   </div>
                 </div>
-                <div className="rounded-lg border border-border bg-background p-2.5">
+                <div className="min-w-0 rounded-lg bg-muted/35 p-3">
                   <div className="text-[11px] text-muted-foreground">
                     {t("Readable Knowledge Assets", "可读知识资产目录 (Bots / Memories / Skills)")}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-foreground">
+                  <div className="mt-1 truncate font-mono text-xs text-foreground">
                     {dataDirStatus.assetsDir}
                   </div>
                 </div>
-                <div className="rounded-lg border border-border bg-background p-2.5">
+                <div className="min-w-0 rounded-lg bg-muted/35 p-3">
                   <div className="text-[11px] text-muted-foreground">
                     {t("Pre-Upgrade Snapshots", "升级前自动快照目录")}
                   </div>
-                  <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-foreground">
-                    <span className="truncate">{dataDirStatus.backupsDir}</span>
-                    <Badge size="sm" variant="secondary">
+                  <div className="mt-1 flex min-w-0 items-center justify-between gap-2 font-mono text-xs text-foreground">
+                    <span className="min-w-0 truncate">{dataDirStatus.backupsDir}</span>
+                    <Badge size="sm" variant="secondary" className="shrink-0 tabular-nums">
                       {t(
                         `${dataDirStatus.backupCount} backups`,
                         `${dataDirStatus.backupCount} 份快照`,
@@ -958,6 +963,10 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             )}
           </p>
 
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {vaultImportExportActions}
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-[220px] flex-1">
               <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -1012,9 +1021,9 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
           </div>
 
           {visibleSecrets.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-lg border border-border bg-background py-10 text-center text-muted-foreground">
+            <div className="flex flex-col items-center gap-2 rounded-lg bg-muted/30 py-10 text-center text-muted-foreground">
               <LockIcon className="size-5" />
-              <p>
+              <p className="max-w-md px-4">
                 {secrets.length === 0
                   ? t(
                       "No secrets stored in the vault yet. Add a secret or import from .botvis-vault.enc / .env.",

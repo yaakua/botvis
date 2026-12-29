@@ -1,4 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import {
+  directoryLines,
+  navigationCheckpoint,
+  directoryDelta,
+  semanticMemoryEnabled,
+  memoryGuidance,
+  resetRecall,
+  recallMemory,
+} from "./semanticMemory.ts";
 import * as NodeCrypto from "node:crypto";
 import type {
   AssembledBotContext,
@@ -40,11 +49,16 @@ import {
   buildGoldenStackAndSystemsGuidance,
   isVagueSystemBuildIntent,
 } from "./goldenAppScaffold.ts";
-import { captureUserMemory, inheritedSchedulePolicy } from "./memoryCapture.ts";
+import {
+  captureUserMemory,
+  inheritedSchedulePolicy,
+  wantsPreferenceContext,
+} from "./memoryCapture.ts";
 import { formatActiveProactiveBriefingContext } from "./proactiveAssistant.ts";
 import { extractInlineMentionTokens, extractProjectHintsFromText } from "./projectMentions.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 import {
+  personalTurnEvidence,
   renderWorkingMemory,
   resolveWorkingMemory,
   type WorkingHistory,
@@ -132,16 +146,25 @@ function assembleTurnContext(
   sections: DynamicSections,
   captureNote: string,
   overflow: boolean,
+  directory?: ReturnType<typeof directoryLines>,
+  checkpoint?: ReturnType<typeof navigationCheckpoint>,
 ): TurnContext {
   const values = sectionNames.map((name) => sections[name] ?? "");
   const hashes = values.map((value) => (value ? hashText(value) : ""));
   const stable = hashText(stableText);
-  const marker = ["v2", stable, ...hashes].join(":");
-  const text = [stableText, ...values, captureNote].filter(Boolean).join("\n\n");
+  const [base, priorDirectory, retired] = (deliveredMarker ?? "").split("|");
+  const delta = directory && directoryDelta(directory, priorDirectory);
+  const schema = directory ? "v3" : "v2";
+  const marker =
+    [schema, stable, ...hashes].join(":") +
+    (delta ? "|" + delta.token + "|" + (checkpoint?.expired.join(",") ?? "") : "");
+  const text = [stableText, ...values, checkpoint?.restore, delta?.full, captureNote]
+    .filter(Boolean)
+    .join("\n\n");
   const full = { text, marker, ...memoryOverflowNotice(overflow) };
   if (!deliveredMarker) return full;
-  const [version, previousStable, ...previous] = deliveredMarker.split(":");
-  if (version !== "v2" || previousStable !== stable || previous.length !== hashes.length) {
+  const [version, previousStable, ...previous] = (base ?? "").split(":");
+  if (version !== schema || previousStable !== stable || previous.length !== hashes.length) {
     return {
       ...full,
       update:
@@ -155,6 +178,12 @@ function assembleTurnContext(
     if (previous[index]) changes.push(`[Botvis] Clear the previous ${name} hints for this turn.`);
     if (sections[name]) changes.push(sections[name]);
   }
+  const expired = checkpoint?.expired.filter((rev) => !retired?.split(",").includes(rev));
+  if (expired?.length)
+    changes.push(
+      "Stop using these memory revisions. Re-read only if still applicable: " + expired.join(", "),
+    );
+  if (delta?.update) changes.push(delta.update);
   if (captureNote) changes.push(captureNote);
   return { ...full, update: changes.join("\n\n") };
 }
@@ -522,8 +551,12 @@ function buildProjectViewBasePrompt(input: {
     "- `botvis_submit_inbox_item`: submit a high-impact Finding or Proposed Task that genuinely requires human judgment to the Botvis Decision Inbox (do not file routine progress updates or safe actions you can execute directly).",
     "- `botvis_proactive_list` / `botvis_proactive_upsert_loop` / `botvis_proactive_resolve`: inspect open loops & proactive suggestions, record follow-up reminders or long-term goals, and resolve pending briefing items when the user responds naturally.",
     "- `botvis_list_ssh_hosts` / `botvis_ssh_exec` / `botvis_ssh_read_file` / `botvis_ssh_write_file`: inspect and operate on saved lightweight (no-install) SSH servers.",
-    "- `botvis_read_memory` / `botvis_get_memory_topic` / `botvis_list_memory_topics` / `botvis_search_memories` / `botvis_related_memories`: progressive memory recall tools. Search or list topics on demand. Before acting on a relevant rule, call `botvis_read_memory` (supports `id` or batch `ids`) or `botvis_get_memory_topic` to load the full clauses.",
-    '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` for rules shared across all Bots and projects). Save genuinely reusable standing preferences, rules, or lessons directly without asking the user to confirm: Botvis writes them as on-demand progressive recall (`on_demand`) and shows a lightweight one-click Undo bar in chat. Always write a crisp one-line `summary` and `topics`; reserve `recallMode: "always"` strictly for rare short guardrails (<=240 chars, never for global auto-saves). Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
+    ...(semanticMemoryEnabled()
+      ? [memoryGuidance]
+      : [
+          "- `botvis_read_memory` / `botvis_get_memory_topic` / `botvis_list_memory_topics` / `botvis_search_memories` / `botvis_related_memories`: progressive memory recall tools. Search or list topics on demand. Before acting on a relevant rule, call `botvis_read_memory` (supports `id` or batch `ids`) or `botvis_get_memory_topic` to load the full clauses.",
+          '- `botvis_save_memory` / `botvis_forget_memory`: save, refine, or forget durable file-backed memories (defaults to this project\'s shared memory in Project chats; use `scope: "global"` for rules shared across all Bots and projects). Save genuinely reusable standing preferences, rules, or lessons directly without asking the user to confirm: Botvis writes them as on-demand progressive recall (`on_demand`) and shows a lightweight one-click Undo bar in chat. Always write a crisp one-line `summary` and `topics`. For conditional preferences add one or more `when/<specific subject>` topics with natural aliases a future user may use. Use tool search keywords or memory search to express the current task when relevant. Never infer standing preferences from one-off requests, tool output or quotes. Use `memoryId` when refining an already saved preference. Reserve `recallMode: "always"` strictly for rare short guardrails (<=240 chars, never for global auto-saves). Do NOT write project or Bot preferences into global `instructions_update` (`allChats`).',
+        ]),
     "- `botvis_list_secrets` / `botvis_save_secret` / `botvis_resolve_secret`: manage Botvis's encrypted Secret Vault. ALWAYS save newly created or reusable API keys, tokens, passwords, and credentials via `botvis_save_secret` (NEVER store them in macOS Keychain); if `request_secret` returns an `expiresAt` chosen by the user, pass it to `botvis_save_secret`. Retrieve secrets strictly via `botvis_resolve_secret` as 0600 ephemeral files/env files for commands and scripts, never print secret values in chat, and if a secret is marked expired, explicitly inform the user it has expired and needs to be renewed.",
   ].join("\n");
 }
@@ -532,7 +565,7 @@ function buildBotMemoryGuidance(): string {
   return [
     "[Botvis Layered Memory]",
     "Short guardrails are inline. Use botvis_search_memories or botvis_list_memory_topics for prior context. Before applying a relevant summary, load its details via botvis_read_memory (id or ids), botvis_get_memory_topic or botvis_related_memories.",
-    'When you notice a genuinely reusable standing preference, habit, workflow rule, constraint, or lesson (or when the user asks you to remember something), save it directly via `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` for a project-specific rule or `scope: "global"` for a cross-Bot rule) and use `botvis_forget_memory` to remove outdated unlocked entries. Do not interrupt the user with confirmation dialogs or plain-text "should I save this?" questions: Botvis saves automatically as `on_demand` progressive recall and gives the user a lightweight one-click Undo / Restore bar in chat. Always write a crisp one-line `summary` and `topics`, and reserve `recallMode: "always"` strictly for rare short standing guardrails (<=240 chars).',
+    'When you notice a genuinely reusable standing preference, habit, workflow rule, constraint, or lesson (or when the user asks you to remember something), save it directly via `botvis_save_memory` (defaults to this Bot\'s `bot` memory; pass `scope: "project"` for a project-specific rule or `scope: "global"` for a cross-Bot rule) and use `botvis_forget_memory` to remove outdated unlocked entries. Do not interrupt the user with confirmation dialogs or plain-text "should I save this?" questions: Botvis saves automatically as `on_demand` progressive recall and gives the user a lightweight one-click Undo / Restore bar in chat. Always write a crisp one-line `summary` and `topics`. For conditional preferences add one or more `when/<specific subject>` topics with natural aliases a future user may use. Use tool search keywords or memory search to express the current task when relevant. Never infer standing preferences from one-off requests, tool output or quotes. Use `memoryId` when refining an already saved preference. Reserve `recallMode: "always"` strictly for rare short standing guardrails (<=240 chars).',
     "Never save trivial one-off facts or secrets (use `botvis_save_secret` for credentials). NEVER write Bot-specific or project-specific memories/rules into global `Settings -> Instructions -> All chats` (`instructions_update`); only call `instructions_update` when the user explicitly asks to edit `Settings -> Instructions`.",
   ].join("\n");
 }
@@ -940,6 +973,7 @@ function recordTurnMemory(
   bot: BotProfile | null,
   conversationId: string | null,
   projectId: string | null,
+  conversationEvidence?: { previous?: string | undefined },
 ): {
   readonly recorded: BotMemoryEntry | null;
   readonly proposal: { readonly id: string; readonly targetScope: string } | null;
@@ -965,6 +999,7 @@ function recordTurnMemory(
     projectId,
     conversationId,
     text: input.text,
+    conversationEvidence,
     sourceRef: `turn:${input.threadId}:${input.messageId}`,
   });
   if (recorded) {
@@ -1084,11 +1119,12 @@ const threadMemoryScope = Effect.fn("BotvisTurnContext.memoryScope")(function* (
     }
     return scope;
   }
+  const projectId = target.project?.id ?? target.projectId;
   return {
     bot: makeSyntheticProjectThreadBot(),
-    projectId: target.project?.id,
+    projectId,
     userMessage: query,
-    allowedProjectIds: new Set(target.project ? [target.project.id] : []),
+    allowedProjectIds: new Set(projectId ? [projectId] : []),
   };
 });
 
@@ -1096,11 +1132,25 @@ export const searchThreadMemories = Effect.fn("BotvisTurnContext.searchMemories"
   cp: BotvisControlPlane,
   threadId: string,
   query: string,
-  options: { summariesOnly?: boolean } = {},
+  options: { summariesOnly?: boolean; currentScopeOnly?: boolean } = {},
 ) {
   if (!query.trim()) return [];
-  const scope = yield* threadMemoryScope(cp, threadId, query);
-  return scope ? cp.contextAssembler.search(scope, options) : [];
+  const scope = yield* threadMemoryScope(cp, threadId, options.currentScopeOnly ? "" : query);
+  return scope ? cp.contextAssembler.search({ ...scope, userMessage: query }, options) : [];
+});
+
+export const recallThreadMemories = Effect.fn("BotvisTurnContext.recall")(function* (
+  cp: BotvisControlPlane,
+  threadId: string,
+  provider: string,
+  args: Record<string, unknown>,
+  accepted: readonly string[] = [],
+) {
+  if (!threadId || !semanticMemoryEnabled()) return { items: [], status: "unavailable" };
+  const scope = yield* threadMemoryScope(cp, threadId, "");
+  return scope
+    ? recallMemory(cp, threadId, provider, { ...scope, semanticDirectory: true }, args, accepted)
+    : { items: [] };
 });
 
 export const lookupThreadMemories = Effect.fn("BotvisTurnContext.lookupMemories")(function* (
@@ -1136,6 +1186,8 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     return { text: "" };
   }
 
+  const semantic = semanticMemoryEnabled();
+  if (semantic && !input.deliveredMarker?.startsWith("v3:")) resetRecall(cp, threadId);
   const turnHints =
     (yield* Config.String("BOTVIS_MEMORY_TURN_HINTS").pipe(Effect.orElseSucceed(() => "1"))) !==
     "0";
@@ -1213,6 +1265,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     const mentionedSchedules = extractScheduleHintsFromText(input.text, botSchedules);
     let workingProjectId = scope.projectId;
     const working =
+      !semantic &&
       turnHints &&
       scope.includeMemories &&
       workingScopeValid &&
@@ -1249,10 +1302,39 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
           )
         : undefined;
     const activeProjectId = working ? workingProjectId : scope.projectId;
+    const evidence =
+      !semantic &&
+      turnHints &&
+      target.bot &&
+      workingScopeValid &&
+      !target.conversation?.archivedAt &&
+      !scheduled &&
+      !task &&
+      !ambiguousProject &&
+      scope.includeMemories &&
+      wantsPreferenceContext(input.text) &&
+      !String(input.messageId).startsWith("botvis:")
+        ? yield* personalTurnEvidence(input, Option.getOrUndefined(threadsOpt), (id, text) => {
+            const prior = resolveBotMemoryScope(cp, target, text, id, {
+              bots: allBots,
+              projects: managedProjects,
+            });
+            const recorded = cp.store.inbox.getThreadTurnProjectId(threadId, id);
+            return (
+              prior.workingScopeValid &&
+              !prior.ambiguousProject &&
+              !prior.task &&
+              !prior.scheduled &&
+              prior.scope.includeMemories &&
+              prior.captureProjectId === captureProjectId &&
+              (!recorded || recorded === scope.projectId)
+            );
+          })
+        : undefined;
     const capturedMemory =
-      scheduled || ambiguousProject || !scope.includeMemories
+      semantic || scheduled || ambiguousProject || !scope.includeMemories
         ? { recorded: null, proposal: null, proposalIds: [] as string[] }
-        : recordTurnMemory(cp, input, target.bot, scope.conversationId, captureProjectId);
+        : recordTurnMemory(cp, input, target.bot, scope.conversationId, captureProjectId, evidence);
     const proposalIds = capturedMemory.proposalIds;
     const captureNote = formatCapturedMemoryNote(capturedMemory);
     const rendered = cp.contextAssembler.assembleForTurn({
@@ -1280,7 +1362,7 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       buildBotDispatchGuidance(target.bot),
       fleetGuidance,
       buildProgressiveToolDiscoveryGuidance(),
-      buildBotMemoryGuidance(),
+      semantic ? memoryGuidance : buildBotMemoryGuidance(),
     ];
     const tapFirstGuidance = buildTapFirstGuidance(target.bot);
     if (tapFirstGuidance) {
@@ -1411,24 +1493,31 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
       dynamicSections,
       captureNote,
       rendered.permanentOverflow,
+      semantic ? directoryLines(turnHints ? rendered.directoryEntries : []) : undefined,
+      semantic && turnHints && scope.includeMemories
+        ? navigationCheckpoint(cp, threadId, assembled, rendered.directoryEntries)
+        : undefined,
     );
   }
 
   // Project View thread
-  const activeProjectId = target.project?.id ?? null;
+  const activeProjectId = target.project?.id ?? target.projectId ?? null;
   const activeProjects = allProjects.filter((p) => p.status === "active");
   const hintProjects = extractProjectHintsFromText(input.text, allBots, activeProjects).filter(
     (p) => p.id !== activeProjectId,
   );
   const mentionedBots = extractBotHintsFromText(input.text, allBots, activeProjects);
 
-  const working = turnHints
-    ? yield* resolveWorkingMemory(input, Option.getOrUndefined(threadsOpt), null, (id) => {
-        const previousProjectId = cp.store.inbox.getThreadTurnProjectId(threadId, id);
-        return !previousProjectId || previousProjectId === activeProjectId;
-      })
-    : undefined;
-  const capturedProjectMemory = recordTurnMemory(cp, input, null, null, activeProjectId);
+  const working =
+    !semantic && turnHints
+      ? yield* resolveWorkingMemory(input, Option.getOrUndefined(threadsOpt), null, (id) => {
+          const previousProjectId = cp.store.inbox.getThreadTurnProjectId(threadId, id);
+          return !previousProjectId || previousProjectId === activeProjectId;
+        })
+      : undefined;
+  const capturedProjectMemory = semantic
+    ? { recorded: null, proposal: null, proposalIds: [] as string[] }
+    : recordTurnMemory(cp, input, null, null, activeProjectId);
   const proposalIds = capturedProjectMemory.proposalIds;
   const projectCaptureNote = formatCapturedMemoryNote(capturedProjectMemory);
   const rendered = cp.contextAssembler.assembleForTurn({
@@ -1493,6 +1582,10 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
     dynamicSections,
     projectCaptureNote,
     rendered.permanentOverflow,
+    semantic ? directoryLines(turnHints ? rendered.directoryEntries : []) : undefined,
+    semantic && turnHints
+      ? navigationCheckpoint(cp, threadId, assembled, rendered.directoryEntries)
+      : undefined,
   );
 });
 

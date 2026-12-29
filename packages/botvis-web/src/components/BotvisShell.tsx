@@ -122,11 +122,11 @@ export function BotvisShell({
             electron={isElectron}
             className="not-wco:[--workspace-topbar-height:48px] @container justify-between gap-2 border-b border-border bg-background"
           >
-            <div className="flex min-w-0 items-center gap-2.5 [-webkit-app-region:no-drag]">
+            <div className="flex min-w-0 flex-1 items-center gap-2 [-webkit-app-region:no-drag]">
               {section !== "hub" ? <WorkspaceBackButton onClick={goBack} /> : null}
               {leading}
               <BotvisBrandMark running={isRunning} size="sm" />
-              <h1 className="truncate text-[13px] font-semibold tracking-tight text-foreground">
+              <h1 className="min-w-0 truncate text-[13px] font-semibold tracking-tight text-foreground">
                 {title}
               </h1>
 
@@ -172,12 +172,12 @@ export function BotvisShell({
             </div>
 
             {center ? (
-              <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
+              <div className="hidden @4xl:flex shrink-0 items-center [-webkit-app-region:no-drag]">
                 {center}
               </div>
             ) : null}
 
-            <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
+            <div className="flex min-w-0 max-w-[58%] @md:max-w-none shrink-0 items-center gap-1.5 overflow-x-auto no-scrollbar [-webkit-app-region:no-drag]">
               {actions}
               <BotvisDocsHelpLink
                 topic={
@@ -223,12 +223,12 @@ export function BotvisShell({
                 <FlaskConicalIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
                 <span>{t("Verification Sandbox", "验证沙盒环境")}</span>
               </span>
-              <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium">
+              <span className="inline-flex items-center rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium">
                 {sandboxInfo.mode === "fresh"
                   ? t("Fresh", "全新模式")
                   : t("Persistent", "复用模式")}
               </span>
-              <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-800 dark:text-emerald-200">
+              <span className="inline-flex items-center rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-800 dark:text-emerald-200">
                 {sandboxInfo.assetHubPort
                   ? t(
                       `Data Hub Isolated · Port ${sandboxInfo.assetHubPort}`,
@@ -239,8 +239,8 @@ export function BotvisShell({
               <span
                 className={
                   sandboxInfo.inheritHostMcp
-                    ? "inline-flex items-center rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 text-[10.5px] font-medium text-sky-800 dark:text-sky-200"
-                    : "inline-flex items-center rounded-full border border-border bg-muted/70 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground"
+                    ? "inline-flex items-center rounded-md border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 text-[10.5px] font-medium text-sky-800 dark:text-sky-200"
+                    : "inline-flex items-center rounded-md border border-border bg-muted/70 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground"
                 }
               >
                 {sandboxInfo.inheritHostMcp
@@ -258,7 +258,7 @@ export function BotvisShell({
           className={
             flush
               ? "flex min-h-0 flex-1 flex-col overflow-hidden"
-              : "min-h-0 flex-1 overflow-y-auto px-5 py-5 scrollbar-gutter-both"
+              : "min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-6 scrollbar-gutter-both"
           }
         >
           {children}

@@ -5,6 +5,8 @@ import * as DateTime from "effect/DateTime";
 import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import {
   AUTO_BACKFILL_MAX_LOADS,
+  EMPTY_THREAD_HISTORY_META,
+  applyHistoryPageMeta,
   hasVisibleConversationAnchor,
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
@@ -623,5 +625,32 @@ describe("threadHistoryMerge", () => {
     expect(shouldAutoLoadEarlierHistory({ ...base, autoLoadCount: AUTO_BACKFILL_MAX_LOADS })).toBe(
       false,
     );
+  });
+
+  it("accumulates and deduplicates history performance metadata across pages", () => {
+    const perf1 = {
+      id: "run-1" as never,
+      ordinal: 1,
+      status: "completed" as const,
+      model: "gpt-6.3-astra",
+      requestedAt: NOW,
+      completedAt: NOW,
+      attempts: 1,
+      turns: [],
+    };
+    const perf2 = { ...perf1, id: "run-2" as never, ordinal: 2 };
+    const first = applyHistoryPageMeta(EMPTY_THREAD_HISTORY_META, {
+      nextCursor: "cursor-1",
+      hasMoreHistory: true,
+      performance: [perf2],
+    });
+    const second = applyHistoryPageMeta(first, {
+      nextCursor: null,
+      hasMoreHistory: false,
+      performance: [perf1, perf2],
+    });
+    expect(second.performance?.map((entry) => entry.id)).toEqual(["run-2", "run-1"]);
+    expect(second.hasMoreHistory).toBe(false);
+    expect(second.expanded).toBe(true);
   });
 });

@@ -55,7 +55,6 @@ import {
   useSidebarViewUnreadCounts,
 } from "~/sidebarViewMode/sidebarViewMode";
 import { openSessionCenter } from "../components/sessionCenterStore.ts";
-import { Empty, EmptyHeader, EmptyDescription, EmptyMedia } from "~/components/ui/empty";
 import { Checkbox } from "~/components/ui/checkbox";
 import {
   Dialog,
@@ -1123,7 +1122,7 @@ export function BotvisSchedulesContent({
   }, [botId, bots, t]);
 
   const headerActions = (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex items-center gap-1.5">
       <Button
         size="xs"
         variant="outline"
@@ -1144,15 +1143,15 @@ export function BotvisSchedulesContent({
         }}
       >
         <HistoryIcon className="size-3.5" />
-        <span>{t("Execution Records", "执行记录")}</span>
+        <span className="hidden sm:inline">{t("Execution Records", "执行记录")}</span>
         {taskViewBadge ? (
           <span
             className={
               taskViewBadge.tone === "pending_approval"
-                ? "inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warning-surface px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-warning-foreground"
+                ? "inline-flex h-4 min-w-4 items-center justify-center rounded-md bg-warning-surface px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-warning-foreground"
                 : taskViewBadge.tone === "running"
-                  ? "inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-500/15 px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-sky-700 dark:text-sky-300"
-                  : "inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-success/15 px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-success-foreground"
+                  ? "inline-flex h-4 min-w-4 items-center justify-center rounded-md bg-sky-500/15 px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-sky-700 dark:text-sky-300"
+                  : "inline-flex h-4 min-w-4 items-center justify-center rounded-md bg-success/15 px-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-success-foreground"
             }
           >
             {taskViewBadge.text}
@@ -1173,7 +1172,7 @@ export function BotvisSchedulesContent({
           }
         >
           <PlusIcon className="size-3.5" />
-          {t("New webhook", "新建 Webhook")}
+          <span className="hidden md:inline">{t("New webhook", "新建 Webhook")}</span>
         </Button>
       ) : null}
       <Button
@@ -2066,19 +2065,41 @@ export function BotvisSchedulesContent({
           className="min-h-0 min-w-0 bg-background text-xs lg:overflow-y-auto lg:overscroll-y-contain"
         >
           {!selectedSchedule && !selectedHostTask ? (
-            <Empty className="h-full">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <CalendarClockIcon aria-hidden="true" />
-                </EmptyMedia>
-                <EmptyDescription>
+            <div className="flex h-full min-h-[240px] flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+              <CalendarClockIcon aria-hidden="true" className="size-7 text-muted-foreground/60" />
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  {totalScheduleCount === 0
+                    ? t("No schedule selected", "尚未创建定时任务")
+                    : t("Select a schedule", "选择一个定时任务")}
+                </p>
+                <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
                   {t(
-                    "Select a schedule to inspect its policy and occurrence history.",
-                    "选择一个定时任务以查看策略详情与历史执行记录。",
+                    "Inspect its schedule policy, target executor, and execution history.",
+                    "查看执行策略、模型配置与历史运行记录。",
                   )}
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
+                </p>
+              </div>
+              {totalScheduleCount === 0 ? (
+                <Button
+                  size="xs"
+                  onClick={() => {
+                    if (activeEnvironmentId) {
+                      setEditorDialog({
+                        kind: "bot",
+                        environmentId: activeEnvironmentId,
+                        schedule: null,
+                      });
+                    } else {
+                      setShowCreate(true);
+                    }
+                  }}
+                >
+                  <PlusIcon className="size-3.5" />
+                  <span>{t("New Schedule", "新建定时任务")}</span>
+                </Button>
+              ) : null}
+            </div>
           ) : selectedHostTask ? (
             <div className="flex flex-col">
               <div className="space-y-2.5 border-b border-border p-4">

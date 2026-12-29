@@ -698,13 +698,13 @@ export default function BotvisDeveloperCenterView() {
       actions={
         <Button size="xs" variant="outline" onClick={() => void refreshData()} disabled={loading}>
           <RefreshCwIcon className={loading ? "size-3.5 animate-spin" : "size-3.5"} />
-          <span>{t("Refresh", "刷新")}</span>
+          <span className="hidden sm:inline">{t("Refresh", "刷新")}</span>
         </Button>
       }
     >
       <div className="mx-auto max-w-6xl space-y-5" data-testid="developer-center-view">
         {/* Filter & Coverage Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted/35 px-3 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <select
               aria-label={t("Select app", "选择应用")}

@@ -1,9 +1,15 @@
 // @effect-diagnostics globalDate:off
+import { resolveMemoryRecallMode } from "@botvis/contracts";
 import { memoryBrief } from "@botvis/contracts/memory-topics";
 import type { GovernanceStore } from "./governance-store.ts";
 import { memoryRelevance } from "@botvis/contracts/memory-relevance";
 import { rankedMemories, memoryEntries, type RankedMemory } from "./memory-recall.ts";
-import { sameVisibleRevision, webCreateRequested } from "./memory-trigger.ts";
+import {
+  sameVisibleRevision,
+  memoryIntent,
+  memoryConditions,
+  conditionMatches,
+} from "./memory-trigger.ts";
 import { memoryGraph } from "./memory-graph.ts";
 import { MAX_INLINE_ALWAYS_CHARS } from "./memory-organizer.ts";
 import { lookupMemories, type MemoryLookup } from "./memory-directory.ts";
@@ -167,11 +173,40 @@ function formatMatchHint(matchReason: string | null): string {
   return "";
 }
 
+function nearbyTopics(
+  context: Parameters<typeof memoryEntries>[0],
+  query: string,
+  projectId?: string | null,
+) {
+  const relevance = memoryRelevance(query, "automatic");
+  const topics = new Map<string, { count: number; score: number }>();
+  for (const entry of memoryEntries(context)) {
+    if ("sourceProjectName" in entry || (entry.projectId && entry.projectId !== projectId))
+      continue;
+    for (const label of memoryConditions(entry.topics)) {
+      if (!/^[\p{L}\p{N} _-]+$/u.test(label)) continue;
+      const score = conditionMatches(query, label) ? 1 : relevance(label);
+      if (score < 0.25) continue;
+      topics.set(label, { score, count: (topics.get(label)?.count ?? 0) + 1 });
+    }
+  }
+  if (!topics.size || (topics.size === 1 && [...topics.values()][0]?.score === 1)) return "";
+  let line = "[Memory topics · index only]";
+  for (const [label, { count }] of [...topics]
+    .sort((a, b) => b[1].score - a[1].score || b[1].count - a[1].count || a[0].localeCompare(b[0]))
+    .slice(0, 6)) {
+    const part = " when/" + label + " (" + count + ")";
+    if (line.length + part.length <= 160) line += part;
+  }
+  return line;
+}
+
 function renderContext(
   context: AssembledBotContext,
   ranked: readonly RankedMemory[],
   maxChars: number,
   preserveLocked = false,
+  topicMap = "",
 ) {
   const permanent: string[] = [];
   const dynamic: string[] = [];
@@ -299,6 +334,9 @@ function renderContext(
     included.set(item.entry.id, item.reason);
   }
 
+  if (topicMap && topicMap.length + 2 <= Math.min(remaining, relevantBudget))
+    add(dynamic, topicMap);
+
   let highlightBudget = Math.min(600, Math.max(0, remaining));
   for (const h of context.ontologyHighlights) {
     const desc = h.summary && h.summary !== h.entityName ? ": " + h.summary.slice(0, 120) : "";
@@ -356,6 +394,7 @@ export interface AssembleContextInput {
   readonly allowedProjectIds?: ReadonlySet<string> | undefined;
   readonly includeMemories?: boolean | undefined;
   readonly includeSkills?: boolean | undefined;
+  readonly semanticDirectory?: boolean | undefined;
   readonly turnHints?: boolean | undefined;
 }
 
@@ -374,14 +413,19 @@ export class BotContextAssembler {
     this.ontology = ontology ?? null;
   }
 
-  private candidates(input: AssembleContextInput, summariesOnly = false, browse = false) {
+  private candidates(
+    input: AssembleContextInput,
+    summariesOnly = false,
+    browse = false,
+    ids?: readonly string[],
+  ) {
     const includeMemories = input.includeMemories ?? true;
     const inheritGlobal = input.bot.memoryPolicy?.inheritGlobalMemory !== false;
     const shareProject = input.bot.memoryPolicy?.shareProjectMemory !== false;
 
     const list = (query: Parameters<GovernanceStore["listBotMemories"]>[0]) =>
       this.governance
-        .listBotMemories({ ...query, status: "active", summariesOnly })
+        .listBotMemories({ ...query, status: "active", summariesOnly, ids })
         .filter(
           (entry) =>
             !entry.projectId ||
@@ -431,7 +475,12 @@ export class BotContextAssembler {
       ...conversationMemories,
       ...taskMemories,
     ];
-    const graph = memoryGraph(this.ontology, input, scoped, browse);
+    const graph = memoryGraph(
+      input.semanticDirectory ? null : this.ontology,
+      input,
+      scoped,
+      browse,
+    );
     const relatedProjectMemories: RelatedProjectMemoryEntry[] = [];
     const ontologyHighlights: OntologyContextHighlight[] = [];
     const seenProjects = new Set([input.projectId]);
@@ -479,15 +528,40 @@ export class BotContextAssembler {
     };
   }
 
+  private visibleDirectory(entries: BotMemoryEntry[], input: AssembleContextInput) {
+    return entries.filter(
+      (entry) =>
+        resolveMemoryRecallMode(entry) !== "always" &&
+        (!entry.projectId || entry.projectId === input.projectId),
+    );
+  }
+
+  directory(input: AssembleContextInput, ids?: readonly string[]) {
+    return this.visibleDirectory(
+      memoryEntries(this.candidates({ ...input, semanticDirectory: true }, true, false, ids)),
+      input,
+    );
+  }
+
   lookup(input: AssembleContextInput, request: MemoryLookup) {
+    // Graph traversal needs the complete candidate set. A semantic ID read only
+    // needs the requested rows, still subject to every existing scope filter.
+    const requestedIds =
+      request.kind === "read"
+        ? request.ids?.length
+          ? request.ids
+          : request.id
+            ? [request.id]
+            : []
+        : undefined;
     const candidates = this.candidates(
       input,
       true,
       request.kind === "topic" || request.kind === "related",
+      input.semanticDirectory ? requestedIds : undefined,
     );
     const entries = memoryEntries(candidates);
-    if (request.kind === "read") {
-      const requestedIds = request.ids?.length ? request.ids : request.id ? [request.id] : [];
+    if (requestedIds) {
       const visible = new Map(entries.map((m) => [m.id, m]));
       const details: BotMemoryEntry[] = [];
       for (const memoryId of requestedIds) {
@@ -518,19 +592,28 @@ export class BotContextAssembler {
   }
 
   assembleForTurn(input: AssembleContextInput) {
-    const candidates = this.candidates(input, input.userMessage !== undefined);
-    const relevance = memoryRelevance(input.userMessage ?? "", "automatic");
+    const semantic = input.semanticDirectory ?? process.env.BOTVIS_MEMORY_V3 === "1";
+    const candidates = this.candidates(
+      { ...input, semanticDirectory: semantic },
+      input.userMessage !== undefined,
+    );
+    const relevance = semantic ? () => 0 : memoryRelevance(input.userMessage ?? "", "automatic");
     const enabled =
+      !semantic &&
       input.userMessage !== undefined &&
       input.includeMemories !== false &&
       (input.turnHints ?? process.env.BOTVIS_MEMORY_TURN_HINTS !== "0");
-    const webCreate = enabled && webCreateRequested(input.userMessage ?? "");
-    const suggestions = rankedMemories(candidates, relevance, {
-      ...(enabled ? { turn: { webCreate, projectId: input.projectId } } : {}),
-      graph: candidates.graph,
-      query: input.userMessage,
-    });
-    const loaded = webCreate ? loadTurnClauses(suggestions, this.governance) : null;
+    const intent = enabled && memoryIntent(input.userMessage ?? "");
+    const suggestions = semantic
+      ? rankedMemories(candidates, relevance, { standingOnly: true })
+      : rankedMemories(candidates, relevance, {
+          ...(intent ? { turn: { intent, projectId: input.projectId } } : {}),
+          graph: candidates.graph,
+          query: input.userMessage,
+        });
+    const loaded = suggestions.some((item) => item.trigger)
+      ? loadTurnClauses(suggestions, this.governance)
+      : null;
     const ranked = loaded?.items ?? suggestions;
     const matching = new Set(ranked.map(({ entry }) => entry.id));
     const matched = (m: BotMemoryEntry) => matching.has(m.id);
@@ -631,7 +714,9 @@ export class BotContextAssembler {
         if (skillVals.length === 0) continue;
 
         // Check Guardrails / Tier 2 / Tier 3: Global Memory vs Skill
-        for (const mem of globalMemories) {
+        for (const mem of input.userMessage === undefined
+          ? candidates.globalMemories
+          : globalMemories) {
           const text = memoryText(mem);
           const memVals = extractDomainValues(text, domain);
           if (!isConflictingPair(memVals, skillVals)) continue;
@@ -781,7 +866,7 @@ export class BotContextAssembler {
         }
 
         // Check Tier 2 / Tier 3: Bot Memory vs Skill
-        for (const mem of botMemories) {
+        for (const mem of input.userMessage === undefined ? candidates.botMemories : botMemories) {
           const text = memoryText(mem);
           const memVals = extractDomainValues(text, domain);
           if (!isConflictingPair(memVals, skillVals)) continue;
@@ -856,7 +941,13 @@ export class BotContextAssembler {
       blockedByHighRiskConflict: conflicts.some((c) => c.blocking),
     };
 
-    const rendered = renderContext(assembled, ranked, input.maxChars ?? 6000, true);
+    // A compact directory of nearby topics gives the model a route to detail without
+    // treating a partial subject match as an instruction. Never enumerate graph neighbours.
+    const topicMap =
+      intent && !loaded?.stale && intent.actionable
+        ? nearbyTopics(candidates, intent.text, input.projectId)
+        : "";
+    const rendered = renderContext(assembled, ranked, input.maxChars ?? 6000, true, topicMap);
     const sent = (memory: BotMemoryEntry) => {
       const reason = rendered.included.get(memory.id);
       if (!reason) return false;
@@ -874,10 +965,11 @@ export class BotContextAssembler {
     assembled.ontologyHighlights = rendered.highlights;
     if (rendered.text) assembled.renderedContextPrompt = rendered.text;
     return {
+      directoryEntries: semantic ? this.visibleDirectory(memoryEntries(candidates), input) : [],
       context: assembled,
       triggerDiagnostics: {
         enabled,
-        intent: webCreate ? "web.create" : null,
+        intent: loaded ? "intent" : null,
         matched: loaded?.matched ?? 0,
         clauses: rendered.clauses.size,
         summaries: rendered.triggerSummaries,

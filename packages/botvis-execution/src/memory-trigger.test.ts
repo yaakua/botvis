@@ -56,7 +56,7 @@ it("delivers full visible web preferences on the first turn even without shared 
     const turn = f.turn(message);
     expect(turn.dynamicText).toContain(f.rule.content);
     expect(turn.context.botMemories).toMatchObject([
-      { id: f.memory.id, content: f.rule.content, recallReason: "clause:web.create" },
+      { id: f.memory.id, content: f.rule.content, recallReason: "clause:intent" },
     ]);
     expect(turn.dynamicText).toContain(legacy.content);
     expect(turn.dynamicText).toContain(autoSummary.content);
@@ -184,7 +184,7 @@ it("uses legacy recall when disabled and degrades a failed detail read to a summ
   expect(turn.dynamicText).toContain(f.rule.summary);
   expect(turn.context.botMemories[0]?.recallReason).not.toMatch(/^clause:/);
   expect(turn.triggerDiagnostics).toMatchObject({
-    intent: "web.create",
+    intent: "intent",
     matched: 1,
     clauses: 0,
     summaries: 1,
@@ -225,4 +225,46 @@ it("keeps unrelated web operations and mobile preferences on legacy recall", () 
   });
   expect(f.turn("做网站").triggerDiagnostics.matched).toBe(1);
   expect(f.turn("部署一下").dynamicText).toContain(deployment.id);
+});
+
+it("uses arbitrary applicability aliases and keeps conditional rules out of unrelated contexts", () => {
+  using f = fixture();
+  const memory = f.store.governance.saveBotMemory({
+    ...f.rule,
+    topics: ["when/篆刻边款", "when/seal inscription"],
+    summary: "排版习惯",
+    content: "落款末尾空两格。",
+  });
+  for (const query of ["帮我准备篆刻边款", "Prepare a seal inscription"]) {
+    const turn = f.turn(query);
+    expect(turn.dynamicText).toContain(memory.content);
+    expect(turn.triggerDiagnostics.clauses).toBe(1);
+  }
+  for (const query of [
+    "不要做篆刻边款",
+    "帮我准备落款末尾",
+    "解释一下篆刻边款是什么",
+    "prepare a seal",
+  ]) {
+    expect(f.turn(query).dynamicText).not.toContain(memory.id);
+  }
+});
+
+it("maps nearby user-defined subjects without injecting unmatched bodies or hidden topics", () => {
+  using f = fixture();
+  for (const name of ["海岸观测手册", "海岸观测图表", "海岸观测私有"]) {
+    f.store.governance.saveBotMemory({
+      ...f.rule,
+      botId: name.endsWith("私有") ? "other" : "B",
+      topics: ["when/" + name],
+      summary: "Note",
+      content: "restricted " + name,
+    });
+  }
+  const partial = f.turn("制作海岸观测记录");
+  expect(partial.dynamicText).toContain("when/海岸观测手册 (1)");
+  expect(partial.dynamicText).toContain("when/海岸观测图表 (1)");
+  expect(partial.dynamicText).not.toMatch(/私有|restricted/u);
+  expect(partial.dynamicText.length).toBeLessThanOrEqual(160);
+  expect(f.turn("你好").dynamicText).toBe("");
 });

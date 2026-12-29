@@ -8,6 +8,7 @@ import {
   type ProjectInstance,
 } from "@botvis/contracts";
 import {
+  containsPlaintextSecret,
   MAX_INLINE_ALWAYS_CHARS,
   normalizedMemoryText,
   PlaintextSecretError,
@@ -18,6 +19,8 @@ export interface MemoryToolCaller {
   readonly threadId: string | null;
   readonly botId: string | null;
   readonly conversationId: string | null;
+  readonly userSources?: ReadonlyArray<{ id: string; text: string }> | undefined;
+  readonly secretInActiveTurn?: boolean | undefined;
   readonly parentTaskId: string | null;
   readonly projectId: string | null;
   readonly isProjectThread: boolean;
@@ -106,6 +109,12 @@ function assertWritableMemoryOwnership(
     return;
   }
   if (bot) {
+    if (
+      existing.scope === "conversation" &&
+      (!caller.conversationId || existing.conversationId !== caller.conversationId)
+    ) {
+      throw new Error("Memory is outside this conversation.");
+    }
     if (existing.scope === "bot" || existing.scope === "conversation") {
       if (existing.botId !== bot.id) {
         throw new Error(`Memory "${existing.id}" does not belong to this Bot.`);
@@ -151,7 +160,17 @@ export function saveBotvisMemory(
   caller: MemoryToolCaller,
   args: BotvisSaveMemoryArgs,
 ) {
-  const content = args.content.trim();
+  let content = args.content.trim();
+  if (process.env.BOTVIS_MEMORY_V3 === "1") {
+    // Remove only a standalone trailing housekeeping sentence. Preserve qualifiers
+    // and verify the remaining excerpts against the original messages below.
+    content = content
+      .replace(
+        /([。！？.!?])\s*(?:只保留这条新规则|请记住这项偏好|请记住这条规则|请简短确认|请记住这项偏好，简短确认)[。！!]?$/u,
+        "$1",
+      )
+      .trim();
+  }
   if (!content) {
     throw new Error("Field 'content' is required and cannot be empty.");
   }
@@ -165,7 +184,59 @@ export function saveBotvisMemory(
     args.recallMode && VALID_RECALL_MODES.has(args.recallMode) ? args.recallMode : undefined;
   const topics = normalizeTopics(args.topics);
   const bot = caller.botId ? cp.store.getBot(caller.botId) : null;
-  const sourceRef = `mcp:chat:${caller.threadId ?? caller.conversationId ?? "unknown"}`;
+  let sourceRef = `mcp:chat:${caller.threadId ?? caller.conversationId ?? "unknown"}`;
+
+  if (containsPlaintextSecret(content) || caller.secretInActiveTurn) {
+    throw new Error(
+      "Rejected memory write: plaintext secret detected in this turn. Store credentials only via botvis_save_secret and do not retry botvis_save_memory for this turn.",
+    );
+  }
+
+  if (process.env.BOTVIS_MEMORY_V3 === "1") {
+    if (
+      caller.parentTaskId ||
+      caller.conversationId?.startsWith("conv_sched_") ||
+      bot?.memoryPolicy?.autoRecordRoutineFacts === false
+    )
+      throw new Error("Automatic memory writes disabled for this context.");
+    const sources = caller.userSources ?? [];
+    if (sources.length === 0) {
+      throw new Error(
+        "No eligible personal user message in this turn can be saved to memory. Do not retry botvis_save_memory.",
+      );
+    }
+    // Match from the latest turn so a repeated confirmation cannot bind to an older message.
+    const ids = new Set<string>();
+    let index = sources.length - 1;
+    let end = sources[index]?.text.length ?? 0;
+    for (const quote of content
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .reverse()) {
+      while (index >= 0) {
+        const position = sources[index]!.text.slice(0, end).lastIndexOf(quote);
+        if (position >= 0) {
+          ids.add(sources[index]!.id);
+          end = position;
+          break;
+        }
+        index--;
+        end = sources[index]?.text.length ?? 0;
+      }
+      if (index < 0)
+        throw new Error(
+          "Use only exact user excerpts, one per line, in chronological order. Include the current confirmation.",
+        );
+    }
+    if (!ids.has(sources.at(-1)?.id ?? ""))
+      throw new Error("Include the current user's exact confirmation.");
+    if (!summary || !topics?.length)
+      throw new Error(
+        'Provide summary (short English text) and topics (array of English paths, e.g. ["Design/Labels"]).',
+      );
+    sourceRef += "#" + [...ids].reverse().map(encodeURIComponent).join(",");
+  }
 
   // Prevent AI agents from bloating always-loaded context with long procedures or checklists.
   // Default ("auto") and global AI writes always use on_demand progressive recall; fold oversized explicit "always" writes too.
@@ -202,6 +273,8 @@ export function saveBotvisMemory(
       throw new Error(`Memory "${memoryId}" not found.`);
     }
     assertWritableMemoryOwnership(cp, caller, bot, existing, "edit");
+    if (existing.status && existing.status !== "active")
+      throw new Error("Cannot edit an inactive memory.");
     const { mode: updateRecallMode, foldedNote } = resolveBotWriteRecallMode(
       existing.scope,
       existing.recallMode,
@@ -404,6 +477,9 @@ export function forgetBotvisMemory(
   if (!existing) {
     throw new Error(`Memory "${memoryId}" not found.`);
   }
+  const bot = caller.botId ? cp.store.getBot(caller.botId) : null;
+  assertWritableMemoryOwnership(cp, caller, bot, existing, "forget");
+
   if (existing.status === "forgotten") {
     return {
       status: "already_forgotten" as const,
@@ -411,9 +487,6 @@ export function forgetBotvisMemory(
       scope: existing.scope,
     };
   }
-  const bot = caller.botId ? cp.store.getBot(caller.botId) : null;
-  assertWritableMemoryOwnership(cp, caller, bot, existing, "forget");
-
   const updated = cp.store.governance.updateBotMemory(
     existing.id,
     { status: "forgotten" },

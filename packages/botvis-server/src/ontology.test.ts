@@ -264,7 +264,7 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     expect(botBPreview.status).toBe(200);
     const previewCtx = botBPreview.json.context as AssembledBotContext;
     expect(previewCtx.globalMemories.some((m) => m.id === acceptedMemory.id)).toBe(false);
-    expect(previewCtx.renderedContextPrompt).toContain("统一用中文");
+    expect(previewCtx.renderedContextPrompt ?? "").not.toContain("统一用中文");
 
     const botBMatchedPreview = await api(
       fillRoute(BOTVIS_HTTP_ROUTES.botContextPreview, { botId: botB.id }),
@@ -276,6 +276,7 @@ describe("Cross-Bot Shared Memory & Ontology API", () => {
     expect(botBMatchedPreview.status).toBe(200);
     const matchedCtx = botBMatchedPreview.json.context as AssembledBotContext;
     expect(matchedCtx.globalMemories.some((m) => m.id === acceptedMemory.id)).toBe(true);
+    expect(matchedCtx.renderedContextPrompt).toContain("统一用中文");
   });
 
   it("shares project-scoped memories across bots and supports promote, patch, and delete by memoryId", async () => {

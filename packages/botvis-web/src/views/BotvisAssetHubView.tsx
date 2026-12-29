@@ -1433,21 +1433,23 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
           ) : null}
 
           {/* KPI Summary Strip */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-border/80 bg-card lg:grid-cols-4 lg:divide-x lg:divide-border/70">
             <button
               type="button"
               onClick={() => setActiveTab("staging")}
-              className="workspace-card cursor-pointer p-3.5 text-left transition-colors hover:border-amber-500/45"
+              className="cursor-pointer border-r border-b border-border/70 p-3 text-left transition-colors hover:bg-muted/35 lg:border-r-0 lg:border-b-0 lg:p-3.5"
             >
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 {t("Pending Archive", "待归档（临时）")}
               </div>
-              <div className="mt-1 flex items-baseline justify-between">
-                <span className="text-xl font-semibold tabular-nums">{stagingCount}</span>
-                <span className="text-[11px] text-amber-600 dark:text-amber-400">
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-xl font-semibold tabular-nums text-foreground">
+                  {stagingCount}
+                </span>
+                <span className="truncate text-[11px] text-amber-600 dark:text-amber-400">
                   {t(
                     `${status.stagingRetentionDays}d retention`,
-                    `默认保留 ${status.stagingRetentionDays} 天`,
+                    `保留 ${status.stagingRetentionDays} 天`,
                   )}
                 </span>
               </div>
@@ -1455,14 +1457,14 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
             <button
               type="button"
               onClick={() => setActiveTab("assets")}
-              className="workspace-card cursor-pointer p-3.5 text-left transition-colors hover:border-primary/40"
+              className="cursor-pointer border-b border-border/70 p-3 text-left transition-colors hover:bg-muted/35 lg:border-b-0 lg:p-3.5"
             >
-              <div className="text-[11px] text-muted-foreground">
-                {t("Saved Assets", "正式资产")}
-              </div>
-              <div className="mt-1 flex items-baseline justify-between">
-                <span className="text-xl font-semibold tabular-nums">{assets.length}</span>
-                <span className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">{t("Saved Assets", "正式资产")}</div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-xl font-semibold tabular-nums text-foreground">
+                  {assets.length}
+                </span>
+                <span className="truncate font-mono text-[11px] tabular-nums text-muted-foreground">
                   {formatBytes(status.stats?.totalMediaBytes ?? 0)}
                 </span>
               </div>
@@ -1470,31 +1472,31 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
             <button
               type="button"
               onClick={() => setActiveTab("packages")}
-              className="workspace-card cursor-pointer p-3.5 text-left transition-colors hover:border-primary/40"
+              className="cursor-pointer border-r border-border/70 p-3 text-left transition-colors hover:bg-muted/35 lg:border-r-0 lg:p-3.5"
             >
-              <div className="text-[11px] text-muted-foreground">
-                {t("Content Packages", "内容包")}
-              </div>
-              <div className="mt-1 flex items-baseline justify-between">
-                <span className="text-xl font-semibold tabular-nums">{packages.length}</span>
-                <span className="text-[11px] text-muted-foreground">
+              <div className="text-xs text-muted-foreground">{t("Content Packages", "内容包")}</div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-xl font-semibold tabular-nums text-foreground">
+                  {packages.length}
+                </span>
+                <span className="truncate text-[11px] tabular-nums text-muted-foreground">
                   {packages.filter((p) => p.status === "approved").length} {t("ready", "待发")} ·{" "}
                   {packages.filter((p) => p.status === "published").length} {t("published", "已发")}
                 </span>
               </div>
             </button>
-            <div className="workspace-card p-3.5">
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                <span>{t("Extension API", "插件 API")}</span>
+            <div className="min-w-0 p-3 lg:p-3.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="truncate">{t("Extension API", "插件 API")}</span>
                 <Badge
                   variant={status.serverListening ? "default" : "secondary"}
-                  className="text-[10px]"
+                  className="shrink-0 text-[10px]"
                 >
                   {status.serverListening ? t("Live", "运行中") : t("Standby", "待机")}
                 </Badge>
               </div>
-              <div className="mt-1 flex items-center justify-between gap-2">
-                <code className="truncate font-mono text-xs text-foreground">
+              <div className="mt-1 flex min-w-0 items-center justify-between gap-1.5">
+                <code className="min-w-0 truncate font-mono text-[11px] text-foreground">
                   {status.localApiUrl}
                 </code>
                 <CopyButton value={status.localApiUrl} />
@@ -1526,7 +1528,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                   <span>{label}</span>
                   {count !== null && count > 0 ? (
                     <span
-                      className={`ml-0.5 rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                      className={`ml-0.5 rounded-md px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
                         id === "staging"
                           ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
                           : "bg-muted text-muted-foreground"

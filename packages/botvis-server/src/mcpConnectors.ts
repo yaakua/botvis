@@ -1990,6 +1990,7 @@ export function buildMcpConnectorsInventory(
       "botvis_swarm",
       "botvis_dispatch_bot_task",
       "botvis_dispatch_project_task",
+      "botvis_recall_memory",
       "botvis_read_memory",
       "botvis_save_memory",
       "botvis_list_secrets",

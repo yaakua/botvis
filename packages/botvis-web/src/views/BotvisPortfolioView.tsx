@@ -517,11 +517,12 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
         }}
       >
         <FolderPlusIcon className="size-3.5" />
-        {t("Add Root Directory", "添加根目录")}
+        <span className="sm:hidden">{t("Add Root", "添加目录")}</span>
+        <span className="hidden sm:inline">{t("Add Root Directory", "添加根目录")}</span>
       </Button>
       <Button size="xs" variant="ghost" disabled={loading} onClick={() => void loadPortfolio()}>
         <RefreshCwIcon className="size-3.5" />
-        {t("Refresh", "刷新")}
+        <span className="hidden sm:inline">{t("Refresh", "刷新")}</span>
       </Button>
     </div>
   );
@@ -764,8 +765,8 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
         </div>
 
         {activeTab === "confirmed" ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="w-44">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="w-full sm:w-44">
               <Input
                 size="compact"
                 type="search"
@@ -774,7 +775,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                 placeholder={t("Search name, path, alias...", "搜索名称、路径、别名...")}
               />
             </div>
-            <div className="w-32">
+            <div className="w-36 sm:w-32">
               <Input
                 size="compact"
                 value={tagFilter}
@@ -782,7 +783,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                 placeholder={t("Filter tag...", "筛选标签...")}
               />
             </div>
-            <div className="w-32">
+            <div className="w-36">
               <Select
                 value={kindFilter || ALL_SENTINEL}
                 onValueChange={(value) => {
@@ -806,7 +807,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                 </SelectPopup>
               </Select>
             </div>
-            <div className="w-32">
+            <div className="w-36">
               <Select
                 value={statusFilter || ALL_SENTINEL}
                 onValueChange={(value) => {
@@ -1017,7 +1018,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
           {/* Left Pane: High-Density Project List */}
           <section
             aria-label={t("Confirmed projects list", "已确认项目列表")}
-            className="border-b border-border lg:border-r lg:border-b-0"
+            className="min-w-0 border-b border-border lg:border-r lg:border-b-0"
           >
             {filteredProjects.length === 0 ? (
               <div className="px-4 py-14 text-center text-xs text-muted-foreground">
@@ -1076,8 +1077,8 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pl-6 font-mono text-[11px] text-muted-foreground">
-                        <span className="min-w-0 truncate">{project.realPath}</span>
+                      <div className="flex min-w-0 items-center justify-between gap-2 pl-6 font-mono text-[11px] text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate">{project.realPath}</span>
                         {project.defaultBranch ? (
                           <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px]">
                             <GitBranchIcon className="size-3 opacity-70" />
@@ -1143,8 +1144,10 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                         <HealthStatusBadge status={projectDetail.project.healthStatus} />
                         <ProjectStatusBadge status={projectDetail.project.status} />
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-muted-foreground">
-                        <span className="truncate">{projectDetail.project.realPath}</span>
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                        <span className="max-w-full min-w-0 truncate">
+                          {projectDetail.project.realPath}
+                        </span>
                         {projectDetail.project.defaultBranch ? (
                           <span className="inline-flex items-center gap-1 text-foreground/80">
                             <GitBranchIcon className="size-3" />
@@ -1254,7 +1257,7 @@ export function BotvisPortfolioContent({ embedded = true }: { readonly embedded?
                   </div>
 
                   {/* Separated User vs Auto Tags */}
-                  <div className="grid gap-3 rounded-md border border-border bg-card p-2.5 sm:grid-cols-2">
+                  <div className="grid gap-3 rounded-lg bg-muted/30 p-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-medium text-foreground">
                         {t("User Tags (Protected)", "自定义标签（受保护）")}

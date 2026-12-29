@@ -68,9 +68,9 @@ export function shouldShowManagedSystemQuickEntry(
 
 export function resolveDefaultBotWelcomeIntro(locale: BotvisLocale): string {
   if (locale === "zh") {
-    return "你好，我是你的个人总控助手 Botvis。直接告诉我你想做什么，无论是配置专属智能体、搭建业务系统或智能客服，还是自动处理日常工作，我都能一步步帮你落地。";
+    return "让 Botvis 帮你配置专属智能体、搭建系统，或自动处理日常任务。";
   }
-  return "Hi, I am Botvis, your personal AI assistant. Tell me what you want to get done: configure a specialist Bot, build a business system or support assistant, or automate everyday work, and I will help you step by step.";
+  return "Tell Botvis what you need, or start with a specialist Bot, a business system, or an automated task.";
 }
 
 export interface BuildDefaultBotGuidedEntriesInput {
@@ -96,8 +96,8 @@ export function buildDefaultBotGuidedEntries(
     id: "sign-in-platform",
     title: isZh ? "登录 Botvis 平台" : "Sign in to Botvis",
     description: isZh
-      ? "登录账号领取免费体验积分，免配环境直接使用 AI 模型、生图生视频与 AI 应用商店"
-      : "Sign in to claim free starter credits and unlock built-in AI models, media tools, and AI Apps",
+      ? "领取体验积分，直接使用 AI 模型、图像和视频工具"
+      : "Claim starter credits for AI models, image and video tools.",
     badge: isZh ? "推荐" : "Recommended",
     highlight: true,
     action: { kind: "open-login" },
@@ -107,8 +107,8 @@ export function buildDefaultBotGuidedEntries(
     id: "connect-ai-model",
     title: isZh ? "配置 AI 模型与智能体" : "Connect an AI Model",
     description: isZh
-      ? "接入或启用大模型账号与本地智能体引擎，配置完成后即可直接开始干活"
-      : "Enable an AI model or coding agent provider so Botvis can start working right away",
+      ? "连接模型账号或启用本地智能体"
+      : "Connect a model account or enable a local agent.",
     badge: isZh ? "待配置" : "Setup",
     highlight: true,
     action: { kind: "open-provider-settings" },
@@ -118,8 +118,8 @@ export function buildDefaultBotGuidedEntries(
     id: "configure-bot",
     title: isZh ? "配置专属智能体" : "Create a Specialist Bot",
     description: isZh
-      ? "按你的场景定制专属 Bot（如运营、私人助理、数据分析），记住习惯并持续成长"
-      : "Set up a dedicated Bot (ops, personal assistant, analyst) with its own rules and memory",
+      ? "设定职责、工作习惯和长期记忆"
+      : "Choose a role and set its instructions and memory.",
     action: {
       kind: "prefill-prompt",
       prompt: isZh
@@ -132,8 +132,8 @@ export function buildDefaultBotGuidedEntries(
     id: "build-system",
     title: isZh ? "搭建业务管理系统" : "Build a Business System",
     description: isZh
-      ? "把想法直接做成可用系统，如客户跟进 CRM、订单库存台账、工单或排期看板"
-      : "Turn an idea into a working app, such as a CRM, order tracker, ticket board, or internal portal",
+      ? "管理客户、订单、库存或工单"
+      : "Track customers, orders, inventory, or support tickets.",
     action: {
       kind: "prefill-prompt",
       prompt: isZh
@@ -146,8 +146,8 @@ export function buildDefaultBotGuidedEntries(
     id: "build-support-bot",
     title: isZh ? "搭建智能客服助手" : "Build a Support Assistant",
     description: isZh
-      ? "整理产品文档与常见问答，做出能自动答疑、接待咨询并分流问题的客服助手"
-      : "Organize product docs and FAQs into an assistant that answers common questions and triages requests",
+      ? "根据产品文档回答常见问题，分流复杂咨询"
+      : "Use product docs to answer questions and route requests.",
     action: {
       kind: "prefill-prompt",
       prompt: isZh
@@ -160,8 +160,8 @@ export function buildDefaultBotGuidedEntries(
     id: "automate-work",
     title: isZh ? "自动处理日常与定时任务" : "Automate Everyday Work",
     description: isZh
-      ? "把资料整理、日报汇总、信息监控和定时提醒交给 AI 自动执行，省心省力"
-      : "Hand off document sorting, scheduled summaries, monitoring, and reminders to run automatically",
+      ? "定时整理资料、汇总日报或发送提醒"
+      : "Schedule document sorting, daily reports, or reminders.",
     action: {
       kind: "prefill-prompt",
       prompt: isZh

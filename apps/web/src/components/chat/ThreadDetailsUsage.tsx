@@ -1,4 +1,11 @@
+import {
+  threadPerformance,
+  performanceLines,
+} from "@t3tools/client-runtime/state/thread-performance";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
+import { useId, useState } from "react";
 import type {
+  ScopedThreadRef,
   ProviderInstanceId,
   ServerProvider,
   ServerProviderUsageWindow,
@@ -16,6 +23,9 @@ import { Link } from "@tanstack/react-router";
 import { msg, useGT, useLocale, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
+import { useThreadHistory } from "../../state/entities";
+import { threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
@@ -33,6 +43,7 @@ const PACE_LABEL: Record<LimitPace, string> = {
 };
 
 export interface ThreadDetailsUsageInput {
+  readonly projection?: ThreadStructure | null | undefined;
   readonly providerInstanceId: ProviderInstanceId | null;
   readonly providers: readonly ServerProvider[];
   readonly sources: UsageLimitSourceSnapshots;
@@ -300,5 +311,99 @@ function UsageRow({
         </div>
       </TooltipPopup>
     </Tooltip>
+  );
+}
+
+export function ThreadPerformanceSection({
+  projection,
+  threadRef,
+}: {
+  projection: ThreadStructure;
+  threadRef: ScopedThreadRef;
+}) {
+  const headingId = useId();
+  const zh = useLocale().startsWith("zh");
+  const [expanded, setExpanded] = useState(false);
+  if (!projection.runs.length) return null;
+  const labels = performanceLines(threadPerformance(projection), zh);
+  return (
+    <ThreadDetailsSection headingId={headingId} title={labels.sectionTitle}>
+      <div className="px-2.5 text-xs tabular-nums">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="flex w-full justify-between gap-2 text-left text-foreground hover:underline"
+          onClick={() => setExpanded(!expanded)}
+        >
+          <span>{labels.toggleLabel}</span>
+          <span aria-hidden="true">{expanded ? "−" : "+"}</span>
+        </button>
+        {expanded && (
+          <ThreadPerformanceDetails projection={projection} threadRef={threadRef} compact />
+        )}
+      </div>
+    </ThreadDetailsSection>
+  );
+}
+
+export function ThreadPerformanceDetails({
+  projection,
+  threadRef,
+  compact = false,
+}: {
+  projection: ThreadStructure;
+  threadRef: ScopedThreadRef;
+  compact?: boolean;
+}) {
+  const zh = useLocale().startsWith("zh");
+  const [limit, setLimit] = useState(12);
+  const history = useThreadHistory(threadRef);
+  const earlier = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
+  const lines = performanceLines(threadPerformance(projection, history.performance), zh);
+  return (
+    <div
+      className={cn(
+        "overflow-y-auto text-xs tabular-nums text-muted-foreground",
+        compact ? "mt-2 max-h-72" : "max-h-[65vh] px-5 pb-4",
+      )}
+    >
+      <div className="text-sm font-medium text-foreground">{lines.title}</div>
+      <div className="mt-1">{lines.summary}</div>
+      <p className="mt-1">{lines.note}</p>
+      {lines.rows.slice(0, limit).map((row) => (
+        <div key={row.id} className="mt-2 border-t border-border/60 py-2 break-words">
+          <div className="font-medium text-foreground">{row.title}</div>
+          <div>{row.model}</div>
+          <div>{row.tokens}</div>
+          <div>{row.tools}</div>
+          <div>{row.memory}</div>
+        </div>
+      ))}
+      {limit >= lines.rows.length && (history.hasMoreHistory || history.error) && (
+        <button
+          type="button"
+          className="text-foreground hover:underline"
+          disabled={history.loading}
+          onClick={() => {
+            setLimit(limit + 12);
+            void earlier({
+              environmentId: threadRef.environmentId,
+              input: { threadId: threadRef.threadId },
+            });
+          }}
+        >
+          {history.error ? lines.retryLabel : lines.loadEarlierLabel}
+        </button>
+      )}
+      {limit < lines.rows.length && (
+        <button
+          type="button"
+          className="text-foreground hover:underline"
+          onClick={() => setLimit(limit + 12)}
+        >
+          {lines.showEarlierLabel}
+        </button>
+      )}
+    </div>
   );
 }

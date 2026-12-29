@@ -47,7 +47,7 @@ const runSearch = Effect.fn("ToolSearch.runSearch")(function* (
     return [toolId ?? "builtin:" + name];
   });
   if (!ids.length) return result;
-  const memoryHints = yield* Effect.suspend(() => discover(ids)).pipe(
+  const memoryHints = yield* Effect.suspend(() => discover(ids, input.query)).pipe(
     Effect.catchCause(() => Effect.succeed([])),
   );
   return memoryHints.length ? { ...result, memoryHints } : result;

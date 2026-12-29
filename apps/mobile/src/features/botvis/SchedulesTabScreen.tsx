@@ -1063,7 +1063,7 @@ export function SchedulesTabScreen(
             )}
 
             {clearableUnreadCount > 0 ? (
-              <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border bg-card px-3 py-2">
+              <View className="flex-row items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2">
                 <View className="min-w-0 flex-1 flex-row items-center gap-2">
                   <View
                     className={cn(
@@ -1089,7 +1089,7 @@ export function SchedulesTabScreen(
                   accessibilityRole="button"
                   accessibilityLabel={t("Clear all alerts", "一键清空提醒")}
                   onPress={handleClearAllAlerts}
-                  className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
+                  className="flex-row items-center gap-1 rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
                 >
                   <SymbolView
                     name="checkmark.circle"
@@ -1125,8 +1125,8 @@ export function SchedulesTabScreen(
                 className={cn(
                   "flex-row items-center justify-between active:opacity-70",
                   row.isExpanded
-                    ? "mt-1 mb-2 rounded-xl px-1.5 py-1.5"
-                    : "mb-2 rounded-2xl border border-border-subtle bg-card/70 px-3.5 py-2.5",
+                    ? "mt-1 mb-2 rounded-lg px-1.5 py-1.5"
+                    : "mb-2 rounded-xl border border-border-subtle bg-card/70 px-3.5 py-2.5",
                 )}
               >
                 <View className="flex-row items-center gap-1.5">
@@ -1282,7 +1282,7 @@ export function SchedulesTabScreen(
                         scheduleId: run.scheduleId,
                       });
                     }}
-                    className="min-h-[28px] flex-row items-center gap-1 rounded-full bg-primary/10 px-2.5 active:opacity-70"
+                    className="min-h-[28px] flex-row items-center gap-1 rounded-lg bg-primary/10 px-2.5 active:opacity-70"
                   >
                     <SymbolView
                       name="calendar.badge.clock"
@@ -1316,7 +1316,7 @@ export function SchedulesTabScreen(
           const failedRunCount = scheduleRuns.filter((r) => r.status === "failed").length;
 
           return (
-            <View className="mb-3 overflow-hidden rounded-[18px] border border-border-subtle bg-card">
+            <View className="mb-3 overflow-hidden rounded-xl border border-border-subtle bg-card">
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={title}
@@ -1349,7 +1349,7 @@ export function SchedulesTabScreen(
                       </View>
                       <StatusPill {...statusTone} size="compact" />
                       {failedRunCount > 0 ? (
-                        <View className="rounded-full bg-danger px-2 py-0.5">
+                        <View className="rounded-md bg-danger px-2 py-0.5">
                           <Text className="text-2xs font-t3-semibold tabular-nums text-danger-foreground">
                             {t(`${failedRunCount} failed`, `${failedRunCount} 次失败`)}
                           </Text>

@@ -1,7 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useNavigation } from "@react-navigation/native";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import * as Haptics from "expo-haptics";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Animated,
   Easing,
@@ -14,6 +18,12 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
+import {
+  threadPerformance,
+  performanceLines,
+} from "@t3tools/client-runtime/state/thread-performance";
+import { useThreadSelection } from "../../state/use-thread-selection";
+import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import { BotvisLogoMark } from "../../components/BotvisLogoMark";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -651,6 +661,7 @@ function QuickSettingsDrawerContent(props: {
                   ) : null}
                 </View>
 
+                <SelectedThreadPerformance />
                 {/* Relocated Workspace Views (when optional tabs are hidden in PC Appearance) */}
                 {drawerWorkspaceTabs.length > 0 ? (
                   <View className="gap-1.5">
@@ -845,5 +856,119 @@ function QuickSettingsDrawerContent(props: {
         </Animated.View>
       </View>
     </SafeAreaProvider>
+  );
+}
+
+function SelectedThreadPerformance() {
+  const { selectedThreadDetailRef } = useThreadSelection();
+  if (!selectedThreadDetailRef) return null;
+  return (
+    <PerformanceCard
+      key={selectedThreadDetailRef.threadId}
+      selectedThreadDetailRef={selectedThreadDetailRef}
+    />
+  );
+}
+
+function PerformanceCard({
+  selectedThreadDetailRef,
+}: {
+  selectedThreadDetailRef: ScopedThreadRef;
+}) {
+  const t = useBotvisMobileText();
+  const [open, setOpen] = useState(false);
+  const [limit, setLimit] = useState(8);
+  const history = useAtomValue(environmentThreadDetails.historyAtom(selectedThreadDetailRef));
+  const detail = useQuietThreadStructure(open ? selectedThreadDetailRef : null);
+  const zh = t("en", "zh") === "zh";
+  const lines = useMemo(
+    () =>
+      detail
+        ? performanceLines(threadPerformance(detail.projection, history.performance), zh)
+        : null,
+    [detail, history.performance, zh],
+  );
+  return (
+    <View className="gap-2 rounded-[18px] border border-border-subtle bg-card p-4">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => {
+          setOpen(!open);
+          setLimit(8);
+        }}
+      >
+        <Text textRole="footnote" className="font-t3-semibold text-foreground">
+          {t("Conversation performance", "会话性能")} {open ? "−" : "+"}
+        </Text>
+      </Pressable>
+      {open && lines && (
+        <>
+          <Text textRole="footnote" className="text-foreground">
+            {lines.title}
+          </Text>
+          <Text textRole="caption" className="text-foreground-muted">
+            {lines.summary}
+            {"\n"}
+            {lines.note}
+          </Text>
+          {lines.rows.slice(0, limit).map((row) => (
+            <View key={row.id} className="gap-1 border-t border-border-subtle pt-2">
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                {row.title}
+              </Text>
+              <Text textRole="caption" className="text-foreground-muted">
+                {[row.model, row.tokens, row.tools, row.memory].join("\n")}
+              </Text>
+            </View>
+          ))}
+          {limit >= lines.rows.length && (
+            <EarlierPerformance
+              threadRef={selectedThreadDetailRef}
+              onLoad={() => setLimit(limit + 8)}
+            />
+          )}
+          {limit < lines.rows.length && (
+            <Pressable accessibilityRole="button" onPress={() => setLimit(limit + 8)}>
+              <Text textRole="footnote" className="text-foreground">
+                {t("Show earlier turns", "显示更早轮次")}
+              </Text>
+            </Pressable>
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+function EarlierPerformance({
+  threadRef,
+  onLoad,
+}: {
+  threadRef: ScopedThreadRef;
+  onLoad: () => void;
+}) {
+  const t = useBotvisMobileText();
+  const history = useAtomValue(environmentThreadDetails.historyAtom(threadRef));
+  const earlier = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
+  if (!history.hasMoreHistory && !history.error) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={history.loading}
+      onPress={() => {
+        onLoad();
+        void earlier({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId },
+        });
+      }}
+    >
+      <Text textRole="footnote" className="text-foreground">
+        {history.error
+          ? t("Retry loading", "加载失败，重试")
+          : t("Load earlier history", "加载更早记录并统计")}
+      </Text>
+    </Pressable>
   );
 }

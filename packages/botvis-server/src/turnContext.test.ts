@@ -9,7 +9,10 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { describe, expect } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { forgetBotvisMemory, saveBotvisMemory } from "./memoryTools.ts";
+import { memorySources } from "./turnWorkingMemory.ts";
+import { directoryLines, recallMemory, resetRecall, providerReceipt } from "./semanticMemory.ts";
 import { ThreadManagementService } from "../../../apps/server/src/extensionApi.ts";
 import {
   turnContextFor,
@@ -410,25 +413,25 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             };
             const first = yield* turn("做个图片压缩网站，本次默认浅色，token=mock-secret");
             expect(first.text).toContain("[Working memory");
-            expect(first.text).toContain("image compression");
-            expect(first.text).toContain("theme=light");
+            expect(first.text).toContain("图片压缩");
+            expect(first.text).toContain("choice=浅色");
             expect(first.text).toContain(siteRule.id);
             expect(first.text).toContain(siteRule.content);
             expect(first.text).not.toContain("mock-secret");
             const edit = yield* turn("按钮改圆角", first.marker);
-            expect(edit.text).toContain("theme=light");
+            expect(edit.text).toContain("choice=浅色");
             expect(edit.text).toContain(siteRule.id);
             expect(edit.update).toBe("");
             const rebuilt = yield* turn("继续建站");
             expect(rebuilt.update).toBeUndefined();
-            expect(rebuilt.text).toContain("image compression");
+            expect(rebuilt.text).toContain("图片压缩");
             expect(rebuilt.text).toContain(siteRule.id);
-            expect(rebuilt.text).toContain("theme=light");
+            expect(rebuilt.text).toContain("choice=浅色");
             const deploy = yield* turn("部署一下", rebuilt.marker);
-            expect(deploy.text).toContain("image compression");
+            expect(deploy.text).toContain("图片压缩");
             expect(deploy.text).not.toContain(siteRule.id);
             const resume = yield* turn("继续", deploy.marker);
-            expect(resume.text).toContain("image compression");
+            expect(resume.text).toContain("图片压缩");
             expect(resume.text.slice(resume.text.indexOf("[Working memory"))).not.toMatch(
               /deploy|部署|mock-secret/iu,
             );
@@ -465,11 +468,11 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             expect((yield* turn("按钮改圆角")).text).not.toContain("[Working memory");
             yield* turn("帮我搭一个在线图片瘦身站点");
             const changed = yield* turn("主题改成深色");
-            expect(changed.text).toContain("theme=dark");
-            expect(changed.text).not.toContain("theme=light");
+            expect(changed.text).toContain("choice=深色");
+            expect(changed.text).not.toContain("choice=浅色");
             const next = yield* turn("新任务：做网站", changed.marker);
-            expect(next.text).not.toContain("theme=dark");
-            expect(next.text).not.toContain("image compression");
+            expect(next.text).not.toContain("choice=深色");
+            expect(next.text).not.toContain("图片压缩");
             linked.add(MessageId.make(`m-${inputs.length}`));
             expect((yield* turn("按钮改圆角")).text).not.toContain("[Working memory");
             expect((yield* turn("继续")).text).not.toContain("[Working memory");
@@ -480,7 +483,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             if (threadId.startsWith("botvis:conv:")) {
               const selected = yield* turn("@alpha-web 做网站，本次默认浅色");
               const scopedEdit = yield* turn("按钮改圆角", selected.marker);
-              expect(scopedEdit.text).toContain("theme=light");
+              expect(scopedEdit.text).toContain("choice=浅色");
               expect(
                 cp.store.inbox.getThreadTurnProjectId(threadId, inputs.at(-1)!.messageId),
               ).toBe(alpha.id);
@@ -556,11 +559,11 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
           id: memory.id,
           content: memory.content,
           summary: memory.summary,
-          recallReason: "clause:web.create",
+          recallReason: "clause:intent",
         });
         expect(citations?.find((row) => row.id === long.id)).toMatchObject({
           content: long.summary,
-          recallReason: "summary:web.create",
+          recallReason: "summary:intent",
         });
       } finally {
         cp.close();
@@ -660,7 +663,7 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             text: "继续",
           });
           const active = yield* resolveBotvisTurnContext(cp, taskTurn);
-          expect(active.text).toContain("image compression");
+          expect(active.text).toContain("图片压缩");
           cp.store.inbox.transitionTask(task.id, "cancel");
           const ended = yield* resolveBotvisTurnContext(cp, {
             ...taskTurn,
@@ -1409,4 +1412,606 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
         }
       }),
   );
+});
+
+effectIt.effect(
+  "learns a standing preference from personal turns and recalls in a fresh Bot conversation",
+  () =>
+    Effect.gen(function* () {
+      const { tmpDir, cp } = setupHarness();
+      try {
+        const bot = cp.store.saveBot({ id: "learner", name: "Learner", enabled: true });
+        const chat = () =>
+          ThreadId.make(
+            "botvis:conv:" + cp.store.inbox.createConversation({ botId: bot.id, title: "new" }).id,
+          );
+        let threadId = chat();
+        const inputs: TurnContextInput[] = [];
+        const turns = (text: string, extra: Partial<TurnContextInput> = {}) => {
+          const input = makeTurnInput({
+            text,
+            threadId,
+            messageId: MessageId.make("learn-" + inputs.length),
+            ...extra,
+          });
+          inputs.push(input);
+          const history: TurnContextThreadsLike = {
+            getThreadShell: () =>
+              Effect.succeed({ projectId: input.projectId, worktreePath: null }),
+            getThreadRecords: () =>
+              Effect.succeed({
+                runs: inputs
+                  .filter((x) => x.threadId === threadId)
+                  .map((x, i) => ({
+                    ordinal: i + 1,
+                    freshContext: false,
+                    userMessageId: x.messageId,
+                    status: "completed" as const,
+                  })),
+              }),
+            getMessagesById: (_, ids) =>
+              Effect.succeed(
+                new Map(
+                  inputs
+                    .filter((x) => ids.includes(x.messageId))
+                    .map((x) => [x.messageId, { ...x, role: "user" as const }]),
+                ),
+              ),
+          };
+          return resolveBotvisTurnContext(cp, input, Option.none(), Option.some(history));
+        };
+        const rows = () => cp.store.governance.listBotMemories({ includeAll: true });
+        expect(rows()).toHaveLength(0);
+        yield* turns("帮我做一份陶片拓印记录");
+        yield* turns("这次陶片拓印记录用靛青色编号");
+        expect(rows()).toHaveLength(0);
+        yield* turns("以后都按这个习惯来");
+        expect(rows()).toHaveLength(1);
+        const saved = rows()[0]!;
+        expect(saved).toMatchObject({
+          scope: "bot",
+          botId: bot.id,
+          recallMode: "on_demand",
+          createdBy: "bot_auto",
+        });
+        expect(saved.content).toContain("靛青色编号");
+        expect(saved.content).not.toContain("这次");
+        threadId = chat();
+        expect((yield* turns("做一份陶片拓印记录")).text).toContain(saved.content);
+        expect((yield* turns("改成两列")).text).toContain(saved.content);
+        expect((yield* turns("写一首诗")).text).not.toContain(saved.content);
+        yield* turns("以后整理渔获日志时，默认按潮位分组");
+        expect(rows()).toHaveLength(2);
+        threadId = chat();
+        expect((yield* turns("制作渔获日志")).text).toContain("按潮位分组");
+        for (const text of [
+          "以后做风筝时默认用红色吗？",
+          "这次做风筝时默认用红色",
+          "以后做风筝时，默认密码为 xyz",
+          "不要记住：以后做风筝时默认用红色",
+        ])
+          yield* turns(text);
+        yield* turns("以后做风筝时默认用红色", { createdBy: "agent" });
+        expect(rows()).toHaveLength(2);
+        threadId = chat();
+        yield* turns("帮我整理漆器年表");
+        yield* turns("这次按窑口排序");
+        expect(rows()).toHaveLength(2);
+        yield* turns("以后都这样做");
+        expect(rows()).toHaveLength(3);
+        threadId = chat();
+        expect((yield* turns("编制漆器年表")).text).toContain("按窑口排序");
+        threadId = chat();
+        yield* turns("When preparing field samples, I always label them by tide");
+        threadId = chat();
+        yield* turns("Prepare field samples");
+        expect((yield* turns("改成两列")).text).toContain("label them by tide");
+      } finally {
+        cp.close();
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }),
+);
+
+describe("model-selected memory directory", () => {
+  function trial() {
+    const { cp, tmpDir, alpha, beta } = setupHarness();
+    const bot = cp.store.saveBot({
+      id: "trial",
+      name: "Trial",
+      enabled: true,
+      projectScope: { mode: "all" },
+    });
+    const conv = cp.store.inbox.createConversation({ botId: bot.id, title: "Trial" });
+    const threadId = ThreadId.make("botvis:conv:" + conv.id);
+    const scope = {
+      bot,
+      conversationId: conv.id,
+      semanticDirectory: true,
+      allowedProjectIds: new Set([alpha.id, beta.id]),
+    };
+    const save = (content: string, topics: string[] = [], projectId?: string) =>
+      cp.store.governance.saveBotMemory({
+        botId: bot.id,
+        scope: projectId ? "project" : "bot",
+        projectId,
+        content,
+        contentRef: "fixture",
+        topics,
+        sourceRef: "fixture",
+        recallMode: "on_demand",
+      });
+    const turn = (text: string, deliveredMarker?: string) =>
+      resolveBotvisTurnContext(
+        cp,
+        makeTurnInput({ text, threadId, deliveredMarker }),
+        Option.none(),
+        Option.none(),
+      );
+    const read = (args: Record<string, unknown>, provider = "p") =>
+      recallMemory(cp, threadId, provider, scope, args);
+    const group = (label: string) =>
+      [...directoryLines(cp.contextAssembler.directory(scope))].find(([, s]) =>
+        s.line.includes('"' + label + '"'),
+      )![0];
+    return {
+      cp,
+      threadId,
+      scope,
+      save,
+      turn,
+      read,
+      group,
+      alpha,
+      beta,
+      close() {
+        cp.close();
+        NodeFS.rmSync(tmpDir, { recursive: true, force: true });
+      },
+    };
+  }
+  effectIt.effect(
+    "emits only directory deltas and restores the current directory after compaction",
+    () =>
+      Effect.gen(function* () {
+        vi.stubEnv("BOTVIS_MEMORY_V3", "1");
+        const t = trial();
+        try {
+          const empty = yield* t.turn("以后制作网站时，默认使用双语导航");
+          expect(t.cp.contextAssembler.directory(t.scope)).toEqual([]);
+          expect(empty.text).not.toContain("[Memory directory]");
+          const a = t.save("网站使用双语导航", ["Sites/Navigation"]);
+          const first = yield* t.turn("制作网站", empty.marker);
+          expect(first.update).toContain('"Sites"');
+          expect(first.text).not.toContain("双语导航");
+          expect(first.marker).not.toContain("Sites");
+          let previous = first;
+          for (const text of ["继续", "改一下标题", "换个字体"]) {
+            previous = yield* t.turn(text, previous.marker);
+            expect(previous.update).not.toMatch(
+              /Memory directory|Clear the previous memories|双语导航/,
+            );
+          }
+          t.save("15 %", ["Quotations"]);
+          const next = yield* t.turn("补报价", previous.marker);
+          expect(next.update).toContain('"Quotations"');
+          expect(next.update).not.toContain('"Sites"');
+          const result = t.read({ memoryIds: [a.id] });
+          const receipt = result.receipt;
+          const restored = yield* t.turn("继续");
+          expect(restored.text).toContain(a.id);
+          expect(restored.text).not.toContain("双语导航");
+          expect(t.read({ memoryIds: [a.id], receipt }).items).toHaveLength(1);
+          t.cp.store.governance.revertBotMemory(a.id);
+          const forgotten = yield* t.turn("继续", next.marker);
+          expect(forgotten.update).toContain("Retire memory groups");
+          expect(forgotten.update).toContain(result.items[0]!.revision);
+          expect((yield* t.turn("继续", forgotten.marker)).update).not.toContain(
+            result.items[0]!.revision,
+          );
+          expect(forgotten.update).not.toContain("双语导航");
+          expect(t.read({ memoryIds: [a.id], receipt }).items).toEqual([]);
+          const rebuilt = yield* t.turn("继续");
+          expect(rebuilt.text).toContain('"Quotations"');
+          expect(rebuilt.text).not.toContain('"Sites"');
+        } finally {
+          t.close();
+          vi.unstubAllEnvs();
+        }
+      }),
+  );
+  effectIt.effect(
+    "learns only user excerpts within one personal episode and rejects fabricated values",
+    () =>
+      Effect.gen(function* () {
+        vi.stubEnv("BOTVIS_MEMORY_V3", "1");
+        const t = trial();
+        try {
+          const threadId = t.threadId;
+          const texts = ["矿晶标本", "孔雀蓝色标签，右上角标 37", "以后按刚才的标签习惯做。"];
+          const ids = texts.map((_, i) => MessageId.make("user-" + i));
+          const current = ids[2]!;
+          const history = {
+            getThreadRecords: () =>
+              Effect.succeed({
+                runs: ids.map((userMessageId, ordinal) => ({
+                  ordinal,
+                  userMessageId,
+                  status: "completed" as const,
+                  freshContext: false,
+                  delegatedTaskId: undefined,
+                })),
+              }),
+            getMessagesById: () =>
+              Effect.succeed(
+                new Map(
+                  ids.map((id, i) => [
+                    id,
+                    {
+                      threadId,
+                      text: texts[i]!,
+                      role: "user" as const,
+                      createdBy: "user" as const,
+                    },
+                  ]),
+                ),
+              ),
+          };
+          const userSources = yield* memorySources(history, threadId, current, () => true);
+          expect(userSources).toHaveLength(3);
+          expect(
+            yield* memorySources(history, threadId, current, (id) => id !== ids[1]),
+          ).toHaveLength(1);
+          const caller = {
+            threadId,
+            botId: t.scope.bot.id,
+            conversationId: t.scope.conversationId,
+            projectId: null,
+            isProjectThread: false,
+            parentTaskId: null,
+            userSources,
+          };
+          const args = {
+            content: texts.join("\n"),
+            topics: ["Mineral specimens/Labels"],
+            summary: "Mineral label preference",
+          };
+          expect(() =>
+            saveBotvisMemory(t.cp, caller, { ...args, content: "孔雀蓝 #0E7A8C" }),
+          ).toThrow(/exact user excerpts/);
+          expect(() => saveBotvisMemory(t.cp, caller, { ...args, content: texts[1]! })).toThrow(
+            /confirmation/,
+          );
+          expect(() =>
+            saveBotvisMemory(t.cp, { ...caller, parentTaskId: "delegated" }, args),
+          ).toThrow(/disabled/);
+          expect(t.cp.contextAssembler.directory(t.scope)).toHaveLength(0);
+          const instruction = "标签统一左上角。只保留这条新规则。";
+          const isolated = { ...caller, userSources: [{ id: "user-4", text: instruction }] };
+          expect(() => saveBotvisMemory(t.cp, isolated, { content: instruction })).toThrow(
+            /summary.*topics/,
+          );
+          const clean = saveBotvisMemory(t.cp, isolated, { ...args, content: instruction });
+          expect(t.cp.store.governance.getBotMemory(clean.memory.id)?.content).toBe(
+            "标签统一左上角。",
+          );
+          t.cp.store.governance.revertBotMemory(clean.memory.id);
+          const written = saveBotvisMemory(t.cp, caller, args);
+          const repeated = saveBotvisMemory(
+            t.cp,
+            {
+              ...caller,
+              userSources: [...userSources, { id: "user-3", text: texts[2]! }],
+            },
+            { ...args, content: texts[2]! },
+          );
+          expect(t.cp.store.governance.getBotMemory(repeated.memory.id)?.sourceRef).toMatch(
+            /#user-3$/u,
+          );
+          t.cp.store.governance.revertBotMemory(repeated.memory.id);
+          expect(written.status).toBe("saved");
+          expect(t.cp.store.governance.getBotMemory(written.memory.id)?.sourceRef).toContain(
+            "user-0,user-1,user-2",
+          );
+          expect(saveBotvisMemory(t.cp, caller, args).status).toBe("unchanged");
+          expect(t.cp.contextAssembler.directory(t.scope)).toHaveLength(1);
+        } finally {
+          t.close();
+          vi.unstubAllEnvs();
+        }
+      }),
+  );
+  effectIt.effect(
+    "limits a project view to the active workspace and restores just the current directory",
+    () =>
+      Effect.gen(function* () {
+        vi.stubEnv("BOTVIS_MEMORY_V3", "1");
+        const t = trial();
+        try {
+          t.save("Amber original", ["Amber"], t.alpha.id);
+          t.save("Opal original", ["Opal"], t.beta.id);
+          const projectId = ProjectId.make(t.alpha.id);
+          const input = makeTurnInput({
+            projectId,
+            threadId: ThreadId.make("project-trial"),
+            text: "Opal",
+          });
+          const context = yield* resolveBotvisTurnContext(
+            t.cp,
+            input,
+            Option.some({
+              get: () => Effect.succeedSome({ workspaceRoot: t.alpha.realPath }),
+            }),
+            Option.none(),
+          );
+          expect(context.text).toContain('"Amber"');
+          expect(context.text).not.toContain('"Opal"');
+          expect(context.text).not.toContain("Amber original");
+          expect(context.text).not.toContain("when/<specific subject>");
+
+          // Host-only workspace project (registered in ProjectStoreV2, not in cp.store.projects)
+          const hostOnlyId = "proj-host-only-memtest";
+          t.save("HostOnly startup pnpm dev --port 4120", ["HostStartup"], hostOnlyId);
+          const hostInput = makeTurnInput({
+            projectId: ProjectId.make(hostOnlyId),
+            threadId: ThreadId.make("project-host-only-trial"),
+            text: "startup",
+          });
+          const hostContext = yield* resolveBotvisTurnContext(
+            t.cp,
+            hostInput,
+            Option.some({
+              get: () => Effect.succeedSome({ workspaceRoot: "/tmp/host-only-workspace" }),
+            }),
+            Option.none(),
+          );
+          expect(hostContext.text).toContain('"HostStartup"');
+          expect(hostContext.text).not.toContain('"Amber"');
+          expect(hostContext.text).not.toContain('"Opal"');
+
+          // Secret-bearing turn gives a clear non-retryable rejection instead of an excerpt error
+          expect(() =>
+            saveBotvisMemory(
+              t.cp,
+              {
+                threadId: t.threadId,
+                botId: t.scope.bot.id,
+                conversationId: t.scope.conversationId,
+                projectId: null,
+                isProjectThread: false,
+                parentTaskId: null,
+                userSources: [],
+                secretInActiveTurn: true,
+              },
+              {
+                content: "以后发版直接用。",
+                summary: "Release preference",
+                topics: ["Release/Deploy"],
+              },
+            ),
+          ).toThrow(/plaintext secret/iu);
+        } finally {
+          t.close();
+          vi.unstubAllEnvs();
+        }
+      }),
+  );
+  it("uses an observed transport receipt only in its original context", () => {
+    const t = trial();
+    try {
+      const a = t.save("item", ["Rules"]);
+      const request = { memoryIds: [a.id] };
+      const delivered = t.read(request);
+      const output = { content: [{ type: "text", text: JSON.stringify(delivered) }] };
+      expect(providerReceipt({ ...output, isError: true })).toBeUndefined();
+      expect(providerReceipt({ content: [{ text: "{" }] })).toBeUndefined();
+      const receipt = providerReceipt(output)!;
+      expect(receipt).toEqual(delivered.receipt);
+      expect(
+        recallMemory(t.cp, t.threadId, "other", t.scope, request, [receipt]).items,
+      ).toHaveLength(1);
+      expect(recallMemory(t.cp, t.threadId, "p", t.scope, request, [receipt]).items).toEqual([]);
+      expect(t.read(request).items).toEqual([]);
+      expect(t.read({ ...request, reread: true }).items).toHaveLength(1);
+    } finally {
+      t.close();
+    }
+  });
+  it("overlapping groups and unconfirmed, forged, stale and foreign receipts", () => {
+    const t = trial();
+    try {
+      const a = t.save("A", ["Design"]),
+        b = t.save("B", ["Design", "Pricing"]),
+        c = t.save("C", ["Pricing"]);
+      const design = t.group("Design"),
+        pricing = t.group("Pricing");
+      expect(t.read({ query: design }).items).toHaveLength(2);
+      expect(t.read({ groupIds: [a.id] }).items.map((item) => item.id)).toEqual([a.id]);
+      expect(t.read({ groupIds: [a.id], memoryIds: [] }).items).toEqual([]);
+      expect(t.read({ groupIds: ["mem_00000000-0000-0000-0000-000000000000"] }).items).toEqual([]);
+      expect(t.read({ query: "Design " + design })).toMatchObject({
+        items: [],
+        status: "missing_selection",
+        hint: expect.stringContaining("groupIds"),
+      });
+      expect(
+        t
+          .read({ query: pricing, groupIds: [design] })
+          .items.map((i) => i.id)
+          .sort(),
+      ).toEqual([a.id, b.id].sort());
+      expect(t.read({ query: pricing, groupIds: [] }).items).toEqual([]);
+      const ab = t.read({ groupIds: [design], intent: "Pricing" });
+      expect(ab.items.map((i) => i.id).sort()).toEqual([a.id, b.id].sort());
+      for (const receipt of [undefined, "forged"])
+        expect(t.read({ groupIds: [design], receipt }).items).toHaveLength(2);
+      expect(t.read({ groupIds: [design], receipt: ab.receipt }, "handoff").items).toHaveLength(2);
+      const delta = t.read({ groupIds: [pricing], receipt: ab.receipt });
+      expect(delta.items.map((i) => i.id)).toEqual([c.id]);
+      expect(t.read({ groupIds: [pricing, design], receipt: delta.receipt }).items).toEqual([]);
+      expect(
+        t.read({ memoryIds: [b.id], reread: true, receipt: delta.receipt }).items,
+      ).toHaveLength(1);
+      t.cp.store.governance.updateBotMemory(b.id, { content: "B2" });
+      expect(
+        t.read({ groupIds: [pricing, design], receipt: delta.receipt }).items.map((i) => i.content),
+      ).toEqual(["B2"]);
+      resetRecall(t.cp, t.threadId);
+      expect(t.read({ groupIds: [pricing], receipt: delta.receipt }).items).toHaveLength(2);
+    } finally {
+      t.close();
+    }
+  });
+  it("supports legacy entries, root overflow, scoped cursors and versioned large groups", () => {
+    const t = trial();
+    try {
+      t.save("旧库");
+      expect(t.read({ groupIds: [t.group("Unclassified")] }).items[0]?.content).toBe("旧库");
+      const large = Array.from({ length: 9 }, (_, i) => t.save("row" + i, ["Ledger/Reports"]));
+      const ledger = t.group("Ledger");
+      const first = t.read({ groupIds: [ledger] });
+      expect(first.items).toHaveLength(8);
+      expect(first.items.every((i) => i.level === "summary")).toBe(true);
+      expect(t.read({ cursor: first.nextCursor }).items).toHaveLength(1);
+      expect(t.read({ cursor: first.nextCursor }, "other").status).toBe("stale_cursor");
+      const detail = t.read({ memoryIds: [first.items[0]!.id], receipt: first.receipt });
+      expect(detail.items[0]?.level).toBe("full");
+      t.cp.store.governance.updateBotMemory(large[0]!.id, { content: "changed" });
+      expect(t.read({ cursor: first.nextCursor }).status).toBe("stale_cursor");
+      for (let i = 0; i < 22; i++) t.save("rule" + i, ["topic" + i]);
+      const lines = directoryLines(t.cp.contextAssembler.directory(t.scope));
+      expect(lines.has("more")).toBe(true);
+      expect(lines.get("more")?.line).toContain('{"groupIds":["more"]}');
+      expect([...lines.values()].map((group) => group.line).join("\n").length).toBeLessThan(800);
+      const page = t.read({ groupIds: ["more"] });
+      expect(page.items).toHaveLength(8);
+      t.save("new", ["Another"]);
+      expect(t.read({ cursor: page.nextCursor }).status).toBe("stale_cursor");
+    } finally {
+      t.close();
+    }
+  });
+  it("narrows detail reads by ID without changing permissions, group membership or summary level", () => {
+    const t = trial();
+    try {
+      const local = t.save("local", ["Mixed"]);
+      const foreign = t.save("other project", ["Mixed"], t.beta.id);
+      for (let i = 0; i < 8; i++) t.save("row" + i, ["Mixed"]);
+      const scope = { ...t.scope, projectId: t.alpha.id, allowedProjectIds: new Set([t.alpha.id]) };
+      expect(t.cp.contextAssembler.directory(scope, [])).toEqual([]);
+      const requested = [local.id, foreign.id, local.id, "not-found"];
+      expect(t.cp.contextAssembler.directory(scope, requested).map((m) => m.id)).toEqual([
+        local.id,
+      ]);
+      const mixed = recallMemory(t.cp, t.threadId, "p", scope, {
+        groupIds: [t.group("Mixed")],
+        memoryIds: requested,
+      });
+      const items = [
+        ...mixed.items,
+        ...recallMemory(t.cp, t.threadId, "p", scope, {
+          cursor: mixed.nextCursor,
+          receipt: mixed.receipt,
+        }).items,
+      ];
+      expect(items).toHaveLength(9);
+      expect(items.filter((item) => item.level === "full").map((item) => item.content)).toEqual([
+        "local",
+      ]);
+      expect(items.some((item) => item.id === foreign.id)).toBe(false);
+    } finally {
+      t.close();
+    }
+  });
+  it("rejects cross-conversation edits and stale retries after forgetting", () => {
+    const t = trial();
+    try {
+      const caller = {
+        threadId: t.threadId,
+        botId: t.scope.bot.id,
+        conversationId: t.scope.conversationId,
+        projectId: null,
+        isProjectThread: false,
+        parentTaskId: null,
+      };
+      const args = { content: "private note", scope: "conversation" as const };
+      const saved = saveBotvisMemory(t.cp, caller, args);
+      const id = saved.memory.id;
+      const other = { ...caller, conversationId: "other", threadId: "botvis:conv:other" };
+      expect(() => saveBotvisMemory(t.cp, other, { ...args, memoryId: id })).toThrow(
+        /conversation/iu,
+      );
+      expect(() => forgetBotvisMemory(t.cp, other, { id })).toThrow(/conversation/iu);
+      forgetBotvisMemory(t.cp, caller, { id });
+      expect(() => saveBotvisMemory(t.cp, caller, { ...args, memoryId: id })).toThrow(/inactive/iu);
+      expect(t.cp.contextAssembler.directory(t.scope)).toEqual([]);
+    } finally {
+      t.close();
+    }
+  });
+  it("continues confirmed partial pages by ID after losing the page cursor", () => {
+    const t = trial();
+    try {
+      const text = "x".repeat(3999) + "🌎" + "y".repeat(4001);
+      const m = t.save(text, ["Manual"]);
+      const request = { memoryIds: [m.id] };
+      const first = t.read(request);
+      const second = t.read({ ...request, receipt: first.receipt });
+      expect(second.items[0]?.offset).toBe(3999);
+      const last = t.read({ ...request, receipt: second.receipt });
+      expect([first, second, last].map((r) => r.items[0]?.content).join("")).toBe(text);
+      expect(t.read({ ...request, receipt: last.receipt }).items).toEqual([]);
+      for (let i = 0; i < 8; i++) t.save("short" + i, ["Manual"]);
+      const grouped = t.read({ groupIds: [t.group("Manual")] });
+      const remaining = grouped.nextCursor ? t.read({ cursor: grouped.nextCursor }).items : [];
+      expect([...grouped.items, ...remaining].some((item) => item.id === m.id)).toBe(false);
+      expect(t.read({ ...request, reread: true }).items[0]?.offset).toBe(0);
+      expect(t.read({ ...request, reread: true }, "other").items[0]?.offset).toBe(0);
+    } finally {
+      t.close();
+    }
+  });
+  it("keeps legacy batched detail previews well formed at a surrogate boundary", () => {
+    const t = trial();
+    try {
+      const a = t.save("x".repeat(3999) + "🌎");
+      const b = t.save("ok");
+      const batch = t.cp.contextAssembler.lookup(t.scope, { kind: "read", ids: [a.id, b.id] });
+      expect(batch.items[0]).toMatchObject({ content: "x".repeat(3999), truncated: true });
+    } finally {
+      t.close();
+    }
+  });
+  it("isolates projects, denies disabled inheritance, validates body pages and discards stale cursors", () => {
+    const t = trial();
+    try {
+      const a = t.save("Project A", ["Deploy"], t.alpha.id);
+      t.save("Project B", ["Deploy"], t.beta.id);
+      expect(t.read({ memoryIds: [a.id] }).items).toEqual([]);
+      expect(
+        t.cp.contextAssembler.directory({ ...t.scope, projectId: t.alpha.id }).map((x) => x.id),
+      ).toEqual([a.id]);
+      const text = "x".repeat(3999) + "🌎" + "y".repeat(100);
+      const m = t.save(text, ["Manual"]);
+      expect(
+        recallMemory(
+          t.cp,
+          t.threadId,
+          "p",
+          { ...t.scope, includeMemories: false },
+          { memoryIds: [m.id] },
+        ),
+      ).toEqual({ items: [] });
+      const first = t.read({ memoryIds: [m.id] });
+      const cursor = first.items[0]!.cursor;
+      expect(cursor).toBeTruthy();
+      expect(String(first.items[0]!.content).isWellFormed()).toBe(true);
+      const next = t.read({ cursor, receipt: first.receipt });
+      expect(String(first.items[0]!.content) + String(next.items[0]!.content)).toEqual(text);
+      t.cp.store.governance.updateBotMemory(m.id, { content: "new" });
+      expect(t.read({ cursor }).status).toBe("stale_cursor");
+    } finally {
+      t.close();
+    }
+  });
 });

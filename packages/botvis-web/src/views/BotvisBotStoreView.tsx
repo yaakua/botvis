@@ -859,35 +859,31 @@ function BotvisBotStoreContent({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 p-4 sm:p-6">
+    <div className="@container mx-auto flex w-full max-w-[1320px] flex-col gap-6">
       {/* App Store Header */}
-      <section className="flex flex-wrap items-center justify-between gap-4 workspace-card p-5 sm:p-6">
-        <div className="flex items-start gap-3.5">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-primary/12 text-primary shadow-xs ring-1 ring-primary/20">
-            <StoreIcon className="size-5" />
+      <section className="flex flex-col gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <StoreIcon className="size-5 shrink-0 text-primary" />
+            <h2 className="text-xl font-semibold tracking-tight text-foreground">
+              {t("AI App Store", "AI 应用商店")}
+            </h2>
+            <span className="inline-flex items-center rounded-md bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+              {t(`${allTemplates.length} Apps`, `${allTemplates.length} 款应用`)}
+            </span>
+            {clusterCount > 0 ? (
+              <span className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium tabular-nums text-primary">
+                <BoxesIcon className="size-3" />
+                {t(`${clusterCount} Suites`, `${clusterCount} 套套件`)}
+              </span>
+            ) : null}
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-bold tracking-tight text-foreground sm:text-xl">
-                {t("AI App Store", "AI 应用商店")}
-              </h2>
-              <Badge variant="secondary" size="sm">
-                {t(`${allTemplates.length} Apps`, `${allTemplates.length} 款开箱即用`)}
-              </Badge>
-              {clusterCount > 0 ? (
-                <Badge variant="default" size="sm">
-                  <BoxesIcon className="mr-1 size-3" />
-                  {t(`${clusterCount} Suites`, `${clusterCount} 套多角色套件`)}
-                </Badge>
-              ) : null}
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
-              {t(
-                "Discover ready-to-run AI Apps with built-in workspaces, local data tables, scheduled automation, and video previews.",
-                "像在 App Store 装软件一样，一键获取带专属工作台、本地数据表、定时任务与视频预览的 AI 应用。",
-              )}
-            </p>
-          </div>
+          <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground sm:text-[13px]">
+            {t(
+              "Install ready-to-run AI Apps with built-in workspaces, local data tables, and scheduled automation.",
+              "一键获取带专属工作台、本地数据表与定时任务的 AI 应用。",
+            )}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -1233,9 +1229,9 @@ function BotvisBotStoreContent({
       ) : null}
 
       {/* Filter & Search Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1 rounded-full border border-border bg-card p-1 text-xs shadow-xs">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs">
             {(
               [
                 { value: "all", en: "Explore All", zh: "探索全部" },
@@ -1250,10 +1246,10 @@ function BotvisBotStoreContent({
                 key={item.value}
                 type="button"
                 onClick={() => setCategory(item.value)}
-                className={`cursor-pointer rounded-full px-3 py-1 transition-colors ${
+                className={`cursor-pointer rounded-lg px-2.5 py-1.5 transition-colors ${
                   category === item.value
-                    ? "bg-primary font-medium text-primary-foreground shadow-xs"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                    ? "bg-background font-medium text-foreground shadow-xs"
+                    : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
                 }`}
               >
                 {t(item.en, item.zh)}
@@ -1261,69 +1257,71 @@ function BotvisBotStoreContent({
             ))}
           </div>
 
-          <div
-            data-bot-store-publisher-filter=""
-            className="flex flex-wrap items-center gap-1 rounded-full border border-border bg-card p-1 text-xs shadow-xs"
-          >
-            {(
-              [
-                { value: "all", en: "All Sources", zh: "全部来源" },
-                { value: "official", en: "👑 Official", zh: "👑 官方出品" },
-                { value: "developer", en: "🟦 Certified Dev", zh: "🟦 认证开发者" },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.value}
-                type="button"
-                data-publisher-filter-btn={item.value}
-                onClick={() => setPublisherFilter(item.value)}
-                className={`cursor-pointer rounded-full px-2.5 py-1 transition-colors ${
-                  publisherFilter === item.value
-                    ? "bg-primary font-medium text-primary-foreground shadow-xs"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                }`}
-              >
-                {t(item.en, item.zh)}
-              </button>
-            ))}
-          </div>
-          <div
-            data-bot-store-locale-filter=""
-            className="flex flex-wrap items-center gap-1 rounded-full border border-border bg-card p-1 text-xs shadow-xs"
-          >
-            {(
-              [
-                {
-                  value: "current",
-                  en: activeUiLocale === "zh" ? "Chinese Only" : "Current Language",
-                  zh: "当前语言",
-                },
-                { value: "all", en: "All Languages", zh: "全部语言" },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.value}
-                type="button"
-                data-locale-filter-btn={item.value}
-                onClick={() => setLocaleScope(item.value)}
-                className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 transition-colors ${
-                  localeScope === item.value
-                    ? "bg-primary font-medium text-primary-foreground shadow-xs"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                }`}
-              >
-                {item.value === "current" ? <GlobeIcon className="size-3" /> : null}
-                <span>{t(item.en, item.zh)}</span>
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              data-bot-store-publisher-filter=""
+              className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs"
+            >
+              {(
+                [
+                  { value: "all", en: "All Sources", zh: "全部来源" },
+                  { value: "official", en: "Official", zh: "官方出品" },
+                  { value: "developer", en: "Certified Dev", zh: "认证开发者" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  data-publisher-filter-btn={item.value}
+                  onClick={() => setPublisherFilter(item.value)}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1.5 transition-colors ${
+                    publisherFilter === item.value
+                      ? "bg-background font-medium text-foreground shadow-xs"
+                      : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                  }`}
+                >
+                  {t(item.en, item.zh)}
+                </button>
+              ))}
+            </div>
+            <div
+              data-bot-store-locale-filter=""
+              className="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs"
+            >
+              {(
+                [
+                  {
+                    value: "current",
+                    en: activeUiLocale === "zh" ? "Chinese Only" : "Current Language",
+                    zh: "当前语言",
+                  },
+                  { value: "all", en: "All Languages", zh: "全部语言" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  data-locale-filter-btn={item.value}
+                  onClick={() => setLocaleScope(item.value)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition-colors ${
+                    localeScope === item.value
+                      ? "bg-background font-medium text-foreground shadow-xs"
+                      : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
+                  }`}
+                >
+                  {item.value === "current" ? <GlobeIcon className="size-3.5" /> : null}
+                  <span>{t(item.en, item.zh)}</span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="relative w-full max-w-xs">
+        <div className="relative w-full lg:max-w-xs">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-3 z-10 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             size="sm"
-            className="rounded-full pl-8"
+            className="pl-8"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("Search AI Apps, workflows, tools...", "搜索 AI 应用、场景或能力...")}
@@ -1390,7 +1388,7 @@ function BotvisBotStoreContent({
           ) : null}
         </div>
       ) : (
-        <div className="grid gap-5 md:grid-cols-2">
+        <div className="grid gap-5 @3xl:grid-cols-2">
           {filtered.map((tpl) => {
             const title = tpl.name;
             const roleLabel = tpl.customRoleLabel;
@@ -1454,26 +1452,26 @@ function BotvisBotStoreContent({
                       onError={() => markPosterFailed(tpl.id)}
                       className="size-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.02]"
                     />
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/45 to-transparent" />
-                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-black/25" />
+                    <div className="absolute top-3 left-3 flex items-center gap-1.5">
                       <span
                         data-card-publisher-badge={publisherType}
-                        className="inline-flex items-center rounded-full bg-black/65 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-md"
+                        className="inline-flex items-center rounded-md bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm"
                       >
                         {publisherType === "official"
-                          ? t("👑 Official", "👑 官方出品")
-                          : t("🟦 Certified Dev", "🟦 认证开发者")}
+                          ? t("Official", "官方出品")
+                          : t("Certified Dev", "认证开发者")}
                       </span>
                     </div>
-                    <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
+                    <span className="absolute right-3 bottom-3 inline-flex items-center gap-1.5 rounded-md bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
                       {hasVideo ? (
                         <>
-                          <PlayCircleIcon className="size-3.5 text-sky-300" />
+                          <PlayCircleIcon className="size-3.5" />
                           <span>{t("Watch Demo", "实机演示")}</span>
                         </>
                       ) : (
                         <>
-                          <EyeIcon className="size-3 text-sky-300" />
+                          <EyeIcon className="size-3.5" />
                           <span>{t("Preview", "操作视图")}</span>
                         </>
                       )}
@@ -1486,7 +1484,7 @@ function BotvisBotStoreContent({
                   <button
                     type="button"
                     onClick={() => openTemplate(tpl.id)}
-                    className="flex w-full cursor-pointer flex-col justify-between gap-2 border-b border-border/60 bg-gradient-to-br from-primary/[0.08] via-muted/40 to-background p-3.5 text-left"
+                    className="flex w-full cursor-pointer flex-col justify-between gap-2 border-b border-border/60 bg-muted/35 p-4 text-left"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-primary">
@@ -1500,10 +1498,14 @@ function BotvisBotStoreContent({
                       {demoChapters.slice(0, 4).map((ch) => (
                         <div
                           key={`${ch.timeLabel}-${ch.title}`}
-                          className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/85 px-2 py-1 text-[11px]"
+                          className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border/60 bg-card/85 px-2.5 py-1.5 text-[11px]"
                         >
-                          <span className="font-mono text-[10px] text-primary">{ch.timeLabel}</span>
-                          <span className="truncate font-medium text-foreground">{ch.title}</span>
+                          <span className="shrink-0 font-mono text-[10px] tabular-nums text-primary">
+                            {ch.timeLabel}
+                          </span>
+                          <span className="min-w-0 truncate font-medium text-foreground">
+                            {ch.title}
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -1519,17 +1521,15 @@ function BotvisBotStoreContent({
               <div
                 key={tpl.id}
                 data-bot-store-card={tpl.id}
-                className={`group flex flex-col justify-between overflow-hidden rounded-2xl border bg-card transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md ${
-                  isCluster
-                    ? "border-primary/30 bg-gradient-to-b from-primary/[0.03] to-card"
-                    : "border-border"
+                className={`group flex flex-col justify-between overflow-hidden rounded-xl border bg-card transition-colors hover:border-primary/40 ${
+                  isCluster ? "border-primary/30" : "border-border/80"
                 }`}
               >
                 {visualPreview}
 
                 <div className="flex flex-1 flex-col justify-between">
-                  <div className="space-y-2.5 p-3.5">
-                    {/* App Store Header Row: Squircle Icon + Title/Subtitle + Iconic Pill GET/OPEN Button */}
+                  <div className="space-y-3 p-4">
+                    {/* App Store Header Row */}
                     <div className="flex items-start justify-between gap-3">
                       <button
                         type="button"
@@ -1539,7 +1539,7 @@ function BotvisBotStoreContent({
                         {isCluster && clusterMembers.length > 0 ? (
                           <div className="flex shrink-0 -space-x-2">
                             {clusterMembers.slice(0, 3).map((member) => (
-                              <div key={member.templateId} className="rounded-xl ring-2 ring-card">
+                              <div key={member.templateId} className="rounded-lg ring-2 ring-card">
                                 <BotvisBotAvatar
                                   avatar={member.avatar}
                                   botId={member.templateId}
@@ -1551,18 +1551,18 @@ function BotvisBotStoreContent({
                             ))}
                           </div>
                         ) : (
-                          <div className="shrink-0 overflow-hidden rounded-2xl shadow-xs ring-1 ring-border/60">
+                          <div className="shrink-0 overflow-hidden rounded-xl border border-border/60">
                             <BotvisBotAvatar
                               avatar={tpl.avatar}
                               botId={tpl.id}
                               state="idle"
-                              size={48}
+                              size={44}
                               decorative
                             />
                           </div>
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[16px] font-bold tracking-tight text-foreground group-hover:text-primary">
+                          <div className="truncate text-[15px] font-semibold tracking-tight text-foreground group-hover:text-primary">
                             {title}
                           </div>
                           <div className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -1576,7 +1576,7 @@ function BotvisBotStoreContent({
                         </div>
                       </button>
 
-                      {/* App Store Pill CTA: Get / Open / Update */}
+                      {/* Primary CTA: Get / Open / Update */}
                       <Button
                         size="xs"
                         variant={
@@ -1584,7 +1584,7 @@ function BotvisBotStoreContent({
                             ? "secondary"
                             : "default"
                         }
-                        className="mt-0.5 h-7 shrink-0 rounded-full px-4 font-semibold shadow-xs"
+                        className="mt-0.5 shrink-0"
                         disabled={installingId !== null || isPackUpdating}
                         onClick={() => {
                           if (installedBotId && !hasCloudUpdate) {
@@ -1621,7 +1621,7 @@ function BotvisBotStoreContent({
 
                     {/* Compact 3-Item Key Capability Highlights */}
                     {cardHighlights.length > 0 ? (
-                      <ul className="space-y-1 rounded-xl border border-border/65 bg-muted/25 px-3 py-2">
+                      <ul className="space-y-1.5 border-t border-border/55 pt-3">
                         {cardHighlights.map((item) => (
                           <li
                             key={item}
@@ -1636,7 +1636,7 @@ function BotvisBotStoreContent({
 
                     {/* Cluster pipeline preview */}
                     {isCluster && clusterMembers.length > 0 ? (
-                      <div className="flex flex-wrap items-center gap-1 rounded-xl border border-border/70 bg-background/70 px-2.5 py-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted/35 px-3 py-2 text-[11px]">
                         {clusterMembers.map((member, idx) => (
                           <span key={member.templateId} className="inline-flex items-center gap-1">
                             <span className="rounded-md bg-primary/10 px-1.5 py-0.5 font-medium text-foreground">
@@ -1650,7 +1650,7 @@ function BotvisBotStoreContent({
                       </div>
                     ) : null}
 
-                    {/* Clean Compact Capability & Trust Pills */}
+                    {/* Clean Compact Capability & Trust Tags */}
                     <div className="flex flex-wrap items-center gap-1.5">
                       {!posterUrl ? (
                         <Badge
@@ -1659,8 +1659,8 @@ function BotvisBotStoreContent({
                           size="sm"
                         >
                           {publisherType === "official"
-                            ? t("👑 Official", "👑 官方出品")
-                            : t("🟦 Certified Dev", "🟦 认证开发者")}
+                            ? t("Official", "官方出品")
+                            : t("Certified Dev", "认证开发者")}
                         </Badge>
                       ) : null}
                       {installedBotId && !hasCloudUpdate ? (
@@ -1679,38 +1679,38 @@ function BotvisBotStoreContent({
                         return (
                           <span
                             key={cap}
-                            className="rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground"
+                            className="rounded-md bg-muted/55 px-2 py-0.5 text-[11px] text-muted-foreground"
                           >
                             {meta ? t(meta.en, meta.zh) : cap}
                           </span>
                         );
                       })}
                       {extraCapCount > 0 ? (
-                        <span className="rounded-full bg-muted/50 px-2 py-0.5 text-[11px] text-muted-foreground">
+                        <span className="rounded-md bg-muted/55 px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
                           +{extraCapCount}
                         </span>
                       ) : null}
                       {depCount > 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
-                          <WrenchIcon className="size-2.5" />
+                        <span className="inline-flex items-center gap-1 rounded-md bg-muted/55 px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">
+                          <WrenchIcon className="size-3" />
                           {t(`${depCount} Deps`, `${depCount} 项环境`)}
                         </span>
                       ) : null}
                       <span
                         data-card-locales-badge=""
-                        className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background px-2 py-0.5 text-[11px] text-muted-foreground"
+                        className="inline-flex items-center gap-1 rounded-md bg-muted/55 px-2 py-0.5 text-[11px] text-muted-foreground"
                       >
-                        <GlobeIcon className="size-2.5" />
+                        <GlobeIcon className="size-3" />
                         {formatStoreLocalesLabel(tpl.availableLocales, activeUiLocale)}
                       </span>
                     </div>
                   </div>
 
                   {/* App Store Card Footer */}
-                  <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-4 py-2.5 text-[11px] text-muted-foreground">
+                  <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
                     <div className="flex min-w-0 items-center gap-2 truncate">
                       {isCloud ? (
-                        <span className="inline-flex items-center gap-1 font-mono">
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums">
                           <CloudIcon className="size-3" />v{tpl.version ?? "1.0.0"}
                           {typeof tpl.installCount === "number"
                             ? ` · ${tpl.installCount} ${t("installs", "次获取")}`
@@ -1720,8 +1720,8 @@ function BotvisBotStoreContent({
                         <span>{t("Built-in", "内置应用")}</span>
                       )}
                       {isProtectedStoreTpl ? (
-                        <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
-                          <LockIcon className="size-2.5" />
+                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+                          <LockIcon className="size-3" />
                           {t("Protected", "加密保护")}
                         </span>
                       ) : null}
@@ -1731,7 +1731,6 @@ function BotvisBotStoreContent({
                         <Button
                           size="xs"
                           variant="ghost"
-                          className="h-6 px-2 text-[11px]"
                           data-bot-store-update-btn={cloudListing.slug}
                           onClick={() => openUpdateDialog(cloudListing)}
                         >
@@ -1739,12 +1738,7 @@ function BotvisBotStoreContent({
                           <span>{t("Release", "发新版")}</span>
                         </Button>
                       ) : null}
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        className="h-6 px-2 text-[11px] text-foreground hover:text-primary"
-                        onClick={() => openTemplate(tpl.id)}
-                      >
+                      <Button size="xs" variant="ghost" onClick={() => openTemplate(tpl.id)}>
                         <EyeIcon className="size-3" />
                         <span>{t("Details", "查看详情")}</span>
                       </Button>

@@ -33,6 +33,12 @@ function page<T>(items: readonly T[], offset: number) {
   };
 }
 
+function detailPage(text: string, offset = 0) {
+  let end = offset + READ_MEMORY_PAGE_CHARS;
+  if (end < text.length && /[\uD800-\uDBFF]/u.test(text.charAt(end - 1))) end--;
+  return text.slice(offset, end);
+}
+
 export function lookupMemories(
   entries: readonly BotMemoryEntry[],
   graph: ReadonlyMap<string, MemoryGraphHit>,
@@ -53,7 +59,7 @@ export function lookupMemories(
       const memory = entries.find((m) => m.id === requestedIds[0]);
       if (!memory) return { items: [] };
       const text = memory.content ?? memory.summary ?? memory.contentRef;
-      const content = text.slice(offset, offset + READ_MEMORY_PAGE_CHARS);
+      const content = detailPage(text, offset);
       return {
         items: [
           {
@@ -73,7 +79,7 @@ export function lookupMemories(
       const memory = entries.find((m) => m.id === id);
       if (!memory) continue;
       const text = memory.content ?? memory.summary ?? memory.contentRef;
-      const content = text.slice(0, READ_MEMORY_PAGE_CHARS);
+      const content = detailPage(text);
       items.push({
         id: memory.id,
         scope: memory.scope,

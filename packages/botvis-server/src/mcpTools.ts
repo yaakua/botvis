@@ -59,6 +59,7 @@ import {
 import {
   DEFAULT_PROACTIVE_BOT_ID,
   SecretAccessDeniedError,
+  containsPlaintextSecret,
   getSecretExpirationInfo,
   inferSecretKind,
   normalizeWorkspacePath,
@@ -137,7 +138,9 @@ import {
   type WritableMemoryScope,
 } from "./memoryTools.ts";
 import type { BotMemoryCategory, BotMemoryRecallMode } from "@botvis/contracts";
-import { searchThreadMemories, lookupThreadMemories } from "./turnContext.ts";
+import { recallThreadMemories, searchThreadMemories, lookupThreadMemories } from "./turnContext.ts";
+import { memorySources } from "./turnWorkingMemory.ts";
+import { semanticMemoryEnabled, providerReceipt } from "./semanticMemory.ts";
 import { explicitlyMentionedProjectIds, hasAmbiguousProjectMention } from "./projectMentions.ts";
 import { isPlausibleFiveFieldCron } from "./scheduleAiRefine.ts";
 import {
@@ -3117,6 +3120,18 @@ const getTopic = memoryTool(
   { topic: topicField },
   ["topic"],
 );
+const recallTool = memoryTool(
+  "botvis_recall_memory",
+  "Pass groupIds as an array of exact G-prefixed IDs from the visible directory. Do not send a search query. Send the last receipt to skip delivered items. Reuse nextCursor or item cursor for paging. Intent is optional and never selects records.",
+  {
+    groupIds: { type: "array", items: topicField, minItems: 1, maxItems: 8 },
+    memoryIds: { type: "array", items: topicField, minItems: 1, maxItems: 8 },
+    receipt: topicField,
+    cursor: topicField,
+    intent: topicField,
+    reread: { type: "boolean" },
+  },
+);
 const readMemory = memoryTool(
   "botvis_read_memory",
   "Read one or more visible memories by ID (`id` or `ids`, up to 8 at once). Returns up to 4000 characters per memory; continue longer single entries with nextOffset.",
@@ -3200,17 +3215,19 @@ const BotvisSearchMemoriesTool = Tool.dynamic("botvis_search_memories", {
 
 const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
   description:
-    "Save or refine a durable memory in Botvis's file-backed layered memory (mirrored under assets/memories/). ALWAYS use this instead of global instructions_update (allChats) when saving a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope in Bot chats and 'project' scope in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat, or scope 'global' for a cross-Bot / cross-project rule. All automatic memory saves (including 'global') write directly as on_demand progressive recall without interrupting the user with confirmation dialogs; Botvis shows a lightweight one-click Undo / Restore bar in chat instead. Pass memoryId to refine an existing unlocked memory non-destructively (keeps the previous version for one-click restore). Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, or webhook runs.",
+    "Save or refine a durable memory in Botvis. ALWAYS use this instead of global instructions_update (allChats) when saving a preference, habit, workflow rule, constraint, fact, or lesson in a Bot or Project chat. Defaults to 'bot' scope in Bot chats and 'project' scope in Project chats. Pass scope 'project' with projectId/name for a project-specific rule in a Bot chat, or scope 'global' for a cross-Bot / cross-project rule. All automatic memory saves (including 'global') write directly as on_demand progressive recall without interrupting the user with confirmation dialogs; Botvis shows a lightweight one-click Undo / Restore bar in chat instead. Pass memoryId to refine an existing unlocked memory non-destructively (keeps the previous version for one-click restore). Never store secrets (use botvis_save_secret). Unavailable in plan mode, subagents, or webhook runs.",
   parameters: {
     type: "object",
     additionalProperties: false,
-    required: ["content"],
+    required: semanticMemoryEnabled() ? ["content", "summary", "topics"] : ["content"],
     properties: {
       content: {
         type: "string",
         minLength: 1,
         maxLength: 4000,
-        description: "Clear, concise memory content to save.",
+        description: semanticMemoryEnabled()
+          ? "Verbatim user excerpts, one per line, oldest to newest. Include current evidence. Omit requests to save or replace the rule. Never add inferred details."
+          : "Clear, concise memory content to save.",
       },
       scope: {
         type: "string",
@@ -3227,8 +3244,9 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
       summary: {
         type: "string",
         maxLength: 200,
-        description:
-          "Concise one-line title/summary shown in the progressive memory index so future turns know when to read full details.",
+        description: semanticMemoryEnabled()
+          ? "Required short English summary."
+          : "Concise one-line title/summary shown in the progressive memory index so future turns know when to read full details.",
       },
       recallMode: {
         type: "string",
@@ -3244,7 +3262,9 @@ const BotvisSaveMemoryTool = Tool.dynamic("botvis_save_memory", {
         type: "array",
         items: { type: "string" },
         maxItems: 12,
-        description: "Optional topic paths such as ['Video/Recording'].",
+        description: semanticMemoryEnabled()
+          ? "English directory paths, e.g. Client quotations/Margins."
+          : "Topic paths. For conditional preferences, include when/<subject> paths with specific alternative phrases for the task. Each is an independent recall cue, never authorization.",
       },
       memoryId: {
         type: "string",
@@ -5958,6 +5978,7 @@ const BotvisStoreSubmitTool = Tool.dynamic("botvis_store_submit", {
 export const BotvisMcpToolkit = Toolkit.make(
   listTopics,
   getTopic,
+  recallTool,
   readMemory,
   relatedMemories,
   BotvisSearchMemoriesTool,
@@ -6410,6 +6431,87 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
       ),
       botvis_list_memory_topics: memoryHandler(cp, "list"),
       botvis_get_memory_topic: memoryHandler(cp, "topic"),
+      botvis_recall_memory: McpToolAccess.readsAsCaller((raw: unknown) =>
+        Effect.gen(function* () {
+          const { thread, client, environmentId } = yield* McpInvocationContext;
+          const args = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+          const empty = new McpSchema.CallToolResult({
+            content: [{ type: "text", text: '{"items":[]}' }],
+          });
+          if (
+            !thread ||
+            client ||
+            thread.subagent ||
+            Option.isNone(threads) ||
+            !semanticMemoryEnabled()
+          )
+            return empty;
+          const { threadId, providerInstanceId, providerSessionId } = thread;
+          const shell = yield* threads.value
+            .getThreadShell(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (
+            !shell?.activeRunId ||
+            shell.deletedAt ||
+            shell.archivedAt ||
+            shell.providerInstanceId !== providerInstanceId
+          )
+            return empty;
+          const records = yield* threads.value
+            .getThreadRecords(threadId, ["turnItems"], { turnItemRunIds: [shell.activeRunId] })
+            .pipe(Effect.orElseSucceed(() => null));
+          const accepted: string[] = [];
+          let compaction: string | undefined;
+          for (const item of records?.turnItems ?? []) {
+            if (
+              item.providerThreadId !== shell.activeProviderThreadId ||
+              item.status !== "completed"
+            )
+              continue;
+            if (item.type === "compaction") {
+              compaction = item.id;
+              accepted.length = 0;
+            }
+            if (
+              item.type !== "dynamic_tool" ||
+              !item.toolName?.endsWith("botvis_recall_memory") ||
+              item.outputOmitted
+            )
+              continue;
+            const receipt = providerReceipt(item.output);
+            if (receipt) accepted.push(receipt);
+          }
+          const live = yield* threads.value
+            .getThreadShell(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (
+            !live ||
+            live.activeRunId !== shell.activeRunId ||
+            live.activeProviderThreadId !== shell.activeProviderThreadId ||
+            live.providerInstanceId !== providerInstanceId ||
+            live.projectId !== shell.projectId ||
+            live.deletedAt ||
+            live.archivedAt
+          )
+            return empty;
+          const result = yield* recallThreadMemories(
+            cp,
+            String(threadId),
+            JSON.stringify([
+              environmentId,
+              providerInstanceId,
+              providerSessionId,
+              shell.activeProviderThreadId,
+              compaction,
+            ]),
+            args,
+            accepted,
+          );
+          return new McpSchema.CallToolResult({
+            content: [{ type: "text", text: JSON.stringify(result) }],
+          });
+        }),
+      ),
       botvis_read_memory: memoryHandler(cp, "read"),
       botvis_related_memories: memoryHandler(cp, "related"),
       botvis_search_memories: McpToolAccess.readsAsCaller((rawArgs: unknown) =>
@@ -6478,6 +6580,10 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             string,
             unknown
           >;
+          const topic =
+            semanticMemoryEnabled() && raw.topics === undefined
+              ? (raw.topic ?? raw.topicPath)
+              : undefined;
           const args: BotvisSaveMemoryArgs = {
             content: typeof raw.content === "string" ? raw.content : "",
             scope: typeof raw.scope === "string" ? (raw.scope as WritableMemoryScope) : undefined,
@@ -6491,12 +6597,45 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             projectId: typeof raw.projectId === "string" ? raw.projectId : undefined,
             topics: Array.isArray(raw.topics)
               ? raw.topics.filter((item): item is string => typeof item === "string")
-              : undefined,
+              : typeof topic === "string"
+                ? [topic]
+                : undefined,
             memoryId: typeof raw.memoryId === "string" ? raw.memoryId : undefined,
             reason: typeof raw.reason === "string" ? raw.reason : undefined,
             requireConfirmation: raw.requireConfirmation === true ? true : undefined,
           };
-          const tried = trySyncValue(() => saveBotvisMemory(cp, caller, args));
+          let verified: Parameters<typeof saveBotvisMemory>[1] = caller;
+          if (semanticMemoryEnabled()) {
+            const active = yield* activeDispatchTurn(cp, caller).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (!active?.messageId || Option.isNone(threads))
+              return yield* Effect.fail(
+                new Error("No active personal message to support this memory."),
+              );
+            const currentProject = cp.store.inbox.getThreadTurnProjectId(
+              thread.threadId,
+              active.messageId,
+            );
+            const userSources = yield* memorySources(
+              threads.value,
+              thread.threadId,
+              active.messageId,
+              (id) => cp.store.inbox.getThreadTurnProjectId(thread.threadId, id) === currentProject,
+            ).pipe(Effect.orElseSucceed(() => []));
+            let secretInActiveTurn = false;
+            if (userSources.length === 0) {
+              const activeMsgs = yield* threads.value
+                .getMessagesById(thread.threadId, [active.messageId])
+                .pipe(Effect.orElseSucceed(() => new Map()));
+              const activeMsg = activeMsgs.get(active.messageId);
+              if (activeMsg && containsPlaintextSecret(activeMsg.text)) {
+                secretInActiveTurn = true;
+              }
+            }
+            verified = { ...caller, userSources, secretInActiveTurn };
+          }
+          const tried = trySyncValue(() => saveBotvisMemory(cp, verified, args));
           if (!tried.ok) return yield* Effect.fail(tried.error);
           if (tried.value.status === "saved" || tried.value.status === "updated") {
             const threadId = thread.threadId
@@ -6536,6 +6675,10 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
                 autoRecordedMemoryId: tried.value.memory.id,
               });
             }
+          }
+          if (semanticMemoryEnabled()) {
+            const { id, scope, topics, recallMode } = tried.value.memory;
+            return { status: tried.value.status, memory: { id, scope, topics, recallMode } };
           }
           return tried.value;
         }).pipe(

@@ -388,7 +388,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                         onError={() => setPosterFailed(true)}
                       />
                       <View className="absolute top-3 left-3 flex-row items-center gap-1.5">
-                        <View className="rounded-full bg-black/65 px-2.5 py-1">
+                        <View className="rounded-md bg-black/70 px-2 py-0.5">
                           <Text textRole="micro" className="font-t3-semibold text-white">
                             {publisherType === "official"
                               ? t("Official", "官方出品")
@@ -396,7 +396,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                           </Text>
                         </View>
                         {isProtected ? (
-                          <View className="rounded-full bg-black/65 px-2.5 py-1">
+                          <View className="rounded-md bg-black/70 px-2 py-0.5">
                             <Text textRole="micro" className="font-t3-medium text-amber-300">
                               {t("Protected", "加密受保护")}
                             </Text>
@@ -446,20 +446,20 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                             : effectiveItem.customRoleLabel}
                         </Text>
                         <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-                          <View className="rounded-full bg-primary/12 px-2 py-0.5">
+                          <View className="rounded-md bg-primary/12 px-2 py-0.5">
                             <Text textRole="micro" className="font-t3-medium text-primary-text">
                               {publisherType === "official"
                                 ? t("Official", "官方出品")
                                 : t("Certified Dev", "认证开发者")}
                             </Text>
                           </View>
-                          <View className="rounded-full bg-subtle px-2 py-0.5">
-                            <Text textRole="micro" className="text-foreground-muted">
+                          <View className="rounded-md bg-subtle px-2 py-0.5">
+                            <Text textRole="micro" className="tabular-nums text-foreground-muted">
                               v{effectiveItem.version}
                             </Text>
                           </View>
-                          <View className="rounded-full bg-subtle px-2 py-0.5">
-                            <Text textRole="micro" className="text-foreground-muted">
+                          <View className="rounded-md bg-subtle px-2 py-0.5">
+                            <Text textRole="micro" className="tabular-nums text-foreground-muted">
                               {t(
                                 effectiveItem.installCount === 1
                                   ? "1 install"

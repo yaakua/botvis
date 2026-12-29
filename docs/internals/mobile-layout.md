@@ -1,5 +1,7 @@
 # Mobile layout
 
+All mobile screens must follow [UI Design Guidelines](./ui-design-guidelines.md) alongside Web/Desktop parity and pass screenshot verification (including dark mode and 44-48dp touch targets).
+
 The mobile app runs on phones, foldables, tablets and resizable iPad windows. One rule keeps
 that manageable: each layer below makes one decision, and no layer makes another's. A feature
 screen never asks which platform or window width it is on.

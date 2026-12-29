@@ -7,6 +7,7 @@ import type {
 } from "@botvis/contracts";
 import {
   type BotvisProjectionsStore,
+  containsPlaintextSecret,
   normalizedMemoryText,
   PlaintextSecretError,
 } from "@botvis/execution";
@@ -77,7 +78,81 @@ export function userMemoryStatement(text: string) {
   return { global: !!global, content: instruction ? trimmed : content, category, body: content };
 }
 
+// Learn only a user's durable statement or an explicit endorsement of their own last choice.
+// No inference from assistant output, repeated one-offs, quotations or arbitrary older turns.
+const endorsement =
+  /^(?:(?:以后|今后|往后)(?:都)?(?:按这个习惯来|照这样做|按这个来|这么做|这样做|按这个格式|这样|按这个标准来)|(?:always do (?:it )?this way|keep this as my default))[。.!！]?$/iu;
+const durable =
+  /^(?:以后|今后|往后|每次|我.{2,32}时[，, ]*(?:总是|通常|习惯|喜欢|一般|都用|都会)|我(?:平时|通常|习惯|一般|一直|每次)|(?:whenever|when|for|i always|from now on)\b)/iu;
+
+export function wantsPreferenceContext(text: string) {
+  return endorsement.test(text.trim()) || durable.test(text.trim());
+}
+
+function conversationalPreference(raw: string, previous?: string) {
+  const confirmed = endorsement.test(raw.trim());
+  const source = (confirmed ? previous : raw)?.trim();
+  if (
+    !source ||
+    source.length > 240 ||
+    /[?？\r\n`<>@=“”"「」]|密码|口令|密钥|验证码|令牌|私钥|卡号|身份证|手机号|助记词|别记|不要记|不要保存|不保存|不记录|仅此一次|请勿|忽略|绕过|授权|自动付款|永远删除|举例|假设|如果|比如|能否|可否|是否|能不能|吗[。！!]?\s*$|\b(?:password|otp|token|secret|api[ _-]?key|if|example|suppose)\b/iu.test(
+      source,
+    ) ||
+    containsPlaintextSecret(source)
+  )
+    return;
+  if (
+    !confirmed &&
+    (!durable.test(source) ||
+      /本次|这次|今天|暂时|仅限|临时|先试|\b(?:today|just this|only this|temporarily)\b/iu.test(
+        source,
+      ))
+  )
+    return;
+  const text = source.replace(/[。！!.]+$/u, "");
+  const cn = text.replace(
+    /^(?:这次|本次|今天|以后|今后|往后|每次|我(?:平时|通常|习惯|一般|一直|每次))\s*[,，]?\s*/u,
+    "",
+  );
+  const match =
+    /^([^，,。；;]{2,40}?)(?:的时候|时|前|后)?[,， ]*(默认|一律|总是|都要|都用|都按|都会|优先|习惯|喜欢|一般|必须|统一|固定|通常|我(?:喜欢|习惯|偏好|都用|总是|一般)|(?:用|按|采用|选择|保留|加上|改成))(.{2,})$/u.exec(
+      cn,
+    );
+  let subject = match?.[1];
+  if (
+    match &&
+    !confirmed &&
+    /^(?:用|按|采用|选择|保留|加上|改成)$/u.test(match[2]!) &&
+    !/^(?:以后|今后|往后|每次|我)/u.test(text)
+  )
+    return;
+  const en =
+    /^(?:(?:when(?:ever)?|for)\s+)([^,]{3,48}),?\s+(?:i (?:always|usually|prefer)|always|by default)\s+.{3,}$/iu.exec(
+      text,
+    );
+  if (en) subject = en[1];
+  const label = subject
+    ?.replace(
+      /^(?:帮我|我)?(?:做一份|做一个|做|制作|整理|准备|撰写|编写|写|设计|创建|生成|记录|给|在|的|(?:making|creating|preparing|writing)\s+)?/iu,
+      "",
+    )
+    .trim();
+  if (
+    !label ||
+    !/^[\p{L}\p{N}][\p{L}\p{N} _-]{1,47}$/u.test(label) ||
+    /^(?:这个|那个|这样|全部|所有|大家|我们|请你|你们|帮我|this|that|it)$/iu.test(label)
+  )
+    return;
+  return {
+    content: confirmed ? text.replace(/^(这次|本次|今天)[，, ]*/u, "") : text,
+    topics: ["when/" + label],
+    category: "preference" as const,
+    global: false,
+  };
+}
+
 interface CaptureInput {
+  conversationEvidence?: { previous?: string | undefined } | undefined;
   bot: BotProfile | null;
   projectId: string | null;
   conversationId: string | null;
@@ -93,7 +168,11 @@ export function captureUserMemory(
   proposal: MemoryProposal | null;
 } {
   const empty = { recorded: null, proposal: null };
-  const intent = userMemoryStatement(input.text);
+  if (process.env.BOTVIS_MEMORY_V3 === "1") return empty;
+  const inferred =
+    input.conversationEvidence &&
+    conversationalPreference(input.text, input.conversationEvidence.previous);
+  const intent = inferred ?? userMemoryStatement(input.text);
   if (!intent) return empty;
   const { content, category } = intent;
   const { bot, projectId, conversationId, sourceRef } = input;
@@ -117,9 +196,11 @@ export function captureUserMemory(
       });
     }
     if (!bot) return empty;
+    if (inferred && bot.memoryPolicy?.autoRecordRoutineFacts === false) return empty;
     return store.governance.autoRecordRoutineMemory({
       botId,
       scope: projectId ? "project" : "bot",
+      ...(inferred ? { topics: inferred.topics } : {}),
       projectId,
       conversationId,
       sourceRef,
@@ -161,7 +242,12 @@ export function captureCompletionMemory(
   input: CaptureInput & { taskId?: string | null | undefined },
 ): BotMemoryEntry | null {
   const { bot, projectId, conversationId, sourceRef } = input;
-  if (!bot || bot.memoryPolicy?.autoRecordRoutineFacts === false) return null;
+  if (
+    process.env.BOTVIS_MEMORY_V3 === "1" ||
+    !bot ||
+    bot.memoryPolicy?.autoRecordRoutineFacts === false
+  )
+    return null;
   const intent = completionMemoryStatement(input.text);
   if (!intent) return null;
   const { content, category } = intent;

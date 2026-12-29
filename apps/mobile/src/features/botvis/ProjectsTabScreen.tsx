@@ -603,33 +603,33 @@ export function ProjectsTabScreen(
                           {item.project.name}
                         </Text>
                         {item.abnormalCount > 0 ? (
-                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                          <View className="flex-row items-center gap-1 rounded-md bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
                             <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
                             <Text
                               textRole="micro"
-                              className="font-t3-semibold text-adaptive-amber-700-300"
+                              className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
                             >
                               {item.abnormalCount}
                             </Text>
                           </View>
                         ) : null}
                         {item.activeCount > 0 ? (
-                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                          <View className="flex-row items-center gap-1 rounded-md bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
                             <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
                             <Text
                               textRole="micro"
-                              className="font-t3-semibold text-adaptive-sky-700-300"
+                              className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
                             >
                               {item.activeCount}
                             </Text>
                           </View>
                         ) : null}
                         {item.unreadCount > 0 ? (
-                          <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+                          <View className="flex-row items-center gap-1 rounded-md bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
                             <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
                             <Text
                               textRole="micro"
-                              className="font-t3-semibold text-adaptive-emerald-700-300"
+                              className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
                             >
                               {item.unreadCount}
                             </Text>
@@ -968,33 +968,33 @@ export function ProjectsTabScreen(
                         {item.project.title}
                       </Text>
                       {item.abnormalCount > 0 ? (
-                        <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
+                        <View className="flex-row items-center gap-1 rounded-md bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5">
                           <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
                           <Text
                             textRole="micro"
-                            className="font-t3-semibold text-adaptive-amber-700-300"
+                            className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
                           >
                             {item.abnormalCount}
                           </Text>
                         </View>
                       ) : null}
                       {item.activeCount > 0 ? (
-                        <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
+                        <View className="flex-row items-center gap-1 rounded-md bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5">
                           <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
                           <Text
                             textRole="micro"
-                            className="font-t3-semibold text-adaptive-sky-700-300"
+                            className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
                           >
                             {item.activeCount}
                           </Text>
                         </View>
                       ) : null}
                       {item.unreadCount > 0 ? (
-                        <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
+                        <View className="flex-row items-center gap-1 rounded-md bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5">
                           <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
                           <Text
                             textRole="micro"
-                            className="font-t3-semibold text-adaptive-emerald-700-300"
+                            className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
                           >
                             {item.unreadCount}
                           </Text>

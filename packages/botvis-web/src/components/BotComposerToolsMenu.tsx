@@ -1,6 +1,7 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react";
 import {
+  ActivityIcon,
   CalendarClockIcon,
   CircleHelpIcon,
   FileDiffIcon,
@@ -31,6 +32,8 @@ import type {
 } from "@botvis/contracts";
 
 import { isBrowserSettingsReadError } from "~/browser/openFileInPreview";
+import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "~/components/ui/dialog";
+import { ThreadPerformanceDetails } from "~/components/chat/ThreadDetailsUsage";
 import { ChatComposerToolsMenu } from "~/components/chat/ChatComposerToolsMenu";
 import type {
   ChatToolsMenuGroup,
@@ -135,8 +138,9 @@ export function BotComposerToolsMenu(props: BotComposerToolsMenuProps) {
   const rightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, threadRef),
   );
-  const threadSubagents = useQuietThreadProjection(threadShell ? threadRef : null)?.projection
-    .subagents;
+  const projection = useQuietThreadProjection(threadShell ? threadRef : null)?.projection;
+  const threadSubagents = projection?.subagents;
+  const [performanceThread, setPerformanceThread] = useState<ThreadId | null>(null);
   const fleetBatch = threadSubagents ? swarmBatches(threadSubagents)[0] : undefined;
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const dismissedScheduleAlertKeys = useDismissedScheduleAlertKeys();
@@ -310,6 +314,13 @@ export function BotComposerToolsMenu(props: BotComposerToolsMenuProps) {
     },
   ];
 
+  if (projection?.runs.length)
+    currentChatItems.push({
+      id: "performance",
+      label: t("Conversation performance", "会话性能"),
+      icon: ActivityIcon,
+      onSelect: () => setPerformanceThread(props.threadId),
+    });
   const taskAndCommandItems: ChatToolsMenuItem[] = [];
 
   if (fleetBatch) {
@@ -486,11 +497,26 @@ export function BotComposerToolsMenu(props: BotComposerToolsMenuProps) {
   const label = gt("Chat tools");
 
   return (
-    <ChatComposerToolsMenu
-      label={label}
-      tooltipLabel={label}
-      groups={groups}
-      indicator={indicator}
-    />
+    <>
+      <ChatComposerToolsMenu
+        label={label}
+        tooltipLabel={label}
+        groups={groups}
+        indicator={indicator}
+      />
+      {projection && (
+        <Dialog
+          open={performanceThread === props.threadId}
+          onOpenChange={(open) => setPerformanceThread(open ? props.threadId : null)}
+        >
+          <DialogPopup>
+            <DialogHeader>
+              <DialogTitle>{t("Conversation performance", "会话性能")}</DialogTitle>
+            </DialogHeader>
+            <ThreadPerformanceDetails projection={projection} threadRef={threadRef} />
+          </DialogPopup>
+        </Dialog>
+      )}
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { memoryConditions, conditionMatches, memoryIntent } from "@botvis/execution";
 import { memoryBrief, topicsForText } from "@botvis/contracts/memory-topics";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -6,6 +7,7 @@ import {
   ThreadManagementService,
 } from "../../../../apps/server/src/extensionApi.ts";
 import type { ToolMemoryHint } from "../../../../apps/server/src/mcp/McpToolExposure.ts";
+import { semanticMemoryEnabled } from "../semanticMemory.ts";
 import type { BotvisControlPlane } from "../runtime.ts";
 import { lookupThreadMemories, searchThreadMemories } from "../turnContext.ts";
 
@@ -21,7 +23,9 @@ export function makeToolMemoryDiscovery(cp: BotvisControlPlane) {
   const turns = new Map<string, TurnDelivery>();
   return Effect.fn("BotvisExternalMcpGateway.discoverMemoryHints")(function* (
     ids: readonly string[],
+    taskQuery = "",
   ) {
+    if (semanticMemoryEnabled()) return [];
     const scope = Option.getOrUndefined(yield* Effect.serviceOption(McpInvocationContext));
     const threads = Option.getOrUndefined(yield* Effect.serviceOption(ThreadManagementService));
     if (!scope?.thread || scope.client || !threads) return [];
@@ -48,11 +52,16 @@ export function makeToolMemoryDiscovery(cp: BotvisControlPlane) {
           .replaceAll("_", " "),
       ),
     );
-    const query = [...names, ...concepts].join(" ");
+    // Search text is a retrieval cue, never a project selector or a tool identity.
+    const intent = memoryIntent(taskQuery.slice(0, 256).replaceAll("_", " ")).text;
+    const query = [...names, ...concepts, intent].join(" ");
     const matches = (yield* searchThreadMemories(cp, threadId, query, {
       summariesOnly: true,
+      currentScopeOnly: true,
     })).filter((entry) => {
       const topics = entry.topics ?? [];
+      const conditions = memoryConditions(topics);
+      if (conditions.length) return conditions.some((c) => conditionMatches(intent, c));
       return (
         topics.some((t) => names.includes(t) || ids.includes(t) || concepts.has(t)) ||
         names.some((name) => entry.summary?.includes(name) || entry.content?.includes(name)) ||

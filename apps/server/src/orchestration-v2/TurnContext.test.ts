@@ -1,4 +1,11 @@
-import { MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  RunId,
+  RunAttemptId,
+  ProviderThreadId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
 import { expect, describe } from "vite-plus/test";
 import * as Effect from "effect/Effect";
@@ -6,6 +13,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 
 import {
+  deliveredTurnContextMarker,
   registerTurnContextResolver,
   TurnContextError,
   TurnContextRefusal,
@@ -251,4 +259,45 @@ describe("TurnContext composable resolvers", () => {
       }),
     ),
   );
+});
+
+effectIt("only reuses accepted memory markers in the same uncompacted native history", () => {
+  const runId = RunId.make("run");
+  const providerThreadId = ProviderThreadId.make("provider");
+  const id = RunAttemptId.make("attempt");
+  const context = {
+    providerThreadId,
+    nativeThreadId: "one",
+    runs: [{ id: runId, ordinal: 1, status: "completed" as const }],
+    attempts: [
+      {
+        id,
+        runId,
+        attemptOrdinal: 1,
+        providerThreadId,
+        nativeThreadId: "one",
+        turnContextMarker: "v3:accepted|ledger",
+      },
+    ],
+    providerTurns: [{ runAttemptId: id }],
+    turnItems: [],
+  };
+  expect(deliveredTurnContextMarker(context)).toBe("v3:accepted|ledger");
+  expect(deliveredTurnContextMarker({ ...context, nativeThreadId: "other" })).toBeUndefined();
+  expect(
+    deliveredTurnContextMarker({ ...context, providerThreadId: ProviderThreadId.make("other") }),
+  ).toBeUndefined();
+  expect(deliveredTurnContextMarker({ ...context, providerTurns: [] })).toBeUndefined();
+  expect(
+    deliveredTurnContextMarker({
+      ...context,
+      runs: [{ id: runId, ordinal: 1, status: "rolled_back" }],
+    }),
+  ).toBeUndefined();
+  expect(
+    deliveredTurnContextMarker({
+      ...context,
+      turnItems: [{ type: "compaction", runId, providerThreadId }],
+    }),
+  ).toBeUndefined();
 });

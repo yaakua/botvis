@@ -7756,6 +7756,42 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       },
     );
 
+    // History pages only carry timeline items. Keep older usage separate from live run state.
+    const historyPerformance = Effect.fn("ProjectionStore.historyPerformance")(function* (
+      threadId: ThreadId,
+      ids: readonly RunId[],
+    ) {
+      if (!ids.length) return [];
+      const selected = encodeIdList(ids);
+      const runs = yield* sql<PayloadRow>`
+        SELECT payload_json FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${selected}))
+      `.pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
+      const attempts = yield* sql<{ run_id: string; total: number }>`
+        SELECT run_id, COUNT(*) AS total FROM orchestration_v2_projection_run_attempts
+        WHERE thread_id = ${threadId} AND run_id IN (SELECT value FROM json_each(${selected})) GROUP BY run_id`;
+      const turns = yield* sql<{ run_id: string; payload_json: string }>`
+        SELECT a.run_id, p.payload_json FROM orchestration_v2_projection_run_attempts a
+        JOIN orchestration_v2_projection_provider_turns p
+          ON p.run_attempt_id = a.attempt_id AND p.thread_id = a.thread_id AND p.node_id = a.root_node_id
+        WHERE a.thread_id = ${threadId} AND a.run_id IN (SELECT value FROM json_each(${selected}))
+        ORDER BY a.attempt_ordinal, p.ordinal`;
+      const decoded = yield* decodeRows(decodeProviderTurnPayload, threadId)(turns);
+      const counts = new Map(attempts.map((a) => [a.run_id, a.total]));
+      return runs.map(({ id, ordinal, status, modelSelection, requestedAt, completedAt }) => ({
+        id,
+        ordinal,
+        status,
+        model: modelSelection.model,
+        requestedAt,
+        completedAt,
+        attempts: counts.get(id) ?? 0,
+        turns: decoded.flatMap(({ model, turnTokenUsage }, i) =>
+          turns[i]?.run_id === id ? [{ model, turnTokenUsage }] : [],
+        ),
+      }));
+    });
+
     const getThreadHistoryPage: ProjectionStoreV2Shape["getThreadHistoryPage"] = (
       threadId,
       cursor,
@@ -7997,7 +8033,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(subagentIds)}))
             ORDER BY COALESCE(started_at, ''), subagent_id ASC
           `.pipe(Effect.flatMap(decodeRows(decodeSubagentPayload, threadId)));
+            const performance =
+              workMode === "work" || conversationOnly
+                ? []
+                : yield* historyPerformance(threadId, [
+                    ...new Set(
+                      rows.flatMap(({ sourceThreadId, item }) =>
+                        sourceThreadId === threadId && item.runId ? [item.runId] : [],
+                      ),
+                    ),
+                  ]);
             return {
+              ...(performance.length ? { performance } : {}),
               snapshotSequence,
               items: rows,
               nextCursor: bounded.hasMoreHistory ? bounded.nextCursor : page.nextCursor,

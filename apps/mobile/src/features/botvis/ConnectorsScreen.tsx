@@ -438,15 +438,15 @@ export function ConnectorsScreen() {
                     }}
                     style={{ minHeight: 34 }}
                     className={cn(
-                      "justify-center rounded-full px-3",
-                      active ? "bg-foreground" : "bg-subtle",
+                      "justify-center rounded-lg px-3",
+                      active ? "bg-primary" : "bg-subtle",
                     )}
                   >
                     <Text
                       textRole="caption"
                       className={cn(
-                        "font-t3-medium",
-                        active ? "text-background" : "text-foreground-muted",
+                        "font-t3-medium tabular-nums",
+                        active ? "text-primary-foreground" : "text-foreground-muted",
                       )}
                     >
                       {t(item.en, item.zh)}
@@ -473,7 +473,7 @@ export function ConnectorsScreen() {
                   }}
                   style={{ minHeight: 30 }}
                   className={cn(
-                    "justify-center rounded-full border px-2.5",
+                    "justify-center rounded-lg border px-2.5",
                     domainFilter === "all"
                       ? "border-primary bg-primary/12"
                       : "border-border-subtle bg-card",
@@ -502,14 +502,14 @@ export function ConnectorsScreen() {
                       }}
                       style={{ minHeight: 30 }}
                       className={cn(
-                        "justify-center rounded-full border px-2.5",
+                        "justify-center rounded-lg border px-2.5",
                         active ? "border-primary bg-primary/12" : "border-border-subtle bg-card",
                       )}
                     >
                       <Text
                         textRole="micro"
                         className={cn(
-                          "font-t3-medium",
+                          "font-t3-medium tabular-nums",
                           active ? "text-primary-text" : "text-foreground-muted",
                         )}
                       >
@@ -545,23 +545,24 @@ export function ConnectorsScreen() {
             ListHeaderComponent={
               <View className="gap-3 pb-3">
                 {/* Summary Strip */}
-                <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card px-3.5 py-3">
-                  <View className="flex-row items-center gap-2.5">
-                    <View className="size-9 items-center justify-center rounded-xl bg-primary/15">
-                      <SymbolView
-                        name="cable.connector"
-                        size={18}
-                        tintColorClassName="accent-primary-text"
-                      />
-                    </View>
-                    <View>
-                      <Text textRole="footnote" className="font-t3-bold text-foreground">
+                <View className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-card px-4 py-3">
+                  <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+                    <SymbolView
+                      name="cable.connector"
+                      size={18}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                    <View className="min-w-0 flex-1">
+                      <Text
+                        textRole="footnote"
+                        className="font-t3-semibold tabular-nums text-foreground"
+                      >
                         {t(
                           `${summary?.readyCount ?? 0} Ready / ${summary?.total ?? connectors.length} Total`,
                           `已就绪 ${summary?.readyCount ?? 0} / 共 ${summary?.total ?? connectors.length} 项`,
                         )}
                       </Text>
-                      <Text textRole="micro" className="text-foreground-muted">
+                      <Text textRole="micro" className="tabular-nums text-foreground-muted">
                         {t(
                           `Scanned ${summary?.scannedSources ?? 0} host MCP source(s)`,
                           `已自动发现主机 ${summary?.scannedSources ?? 0} 个 MCP 配置源`,
@@ -575,7 +576,7 @@ export function ConnectorsScreen() {
                       void Haptics.selectionAsync();
                       setAddModalOpen(true);
                     }}
-                    className="flex-row items-center gap-1 rounded-full bg-primary px-3 py-1.5 active:opacity-80"
+                    className="flex-row items-center gap-1 rounded-lg bg-primary px-3 py-1.5 active:opacity-80"
                   >
                     <SymbolView
                       name="plus"
@@ -661,14 +662,14 @@ export function ConnectorsScreen() {
               const toolCount = item.indexedToolCount ?? item.toolNames.length;
 
               return (
-                <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
+                <View className="gap-2.5 rounded-xl border border-border-subtle bg-card p-4">
                   {/* Title & Status */}
                   <View className="flex-row items-start justify-between gap-2">
                     <View className="min-w-0 flex-1 gap-0.5">
                       <Text
                         textRole="footnote"
                         numberOfLines={1}
-                        className="font-t3-bold text-foreground"
+                        className="font-t3-semibold text-foreground"
                       >
                         {title}
                       </Text>
@@ -678,7 +679,7 @@ export function ConnectorsScreen() {
                         </Text>
                       ) : null}
                     </View>
-                    <View className={cn("shrink-0 rounded-full px-2.5 py-0.5", st.bgClass)}>
+                    <View className={cn("shrink-0 rounded-md px-2 py-0.5", st.bgClass)}>
                       <Text textRole="micro" className={cn("font-t3-semibold", st.textClass)}>
                         {st.label}
                       </Text>
@@ -697,12 +698,12 @@ export function ConnectorsScreen() {
 
                   {/* Badges */}
                   <View className="flex-row flex-wrap items-center gap-1.5">
-                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <View className="rounded-md bg-subtle px-2 py-0.5">
                       <Text textRole="micro" className="text-foreground-muted">
                         {transportLabel(item.transport, t)}
                       </Text>
                     </View>
-                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <View className="rounded-md bg-subtle px-2 py-0.5">
                       <Text textRole="micro" className="text-foreground-muted">
                         {getMcpDomainLabel(item.domain, uiLocale)}
                       </Text>
@@ -713,9 +714,12 @@ export function ConnectorsScreen() {
                         onPress={() =>
                           setExpandedToolsId((prev) => (prev === item.id ? null : item.id))
                         }
-                        className="flex-row items-center gap-1 rounded-full bg-primary/12 px-2 py-0.5 active:opacity-75"
+                        className="flex-row items-center gap-1 rounded-md bg-primary/12 px-2 py-0.5 active:opacity-75"
                       >
-                        <Text textRole="micro" className="font-t3-medium text-primary-text">
+                        <Text
+                          textRole="micro"
+                          className="font-t3-medium tabular-nums text-primary-text"
+                        >
                           {t(`${toolCount} tools`, `${toolCount} 个工具`)}
                         </Text>
                         <SymbolView
@@ -726,8 +730,8 @@ export function ConnectorsScreen() {
                       </Pressable>
                     ) : null}
                     {item.referencedByBots.length > 0 ? (
-                      <View className="rounded-full bg-subtle px-2 py-0.5">
-                        <Text textRole="micro" className="text-foreground-muted">
+                      <View className="rounded-md bg-subtle px-2 py-0.5">
+                        <Text textRole="micro" className="tabular-nums text-foreground-muted">
                           {t(
                             `Used by ${item.referencedByBots.length} Bot`,
                             `${item.referencedByBots.length} 个 Bot 绑定`,
@@ -739,7 +743,7 @@ export function ConnectorsScreen() {
 
                   {/* Endpoint or Command */}
                   {item.endpointOrCommand ? (
-                    <View className="rounded-xl bg-screen px-2.5 py-1.5">
+                    <View className="rounded-lg bg-screen px-2.5 py-1.5">
                       <Text
                         textRole="micro"
                         numberOfLines={1}
@@ -814,7 +818,7 @@ export function ConnectorsScreen() {
                                   void handleToggleSource(item, src, !src.enabled);
                                 }}
                                 className={cn(
-                                  "rounded-full border px-2.5 py-1 active:opacity-75",
+                                  "rounded-lg border px-2.5 py-1 active:opacity-75",
                                   src.enabled
                                     ? "border-emerald-500/35 bg-emerald-500/15"
                                     : "border-border-subtle bg-subtle",
@@ -851,7 +855,7 @@ export function ConnectorsScreen() {
                           accessibilityRole="button"
                           disabled={busyId !== null}
                           onPress={() => void handleRefreshConnector(item)}
-                          className="rounded-full border border-border-subtle bg-screen px-2.5 py-1 active:opacity-75"
+                          className="rounded-lg border border-border-subtle bg-screen px-2.5 py-1 active:opacity-75"
                         >
                           <Text textRole="micro" className="font-t3-medium text-foreground">
                             {busyId === item.id
@@ -865,7 +869,7 @@ export function ConnectorsScreen() {
                           accessibilityRole="button"
                           disabled={busyId !== null}
                           onPress={() => void handleDeleteCustom(item)}
-                          className="rounded-full border border-red-500/30 bg-red-500/10 px-2.5 py-1 active:opacity-75"
+                          className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 active:opacity-75"
                         >
                           <Text textRole="micro" className="font-t3-medium text-red-500">
                             {t("Delete", "删除")}
@@ -1012,7 +1016,7 @@ export function ConnectorsScreen() {
                           accessibilityRole="button"
                           onPress={() => setNewDomain(dom)}
                           className={cn(
-                            "rounded-full border px-2.5 py-1.5",
+                            "rounded-lg border px-2.5 py-1.5",
                             active
                               ? "border-primary bg-primary/15"
                               : "border-border-subtle bg-card",

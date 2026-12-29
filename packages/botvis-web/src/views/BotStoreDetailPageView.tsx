@@ -812,12 +812,11 @@ export function BotStoreDetailPageView({
               </p>
             </div>
 
-            {/* App Store Primary Action Row (Iconic Pill GET / OPEN Button) */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {/* Primary Action Row */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               {singleInstalledBotId ? (
                 <Button
                   size="sm"
-                  className="h-9 rounded-full px-6 font-semibold shadow-xs"
                   onClick={() => {
                     onBack();
                     onOpenBot(singleInstalledBotId);
@@ -831,10 +830,9 @@ export function BotStoreDetailPageView({
                   size="sm"
                   variant="outline"
                   data-bot-store-review-gaps-btn=""
-                  className="h-9 rounded-full border-amber-500/45 bg-amber-500/10 px-4 text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
                   onClick={() => setActiveTab("capabilities")}
                 >
-                  <AlertTriangleIcon className="size-3.5" />
+                  <AlertTriangleIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
                   <span>
                     {t(
                       `Review ${slotReadiness.gapCount} Capability Gap(s)`,
@@ -848,7 +846,6 @@ export function BotStoreDetailPageView({
                   size="sm"
                   variant={singleInstalledBotId ? "outline" : "default"}
                   data-bot-store-login-to-install=""
-                  className="h-9 rounded-full px-6 font-semibold shadow-xs"
                   onClick={() => openBotvisWelcomeOnboarding()}
                 >
                   <LogInIcon className="size-4" />
@@ -865,7 +862,6 @@ export function BotStoreDetailPageView({
                   size="sm"
                   variant={singleInstalledBotId ? "outline" : "default"}
                   data-bot-store-confirm-install=""
-                  className="h-9 rounded-full px-6 font-semibold shadow-xs"
                   disabled={installDisabled}
                   onClick={() =>
                     void onDeploy(template, {
@@ -926,10 +922,10 @@ export function BotStoreDetailPageView({
           </div>
         </div>
 
-        {/* Apple App Store–Style Horizontal Specs Strip */}
+        {/* Horizontal Specs Strip */}
         <div
           data-bot-store-meta-strip=""
-          className="grid grid-cols-2 divide-y divide-border/60 rounded-2xl border border-border/70 bg-muted/20 sm:grid-cols-4 sm:divide-x sm:divide-y-0"
+          className="grid grid-cols-2 divide-y divide-border/60 rounded-xl border border-border/80 bg-card sm:grid-cols-4 sm:divide-x sm:divide-y-0"
         >
           <div className="px-4 py-3 text-center">
             <div className="text-[11px] font-medium text-muted-foreground">
@@ -938,7 +934,7 @@ export function BotStoreDetailPageView({
             <div className="mt-1 truncate text-sm font-semibold text-foreground">
               {effectiveTemplate.authorName || "Botvis Official"}
             </div>
-            <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+            <div className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
               {effectiveTemplate.installCount ?? 0} {t("installs", "次获取")}
             </div>
           </div>
@@ -1107,7 +1103,7 @@ export function BotStoreDetailPageView({
               {tab.badgeText ? (
                 <span
                   data-detail-tab-badge={tab.id}
-                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
                     isActive
                       ? "bg-primary-foreground/20 text-primary-foreground"
                       : tab.badgeTone === "warning"
@@ -1121,7 +1117,7 @@ export function BotStoreDetailPageView({
                 </span>
               ) : typeof tab.count === "number" ? (
                 <span
-                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
                     isActive
                       ? "bg-primary-foreground/20 text-primary-foreground"
                       : "bg-muted text-muted-foreground"
@@ -1157,11 +1153,11 @@ export function BotStoreDetailPageView({
                   </span>
                 </div>
                 {effectiveTemplate.demoVideo.url ? (
-                  <span className="rounded-full bg-background px-2.5 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
+                  <span className="rounded-md bg-background px-2 py-0.5 font-mono text-xs text-muted-foreground tabular-nums">
                     {formatDuration(effectiveTemplate.demoVideo.durationSec)}
                   </span>
                 ) : (
-                  <span className="rounded-full bg-background px-2.5 py-0.5 text-xs text-muted-foreground">
+                  <span className="rounded-md bg-background px-2 py-0.5 text-xs text-muted-foreground">
                     {effectiveTemplate.demoVideo.posterUrl
                       ? t("Cover Preview", "封面预览")
                       : t("Workflow Preview", "流程预览")}
@@ -1188,7 +1184,7 @@ export function BotStoreDetailPageView({
                     />
                   </div>
                 ) : (
-                  <div className="relative flex aspect-[24/8] flex-col justify-between overflow-hidden rounded-xl border border-border bg-gradient-to-br from-primary/10 via-card to-muted/70 p-5">
+                  <div className="relative flex aspect-[24/8] flex-col justify-between overflow-hidden rounded-xl border border-border/80 bg-muted/35 p-5">
                     <div className="flex items-center justify-between gap-2">
                       <Badge variant="default" size="sm">
                         {activeChapter?.timeLabel ?? t("Text Preview", "纯文本预览")}
@@ -1253,7 +1249,7 @@ export function BotStoreDetailPageView({
                                   void demoVideoRef.current.play().catch(() => {});
                                 }
                               }}
-                              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors ${
+                              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors ${
                                 isSelected
                                   ? "border-primary bg-primary text-primary-foreground"
                                   : "border-border bg-background text-foreground hover:border-primary/50 hover:bg-accent"

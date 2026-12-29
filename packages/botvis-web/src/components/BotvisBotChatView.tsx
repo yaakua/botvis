@@ -825,62 +825,58 @@ export function BotvisBotChatView({
 
       return (
         <div
-          className="flex min-h-full flex-1 flex-col items-center px-4 text-center"
+          className="@container mx-auto flex min-h-full w-full max-w-[640px] flex-none flex-col justify-center gap-6 px-4 py-4 text-center sm:gap-8 sm:px-6 sm:py-8 [@media(max-height:740px)]:gap-4 [@media(max-height:740px)]:py-2"
           data-botvis-default-bot-empty-state=""
         >
-          <div className="flex flex-1 flex-col items-center justify-center gap-3.5 py-6">
-            <div className="botvis-workspace-emblem">
-              <BotvisBotAvatar
-                avatar={activeBot.avatar}
-                botId={activeBot.id}
-                state={activeBotCharacterState}
-                active
-                size={80}
-                devApp={isActiveBotDevApp}
-                devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
-                storeApp={isActiveBotStoreApp}
-                storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
-              />
-            </div>
-            <div className="max-w-xl space-y-2 break-words">
-              <h2 className="text-xl font-semibold tracking-tight text-foreground">
-                {activeBot.name}
-              </h2>
-              <p className="text-balance text-sm leading-relaxed text-muted-foreground">
-                {resolveDefaultBotWelcomeIntro(locale)}
-              </p>
-              <div className="flex flex-wrap justify-center gap-2 pt-3">
-                {[
-                  {
-                    label: t("Open local project", "打开本地项目"),
-                    Icon: FolderOpenIcon,
-                    run: () => openCommandPalette({ open: "add-project" }),
-                  },
-                  {
-                    label: t("Create schedule", "创建定时任务"),
-                    Icon: CalendarClockIcon,
-                    run: () => setCreatingSchedule(true),
-                  },
-                  {
-                    label: t("Bot Store", "Bot 商店"),
-                    Icon: StoreIcon,
-                    run: () => void navigate({ to: "/$", params: { _splat: "bot-store" } }),
-                  },
-                ].map(({ label, Icon, run }) => (
-                  <button
-                    key={label}
-                    type="button"
-                    onClick={run}
-                    className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent"
-                  >
-                    <Icon className="size-4 text-primary" />
-                    {label}
-                  </button>
-                ))}
-              </div>
+          <div className="flex flex-col items-center gap-2">
+            <BotvisBotAvatar
+              avatar={activeBot.avatar}
+              botId={activeBot.id}
+              state={activeBotCharacterState}
+              active
+              size={64}
+              devApp={isActiveBotDevApp}
+              devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
+              storeApp={isActiveBotStoreApp}
+              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
+            />
+            <h2 className="text-2xl font-semibold tracking-tight text-foreground">
+              {activeBot.name}
+            </h2>
+            <p className="max-w-md text-balance text-sm leading-relaxed text-muted-foreground [@media(max-height:740px)]:hidden">
+              {resolveDefaultBotWelcomeIntro(locale)}
+            </p>
+            <div className="mt-2 grid w-full grid-cols-3 gap-2">
+              {[
+                {
+                  label: t("Open local project", "打开本地项目"),
+                  Icon: FolderOpenIcon,
+                  run: () => openCommandPalette({ open: "add-project" }),
+                },
+                {
+                  label: t("Create schedule", "创建定时任务"),
+                  Icon: CalendarClockIcon,
+                  run: () => setCreatingSchedule(true),
+                },
+                {
+                  label: t("Bot Store", "Bot 商店"),
+                  Icon: StoreIcon,
+                  run: () => void navigate({ to: "/$", params: { _splat: "bot-store" } }),
+                },
+              ].map(({ label, Icon, run }) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={run}
+                  className="flex min-h-12 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg bg-muted/60 px-1 py-2 text-xs font-medium transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring @min-[480px]:flex-row @min-[480px]:gap-2 @min-[480px]:text-sm"
+                >
+                  <Icon aria-hidden className="size-4 shrink-0 text-primary" />
+                  {label}
+                </button>
+              ))}
             </div>
           </div>
-          <div className="mx-auto grid w-full max-w-2xl grid-cols-1 gap-2.5 pt-2 pb-4 text-left sm:grid-cols-2">
+          <div className="flex flex-col text-left">
             {defaultBotGuidedEntries.map((entry) => {
               const Icon = iconForEntry(entry.id);
               return (
@@ -889,45 +885,31 @@ export function BotvisBotChatView({
                   type="button"
                   data-botvis-default-entry={entry.id}
                   onClick={() => handleDefaultBotGuidedEntryClick(entry)}
-                  className={
-                    entry.highlight
-                      ? "group flex cursor-pointer items-start gap-3 rounded-xl border border-primary/40 bg-primary/6 p-3.5 text-left shadow-2xs transition-colors outline-none hover:border-primary/70 hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring"
-                      : "group flex cursor-pointer items-start gap-3 rounded-xl border border-border/80 bg-card/80 p-3.5 text-left shadow-2xs transition-colors outline-none hover:border-primary/40 hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-ring"
-                  }
+                  className={`group flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring @min-[480px]:px-4 [@media(max-height:740px)]:py-2 ${
+                    entry.highlight ? "mb-2 bg-primary/6 hover:bg-primary/10" : "hover:bg-accent/60"
+                  }`}
                 >
-                  <span
+                  <Icon
                     aria-hidden
-                    className={
-                      entry.highlight
-                        ? "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-primary/30 bg-primary/10 text-primary"
-                        : "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-primary/85 transition-colors group-hover:border-primary/30 group-hover:text-primary"
-                    }
-                  >
-                    <Icon className="size-4" />
-                  </span>
+                    className={`size-[18px] shrink-0 ${entry.highlight ? "text-primary" : "text-muted-foreground"}`}
+                  />
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2 text-[13px] font-medium text-foreground">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate">{entry.title}</span>
-                        {entry.badge ? (
-                          <Badge
-                            variant={entry.highlight ? "default" : "secondary"}
-                            size="sm"
-                            className="shrink-0"
-                          >
-                            {entry.badge}
-                          </Badge>
-                        ) : null}
-                      </span>
-                      <ArrowRightIcon
-                        aria-hidden
-                        className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
-                      />
+                    <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
+                      {entry.title}
+                      {entry.badge ? (
+                        <Badge variant={entry.highlight ? "default" : "secondary"} size="sm">
+                          {entry.badge}
+                        </Badge>
+                      ) : null}
                     </span>
-                    <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+                    <span className="mt-1 block text-xs leading-relaxed text-muted-foreground @min-[480px]:text-[13px]">
                       {entry.description}
                     </span>
                   </span>
+                  <ArrowRightIcon
+                    aria-hidden
+                    className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
+                  />
                 </button>
               );
             })}

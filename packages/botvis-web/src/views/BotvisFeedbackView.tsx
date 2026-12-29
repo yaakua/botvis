@@ -538,7 +538,7 @@ export default function BotvisFeedbackView() {
               >
                 <span>{t("App Diagnostic Reports", "应用诊断回执")}</span>
                 {receipts.length > 0 ? (
-                  <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+                  <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
                     {receipts.length}
                   </span>
                 ) : null}
@@ -549,7 +549,7 @@ export default function BotvisFeedbackView() {
           {!selectedItem && activeTab === "app-reports" ? (
             <section
               data-testid="botvis-app-diagnostic-receipts"
-              className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-5"
+              className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -769,7 +769,7 @@ export default function BotvisFeedbackView() {
             /* Detailed Feedback Thread View */
             <section
               data-testid="botvis-feedback-detail"
-              className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5"
+              className="flex flex-col gap-4 rounded-xl border border-border/80 bg-card p-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3.5">
                 <button
@@ -785,7 +785,7 @@ export default function BotvisFeedbackView() {
                     {categoryLabel(selectedItem.category, t)}
                   </Badge>
                   <span
-                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] ${statusMeta(selectedItem, t).className}`}
+                    className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] ${statusMeta(selectedItem, t).className}`}
                   >
                     {statusMeta(selectedItem, t).label}
                   </span>
@@ -928,7 +928,7 @@ export default function BotvisFeedbackView() {
               {/* Submit Feedback Form Card */}
               <section
                 data-testid="botvis-feedback-form-card"
-                className="rounded-2xl border border-border bg-card p-5"
+                className="rounded-xl border border-border/80 bg-card p-5"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -1037,7 +1037,7 @@ export default function BotvisFeedbackView() {
                   </div>
 
                   {/* System Info Switch */}
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/30 px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/35 px-3.5 py-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <ShieldCheckIcon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1107,20 +1107,20 @@ export default function BotvisFeedbackView() {
               {/* My Feedback & Replies List */}
               <section
                 data-testid="botvis-feedback-list"
-                className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-5"
+                className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <h3 className="text-sm font-semibold text-foreground">
                       {t("My Feedback & Replies", "我的反馈记录")}
                     </h3>
-                    <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
                       {items.length}
                     </span>
                     {unreadCount > 0 ? (
                       <span
                         data-testid="feedback-list-unread-count"
-                        className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                        className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300"
                       >
                         {t(`${unreadCount} unread`, `${unreadCount} 条未读`)}
                       </span>
@@ -1138,7 +1138,7 @@ export default function BotvisFeedbackView() {
                     {t("Loading feedback history...", "正在加载反馈记录...")}
                   </div>
                 ) : items.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-8 text-center text-xs text-muted-foreground">
+                  <div className="rounded-lg bg-muted/30 px-4 py-8 text-center text-xs text-muted-foreground">
                     {t(
                       "You haven't submitted any feedback yet. Any feedback you send and our replies will appear here.",
                       "暂无反馈记录。提交反馈后，你可以在这里随时追踪处理进度与官方回复。",
@@ -1262,17 +1262,15 @@ export default function BotvisFeedbackView() {
         <aside className="flex flex-col gap-4">
           <div
             data-testid="botvis-wecom-support-card"
-            className="rounded-2xl border border-border bg-card p-5"
+            className="rounded-xl border border-border/80 bg-card p-5"
           >
-            <div className="flex items-center gap-2">
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-                <QrCodeIcon className="size-4" />
-              </span>
+            <div className="flex items-start gap-2.5">
+              <QrCodeIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-foreground">
                   {t("WeCom Direct Support", "添加开发者企业微信")}
                 </h3>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {t("Scan to chat 1-on-1", "扫码一对一在线沟通")}
                 </p>
               </div>
@@ -1282,7 +1280,7 @@ export default function BotvisFeedbackView() {
               type="button"
               onClick={() => setQrZoomOpen(true)}
               aria-label={t("Enlarge WeCom support QR code", "点击放大企业微信二维码")}
-              className="group relative mt-4 flex w-full cursor-pointer items-center justify-center rounded-2xl border border-border/70 bg-white p-4 shadow-2xs transition-transform hover:scale-[1.01]"
+              className="group relative mt-4 flex w-full cursor-pointer items-center justify-center rounded-xl border border-border/70 bg-white p-4 transition-colors hover:border-border"
             >
               <img
                 src={wecomSupportQrUrl}
@@ -1295,15 +1293,15 @@ export default function BotvisFeedbackView() {
               </span>
             </button>
 
-            <p className="mt-3.5 text-center text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-3 text-center text-xs leading-relaxed text-muted-foreground">
               {t(
                 "Open WeChat or WeCom and scan the QR code to add our support contact directly.",
                 "打开微信或企业微信「扫一扫」，即可直接添加开发者企业微信，快速解决使用问题。",
               )}
             </p>
 
-            <div className="mt-3.5 flex items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
-              <ClockIcon className="size-3.5 shrink-0 text-primary" />
+            <div className="mt-3 flex items-center justify-center gap-1.5 rounded-lg bg-muted/40 px-3 py-2 text-xs tabular-nums text-muted-foreground">
+              <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <span>
                 {t(
                   "Support hours: 09:00–12:00 · 14:00–18:00",
@@ -1325,7 +1323,7 @@ export default function BotvisFeedbackView() {
           onClick={() => setQrZoomOpen(false)}
         >
           <div
-            className="relative w-full max-w-xs rounded-2xl border border-border bg-card p-5 shadow-xl"
+            className="relative w-full max-w-xs rounded-2xl border border-border bg-card p-5 shadow-md"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 pb-3">

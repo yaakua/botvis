@@ -4472,6 +4472,25 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
+    performance: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          id: RunId,
+          ordinal: PositiveInt,
+          status: OrchestrationV2RunStatus,
+          model: Schema.String,
+          requestedAt: Schema.DateTimeUtc,
+          completedAt: Schema.NullOr(Schema.DateTimeUtc),
+          attempts: NonNegativeInt,
+          turns: Schema.Array(
+            Schema.Struct({
+              model: Schema.optional(Schema.String),
+              turnTokenUsage: Schema.optional(TurnTokenUsage),
+            }),
+          ),
+        }),
+      ),
+    ),
     idTable: IdTableMarker,
   }),
   () => null,

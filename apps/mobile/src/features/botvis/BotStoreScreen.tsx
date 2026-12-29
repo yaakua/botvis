@@ -151,29 +151,36 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         setLoading(true);
       }
       setError(null);
-      let nextAccountConnected = false;
+      let cloudRes: Awaited<ReturnType<typeof botvisMobileApi.listCloudBotStoreListings>> | null =
+        null;
+      let packsRes: Awaited<ReturnType<typeof botvisMobileApi.listInstalledBotPacks>> | null = null;
+      let accountRes: Awaited<ReturnType<typeof botvisMobileApi.getAccountBalance>> | null = null;
+      let loadError: string | null = null;
       try {
-        const [cloudRes, packsRes, accountRes] = await Promise.all([
+        const results = await Promise.all([
           botvisMobileApi.listCloudBotStoreListings(environmentId).catch((err) => {
-            setError(err instanceof Error ? err.message : String(err));
+            loadError = err instanceof Error ? err.message : String(err);
             return null;
           }),
           botvisMobileApi.listInstalledBotPacks(environmentId).catch(() => null),
           botvisMobileApi.getAccountBalance(environmentId).catch(() => null),
         ]);
-        setInstalledPacks(packsRes ?? []);
-        if (cloudRes && packsRes) syncStoreUpdates(environmentId, cloudRes, packsRes);
-        if (accountRes) {
-          nextAccountConnected = accountRes.connected;
-        }
-        setAccountConnected(nextAccountConnected);
-        if (cloudRes) {
-          setCloudListings(cloudRes.items);
-          setLocalStoreLinks(cloudRes.localLinks);
-          setCloudStoreError(cloudRes.remoteError);
-        }
+        cloudRes = results[0];
+        packsRes = results[1];
+        accountRes = results[2];
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        loadError = err instanceof Error ? err.message : String(err);
+      }
+      if (loadError) {
+        setError(loadError);
+      }
+      setInstalledPacks(packsRes ?? []);
+      if (cloudRes && packsRes) syncStoreUpdates(environmentId, cloudRes, packsRes);
+      setAccountConnected(Boolean(accountRes?.connected));
+      if (cloudRes) {
+        setCloudListings(cloudRes.items);
+        setLocalStoreLinks(cloudRes.localLinks);
+        setCloudStoreError(cloudRes.remoteError);
       }
       setLoading(false);
       setRefreshing(false);
@@ -630,15 +637,15 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                     }}
                     style={{ minHeight: 34 }}
                     className={cn(
-                      "justify-center rounded-full px-3",
-                      active ? "bg-foreground" : "bg-subtle",
+                      "justify-center rounded-lg px-3",
+                      active ? "bg-primary" : "bg-subtle",
                     )}
                   >
                     <Text
                       textRole="caption"
                       className={cn(
                         "font-t3-medium",
-                        active ? "text-background" : "text-foreground-muted",
+                        active ? "text-primary-foreground" : "text-foreground-muted",
                       )}
                     >
                       {t(opt.en, opt.zh)}
@@ -648,7 +655,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
               })}
             </ScrollView>
 
-            {/* Publisher + Language Scope Pills */}
+            {/* Publisher + Language Scope Controls */}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -668,7 +675,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                     }}
                     style={{ minHeight: 30 }}
                     className={cn(
-                      "justify-center rounded-full border px-2.5",
+                      "justify-center rounded-lg border px-2.5",
                       active ? "border-primary bg-primary/12" : "border-border-subtle bg-card",
                     )}
                   >
@@ -705,7 +712,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                     }}
                     style={{ minHeight: 30 }}
                     className={cn(
-                      "flex-row items-center gap-1 rounded-full border px-2.5",
+                      "flex-row items-center gap-1 rounded-lg border px-2.5",
                       active ? "border-primary bg-primary/12" : "border-border-subtle bg-card",
                     )}
                   >
@@ -743,42 +750,44 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
               />
             }
           >
-            {/* Store Summary Banner */}
-            <View className="flex-row items-center gap-3 rounded-2xl border border-primary/20 bg-primary/[0.06] px-3.5 py-3">
-              <View className="size-10 items-center justify-center rounded-xl bg-primary/15">
-                <SymbolView name="storefront" size={20} tintColorClassName="accent-primary-text" />
-              </View>
-              <View className="min-w-0 flex-1 gap-0.5">
-                <View className="flex-row flex-wrap items-center gap-1.5">
-                  <Text textRole="footnote" className="font-t3-bold text-foreground">
-                    {t("AI App Store", "AI 应用商店")}
+            {/* Store Summary Header */}
+            <View className="gap-1 px-1">
+              <View className="flex-row flex-wrap items-center gap-2">
+                <SymbolView name="storefront" size={18} tintColorClassName="accent-primary-text" />
+                <Text textRole="headline" className="font-t3-bold text-foreground">
+                  {t("AI App Store", "AI 应用商店")}
+                </Text>
+                <View className="rounded-md bg-subtle px-2 py-0.5">
+                  <Text
+                    textRole="micro"
+                    className="font-t3-medium tabular-nums text-foreground-muted"
+                  >
+                    {t(
+                      allItems.length === 1 ? "1 App" : `${allItems.length} Apps`,
+                      `${allItems.length} 款应用`,
+                    )}
                   </Text>
-                  <View className="rounded-full bg-card px-2 py-0.5">
-                    <Text textRole="micro" className="font-t3-medium text-foreground-muted">
+                </View>
+                {clusterCount > 0 ? (
+                  <View className="rounded-md bg-primary/12 px-2 py-0.5">
+                    <Text
+                      textRole="micro"
+                      className="font-t3-medium tabular-nums text-primary-text"
+                    >
                       {t(
-                        allItems.length === 1 ? "1 App" : `${allItems.length} Apps`,
-                        `${allItems.length} 款应用`,
+                        clusterCount === 1 ? "1 Suite" : `${clusterCount} Suites`,
+                        `${clusterCount} 套多角色`,
                       )}
                     </Text>
                   </View>
-                  {clusterCount > 0 ? (
-                    <View className="rounded-full bg-primary/15 px-2 py-0.5">
-                      <Text textRole="micro" className="font-t3-medium text-primary-text">
-                        {t(
-                          clusterCount === 1 ? "1 Suite" : `${clusterCount} Suites`,
-                          `${clusterCount} 套多角色`,
-                        )}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-                <Text textRole="micro" className="text-foreground-muted">
-                  {t(
-                    "One-tap install ready-to-run AI Apps to your Botvis host.",
-                    "一键安装带专属能力、本地数据表与自动化任务的 AI 应用到主机。",
-                  )}
-                </Text>
+                ) : null}
               </View>
+              <Text textRole="caption" className="text-foreground-muted">
+                {t(
+                  "Install ready-to-run AI Apps with workspaces, tables, and schedules.",
+                  "一键安装带专属工作台、本地数据表与定时任务的 AI 应用。",
+                )}
+              </Text>
             </View>
 
             {/* Feedback Banners */}
@@ -811,7 +820,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
 
             {/* Installed AI Apps Collapsible Card */}
             {installedPacks.length > 0 ? (
-              <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+              <View className="overflow-hidden rounded-xl border border-border-subtle bg-card">
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
@@ -855,18 +864,18 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                             <Text textRole="footnote" className="font-t3-semibold text-foreground">
                               {pack.name}
                             </Text>
-                            <View className="rounded-full bg-subtle px-2 py-0.5">
-                              <Text textRole="micro" className="text-foreground-muted">
+                            <View className="rounded-md bg-subtle px-2 py-0.5">
+                              <Text textRole="micro" className="tabular-nums text-foreground-muted">
                                 v{pack.version}
                               </Text>
                             </View>
-                            <View className="rounded-full bg-subtle px-2 py-0.5">
-                              <Text textRole="micro" className="text-foreground-muted">
+                            <View className="rounded-md bg-subtle px-2 py-0.5">
+                              <Text textRole="micro" className="tabular-nums text-foreground-muted">
                                 {t(`${memberCount} Bot`, `${memberCount} 成员`)}
                               </Text>
                             </View>
                             {pack.protectionMode === "store_protected" ? (
-                              <View className="rounded-full bg-amber-500/15 px-2 py-0.5">
+                              <View className="rounded-md bg-amber-500/15 px-2 py-0.5">
                                 <Text textRole="micro" className="text-adaptive-amber-700-300">
                                   {t("Protected", "加密受保护")}
                                 </Text>
@@ -879,7 +888,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                               accessibilityRole="button"
                               disabled={isBusy}
                               onPress={() => void handleSmokeTest(pack)}
-                              className="rounded-full border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
+                              className="rounded-lg border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
                             >
                               <Text textRole="micro" className="font-t3-medium text-foreground">
                                 {t("Smoke Test", "冒烟试跑")}
@@ -890,7 +899,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                                 accessibilityRole="button"
                                 disabled={isBusy}
                                 onPress={() => void handleOpenUpdatePlan(pack)}
-                                className="rounded-full border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
+                                className="rounded-lg border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
                               >
                                 <Text textRole="micro" className="font-t3-medium text-foreground">
                                   {t("Smart Update", "语义升级")}
@@ -902,7 +911,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                                 accessibilityRole="button"
                                 disabled={isBusy}
                                 onPress={() => void handleRollback(pack)}
-                                className="rounded-full border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
+                                className="rounded-lg border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
                               >
                                 <Text textRole="micro" className="font-t3-medium text-foreground">
                                   {t("Rollback", "回滚")}
@@ -913,7 +922,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                               accessibilityRole="button"
                               disabled={isBusy}
                               onPress={() => void handleOpenUninstall(pack)}
-                              className="rounded-full border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 active:opacity-75"
+                              className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 active:opacity-75"
                             >
                               <Text textRole="micro" className="font-t3-medium text-red-500">
                                 {t("Uninstall", "卸载")}
@@ -997,7 +1006,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                         setSelectedItemId(item.id);
                       }}
                       className={cn(
-                        "overflow-hidden rounded-2xl border bg-card active:opacity-95",
+                        "overflow-hidden rounded-xl border bg-card active:opacity-95",
                         isCluster ? "border-primary/30" : "border-border-subtle",
                       )}
                     >
@@ -1010,7 +1019,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                             style={{ width: "100%", height: "100%" }}
                             onError={() => markPosterFailed(item.id)}
                           />
-                          <View className="absolute top-2.5 left-2.5 rounded-full bg-black/65 px-2.5 py-0.5">
+                          <View className="absolute top-3 left-3 rounded-md bg-black/70 px-2 py-0.5">
                             <Text textRole="micro" className="font-t3-semibold text-white">
                               {publisherType === "official"
                                 ? t("Official", "官方出品")
@@ -1020,7 +1029,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                         </View>
                       ) : null}
 
-                      <View className="gap-2.5 p-3.5">
+                      <View className="gap-3 p-4">
                         {/* Card Header: Avatar + Title/Role + Pill CTA */}
                         <View className="flex-row items-center gap-3">
                           {isCluster && clusterMembers.length > 0 ? (
@@ -1086,9 +1095,9 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                               }
                               setSelectedItemId(item.id);
                             }}
-                            style={{ minHeight: 32 }}
+                            style={{ minHeight: 34 }}
                             className={cn(
-                              "shrink-0 items-center justify-center rounded-full px-3.5",
+                              "shrink-0 items-center justify-center rounded-lg px-3.5",
                               installedBotId && !hasUpdate ? "bg-subtle" : "bg-primary",
                             )}
                           >
@@ -1123,7 +1132,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
 
                         {/* Highlights */}
                         {highlights.length > 0 ? (
-                          <View className="gap-1 rounded-xl border border-border-subtle bg-screen px-2.5 py-2">
+                          <View className="gap-1.5 border-t border-border-subtle pt-2.5">
                             {highlights.map((hl) => (
                               <View key={hl} className="flex-row items-center gap-1.5">
                                 <SymbolView
@@ -1146,7 +1155,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                         {/* Badges Footer */}
                         <View className="flex-row flex-wrap items-center gap-1.5">
                           {!posterUrl ? (
-                            <View className="rounded-full bg-primary/12 px-2 py-0.5">
+                            <View className="rounded-md bg-primary/12 px-2 py-0.5">
                               <Text textRole="micro" className="font-t3-medium text-primary-text">
                                 {publisherType === "official"
                                   ? t("Official", "官方出品")
@@ -1155,7 +1164,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                             </View>
                           ) : null}
                           {installedBotId && !hasUpdate ? (
-                            <View className="rounded-full bg-emerald-500/15 px-2 py-0.5">
+                            <View className="rounded-md bg-emerald-500/15 px-2 py-0.5">
                               <Text
                                 textRole="micro"
                                 className="font-t3-medium text-adaptive-emerald-700-300"
@@ -1164,7 +1173,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                               </Text>
                             </View>
                           ) : hasUpdate ? (
-                            <View className="rounded-full bg-amber-500/15 px-2 py-0.5">
+                            <View className="rounded-md bg-amber-500/15 px-2 py-0.5">
                               <Text
                                 textRole="micro"
                                 className="font-t3-medium text-adaptive-amber-700-300"
@@ -1176,10 +1185,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                           {visibleCaps.map((cap) => {
                             const meta = BOT_STORE_CAPABILITY_META[cap];
                             return (
-                              <View
-                                key={cap}
-                                className="rounded-full border border-border-subtle bg-screen px-2 py-0.5"
-                              >
+                              <View key={cap} className="rounded-md bg-subtle px-2 py-0.5">
                                 <Text textRole="micro" className="text-foreground-muted">
                                   {meta ? t(meta.en, meta.zh) : cap}
                                 </Text>
@@ -1187,13 +1193,13 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                             );
                           })}
                           {extraCapCount > 0 ? (
-                            <View className="rounded-full bg-subtle px-2 py-0.5">
-                              <Text textRole="micro" className="text-foreground-muted">
+                            <View className="rounded-md bg-subtle px-2 py-0.5">
+                              <Text textRole="micro" className="tabular-nums text-foreground-muted">
                                 +{extraCapCount}
                               </Text>
                             </View>
                           ) : null}
-                          <View className="rounded-full border border-border-subtle bg-screen px-2 py-0.5">
+                          <View className="rounded-md bg-subtle px-2 py-0.5">
                             <Text textRole="micro" className="text-foreground-muted">
                               {formatStoreLocalesLabel(item.availableLocales, uiLocale)}
                             </Text>

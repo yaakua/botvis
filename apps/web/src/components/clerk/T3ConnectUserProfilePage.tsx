@@ -100,8 +100,8 @@ function T3ConnectEnvironmentRow(props: {
               </p>
               <p className="mt-4 max-w-xl text-xs leading-4.5 text-muted-foreground">
                 <T>
-                  Botvis Connect access will be revoked, any managed tunnel will be removed, and
-                  a host space will become available. Local connections on your devices are not
+                  Botvis Connect access will be revoked, any managed tunnel will be removed, and a
+                  host space will become available. Local connections on your devices are not
                   changed.
                 </T>
               </p>
@@ -276,7 +276,6 @@ export function T3ConnectUserProfilePage() {
 
   return (
     <ClerkUserProfilePage
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
       title="Botvis Connect"
       description={gt(
         "Environments registered to your account. Connections on this device are managed in Settings.",
@@ -331,8 +330,8 @@ export function T3ConnectUserProfilePage() {
                 </EmptyTitle>
                 <EmptyDescription>
                   <T>
-                    Link an environment from its local Settings to make it available through
-                    Botvis Connect.
+                    Link an environment from its local Settings to make it available through Botvis
+                    Connect.
                   </T>
                 </EmptyDescription>
               </EmptyHeader>

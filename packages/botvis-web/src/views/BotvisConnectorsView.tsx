@@ -881,12 +881,12 @@ export function BotvisConnectorsContent({
 
   const duplicateBadgeCount = (summary.duplicateGroupCount ?? 0) + (summary.repairIssueCount ?? 0);
 
-  const headerActions = (
-    <div className="flex flex-wrap items-center gap-1.5">
+  const pageToolsBar = (
+    <div className="flex flex-wrap items-center gap-2">
       <Tooltip>
         <TooltipTrigger
           render={
-            <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border/80 bg-background px-2 text-[11px] font-medium text-foreground">
+            <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground">
               <Switch
                 checked={autoRepairEnabled}
                 disabled={loading || busyId === "repair-settings"}
@@ -912,7 +912,7 @@ export function BotvisConnectorsContent({
         disabled={loading}
         onClick={() => setMigrationOpen(true)}
       >
-        <LayersIcon className="size-3.5 text-primary" />
+        <LayersIcon className="size-3.5 text-muted-foreground" />
         <span>{t("Gateway", "网关托管")}</span>
       </Button>
       <Button
@@ -922,7 +922,7 @@ export function BotvisConnectorsContent({
         disabled={loading}
         onClick={() => setOrganizeOpen(true)}
       >
-        <SparklesIcon className="size-3.5 text-primary" />
+        <SparklesIcon className="size-3.5 text-muted-foreground" />
         <span>{t("Organize", "一键整理")}</span>
         {duplicateBadgeCount > 0 ? (
           <Badge variant="warning" size="sm" className="ml-0.5 px-1 font-mono text-[10px]">
@@ -930,6 +930,11 @@ export function BotvisConnectorsContent({
           </Badge>
         ) : null}
       </Button>
+    </div>
+  );
+
+  const headerActions = (
+    <div className="flex items-center gap-1.5">
       <Button
         size="xs"
         variant="outline"
@@ -937,7 +942,7 @@ export function BotvisConnectorsContent({
         onClick={() => void loadInventory({ silent: true })}
       >
         <RefreshCwIcon className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
-        <span>{t("Rescan", "重新感知")}</span>
+        <span className="hidden sm:inline">{t("Rescan", "重新感知")}</span>
       </Button>
       <Button
         size="xs"
@@ -955,24 +960,27 @@ export function BotvisConnectorsContent({
   const body = (
     <div data-botvis-connectors-view="" className="mx-auto flex w-full max-w-6xl flex-col gap-5">
       {/* Header Banner */}
-      <div className={`flex flex-wrap items-start justify-between gap-3 ${inModal ? "pr-10" : ""}`}>
-        <div className="space-y-1">
+      <div
+        className={`flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between ${inModal ? "pr-10" : ""}`}
+      >
+        <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2">
-            <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <PlugIcon className="size-4" />
-            </span>
-            <h2 className="text-base font-semibold tracking-tight text-foreground">
+            <PlugIcon className="size-4 shrink-0 text-primary" />
+            <h2 className="text-lg font-semibold tracking-tight text-foreground">
               {t("Connectors", "连接器")}
             </h2>
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className="max-w-3xl text-xs leading-relaxed text-muted-foreground">
             {t(
-              "Unified directory of all MCP services perceived by Botvis, including Botvis Official built-in MCPs (audio, TTS, image, video) and locally installed user MCP servers across Claude Code, Codex, Cursor, Antigravity, Gemini, OpenCode, and Kiro.",
-              "统一展示 Botvis 当前已感知的全部 MCP 服务：包含官方内置 MCP（音频、配音、图片、视频等）与本机各客户端安装的 MCP 服务，支持按能力分类筛选与单独配置自定义密钥。",
+              "Unified directory of Botvis built-in MCPs (audio, TTS, image, video) and locally installed MCP servers across Claude Code, Codex, Cursor, Antigravity, Gemini, OpenCode, and Kiro.",
+              "统一管理 Botvis 官方内置 MCP（音频、配音、图片、视频等）与本机各客户端安装的 MCP 服务，支持按能力分类筛选与自定义密钥配置。",
             )}
           </p>
         </div>
-        {embedded ? headerActions : null}
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {pageToolsBar}
+          {embedded ? headerActions : null}
+        </div>
       </div>
 
       {/* Auto-repaired paths confirmation banner */}
@@ -1241,30 +1249,30 @@ export function BotvisConnectorsContent({
         </div>
       ) : null}
 
-      {/* Summary Metric Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <div className="rounded-xl border border-border/75 bg-card p-3.5">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+      {/* Summary Metric Strip */}
+      <div className="grid grid-cols-2 divide-border/70 overflow-hidden rounded-xl border border-border/80 bg-card sm:grid-cols-4 sm:divide-x">
+        <div className="border-r border-b border-border/70 p-3 sm:border-r-0 sm:border-b-0 sm:p-4">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>{t("Total MCP Services", "已感知 MCP 总数")}</span>
             <LayersIcon className="size-3.5 text-muted-foreground/75" />
           </div>
-          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-foreground">
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
             {summary.total}
           </div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">
             {t(
-              `${summary.scannedSources} local config source(s) scanned`,
+              `${summary.scannedSources} local source(s) scanned`,
               `已扫描 ${summary.scannedSources} 个本机配置源`,
             )}
           </div>
         </div>
 
-        <div className="rounded-xl border border-border/75 bg-card p-3.5">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+        <div className="border-b border-border/70 p-3 sm:border-b-0 sm:p-4">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>{t("Official Built-in", "官方提供")}</span>
-            <SparklesIcon className="size-3.5 text-primary" />
+            <SparklesIcon className="size-3.5 text-muted-foreground/75" />
           </div>
-          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-foreground">
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
             {summary.officialCount}
           </div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1272,12 +1280,12 @@ export function BotvisConnectorsContent({
           </div>
         </div>
 
-        <div className="rounded-xl border border-border/75 bg-card p-3.5">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+        <div className="border-r border-border/70 p-3 sm:border-r-0 sm:p-4">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>{t("User Installed MCP", "用户安装 MCP")}</span>
             <TerminalIcon className="size-3.5 text-muted-foreground/75" />
           </div>
-          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-foreground">
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">
             {summary.userCount}
           </div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1285,12 +1293,12 @@ export function BotvisConnectorsContent({
           </div>
         </div>
 
-        <div className="rounded-xl border border-border/75 bg-card p-3.5">
-          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+        <div className="p-3 sm:p-4">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>{t("Ready to Use", "当前可用")}</span>
-            <CheckCircle2Icon className="size-3.5 text-emerald-500" />
+            <CheckCircle2Icon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+          <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
             {summary.readyCount}
           </div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1302,8 +1310,8 @@ export function BotvisConnectorsContent({
       </div>
 
       {/* Filter & Search Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/75 bg-card/80 p-3">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="inline-flex flex-wrap items-center gap-1 self-start rounded-xl border border-border/75 bg-muted/35 p-1">
           {(
             [
               { key: "all", label: t(`All (${summary.total})`, `全部 (${summary.total})`) },
@@ -1335,10 +1343,10 @@ export function BotvisConnectorsContent({
               key={tab.key}
               type="button"
               onClick={() => setProviderFilter(tab.key)}
-              className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-xs tabular-nums transition-colors ${
                 providerFilter === tab.key
-                  ? "bg-primary text-primary-foreground shadow-xs"
-                  : "bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  ? "bg-background font-medium text-foreground shadow-xs"
+                  : "text-muted-foreground hover:bg-background/60 hover:text-foreground"
               }`}
             >
               {tab.label}
@@ -1347,7 +1355,7 @@ export function BotvisConnectorsContent({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-40">
+          <div className="min-w-0 flex-1 sm:w-40 sm:flex-none">
             <Select
               value={domainFilter}
               onValueChange={(value) => {
@@ -1372,7 +1380,7 @@ export function BotvisConnectorsContent({
             </Select>
           </div>
 
-          <div className="w-40">
+          <div className="min-w-0 flex-1 sm:w-40 sm:flex-none">
             <Select
               value={sourceFilter}
               onValueChange={(value) => {
@@ -1397,7 +1405,7 @@ export function BotvisConnectorsContent({
             </Select>
           </div>
 
-          <div className="relative w-56">
+          <div className="relative w-full sm:w-56">
             <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               size="sm"
@@ -1424,7 +1432,7 @@ export function BotvisConnectorsContent({
       </div>
 
       {/* Main MCP Connectors Table */}
-      <div className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-xs">
+      <div className="@container overflow-x-auto rounded-xl border border-border/80 bg-card">
         {loading && !inventory ? (
           <div className="flex items-center justify-center py-16 text-xs text-muted-foreground">
             {t("Scanning MCP connectors...", "正在扫描本机与官方 MCP 连接器...")}
@@ -1443,20 +1451,28 @@ export function BotvisConnectorsContent({
             </p>
           </div>
         ) : (
-          <Table>
-            <TableHeader className="bg-muted/40">
+          <Table className="w-full">
+            <TableHeader className="bg-muted/35">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[24%] pl-4">
-                  {t("Connector / MCP", "连接器 / MCP 名称")}
-                </TableHead>
-                <TableHead className="w-[18%]">
+                <TableHead className="pl-4">{t("Connector / MCP", "连接器 / MCP 名称")}</TableHead>
+                <TableHead className="hidden @3xl:table-cell">
                   {t("Services & Key Policy", "关联服务与密钥策略")}
                 </TableHead>
-                <TableHead className="w-[10%]">{t("Category", "能力分类")}</TableHead>
-                <TableHead className="w-[15%]">{t("Provider & Source", "提供方与来源")}</TableHead>
-                <TableHead className="w-[14%]">{t("Transport & Endpoint", "协议与入口")}</TableHead>
-                <TableHead className="w-[8%]">{t("Status", "状态")}</TableHead>
-                <TableHead className="w-[11%] pr-4 text-right">{t("Actions", "操作")}</TableHead>
+                <TableHead className="hidden @5xl:table-cell">
+                  {t("Category", "能力分类")}
+                </TableHead>
+                <TableHead className="hidden @4xl:table-cell">
+                  {t("Provider & Source", "提供方与来源")}
+                </TableHead>
+                <TableHead className="hidden @5xl:table-cell">
+                  {t("Transport & Endpoint", "协议与入口")}
+                </TableHead>
+                <TableHead className="hidden whitespace-nowrap @4xl:table-cell">
+                  {t("Status", "状态")}
+                </TableHead>
+                <TableHead className="w-px whitespace-nowrap pr-4 text-right">
+                  {t("Actions", "操作")}
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1533,10 +1549,15 @@ export function BotvisConnectorsContent({
                     className={`group ${isSessionUnavailable ? "bg-amber-500/6 hover:bg-amber-500/10" : ""}`}
                   >
                     {/* Connector Name & Summary */}
-                    <TableCell className="max-w-[300px] whitespace-normal py-3 pl-4">
-                      <div className="flex flex-col gap-0.5">
+                    <TableCell className="min-w-0 whitespace-normal py-3 pl-4">
+                      <div className="flex min-w-0 flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-foreground">{title}</span>
+                          <span className="@4xl:hidden">
+                            <Badge variant={st.variant} size="sm">
+                              {st.label}
+                            </Badge>
+                          </span>
                           {itemRepairIssues.length > 0 ? (
                             <Badge variant="warning" size="sm" className="gap-1">
                               <WrenchIcon className="size-2.5" />
@@ -1559,7 +1580,7 @@ export function BotvisConnectorsContent({
                             </code>
                           ) : null}
                           {item.toolNames.length > 0 ? (
-                            <span className="rounded-full bg-muted/80 px-1.5 py-0.2 font-mono text-[10px] text-muted-foreground">
+                            <span className="rounded-md bg-muted/75 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
                               {item.toolNames.length} {t("tools", "工具")}
                             </span>
                           ) : null}
@@ -1575,7 +1596,7 @@ export function BotvisConnectorsContent({
                           {(item.referencedByBots?.length ?? 0) > 0 ? (
                             <span
                               data-mcp-bot-refs={item.name}
-                              className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.2 text-[10px] font-medium text-primary"
+                              className="inline-flex items-center gap-0.5 rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-primary"
                             >
                               <BotIcon className="size-2.5" />
                               {t(
@@ -1652,7 +1673,7 @@ export function BotvisConnectorsContent({
                     </TableCell>
 
                     {/* Upstream Third-Party Services & Custom Key Policy */}
-                    <TableCell className="max-w-[230px] whitespace-normal py-3">
+                    <TableCell className="hidden max-w-[220px] whitespace-normal py-3 @3xl:table-cell">
                       <div className="flex flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-1">
                           {visibleServices.map((svc) => (
@@ -1716,14 +1737,14 @@ export function BotvisConnectorsContent({
                     </TableCell>
 
                     {/* Capability Domain Category */}
-                    <TableCell className="py-3">
+                    <TableCell className="hidden whitespace-nowrap py-3 @5xl:table-cell">
                       <Badge variant="outline" size="sm" data-mcp-domain-badge={item.domain}>
                         {getMcpDomainLabel(item.domain, locale)}
                       </Badge>
                     </TableCell>
 
                     {/* Provider & Detected Sources */}
-                    <TableCell className="max-w-[200px] whitespace-normal py-3">
+                    <TableCell className="hidden max-w-[180px] whitespace-normal py-3 @4xl:table-cell">
                       <div className="flex flex-col gap-1">
                         <div>
                           {item.providerKind === "official" ? (
@@ -1771,14 +1792,14 @@ export function BotvisConnectorsContent({
                     </TableCell>
 
                     {/* Transport & Endpoint */}
-                    <TableCell className="max-w-[240px] py-3">
-                      <div className="flex flex-col gap-0.5">
+                    <TableCell className="hidden max-w-[200px] py-3 @5xl:table-cell">
+                      <div className="flex min-w-0 flex-col gap-0.5">
                         <div className="flex items-center gap-1.5">
-                          <span className="inline-flex rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground/80">
+                          <span className="inline-flex rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground/80">
                             {transportLabel(item.transport, t)}
                           </span>
                           {item.channelMode ? (
-                            <span className="text-[10px] text-muted-foreground">
+                            <span className="truncate text-[10px] text-muted-foreground">
                               {item.channelMode === "byok"
                                 ? "BYOK"
                                 : t("Official Channel", "官方通道")}
@@ -1794,14 +1815,14 @@ export function BotvisConnectorsContent({
                     </TableCell>
 
                     {/* Status */}
-                    <TableCell className="py-3">
+                    <TableCell className="hidden whitespace-nowrap py-3 @4xl:table-cell">
                       <Badge variant={st.variant} size="sm">
                         {st.label}
                       </Badge>
                     </TableCell>
 
                     {/* Actions */}
-                    <TableCell className="py-3 pr-4 text-right">
+                    <TableCell className="w-px whitespace-nowrap py-3 pr-4 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
                         {isCodexAudioGen ? (
                           <Switch

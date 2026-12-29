@@ -584,7 +584,13 @@ export function WelcomeOnboardingModal() {
       case "phone":
         return <SmartphoneIcon className="size-4 text-muted-foreground" />;
       case "google":
-        return <GoogleGlyph className="size-4" />;
+        return featured ? (
+          <span className="inline-flex size-5 items-center justify-center rounded-sm bg-white">
+            <GoogleGlyph className="size-3.5" />
+          </span>
+        ) : (
+          <GoogleGlyph className="size-4" />
+        );
     }
   };
 
@@ -701,8 +707,8 @@ export function WelcomeOnboardingModal() {
         )}
       </div>
 
-      <div className="mt-2.5 flex flex-col items-center gap-1 text-center">
-        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+      <div className="mt-3 flex flex-col items-center gap-1 text-center">
+        <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
           {qrPhase === "completing"
             ? t("Completing secure sign-in...", "正在安全登录并同步积分...")
             : t("Scan to get 500 permanent credits", "打开微信扫一扫 · 领 500 永久积分")}
@@ -737,19 +743,15 @@ export function WelcomeOnboardingModal() {
       <DialogPopup
         className={`${
           step === "welcome" && locale === "zh" ? "max-w-2xl" : "max-w-xl"
-        } overflow-hidden border-border/80 p-0 shadow-2xl`}
+        } overflow-hidden border-border/80 p-0 shadow-sm`}
         data-testid="botvis-welcome-onboarding-modal"
       >
-        {/* Top Hero Banner */}
-        <div className="relative overflow-hidden border-b border-border/70 bg-gradient-to-b from-muted/55 via-muted/25 to-background px-6 pt-5 pb-4 pr-12">
-          <div className="flex items-center gap-2.5">
+        {/* Top Header */}
+        <div className="relative border-b border-border/70 bg-background px-6 pt-5 pb-4 pr-12">
+          <div className="flex items-center gap-2">
             <BotvisBrandMark size="sm" />
-            <Badge
-              variant="outline"
-              size="sm"
-              className="border-amber-500/35 bg-amber-500/10 font-medium text-amber-700 dark:text-amber-300"
-            >
-              <GiftIcon className="mr-1 size-3" />
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-primary/8 px-2 py-0.5 text-[11px] font-medium tabular-nums text-primary">
+              <GiftIcon className="size-3.5 shrink-0" />
               {step === "success_setup"
                 ? t(
                     `500 Credits Active (¥5 value · Never expires)`,
@@ -759,36 +761,36 @@ export function WelcomeOnboardingModal() {
                     `Free ${trialCredits} Credits (¥5 value · Never expires)`,
                     `登录即赠 ${trialCredits} 体验积分（价值 ¥5 · 永久有效）`,
                   )}
-            </Badge>
+            </span>
           </div>
 
-          <h2 className="mt-2.5 text-lg font-semibold tracking-tight text-foreground">
+          <h2 className="mt-3 text-lg font-semibold tracking-tight text-foreground">
             {step === "success_setup"
               ? t(
                   `Welcome, ${accountSummary?.user?.name ?? "Creator"}! Your ${trialCredits} credits are ready`,
                   `欢迎回来，${accountSummary?.user?.name ?? "创造者"}！已到账 ${currentBalance.toLocaleString()} 积分`,
                 )
               : t(
-                  "Sign in to Claim 500 Permanent Credits & Start Instantly",
+                  "Sign in to Claim 500 Permanent Credits",
                   "登录 Botvis，免费领 500 体验积分直接开始",
                 )}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {step === "success_setup"
               ? t(
-                  "Your account and permanent credits are synced for AI chat, image & video generation, voice cloning, text-to-speech, and short-video extraction. Finishing your ready-to-use workspace.",
-                  "账号积分已实时同步，默认永久有效，可用于智能对话、生成图片、生成视频、语音克隆、文本转语音与短视频提取等能力。正在为您准备开箱即用的智能体环境。",
+                  "Your account and permanent credits are synced for AI chat, image & video generation, voice cloning, text-to-speech, and short-video extraction.",
+                  "账号积分已实时同步，默认永久有效，可用于智能对话、生图、生视频、语音克隆、文本转语音与短视频提取。",
                 )
               : t(
-                  "Use credits for AI chat, image & video generation, voice cloning, text-to-speech, and short-video extraction. Sign-in is optional: you can also use your own agents and third-party APIs.",
-                  "登录后即可一站使用智能对话、生图、生视频、语音克隆、文本转语音与短视频提取；登录并非强制，不登录也可自由使用自有智能体与第三方 API。",
+                  "Use credits for AI chat, image & video tools, and voice synthesis. Sign-in is optional: you can always connect your own agents and APIs.",
+                  "登录后即可一站使用智能对话、生图、生视频、语音克隆与短视频提取；登录并非强制，也可直接使用自有智能体与第三方 API。",
                 )}
           </p>
         </div>
 
-        <div className="space-y-4 px-6 py-5">
+        <div className="space-y-4 px-6 py-4">
           {errorText ? (
-            <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
+            <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive-foreground">
               {errorText}
             </div>
           ) : null}
@@ -796,56 +798,49 @@ export function WelcomeOnboardingModal() {
           {step === "welcome" ? (
             <>
               {locale === "zh" ? (
-                /* Chinese Default: Direct inline WeChat QR code on the right + 3 clean benefits & other methods on the left */
+                /* Chinese Default: Direct inline WeChat QR code on the right + flat divided benefits list & other methods on the left */
                 <div className="grid gap-4 sm:grid-cols-[1fr_252px] sm:items-stretch">
-                  <div className="flex flex-col justify-between gap-3.5">
-                    <div className="space-y-2.5">
-                      <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
-                        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">
-                          <CoinsIcon className="size-3.5" />
-                        </div>
+                  <div className="flex flex-col justify-between gap-4">
+                    <div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-card">
+                      <div className="flex items-start gap-3 px-4 py-3">
+                        <CoinsIcon className="mt-0.5 size-4 shrink-0 text-primary" />
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">
+                          <div className="text-xs font-medium text-foreground">
                             赠 500 体验积分（价值 ¥5 · 永久有效）
                           </div>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                            默认永久有效，可用于智能对话、生成图片、生成视频、语音克隆、文本转语音、短视频提取等能力。
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            可用于智能对话、生图、生视频、语音克隆、文本转语音与短视频提取。
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
-                        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-                          <TerminalIcon className="size-3.5" />
-                        </div>
+                      <div className="flex items-start gap-3 px-4 py-3">
+                        <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">
+                          <div className="text-xs font-medium text-foreground">
                             零配置 · 电脑与网页同步
                           </div>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                            扫码自动备好官方智能引擎，秒进对话；电脑与网页同一账号，余额实时同步、随用随充。
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            扫码自动备好官方智能引擎，余额在电脑与网页实时同步。
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex items-start gap-3 rounded-xl border border-border/75 bg-muted/25 p-3">
-                        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                          <KeyRoundIcon className="size-3.5" />
-                        </div>
+                      <div className="flex items-start gap-3 px-4 py-3">
+                        <KeyRoundIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">
+                          <div className="text-xs font-medium text-foreground">
                             非强制登录 · 支持自有智能体与第三方 API
                           </div>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                            不登录也能正常使用，支持直接接入本地自有智能体与第三方
-                            API，按需自由选择。
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            不登录也能正常使用，自由接入本地智能体与自有 API。
                           </p>
                         </div>
                       </div>
                     </div>
 
                     <div className="space-y-2">
-                      <div className="text-[11px] text-muted-foreground">其他登录方式</div>
+                      <div className="text-xs text-muted-foreground">其他登录方式</div>
                       <div className="grid grid-cols-2 gap-2">
                         {otherMethods.map((method) => (
                           <button
@@ -854,7 +849,7 @@ export function WelcomeOnboardingModal() {
                             disabled={busyAction !== null}
                             data-testid={`onboarding-login-${method.id}`}
                             onClick={() => void handleStartLogin(method.id)}
-                            className="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border/85 bg-background px-2.5 text-xs font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-border hover:bg-muted/55 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                            className="flex h-9 cursor-pointer items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 disabled:pointer-events-none disabled:opacity-60"
                           >
                             {busyAction === `login-${method.id}` ? (
                               <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />
@@ -873,46 +868,46 @@ export function WelcomeOnboardingModal() {
               ) : showInlineWechatQr ? (
                 <div className="flex justify-center py-1">{wechatQrCard}</div>
               ) : (
-                /* English Default: 3 benefit cards + Google primary CTA + WeChat QR & Phone secondary */
+                /* English Default: Clean divided benefit list + primary CTA + secondary methods */
                 <>
-                  <div className="grid gap-2.5 sm:grid-cols-3">
-                    <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
-                      <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-600 dark:text-amber-400">
-                        <CoinsIcon className="size-3.5" />
+                  <div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-card">
+                    <div className="flex items-start gap-3 px-4 py-3">
+                      <CoinsIcon className="mt-0.5 size-4 shrink-0 text-primary" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          500 Permanent Credits
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                          Worth ¥5, never expires. Ready for AI chat, image & video generation,
+                          voice cloning, TTS, and video extraction.
+                        </p>
                       </div>
-                      <div className="mt-2.5 text-xs font-semibold text-foreground">
-                        500 Permanent Credits
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        Worth ¥5, never expires. Use for AI chat, image & video generation, voice
-                        cloning, TTS, short-video extraction, and more.
-                      </p>
                     </div>
 
-                    <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
-                      <div className="flex size-7 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-                        <TerminalIcon className="size-3.5" />
+                    <div className="flex items-start gap-3 px-4 py-3">
+                      <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          Zero Setup, App & Web Synced
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                          Prepares the official AI engine automatically and syncs one balance across
+                          desktop and web.
+                        </p>
                       </div>
-                      <div className="mt-2.5 text-xs font-semibold text-foreground">
-                        Zero Setup, App & Web Synced
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        Automatically prepares the official AI engine and syncs one balance across
-                        desktop and web with instant top-up.
-                      </p>
                     </div>
 
-                    <div className="rounded-xl border border-border/75 bg-muted/25 p-3.5">
-                      <div className="flex size-7 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
-                        <KeyRoundIcon className="size-3.5" />
+                    <div className="flex items-start gap-3 px-4 py-3">
+                      <KeyRoundIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          Optional · Own Agents & APIs
+                        </div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                          Sign-in is never required. Connect local agents and third-party API keys
+                          anytime.
+                        </p>
                       </div>
-                      <div className="mt-2.5 text-xs font-semibold text-foreground">
-                        Optional · Own Agents & APIs
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        Sign-in is never required. Connect your own local agents and third-party API
-                        keys freely anytime.
-                      </p>
                     </div>
                   </div>
 
@@ -922,7 +917,7 @@ export function WelcomeOnboardingModal() {
                       disabled={busyAction !== null}
                       data-testid={`onboarding-login-${featuredMethod.id}`}
                       onClick={() => void handleStartLogin(featuredMethod.id)}
-                      className="group flex h-11 w-full cursor-pointer items-center justify-between rounded-xl border border-border bg-foreground px-4 text-background shadow-sm transition-all hover:opacity-92 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                      className="group flex h-11 w-full cursor-pointer items-center justify-between rounded-lg bg-primary px-4 text-primary-foreground transition-opacity hover:opacity-92 disabled:pointer-events-none disabled:opacity-60"
                     >
                       <span className="flex items-center gap-2.5">
                         {busyAction === `login-${featuredMethod.id}` ? (
@@ -930,25 +925,23 @@ export function WelcomeOnboardingModal() {
                         ) : (
                           renderMethodIcon(featuredMethod.id, true)
                         )}
-                        <span className="text-[13px] font-semibold tracking-tight">
+                        <span className="text-[13px] font-medium tracking-tight">
                           {featuredMethod.labelEn}
                         </span>
-                        <span className="rounded-full bg-background/15 px-2 py-0.5 text-[10.5px] font-medium text-background">
+                        <span className="rounded-md bg-primary-foreground/18 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-primary-foreground">
                           Recommended · +500 pts
                         </span>
                       </span>
-                      <ArrowRightIcon className="size-4 shrink-0 opacity-85 transition-transform group-hover:translate-x-0.5" />
+                      <ArrowRightIcon className="size-4 shrink-0 opacity-90 transition-transform group-hover:translate-x-0.5" />
                     </button>
 
                     <div className="relative flex items-center py-0.5">
                       <div className="h-px flex-1 bg-border/75" />
-                      <span className="px-3 text-[11px] text-muted-foreground">
-                        Or continue with
-                      </span>
+                      <span className="px-3 text-xs text-muted-foreground">Or continue with</span>
                       <div className="h-px flex-1 bg-border/75" />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-2 gap-2">
                       {otherMethods.map((method) => (
                         <button
                           key={method.id}
@@ -956,7 +949,7 @@ export function WelcomeOnboardingModal() {
                           disabled={busyAction !== null}
                           data-testid={`onboarding-login-${method.id}`}
                           onClick={() => void handleStartLogin(method.id)}
-                          className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border/85 bg-background px-3 text-xs font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all hover:border-border hover:bg-muted/55 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-60"
+                          className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 disabled:pointer-events-none disabled:opacity-60"
                         >
                           {busyAction === `login-${method.id}` ? (
                             <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />

@@ -1569,13 +1569,13 @@ export function BotsTabScreen(
                 />
               ) : (
                 <>
-                  <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3.5">
+                  <View className="flex-row flex-wrap items-center justify-between gap-2 pr-2 pl-4 py-2">
                     <View className="gap-0.5">
                       <Text textRole="headline" className="font-t3-bold text-foreground">
                         {gt("My Bots")}
                       </Text>
                     </View>
-                    <View className="flex-row items-center gap-1.5">
+                    <View className="flex-row items-center">
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={t("AI App Store", "AI 应用商店")}
@@ -1583,9 +1583,9 @@ export function BotsTabScreen(
                           void Haptics.selectionAsync();
                           (navigation as any).navigate("BotStore");
                         }}
-                        className="size-8 items-center justify-center rounded-full border border-border-subtle bg-card active:opacity-75"
+                        className="size-12 items-center justify-center rounded-xl active:bg-subtle"
                       >
-                        <StoreShortcutIcon size={15} />
+                        <StoreShortcutIcon size={18} />
                       </Pressable>
                       <Pressable
                         accessibilityRole="button"
@@ -1594,11 +1594,11 @@ export function BotsTabScreen(
                           void Haptics.selectionAsync();
                           openCreateGroupModal(null);
                         }}
-                        className="size-8 items-center justify-center rounded-full border border-border-subtle bg-card active:opacity-75"
+                        className="size-12 items-center justify-center rounded-xl active:bg-subtle"
                       >
                         <SymbolView
                           name="folder.badge.plus"
-                          size={15}
+                          size={18}
                           tintColorClassName="accent-icon-muted"
                         />
                       </Pressable>
@@ -1608,18 +1608,18 @@ export function BotsTabScreen(
                         disabled={!canCreateBot}
                         onPress={handleOpenCreateBot}
                         className={cn(
-                          "size-8 items-center justify-center rounded-full border border-border-subtle bg-card active:opacity-75",
+                          "size-12 items-center justify-center rounded-xl active:bg-subtle",
                           !canCreateBot && "opacity-45",
                         )}
                       >
-                        <SymbolView name="plus" size={15} tintColorClassName="accent-icon" />
+                        <SymbolView name="plus" size={18} tintColorClassName="accent-icon" />
                       </Pressable>
                     </View>
                   </View>
 
                   {/* Pinned Bots: follows synced PC sidebarBotLayout (hybrid / list / cards) */}
                   {partitioned.pinnedEntries.length > 0 ? (
-                    botLayoutMode === "list" ? (
+                    botLayoutMode === "list" || (botLayoutMode === "hybrid" && !hasCustomBots) ? (
                       <View
                         className={cn(
                           "bg-screen",
@@ -2158,27 +2158,25 @@ function MobileNewUserGuide(props: {
   const displayedApps = loadKey === null ? [] : recommendedApps;
 
   return (
-    <View className="mx-3.5 mt-2 mb-4 gap-3.5 rounded-2xl border border-border-subtle bg-card p-3.5">
-      <View className="gap-2">
-        <View className="flex-row items-center justify-between gap-2">
-          <View className="flex-row items-center gap-1.5">
-            <SymbolView name="storefront" size={16} tintColorClassName="accent-icon-muted" />
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              {t("Ready-to-Use Apps", "应用商城 · 开箱即用")}
-            </Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => props.onOpenStore()}
-            hitSlop={8}
-            className="active:opacity-70"
-          >
-            <Text textRole="caption" className="font-t3-medium text-primary">
+    <View className="mx-4 mt-4 mb-6 gap-6">
+      <View className="gap-3">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("Browse App Store", "逛逛应用商城")}
+          onPress={() => props.onOpenStore()}
+          className="-mb-3 min-h-12 flex-row items-center justify-between gap-2 active:opacity-70"
+        >
+          <Text textRole="body" className="min-w-0 flex-1 font-t3-semibold text-foreground">
+            {t("Ready-to-Use Apps", "应用商城 · 开箱即用")}
+          </Text>
+          <View className="flex-row items-center gap-1">
+            <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
               {t("All", "全部")}
             </Text>
-          </Pressable>
-        </View>
-        <Text textRole="caption" className="leading-relaxed text-foreground-muted">
+            <SymbolView name="chevron.right" size={14} tintColorClassName="accent-icon-muted" />
+          </View>
+        </Pressable>
+        <Text textRole="footnote" className="leading-relaxed text-foreground-muted">
           {t(
             "Install from the App Store and open to use right away.",
             "从商城下载应用，直接打开就可以用。",
@@ -2201,10 +2199,10 @@ function MobileNewUserGuide(props: {
                 accessibilityLabel={app.name}
                 onPress={() => props.onOpenStore(app.storeSlug)}
                 style={{ minHeight: Platform.OS === "android" ? 56 : 52 }}
-                className="flex-row items-center gap-2.5 rounded-xl border border-border-subtle bg-screen px-3 py-2 active:opacity-75"
+                className="flex-row items-center gap-3 rounded-xl bg-card p-3 active:opacity-75"
               >
-                <BotvisMobileBotAvatar avatar={app.avatar} botId={app.id} size={34} storeApp />
-                <View className="min-w-0 flex-1 gap-0.5">
+                <BotvisMobileBotAvatar avatar={app.avatar} botId={app.id} size={40} storeApp />
+                <View className="min-w-0 flex-1 gap-1">
                   <Text
                     textRole="footnote"
                     numberOfLines={1}
@@ -2212,7 +2210,7 @@ function MobileNewUserGuide(props: {
                   >
                     {app.name}
                   </Text>
-                  <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+                  <Text textRole="footnote" numberOfLines={2} className="text-foreground-muted">
                     {app.description ||
                       app.customRoleLabel ||
                       t("Open and use right away", "直接打开就可以用")}
@@ -2223,35 +2221,14 @@ function MobileNewUserGuide(props: {
             ))}
           </View>
         ) : null}
-
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => props.onOpenStore()}
-          style={{ minHeight: Platform.OS === "android" ? 44 : 40 }}
-          className="flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-75"
-        >
-          <StoreShortcutIcon size={15} />
-          <Text textRole="footnote" className="font-t3-medium text-foreground">
-            {t("Browse App Store", "逛逛应用商城")}
-          </Text>
-        </Pressable>
       </View>
 
-      <View className="h-px bg-border-subtle" />
-
-      <View className="gap-2">
-        <View className="gap-0.5">
-          <View className="flex-row items-center gap-1.5">
-            <SymbolView
-              name="chevron.left.forwardslash.chevron.right"
-              size={15}
-              tintColorClassName="accent-icon-muted"
-            />
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              {t("For Developers", "开发者")}
-            </Text>
-          </View>
-          <Text textRole="caption" className="leading-relaxed text-foreground-muted">
+      <View className="gap-3">
+        <View className="gap-1">
+          <Text textRole="body" className="font-t3-semibold text-foreground">
+            {t("For Developers", "开发者")}
+          </Text>
+          <Text textRole="footnote" className="leading-relaxed text-foreground-muted">
             {t(
               "Create a custom Bot or import your own project.",
               "自己创建一个 Bot，或导入本地项目开始协作。",
@@ -2265,11 +2242,11 @@ function MobileNewUserGuide(props: {
             onPress={props.onCreateBot}
             style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
             className={cn(
-              "flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-75",
+              "flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-card px-3 active:opacity-75",
               !props.canCreateBot && "opacity-50",
             )}
           >
-            <SymbolView name="plus" size={15} tintColorClassName="accent-icon" />
+            <SymbolView name="plus" size={16} tintColorClassName="accent-icon" />
             <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
               {t("Create Bot", "创建 Bot")}
             </Text>
@@ -2278,9 +2255,9 @@ function MobileNewUserGuide(props: {
             accessibilityRole="button"
             onPress={props.onImportProject}
             style={{ minHeight: Platform.OS === "android" ? 48 : 44 }}
-            className="flex-1 flex-row items-center justify-center gap-1.5 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-75"
+            className="flex-1 flex-row items-center justify-center gap-2 rounded-lg bg-card px-3 active:opacity-75"
           >
-            <SymbolView name="folder.badge.plus" size={15} tintColorClassName="accent-icon" />
+            <SymbolView name="folder.badge.plus" size={16} tintColorClassName="accent-icon" />
             <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
               {t("Import Project", "导入项目")}
             </Text>

@@ -469,20 +469,22 @@ export function DataHubScreen() {
                             }}
                             style={{ minHeight: 34 }}
                             className={cn(
-                              "flex-row items-center gap-1.5 rounded-full px-3",
-                              active ? "bg-foreground" : "bg-subtle",
+                              "flex-row items-center gap-1.5 rounded-lg px-3",
+                              active ? "bg-primary" : "bg-subtle",
                             )}
                           >
                             <SymbolView
                               name="internaldrive"
                               size={12}
-                              tintColorClassName={active ? "accent-screen" : "accent-icon-muted"}
+                              tintColorClassName={
+                                active ? "accent-primary-foreground" : "accent-icon-muted"
+                              }
                             />
                             <Text
                               textRole="caption"
                               className={cn(
-                                "font-t3-medium",
-                                active ? "text-background" : "text-foreground-muted",
+                                "font-t3-medium tabular-nums",
+                                active ? "text-primary-foreground" : "text-foreground-muted",
                               )}
                             >
                               {displaySpaceName(sp)} ({sp.tables.length})
@@ -521,7 +523,7 @@ export function DataHubScreen() {
                               }}
                               style={{ minHeight: 32 }}
                               className={cn(
-                                "justify-center rounded-full border px-3",
+                                "justify-center rounded-lg border px-3",
                                 active
                                   ? "border-primary bg-primary/12"
                                   : "border-border-subtle bg-card",
@@ -700,15 +702,15 @@ export function DataHubScreen() {
                         }}
                         style={{ minHeight: 32 }}
                         className={cn(
-                          "justify-center rounded-full px-3",
-                          active ? "bg-foreground" : "bg-subtle",
+                          "justify-center rounded-lg px-3",
+                          active ? "bg-primary" : "bg-subtle",
                         )}
                       >
                         <Text
                           textRole="micro"
                           className={cn(
                             "font-t3-medium",
-                            active ? "text-background" : "text-foreground-muted",
+                            active ? "text-primary-foreground" : "text-foreground-muted",
                           )}
                         >
                           {t(opt.en, opt.zh)}
@@ -741,7 +743,7 @@ export function DataHubScreen() {
                           void Haptics.selectionAsync();
                           setSelectedAsset(asset);
                         }}
-                        className="gap-1.5 rounded-2xl border border-border-subtle bg-card p-3.5 active:opacity-80"
+                        className="gap-1.5 rounded-xl border border-border-subtle bg-card p-3.5 active:opacity-80"
                       >
                         <View className="flex-row items-center justify-between gap-2">
                           <Text
@@ -751,7 +753,7 @@ export function DataHubScreen() {
                           >
                             {asset.title}
                           </Text>
-                          <View className="rounded-full bg-subtle px-2 py-0.5">
+                          <View className="rounded-md bg-subtle px-2 py-0.5">
                             <Text textRole="micro" className="uppercase text-foreground-muted">
                               {asset.kind}
                             </Text>
@@ -794,14 +796,14 @@ export function DataHubScreen() {
             {activeTab === "hub" ? (
               <View className="gap-3.5">
                 {hubStatus ? (
-                  <View className="gap-1 rounded-2xl border border-border-subtle bg-card p-3.5">
+                  <View className="gap-1 rounded-xl border border-border-subtle bg-card p-4">
                     <View className="flex-row items-center justify-between">
-                      <Text textRole="footnote" className="font-t3-bold text-foreground">
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
                         {t("Local Data & Asset Hub", "本机数据中心状态")}
                       </Text>
                       <View
                         className={cn(
-                          "rounded-full px-2 py-0.5",
+                          "rounded-md px-2 py-0.5",
                           hubStatus.enabled ? "bg-emerald-500/15" : "bg-subtle",
                         )}
                       >
@@ -842,7 +844,7 @@ export function DataHubScreen() {
                     hubProjects.map((proj) => (
                       <View
                         key={proj.id}
-                        className="gap-1 rounded-2xl border border-border-subtle bg-card p-3.5"
+                        className="gap-1 rounded-xl border border-border-subtle bg-card p-3.5"
                       >
                         <Text textRole="footnote" className="font-t3-semibold text-foreground">
                           {proj.name}
@@ -876,7 +878,7 @@ export function DataHubScreen() {
                     hubPackages.map((pkg) => (
                       <View
                         key={pkg.id}
-                        className="gap-1 rounded-2xl border border-border-subtle bg-card p-3.5"
+                        className="gap-1 rounded-xl border border-border-subtle bg-card p-3.5"
                       >
                         <View className="flex-row items-center justify-between gap-2">
                           <Text
@@ -886,7 +888,7 @@ export function DataHubScreen() {
                           >
                             {pkg.title}
                           </Text>
-                          <View className="rounded-full bg-subtle px-2 py-0.5">
+                          <View className="rounded-md bg-subtle px-2 py-0.5">
                             <Text textRole="micro" className="text-foreground-muted">
                               {pkg.status}
                             </Text>

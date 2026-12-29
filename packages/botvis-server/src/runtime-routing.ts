@@ -25,7 +25,8 @@ import {
   type TaskOrchestrator,
 } from "@botvis/execution";
 import { buildOnboardingConfirmedReply } from "./botOnboarding.ts";
-import { captureUserMemory } from "./memoryCapture.ts";
+import { preferenceEvidence } from "./turnWorkingMemory.ts";
+import { captureUserMemory, wantsPreferenceContext } from "./memoryCapture.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { normalizeProviderId } from "./routes-accounts.ts";
 import { buildTaskTimeline } from "./runtime-helpers.ts";
@@ -203,12 +204,37 @@ export function dispatchConversationMessage(
   const unambiguous = captureProjectId
     ? allowedProjectIds.has(captureProjectId)
     : referencedProjects.length === 0 && !/(?:^|[\s:：])@/u.test(input.content);
-  if (unambiguous && (!input.senderId || input.senderId === "local-user")) {
+  if (
+    process.env.BOTVIS_MEMORY_V3 !== "1" &&
+    unambiguous &&
+    (!input.senderId || input.senderId === "local-user")
+  ) {
+    const trustedPrevious = (message?: ConversationMessage) =>
+      message?.senderId === "local-user" &&
+      message.targetBotId === resolvedBot?.id &&
+      message.kind === "text" &&
+      !message.taskId &&
+      !message.metadata?.attachments &&
+      !message.content?.includes("@") &&
+      (conv.projectId ?? null) === captureProjectId
+        ? message.content
+        : undefined;
+    const prior = priorMessages.filter((m) => m.senderType === "user");
     const result = captureUserMemory(store, {
       bot: resolvedBot,
       projectId: captureProjectId,
       conversationId,
       sourceRef: `conversation:${conversationId}:${userMessage.id}`,
+      conversationEvidence:
+        process.env.BOTVIS_MEMORY_TURN_HINTS !== "0" &&
+        !conversationId.startsWith("conv_sched_") &&
+        !conv.archivedAt &&
+        !isOnboardingReply &&
+        resolvedBot?.id === conv.botId &&
+        !hasAttachments &&
+        wantsPreferenceContext(input.content)
+          ? preferenceEvidence(trustedPrevious(prior.at(-1)), trustedPrevious(prior.at(-2)))
+          : undefined,
       text: input.content,
     });
     if (result.recorded) autoRecordedMemories.push(result.recorded);

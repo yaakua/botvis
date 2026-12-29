@@ -65,6 +65,7 @@ const CORE_RESIDENT_TOOLS: ReadonlySet<string> = new Set([
   "bot_memory",
   "bot_remember",
   "instructions_update",
+  "botvis_recall_memory",
   "botvis_read_memory",
   "botvis_get_memory_topic",
   "botvis_list_memory_topics",
@@ -276,7 +277,12 @@ const DOMAIN_ALIASES: ReadonlyArray<{
   },
   {
     patterns: ["记忆", "偏好", "memory"],
-    targets: ["botvis_read_memory", "botvis_save_memory", "botvis_search_memories"],
+    targets: [
+      "botvis_recall_memory",
+      "botvis_read_memory",
+      "botvis_save_memory",
+      "botvis_search_memories",
+    ],
   },
   {
     patterns: ["工作树", "分支", "worktree"],
@@ -355,6 +361,7 @@ export interface ToolMemoryHint {
 export interface ExternalToolGateway {
   readonly discoverMemoryHints?: (
     toolIds: readonly string[],
+    taskQuery?: string,
   ) => Effect.Effect<readonly ToolMemoryHint[]>;
   readonly searchExternal: (input: {
     readonly threadId: string;

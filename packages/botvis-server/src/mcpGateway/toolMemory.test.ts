@@ -56,10 +56,12 @@ it.effect(
         );
         const tools = [
           "mock.deploy",
+          "coral_census",
           "botvis_read_memory",
           ...Array.from({ length: 6 }, (_, i) => "sample_" + i),
         ];
-        for (const tool of tools.slice(1)) save(projectId, tool, 'a"\n'.repeat(120) + tool);
+        const natural = save(projectId, "when/coral census", "Log the reef depth first");
+        for (const tool of tools.slice(2)) save(projectId, tool, 'a"\n'.repeat(120) + tool);
         const exposure = Exposure.make(
           () => tools.map((name) => ({ name, description: name })),
           () => Effect.void,
@@ -117,7 +119,10 @@ it.effect(
           { id: visible.id, text: clause, complete: true },
         ]);
         expect(JSON.stringify(first)).not.toContain("SECRET");
-        const more = yield* Effect.forEach(tools.slice(2), (tool) => search(tool), {
+        expect((yield* search("coral_census")).memoryHints).toMatchObject([
+          { id: natural.id, text: natural.content },
+        ]);
+        const more = yield* Effect.forEach(tools.slice(3), (tool) => search(tool), {
           concurrency: "unbounded",
         });
         const lengths = [...first, ...more].map(({ memoryHints }) =>

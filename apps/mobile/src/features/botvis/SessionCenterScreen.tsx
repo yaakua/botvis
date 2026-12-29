@@ -173,7 +173,7 @@ function StatusPill({
 
   if (item.stickySettledLabel === "completed") {
     return (
-      <View className="rounded-full bg-subtle px-2 py-0.5">
+      <View className="rounded-md bg-subtle px-2 py-0.5">
         <Text textRole="micro" className="text-foreground-muted">
           {t("Done", "已完成")}
         </Text>
@@ -182,7 +182,7 @@ function StatusPill({
   }
   if (item.stickySettledLabel === "read") {
     return (
-      <View className="rounded-full bg-subtle px-2 py-0.5">
+      <View className="rounded-md bg-subtle px-2 py-0.5">
         <Text textRole="micro" className="text-foreground-muted">
           {t("Read", "已读")}
         </Text>
@@ -191,7 +191,7 @@ function StatusPill({
   }
   if (item.status === "attention") {
     return (
-      <View className="flex-row items-center gap-1 rounded-full bg-adaptive-amber-500-a12-a16 px-2 py-0.5">
+      <View className="flex-row items-center gap-1 rounded-md bg-adaptive-amber-500-a12-a16 px-2 py-0.5">
         <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
         <Text textRole="micro" className="font-t3-medium text-adaptive-amber-700-300">
           {item.pendingActionCount > 1
@@ -204,7 +204,7 @@ function StatusPill({
   if (item.status === "running") {
     return (
       <Animated.View style={animated ? { opacity: pillOpacity } : undefined}>
-        <View className="flex-row items-center gap-1 rounded-full bg-adaptive-sky-500-a12-a16 px-2 py-0.5">
+        <View className="flex-row items-center gap-1 rounded-md bg-adaptive-sky-500-a12-a16 px-2 py-0.5">
           <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
           <Text textRole="micro" className="font-t3-medium text-adaptive-sky-700-300">
             {t("Running", "处理中")}
@@ -215,7 +215,7 @@ function StatusPill({
   }
   if (item.status === "unread") {
     return (
-      <View className="flex-row items-center gap-1 rounded-full bg-adaptive-emerald-500-a12-a16 px-2 py-0.5">
+      <View className="flex-row items-center gap-1 rounded-md bg-adaptive-emerald-500-a12-a16 px-2 py-0.5">
         <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
         <Text textRole="micro" className="font-t3-medium text-adaptive-emerald-700-300">
           {t("Unread", "未读")}
@@ -225,7 +225,7 @@ function StatusPill({
   }
   if (item.status === "waiting") {
     return (
-      <View className="rounded-full bg-subtle px-2 py-0.5">
+      <View className="rounded-md bg-subtle px-2 py-0.5">
         <Text textRole="micro" className="text-foreground-muted">
           {t("Queued", "排队中")}
         </Text>

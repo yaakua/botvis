@@ -81,8 +81,7 @@ export function DirectoryPathInput({
     window.desktopBridge !== undefined &&
     environmentId !== null &&
     (isDesktopLocal || environmentId === primaryEnvironmentId);
-  const canPickFolder =
-    canUseNativePicker || (environmentId !== null && canPickServerDirectory);
+  const canPickFolder = canUseNativePicker || (environmentId !== null && canPickServerDirectory);
 
   const browseAccess = useFilesystemReadAccess(environmentId);
   const showInlineBrowse = allowInlineBrowse && browseAccess.canReadFiles;
@@ -96,63 +95,66 @@ export function DirectoryPathInput({
       : null,
   );
 
+  const runPickFolder = async (initialPath: string | undefined) => {
+    if (environmentId === null) return;
+    if (canUseNativePicker) {
+      const api = readLocalApi();
+      if (!api) return;
+      const desktopInstanceId =
+        isDesktopLocal && environment?.displayUrl
+          ? (desktopLocalBootstraps.find(
+              (bootstrap) => bootstrap.httpBaseUrl === environment.displayUrl,
+            )?.id ?? null)
+          : null;
+      const targetEnvironmentId = resolveProjectPickerTarget({
+        browseEnvironmentId: environmentId,
+        primaryEnvironmentId,
+        desktopInstanceId,
+        wslConfiguration: null,
+      });
+      const picked = await api.dialogs.pickFolder({
+        ...(initialPath ? { initialPath } : {}),
+        ...(targetEnvironmentId ? { targetEnvironmentId } : {}),
+      });
+      if (picked) {
+        onChange(picked);
+      }
+      return;
+    }
+
+    const result = await pickServerDirectory({
+      environmentId,
+      input: initialPath ? { initialPath } : {},
+    });
+    if (result._tag === "Success") {
+      if (result.value.path) {
+        onChange(result.value.path);
+      }
+    } else if (!isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      const message =
+        error instanceof Error ? error.message : gt("Could not open the folder picker.");
+      if (onPickError) {
+        onPickError(message);
+      } else {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not open the folder picker."),
+            description: errorToastDescription(error),
+          }),
+        );
+      }
+    }
+  };
+
   const handlePickFolder = async () => {
     if (!canPickFolder || isPicking || environmentId === null) return;
     const initialPath = value.trim() || undefined;
     setIsPicking(true);
-    try {
-      if (canUseNativePicker) {
-        const api = readLocalApi();
-        if (!api) return;
-        const desktopInstanceId =
-          isDesktopLocal && environment?.displayUrl
-            ? (desktopLocalBootstraps.find(
-                (bootstrap) => bootstrap.httpBaseUrl === environment.displayUrl,
-              )?.id ?? null)
-            : null;
-        const targetEnvironmentId = resolveProjectPickerTarget({
-          browseEnvironmentId: environmentId,
-          primaryEnvironmentId,
-          desktopInstanceId,
-          wslConfiguration: null,
-        });
-        const picked = await api.dialogs.pickFolder({
-          ...(initialPath ? { initialPath } : {}),
-          ...(targetEnvironmentId ? { targetEnvironmentId } : {}),
-        });
-        if (picked) {
-          onChange(picked);
-        }
-        return;
-      }
-
-      const result = await pickServerDirectory({
-        environmentId,
-        input: initialPath ? { initialPath } : {},
-      });
-      if (result._tag === "Success") {
-        if (result.value.path) {
-          onChange(result.value.path);
-        }
-      } else if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        const message =
-          error instanceof Error ? error.message : gt("Could not open the folder picker.");
-        if (onPickError) {
-          onPickError(message);
-        } else {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt("Could not open the folder picker."),
-              description: errorToastDescription(error),
-            }),
-          );
-        }
-      }
-    } finally {
+    await runPickFolder(initialPath).finally(() => {
       setIsPicking(false);
-    }
+    });
   };
 
   return (
