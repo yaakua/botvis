@@ -538,10 +538,7 @@ export function SessionCenterScreen(props: {
     if (props.phone !== "home") return;
     if (resume.current === undefined) resume.current = takePhoneResumeRequest();
     if (!resume.current) return;
-    if (!isFocused) {
-      resume.current = null;
-      return;
-    }
+    if (!isFocused) return;
     if (!model.primaryEnv.isConnected || model.snapshot.isLoading) return;
     const connected = new Set<string>(
       model.primaryEnv.environments

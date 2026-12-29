@@ -1,8 +1,10 @@
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
-import { useCallback } from "react";
+import { use, useCallback } from "react";
 import { BackHandler, Keyboard, Platform } from "react-native";
 import { returnToAndroidWorkspaceList } from "../../../lib/android-workspace-navigation";
 import { cancelOpeningEnvironmentThread } from "../../../state/threads";
+import { PhoneSessionDrawerControl } from "../../botvis/phoneSessionDrawer.context";
+import { firstWorkspaceDetailOpen } from "./workspace-selection-store";
 
 export function useWorkspaceBackNavigation() {
   const navigation = useNavigation();
@@ -14,20 +16,25 @@ export function useWorkspaceBackNavigation() {
 }
 
 export function useAndroidWorkspaceBack() {
+  const navigation = useNavigation();
   const goBack = useWorkspaceBackNavigation();
+  const phoneDrawer = use(PhoneSessionDrawerControl);
   useFocusEffect(
     useCallback(() => {
       if (Platform.OS !== "android") return;
       const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
         if (Keyboard.isVisible()) Keyboard.dismiss();
-        else {
+        else if (phoneDrawer && (!navigation.canGoBack() || firstWorkspaceDetailOpen(navigation))) {
+          if (phoneDrawer.isOpen()) phoneDrawer.close();
+          else phoneDrawer.open();
+        } else {
           cancelOpeningEnvironmentThread();
           goBack();
         }
         return true;
       });
       return () => subscription.remove();
-    }, [goBack]),
+    }, [goBack, navigation, phoneDrawer]),
   );
   return goBack;
 }

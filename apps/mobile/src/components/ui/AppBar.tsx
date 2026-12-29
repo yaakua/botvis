@@ -14,7 +14,7 @@ import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { useSidebarToggle } from "../../features/layout/useSidebarToggle";
-import { PhoneSessionDrawerMounted } from "../../features/botvis/PhoneSessionDrawer";
+import { PhoneSessionDrawerMounted } from "../../features/botvis/phoneSessionDrawer.context";
 import { InspectorCloseContext } from "../../features/layout/inspector-bar-store";
 import {
   createNativeMailSearchToolbarItem,

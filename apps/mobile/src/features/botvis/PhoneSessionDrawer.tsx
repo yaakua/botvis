@@ -1,4 +1,4 @@
-import { createContext, useCallback, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Pressable, View, useWindowDimensions } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
@@ -9,11 +9,15 @@ import Animated, {
 } from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useHardwareBack } from "../../lib/backHandler";
+import { cn } from "../../lib/cn";
+import {
+  OpenPhoneSessions,
+  PhoneSessionDrawerControl,
+  PhoneSessionDrawerMounted,
+  phoneDrawerWidth,
+} from "./phoneSessionDrawer.context";
 import { CurrentDrawerThread, SessionCenterScreen } from "./SessionCenterScreen";
 import { useBotvisMobileText } from "./i18n";
-
-export const OpenPhoneSessions = createContext<(() => void) | undefined>(undefined);
-export const PhoneSessionDrawerMounted = createContext(false);
 
 export function PhoneSessionDrawer({
   children,
@@ -25,9 +29,10 @@ export function PhoneSessionDrawer({
   readonly threadId: string | null;
 }) {
   const t = useBotvisMobileText();
-  const width = Math.min(400, useWindowDimensions().width - 48);
+  const width = phoneDrawerWidth(useWindowDimensions().width);
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
   const progress = useSharedValue(0);
   const start = useSharedValue(0);
   const mount = useCallback(() => {
@@ -35,15 +40,18 @@ export function PhoneSessionDrawer({
     setMounted(true);
   }, []);
   const finish = useCallback((next: boolean) => {
+    openRef.current = next;
     setOpen(next);
     setMounted(next);
   }, []);
   const reveal = useCallback(() => {
+    openRef.current = true;
     mount();
     setOpen(true);
     progress.set(withTiming(1, { duration: 220 }));
   }, [mount, progress]);
   const close = useCallback(() => {
+    openRef.current = false;
     Keyboard.dismiss();
     setOpen(false);
     progress.set(
@@ -52,13 +60,21 @@ export function PhoneSessionDrawer({
       }),
     );
   }, [progress, finish]);
+  const handle = useMemo(
+    () => ({
+      open: reveal,
+      close,
+      isOpen: () => openRef.current,
+    }),
+    [reveal, close],
+  );
   useHardwareBack(open, () => {
     close();
     return true;
   });
   const gesture = usePanGesture({
-    activeOffsetX: open ? -14 : 14,
-    failOffsetY: [-10, 10],
+    activeOffsetX: open ? -12 : 12,
+    failOffsetY: [-18, 18],
     onActivate: () => {
       start.set(progress.value);
       runOnJS(mount)();
@@ -69,9 +85,9 @@ export function PhoneSessionDrawer({
     onDeactivate: (event) => {
       const next = event.canceled
         ? open
-        : Math.abs(event.velocityX) > 650
+        : Math.abs(event.velocityX) > 350
           ? event.velocityX > 0
-          : progress.value > (open ? 0.62 : 0.38);
+          : progress.value > (open ? 0.72 : 0.28);
       progress.set(
         withTiming(next ? 1 : 0, { duration: 190 }, (done) => {
           if (done) runOnJS(finish)(next);
@@ -83,60 +99,65 @@ export function PhoneSessionDrawer({
     transform: [{ translateX: progress.value * width }],
     borderRadius: progress.value * 20,
   }));
-  const dimStyle = useAnimatedStyle(() => ({ opacity: progress.value * 0.38 }));
+  const dimStyle = useAnimatedStyle(() => ({ opacity: progress.value * 0.22 }));
   const panelStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: (progress.value - 1) * width * 0.16 }],
   }));
   return (
     <OpenPhoneSessions value={reveal}>
-      <PhoneSessionDrawerMounted value={mounted}>
-        <GestureDetector gesture={gesture}>
-          <View className="flex-1 overflow-hidden bg-screen" collapsable={false}>
-            {mounted ? (
-              <Animated.View
-                style={[{ position: "absolute", left: 0, top: 0, bottom: 0, width }, panelStyle]}
-                accessibilityViewIsModal={open}
-                onAccessibilityEscape={close}
-              >
-                <SafeAreaView edges={["top", "left"]} style={{ flex: 1 }}>
-                  <CurrentDrawerThread value={{ environmentId, threadId }}>
-                    <SessionCenterScreen
-                      phone="drawer"
-                      initialGroupingMode="recent"
-                      initialStatusFilter="all"
-                      onDismiss={close}
-                    />
-                  </CurrentDrawerThread>
-                </SafeAreaView>
-              </Animated.View>
-            ) : null}
-            <Animated.View
-              className="flex-1 overflow-hidden bg-screen"
-              style={contentStyle}
-              pointerEvents={mounted ? "none" : "auto"}
-              importantForAccessibility={mounted ? "no-hide-descendants" : "auto"}
-              accessibilityElementsHidden={mounted}
-            >
-              {children}
+      <PhoneSessionDrawerControl value={handle}>
+        <PhoneSessionDrawerMounted value={mounted}>
+          <GestureDetector gesture={gesture}>
+            <View className="flex-1 overflow-hidden bg-screen" collapsable={false}>
               {mounted ? (
                 <Animated.View
-                  pointerEvents="none"
-                  className="absolute inset-0 bg-black"
-                  style={dimStyle}
+                  style={[{ position: "absolute", left: 0, top: 0, bottom: 0, width }, panelStyle]}
+                  accessibilityViewIsModal={open}
+                  onAccessibilityEscape={close}
+                >
+                  <SafeAreaView edges={["top", "left"]} style={{ flex: 1 }}>
+                    <CurrentDrawerThread value={{ environmentId, threadId }}>
+                      <SessionCenterScreen
+                        phone="drawer"
+                        initialGroupingMode="recent"
+                        initialStatusFilter="all"
+                        onDismiss={close}
+                      />
+                    </CurrentDrawerThread>
+                  </SafeAreaView>
+                </Animated.View>
+              ) : null}
+              <Animated.View
+                className={cn(
+                  "flex-1 overflow-hidden bg-screen",
+                  mounted && "border-l border-border-subtle",
+                )}
+                style={contentStyle}
+                pointerEvents={mounted ? "none" : "auto"}
+                importantForAccessibility={mounted ? "no-hide-descendants" : "auto"}
+                accessibilityElementsHidden={mounted}
+              >
+                {children}
+                {mounted ? (
+                  <Animated.View
+                    pointerEvents="none"
+                    className="absolute inset-0 bg-black"
+                    style={dimStyle}
+                  />
+                ) : null}
+              </Animated.View>
+              {open ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("Close sidebar", "收起侧栏")}
+                  onPress={close}
+                  style={{ position: "absolute", left: width, top: 0, bottom: 0, right: 0 }}
                 />
               ) : null}
-            </Animated.View>
-            {open ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("Close sidebar", "收起侧栏")}
-                onPress={close}
-                style={{ position: "absolute", left: width, top: 0, bottom: 0, right: 0 }}
-              />
-            ) : null}
-          </View>
-        </GestureDetector>
-      </PhoneSessionDrawerMounted>
+            </View>
+          </GestureDetector>
+        </PhoneSessionDrawerMounted>
+      </PhoneSessionDrawerControl>
     </OpenPhoneSessions>
   );
 }

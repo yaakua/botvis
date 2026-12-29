@@ -6,6 +6,7 @@ import {
   normalizeMobileSessionCenterGroupingMode,
   shouldShowSessionCenterHeaderMarkRead,
 } from "./sessionCenter.logic";
+import { phoneDrawerWidth } from "./phoneSessionDrawer.context";
 
 describe("mobile sessionCenter.logic", () => {
   it("excludes By Bot from mobile tabs and coerces bot/empty modes to recent", () => {
@@ -113,4 +114,13 @@ it("resumes the exact environment and falls back to an accessible recent convers
       last,
     ),
   ).toBeUndefined();
+});
+
+it("reserves a visible right-side chat peek for the temporary phone drawer", () => {
+  for (const screenWidth of [320, 360, 393, 412, 430]) {
+    const drawerWidth = phoneDrawerWidth(screenWidth);
+    expect(screenWidth - drawerWidth).toBeGreaterThanOrEqual(72);
+    expect(drawerWidth).toBeGreaterThanOrEqual(220);
+    expect(drawerWidth).toBeLessThanOrEqual(360);
+  }
 });
