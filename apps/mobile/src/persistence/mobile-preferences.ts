@@ -82,6 +82,7 @@ export type PullRequestListPreferences = typeof PullRequestListPreferences.Type;
  * that page's route key: reopening under the same key reuses the screen a tab kept mounted.
  */
 const WorkspaceSelections = Schema.Struct({
+  lastChatTab: Schema.optional(Schema.Literals(["bots", "threads"])),
   threads: Schema.optional(
     Schema.Struct({
       environmentId: Schema.String,
@@ -178,6 +179,7 @@ export interface Preferences {
   /** The client `language` setting: a locale code or "system". Unset means system default. */
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
+  readonly showBotGroups?: boolean;
   readonly projectGroupingEnabled?: boolean;
   readonly projectGroupingMode?: SidebarProjectGroupingMode;
   readonly toolCallVisibility?: ToolCallVisibility;
@@ -271,6 +273,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     followUpBehavior?: FollowUpBehavior;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
+    showBotGroups?: boolean;
     projectGroupingEnabled?: boolean;
     projectGroupingMode?: SidebarProjectGroupingMode;
     toolCallVisibility?: ToolCallVisibility;
@@ -456,6 +459,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (isPullRequestListPreferences(parsed.pullRequestListFilters)) {
     preferences.pullRequestListFilters = parsed.pullRequestListFilters;
   }
+  if (typeof parsed.showBotGroups === "boolean") preferences.showBotGroups = parsed.showBotGroups;
   if (isWorkspaceSelections(parsed.workspaceSelections)) {
     preferences.workspaceSelections = parsed.workspaceSelections;
   }

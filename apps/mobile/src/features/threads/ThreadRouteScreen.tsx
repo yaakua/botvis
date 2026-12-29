@@ -1,3 +1,4 @@
+import { PhoneSessionDrawer } from "../botvis/PhoneSessionDrawer";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -497,7 +498,8 @@ function UnavailableThreadDraftRedirect(props: { readonly environmentId: Environ
 }
 
 export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
-  return (
+  const { layout } = useAdaptiveWorkspaceLayout();
+  const content = (
     <ThreadScreenHost>
       {props.route.params?.draft ? (
         <NewTaskDraftRouteScreen
@@ -508,6 +510,16 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
         <LiveThreadRouteController {...props} />
       )}
     </ThreadScreenHost>
+  );
+  return layout.variant === "compact" ? (
+    <PhoneSessionDrawer
+      environmentId={firstRouteParam(props.route.params?.environmentId)}
+      threadId={firstRouteParam(props.route.params?.threadId)}
+    >
+      {content}
+    </PhoneSessionDrawer>
+  ) : (
+    content
   );
 }
 

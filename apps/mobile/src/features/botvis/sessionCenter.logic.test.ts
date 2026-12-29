@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  resolveResumeChat,
   MOBILE_SESSION_CENTER_GROUPS,
   normalizeMobileSessionCenterGroupingMode,
   shouldShowSessionCenterHeaderMarkRead,
@@ -88,4 +89,28 @@ describe("mobile sessionCenter.logic", () => {
       }),
     ).toBe(false);
   });
+});
+
+it("resumes the exact environment and falls back to an accessible recent conversation", () => {
+  const last = {
+    threadId: "same",
+    environmentId: "A",
+    lastVisitedAt: "2026-01-01",
+    lastActivityAt: "2026-01-01",
+    isSilent: false,
+    isArchived: false,
+    isOffline: false,
+  };
+  const recent = { ...last, environmentId: "B", lastVisitedAt: "2026-02-01" };
+  expect(resolveResumeChat([recent, last], last)).toBe(last);
+  expect(resolveResumeChat([{ ...last, isArchived: true }, recent], last)).toBe(recent);
+  expect(
+    resolveResumeChat(
+      [
+        { ...last, isOffline: true },
+        { ...recent, isSilent: true },
+      ],
+      last,
+    ),
+  ).toBeUndefined();
 });

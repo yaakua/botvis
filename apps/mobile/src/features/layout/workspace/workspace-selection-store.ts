@@ -30,8 +30,13 @@ import {
   type WorkspaceSelectionCheck,
 } from "./workspace-tab-navigation";
 
-// Only iOS columns reopen a remembered page; Android always opens a tab on its list.
-const REMEMBERS = Platform.OS === "ios";
+let resumePhoneChat = false;
+
+export function takePhoneResumeRequest() {
+  if (!resumePhoneChat) return null;
+  resumePhoneChat = false;
+  return { remembered: selections[selections.lastChatTab ?? "threads"] };
+}
 
 // Read synchronously when a tab opens, so it lives in memory and is saved when the app leaves
 // the foreground rather than on every chat switch.
@@ -76,7 +81,6 @@ function withoutRouteKeys(saved: WorkspaceSelections | undefined): WorkspaceSele
 
 /** Loads the saved selections once; pages visited before it resolves win over saved ones. */
 export function hydrateWorkspaceSelections() {
-  if (!REMEMBERS) return Promise.resolve();
   hydration ??= loadPreferences()
     .then((preferences) => {
       selections = { ...withoutRouteKeys(preferences.workspaceSelections), ...selections };
@@ -98,7 +102,7 @@ export function currentWorkspaceSelections() {
  * showing. The initial state, such as a cold start's reopened chat, reaches only `onReady`.
  */
 export function recordWorkspaceSelections(state: NavigationState | undefined) {
-  if (!REMEMBERS || !state) return;
+  if (!state) return;
   selections = workspaceSelectionsIn(state.routes.slice(0, state.index + 1), selections);
 }
 
@@ -143,28 +147,29 @@ export function workspaceHasColumns() {
 
 /** The Settings page a bare `settings` link opens beside the list when there are columns. */
 export function settingsLinkPage() {
-  return REMEMBERS && workspaceHasColumns() ? rememberedSettingsPage(selections) : undefined;
+  return Platform.OS === "ios" && workspaceHasColumns()
+    ? rememberedSettingsPage(selections)
+    : undefined;
 }
 
-/**
- * Where a cold start without a link opens. A window that starts with columns reopens the last
- * chat beside the list instead of an empty detail column; a compact window opens on the list.
- * It waits for the first layout metrics as long as the workspace itself does.
- */
+/** Compact layouts validate the selection against the session index when it arrives. */
 export async function launchWorkspaceURL(): Promise<string | null> {
-  if (!REMEMBERS) return null;
   const metrics = firstNativeLayoutMetrics(NATIVE_METRICS_TIMEOUT_MS);
   await hydrateWorkspaceSelections();
+  await metrics;
+  if (!workspaceHasColumns()) {
+    resumePhoneChat = true;
+    return null;
+  }
+  if (Platform.OS !== "ios") return null;
   const thread = selections.threads;
-  // Read the chat's cached copy while the layout metrics are still on their way.
   if (thread) {
     startOpeningEnvironmentThread(
       thread.environmentId as EnvironmentId,
       thread.threadId as ThreadId,
     );
   }
-  await metrics;
-  if (!thread || !workspaceHasColumns() || !workspaceSelectionCheck.thread(thread)) return null;
+  if (!thread || !workspaceSelectionCheck.thread(thread)) return null;
   // createURL runs encodeURI over its path, which would encode each segment a second time.
   return `${Linking.createURL("/")}threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
 }

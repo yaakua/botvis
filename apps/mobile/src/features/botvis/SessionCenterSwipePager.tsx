@@ -32,7 +32,8 @@ export interface SessionCenterSwipeTabItem {
   } | null;
 }
 
-export function SessionCenterSwipePager(props: {
+interface PagerProps {
+  readonly compact?: boolean;
   readonly tabs: ReadonlyArray<SessionCenterSwipeTabItem>;
   readonly activeGroup: MobileSessionCenterGroupingMode;
   readonly showTabBar: boolean;
@@ -41,7 +42,12 @@ export function SessionCenterSwipePager(props: {
   readonly onSelectGroup: (group: MobileSessionCenterGroupingMode) => void;
   readonly onReselectActiveGroup: () => void;
   readonly renderPage: (group: MobileSessionCenterGroupingMode) => ReactNode;
-}) {
+}
+export function SessionCenterSwipePager(props: PagerProps) {
+  if (props.compact) return props.renderPage(props.activeGroup);
+  return <SwipePages {...props} />;
+}
+function SwipePages(props: PagerProps) {
   const {
     activeGroup,
     onReselectActiveGroup,

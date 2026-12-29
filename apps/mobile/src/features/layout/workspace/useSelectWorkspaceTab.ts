@@ -30,12 +30,13 @@ export function parseWorkspaceTabFromUrl(
 /** Opens a workspace tab, Settings included, from a tab bar, rail, toolbar or command. */
 export function useSelectWorkspaceTab() {
   const dispatch = useWorkspaceTabs()?.dispatch;
-  const { openWorkspaceTab } = useAdaptiveWorkspaceLayout();
+  const { openWorkspaceTab, layout } = useAdaptiveWorkspaceLayout();
   return (tab: WorkspaceTab | "settings") => {
     Keyboard.dismiss();
-    const targetTab = tab === "projects" ? "threads" : tab;
+    const phone = layout.variant === "compact";
+    const targetTab = !phone && tab === "projects" ? "threads" : tab;
     openWorkspaceTab(targetTab);
-    if (targetTab !== "settings") dispatch?.({ type: "select", tab: targetTab });
+    if (targetTab !== "settings") dispatch?.({ type: "select", tab: targetTab, reopen: phone });
   };
 }
 

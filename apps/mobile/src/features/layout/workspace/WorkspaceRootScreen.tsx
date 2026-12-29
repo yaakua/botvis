@@ -38,7 +38,11 @@ import {
 } from "./WorkspaceTabsContext";
 import { WorkspaceToolbar } from "./WorkspaceToolbar";
 import { useWorkspaceTabDeepLink } from "./useSelectWorkspaceTab";
-import { WORKSPACE_DOCK, workspaceDockBottomClearance } from "./workspace-tabs-state";
+import {
+  phoneWorkspaceGroup,
+  WORKSPACE_DOCK,
+  workspaceDockBottomClearance,
+} from "./workspace-tabs-state";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
 import {
   useCompactWorkspaceTabs,
@@ -177,6 +181,20 @@ function WorkspaceRootContent() {
     enabled.length > 0 &&
     (state.selectedTab === "threads" || state.selectedTab === "projects");
 
+  if (layout.variant === "compact" && !settingsOpen && !headerOnly) {
+    return (
+      <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
+        <NativeStackScreenOptions options={{ headerShown: false }} />
+        <SessionCenterScreen
+          phone="home"
+          initialGroupingMode={phoneWorkspaceGroup(state)}
+          initialStatusFilter="all"
+          key={state.selectionRevision}
+        />
+        <QuickSettingsDrawer />
+      </View>
+    );
+  }
   return (
     <WorkspaceTabsContext value={context}>
       <View className={sidebarPicker ? "flex-1 bg-drawer" : "flex-1 bg-screen"}>

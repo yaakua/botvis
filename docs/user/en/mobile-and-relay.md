@@ -14,6 +14,12 @@ order: 60
 
 Botvis lets you stay connected to long-running coding agents from your phone without opening firewall ports, configuring VPNs, or exposing your local machine to the public internet.
 
+## Switch conversations on your phone
+
+Botvis tries to resume your last chat when it opens. Swipe right in a chat or tap the top-left menu to browse recent sessions, Bots, projects and tasks. Search across categories by name, session title or message preview. Swipe left or tap the exposed chat to close the sidebar.
+
+The Bot list starts flat with pinned Bots first. Choose **Show groups** to browse folders and subfolders, or **Flat list** to switch back. Your phone remembers this choice without changing group membership or the desktop layout.
+
 ## How the Zero-Inbound-Port Relay Works
 
 Your desktop app (or headless `botvis-server`) opens an **outbound-only framed tunnel** to the Relay server using **Relay & Mobile Protocol v1**:

@@ -202,7 +202,8 @@ export function WorkspaceNativeTabs(props: {
   const selectedScreenKey =
     NATIVE_WORKSPACE_TAB_SLOTS[effectiveSelectedSlot] ?? NATIVE_WORKSPACE_TAB_SLOTS[0]!;
   // Hide the native tab bar when disabled in synced PC Appearance or when viewing a drawer-only tab.
-  const hideTabBarByAppearance = !viewPlacement.showBottomBar || selectedSlot < 0;
+  const hideTabBarByAppearance =
+    layout.variant === "compact" || !viewPlacement.showBottomBar || selectedSlot < 0;
   // A slot renders its body the first time it's selected. Until it has, UIKit keeps the last
   // tab's snapshot over it, so the switch never shows a half-built tab.
   const [mountedSlots, setMountedSlots] = useState<ReadonlySet<string>>(() => new Set());

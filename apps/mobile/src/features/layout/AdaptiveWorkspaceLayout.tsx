@@ -599,7 +599,10 @@ function AdaptiveWorkspaceLayoutContent(
 
   const projects = useProjects();
   const compactAndroidSettings =
-    Platform.OS === "android" && androidSettingsOpen && !layout.usesSplitView;
+    Platform.OS === "android" &&
+    androidSettingsOpen &&
+    !layout.usesSplitView &&
+    layout.variant !== "compact";
   // Reads the open page when pressed, so the layout context doesn't change on every navigation.
   const handleStartNewTask = () => {
     const state = rootStackState(navigation);

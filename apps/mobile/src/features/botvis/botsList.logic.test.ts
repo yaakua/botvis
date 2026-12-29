@@ -583,11 +583,19 @@ describe("live Bot preview resolution", () => {
     layout = moveBotToGroup(layout, "bot-g2", "g2");
     layout = renameBotGroup(layout, "g2", "Mobile UI");
 
-    const partitioned = partitionBotsForSidebar(entries, {
+    const preferences = {
       pinnedBotIds: ["bot-pin"],
       layout,
       updatedAt: "2026-12-10T00:00:00Z",
-    });
+    };
+    const flat = partitionBotsForSidebar(entries, preferences, false);
+    expect(flat.level1Groups).toEqual([]);
+    expect(flat.ungroupedEntries.map((e) => e.bot.id).sort()).toEqual([
+      "bot-free",
+      "bot-g1",
+      "bot-g2",
+    ]);
+    const partitioned = partitionBotsForSidebar(entries, preferences);
 
     expect(partitioned.pinnedEntries.map((e) => e.bot.id)).toEqual([DEFAULT_BOT_ID, "bot-pin"]);
     expect(partitioned.level1Groups.map((g) => g.id)).toEqual(["g1"]);

@@ -136,6 +136,11 @@ describe("opening a workspace tab", () => {
     const recordedBot = workspaceSelectionsIn([home, botThread], {});
     expect(recordedBot.bots).toMatchObject(botThread.params);
     expect(recordedBot.threads).toBeUndefined();
+    const project = workspaceSelectionsIn([home, thread], recordedBot);
+    expect(project.lastChatTab).toBe("threads");
+    const backToBot = workspaceSelectionsIn([home, botThread], project);
+    expect(backToBot.lastChatTab).toBe("bots");
+    expect(workspaceSelectionsIn([home], backToBot)).toBe(backToBot);
     expect(
       names(workspaceTabNavigationState({ routes: [home] }, "bots", recordedBot, columns)),
     ).toEqual(["Home", "Thread"]);

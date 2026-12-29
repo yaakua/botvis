@@ -26,7 +26,7 @@ import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
 import { WorkspaceAppBarScope } from "../../../components/ui/WorkspaceAppBar.android";
 import { usePaneRole } from "../../../components/ui/Pane";
 import { AndroidWorkspaceSidebar } from "./AndroidWorkspaceSidebar.android";
-import type { WorkspaceTab } from "./workspace-tabs-state";
+import { phoneWorkspaceGroup, type WorkspaceTab } from "./workspace-tabs-state";
 import { useSelectWorkspaceTab, useWorkspaceTabDeepLink } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../../lib/backHandler";
 
@@ -64,7 +64,8 @@ function WorkspaceRoot() {
   // Tabs are panes of Home, not routes, so Back has nothing to pop and would leave the app.
   // An open search keeps Back for itself.
   useHardwareBack(
-    defaultTab !== undefined &&
+    layout.variant !== "compact" &&
+      defaultTab !== undefined &&
       tab !== defaultTab &&
       workspace.state.tabs[tab].searchMode === "resting",
     () => {
@@ -73,6 +74,20 @@ function WorkspaceRoot() {
     },
   );
 
+  if (layout.variant === "compact") {
+    return (
+      <View className="flex-1 bg-screen" style={{ paddingTop: insets.top }}>
+        <NativeStackScreenOptions options={{ headerShown: false }} />
+        <SessionCenterScreen
+          phone="home"
+          initialGroupingMode={phoneWorkspaceGroup(workspace.state)}
+          initialStatusFilter="all"
+          key={workspace.state.selectionRevision}
+        />
+        <QuickSettingsDrawer />
+      </View>
+    );
+  }
   return (
     <WorkspaceTabsContext value={context}>
       <View className={layout.usesSplitView ? "flex-1 bg-screen" : "flex-1 bg-header"}>

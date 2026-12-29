@@ -1,3 +1,13 @@
+import { Menu } from "../../components/ui/Menu";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { takePhoneResumeRequest } from "../layout/workspace/workspace-selection-store";
+import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import { BotsTabScreen } from "./BotsTabScreen";
+
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
@@ -44,6 +54,9 @@ import {
 import * as Haptics from "expo-haptics";
 import {
   type ComponentType,
+  createContext,
+  use,
+  useEffect,
   memo,
   useCallback,
   useMemo,
@@ -91,6 +104,7 @@ import { DemoFirstUseHero } from "./DemoFirstUseHero";
 import { enableBotvisDemoMode } from "./demoWorkspace";
 import { SchedulesTabScreen } from "./SchedulesTabScreen";
 import {
+  resolveResumeChat,
   MOBILE_SESSION_CENTER_GROUPS,
   normalizeMobileSessionCenterGroupingMode,
   shouldShowSessionCenterHeaderMarkRead,
@@ -100,6 +114,7 @@ import { SessionCenterSwipePager, type SessionCenterSwipeTabItem } from "./Sessi
 import { botvisMobileApi } from "./api";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
+  openQuickSettingsDrawer,
   markBotvisMobileBotReadOptimistic,
   markMobileScheduleRunRead,
   markMobileThreadVisited,
@@ -309,6 +324,10 @@ function BucketFooterActions({
   );
 }
 
+export const CurrentDrawerThread = createContext<{
+  readonly environmentId: string | null;
+  readonly threadId: string | null;
+} | null>(null);
 const SessionRow = memo(function SessionRow({
   item,
   identityFor,
@@ -326,8 +345,13 @@ const SessionRow = memo(function SessionRow({
   readonly onPress: (item: SessionCenterItem) => void;
   readonly onLongPress?: ((item: SessionCenterItem) => void) | undefined;
 }) {
+  const current = use(CurrentDrawerThread);
+  const selected =
+    !!current?.threadId &&
+    current.threadId === item.threadId &&
+    current.environmentId === item.environmentId;
   const identity = identityFor(item);
-  const metaParts: string[] = [];
+  const metaParts: string[] = selected ? [t("Current", "当前")] : [];
   if (item.sourceKind === "task") metaParts.push(t("Task", "任务"));
   else if (item.sourceKind === "schedule") {
     const clock = formatClock(item.startedAt, locale);
@@ -355,6 +379,7 @@ const SessionRow = memo(function SessionRow({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ selected }}
       onPress={() => onPress(item)}
       onLongPress={
         onLongPress
@@ -366,11 +391,11 @@ const SessionRow = memo(function SessionRow({
       }
       delayLongPress={320}
       style={{ minHeight: MIN_TOUCH }}
-      className={
-        compact
-          ? "flex-row items-center gap-2 rounded-lg px-2 active:bg-subtle"
-          : "flex-row items-center gap-2 rounded-lg bg-card px-2 py-1.5 active:bg-subtle"
-      }
+      className={cn(
+        "flex-row items-center gap-2 rounded-lg px-2 active:bg-subtle",
+        !compact && "bg-card py-1.5",
+        selected && "bg-subtle",
+      )}
     >
       {compact ? (
         <View className="size-6 shrink-0 items-center justify-center rounded-md bg-subtle/80">
@@ -468,11 +493,18 @@ export interface SessionToolbarControls {
 export function SessionCenterScreen(props: {
   readonly Toolbar?: ComponentType<{ sessionControls: SessionToolbarControls }>;
   readonly embedded?: boolean | undefined;
+  readonly phone?: "home" | "drawer";
+  readonly onDismiss?: () => void;
   readonly initialStatusFilter?: SessionCenterStatusFilter | undefined;
   readonly initialGroupingMode?: SessionCenterGroupingMode | undefined;
   readonly initialHistoryMode?: boolean | undefined;
 }) {
   const embedded = props.embedded === true;
+  const phone = props.phone !== undefined;
+  const [bots, setBots] = useState(phone && props.initialGroupingMode === "bot");
+  const { startNewTask } = useAdaptiveWorkspaceLayout();
+  const selectDetail = useSelectWorkspaceDetail();
+  const resume = useRef<ReturnType<typeof takePhoneResumeRequest> | undefined>(undefined);
   const navigation = useNavigation<any>();
   const isFocused = useIsFocused();
   const workspace = useWorkspaceTabs();
@@ -489,11 +521,52 @@ export function SessionCenterScreen(props: {
   const tasksScrollToTopRef = useRef<(() => void) | null>(null);
   const searchInputRef = useRef<TextInputInstance>(null);
   const hasFocusedOnceRef = useRef(false);
-  const { openExistingConversation } = useOpenBotConversation();
+  const { openExistingConversation, openLatestOrCreateBotConversation } = useOpenBotConversation();
   const threadListActions = useThreadListActions();
   const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const model = useMobileSessionCenter({ active: isActiveScreen });
   const { refreshOnReturn } = model;
+  const current = use(CurrentDrawerThread);
+  const enterThread = (environmentId: string, threadId: string) => {
+    if (!navigation.isFocused()) return;
+    props.onDismiss?.();
+    if (current?.environmentId === environmentId && current.threadId === threadId) return;
+    selectDetail({ name: "Thread", params: { environmentId, threadId } });
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resume only the initial unlinked launch once the workspace index has loaded
+  useEffect(() => {
+    if (props.phone !== "home") return;
+    if (resume.current === undefined) resume.current = takePhoneResumeRequest();
+    if (!resume.current) return;
+    if (!isFocused) {
+      resume.current = null;
+      return;
+    }
+    if (!model.primaryEnv.isConnected || model.snapshot.isLoading) return;
+    const connected = new Set<string>(
+      model.primaryEnv.environments
+        .filter((env) => env.isEnabled && env.connectionState === "connected")
+        .map((env) => env.environmentId),
+    );
+    const target = resolveResumeChat(
+      model.items.filter((item) => item.environmentId && connected.has(item.environmentId)),
+      resume.current.remembered,
+    );
+    if (!target?.threadId || !target.environmentId) return;
+    resume.current = null;
+    selectDetail({
+      name: "Thread",
+      params: { environmentId: target.environmentId, threadId: target.threadId },
+    });
+  }, [
+    props.phone,
+    isFocused,
+    model.primaryEnv.isConnected,
+    model.primaryEnv.environments,
+    model.snapshot.isLoading,
+    model.items,
+    selectDetail,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
@@ -606,7 +679,7 @@ export function SessionCenterScreen(props: {
     }
     setStandaloneFilterState((prev) => {
       const next = applyFilterPatch(prev, patch);
-      setPersistedMobileSessionCenterState(next);
+      if (!phone) setPersistedMobileSessionCenterState(next);
       return next;
     });
   };
@@ -636,6 +709,7 @@ export function SessionCenterScreen(props: {
   });
 
   const handleSelectGroupingMode = (id: MobileSessionCenterGroupingMode) => {
+    setBots(false);
     setRetainedIds(new Set());
     updateFilter({
       historyMode: false,
@@ -899,6 +973,7 @@ export function SessionCenterScreen(props: {
       );
       return;
     }
+    props.onDismiss?.();
     navigation.dispatch(
       StackActions.push("Thread", {
         draft: {
@@ -991,6 +1066,10 @@ export function SessionCenterScreen(props: {
     [model.primaryEnv.environmentId, visitThreadCommand],
   );
 
+  const navigateToChat = (environmentId: string, threadId: string) => {
+    if (phone) enterThread(environmentId, threadId);
+    else navigation.dispatch(StackActions.push("Thread", { environmentId, threadId }));
+  };
   const openItemTarget = async (item: SessionCenterItem): Promise<void> => {
     const envId = model.primaryEnv.environmentId;
     const openReadPlan = buildSessionCenterOpenItemReadPlan(item);
@@ -1019,12 +1098,7 @@ export function SessionCenterScreen(props: {
               threadId: String(opened.threadId),
             },
           });
-          navigation.dispatch(
-            StackActions.push("Thread", {
-              environmentId: String(opened.environmentId),
-              threadId: String(opened.threadId),
-            }),
-          );
+          navigateToChat(String(opened.environmentId), String(opened.threadId));
           return;
         }
       }
@@ -1042,12 +1116,7 @@ export function SessionCenterScreen(props: {
               threadId: String(opened.threadId),
             },
           });
-          navigation.dispatch(
-            StackActions.push("Thread", {
-              environmentId: String(opened.environmentId),
-              threadId: String(opened.threadId),
-            }),
-          );
+          navigateToChat(String(opened.environmentId), String(opened.threadId));
           return;
         }
       } else if (envId) {
@@ -1060,12 +1129,7 @@ export function SessionCenterScreen(props: {
               threadId: String(ensured.threadId),
             },
           });
-          navigation.dispatch(
-            StackActions.push("Thread", {
-              environmentId: String(envId),
-              threadId: String(ensured.threadId),
-            }),
-          );
+          navigateToChat(String(envId), String(ensured.threadId));
           return;
         }
       }
@@ -1073,12 +1137,7 @@ export function SessionCenterScreen(props: {
     if (item.threadId && item.environmentId) {
       retainIfTracked();
       applySessionReadPlan(openReadPlan);
-      navigation.dispatch(
-        StackActions.push("Thread", {
-          environmentId: item.environmentId,
-          threadId: item.threadId,
-        }),
-      );
+      navigateToChat(item.environmentId, item.threadId);
       return;
     }
     if (item.scheduleId && item.environmentId) {
@@ -1304,22 +1363,26 @@ export function SessionCenterScreen(props: {
   const labels = sessionCenterLabels(t);
   const recentBadge = resolveSessionCenterTabBadgeDisplay(model.counts);
   const showControls = !embedded || model.primaryEnv.hasConnections;
-  const searchLabel = viewingTasks
-    ? t("Search tasks", "搜索任务")
-    : t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot");
+  const searchLabel = phone
+    ? t("Search chats, Bots, projects, tasks", "搜索会话、Bot、项目和任务")
+    : viewingTasks
+      ? t("Search tasks", "搜索任务")
+      : t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot");
   const openSearch = () => {
     scrollActiveTabToTop(false);
     setSearchOpen(true);
     searchInputRef.current?.focus();
   };
   const showMenu = showControls && !searching && !filterState.historyMode;
-  const showHeaderMarkRead = shouldShowSessionCenterHeaderMarkRead({
-    showControls,
-    searching,
-    historyMode: filterState.historyMode,
-    groupingMode: activeGroupingMode,
-    unreadCount: model.counts.unreadCount,
-  });
+  const showHeaderMarkRead =
+    (!bots || filterState.historyMode) &&
+    shouldShowSessionCenterHeaderMarkRead({
+      showControls,
+      searching,
+      historyMode: filterState.historyMode,
+      groupingMode: activeGroupingMode,
+      unreadCount: model.counts.unreadCount,
+    });
   const headerMarkReadAction: AppBarPillAction | undefined = showHeaderMarkRead
     ? {
         label: t("Mark read", "一键已读"),
@@ -1421,7 +1484,7 @@ export function SessionCenterScreen(props: {
 
   const topTabsHeader = (
     <>
-      {!embedded ? (
+      {!embedded && !phone ? (
         <AppBar
           {...barControls}
           title={
@@ -1444,7 +1507,7 @@ export function SessionCenterScreen(props: {
           hideBottomBorder
         />
       ) : null}
-      {(searching && Platform.OS === "android") ||
+      {(searching && Platform.OS === "android" && !phone) ||
       (!searching && !filterState.historyMode) ? null : (
         <View
           className="px-2 pt-1"
@@ -1507,7 +1570,7 @@ export function SessionCenterScreen(props: {
     </>
   );
 
-  if (embedded && !model.primaryEnv.hasConnections) {
+  if ((embedded || phone) && !model.primaryEnv.hasConnections) {
     const emptyBody = (
       <ScrollView
         className="flex-1 bg-screen"
@@ -1527,7 +1590,13 @@ export function SessionCenterScreen(props: {
     );
     return (
       <View className="flex-1 bg-screen">
-        {workspaceHeader}
+        {phone ? (
+          <View className="p-4">
+            <BotsHeaderControls onOpenEnvironments={openEnvironments} />
+          </View>
+        ) : (
+          workspaceHeader
+        )}
         {embedded ? <ScreenContent surface="screen">{emptyBody}</ScreenContent> : emptyBody}
       </View>
     );
@@ -1983,10 +2052,246 @@ export function SessionCenterScreen(props: {
     activeGroupingMode === "recent" && filterState.statusFilter !== "all";
   const projectHasActiveFilter = activeGroupingMode === "project" && hasActiveFilter;
 
+  const renderSearchResults = () => {
+    const query = filterState.searchQuery.trim().toLowerCase();
+    const matches = (value: string) => value.toLowerCase().includes(query);
+    const botsFound = query
+      ? model.bots.filter((bot) => bot.enabled !== false && matches(bot.name))
+      : [];
+    const projectsFound = query
+      ? model.projects.filter(
+          (project) =>
+            !project.archived &&
+            (matches(project.name) || (query.includes("/") && matches(project.path ?? ""))),
+        )
+      : [];
+    const tasksFound = query
+      ? model.schedules.filter((task) => matches(task.kind === "bot" ? task.name : task.title))
+      : [];
+    const results = query
+      ? filterSessionCenterItems(model.items, { query })
+      : recentSections.recentRead;
+    return (
+      <ScrollView
+        className="flex-1 px-3"
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={pageScrollContentStyle}
+      >
+        {botsFound.map((bot) => (
+          <Pressable
+            key={bot.id}
+            className="min-h-12 flex-row items-center gap-2"
+            accessibilityRole="button"
+            onPress={async () => {
+              try {
+                const target = await openLatestOrCreateBotConversation(bot);
+                if (target) enterThread(target.environmentId, target.threadId);
+              } catch {
+                Dialog.alert(
+                  t("Could not open conversation", "无法打开对话"),
+                  t("Check connection and try again.", "请检查连接后重试。"),
+                );
+              }
+            }}
+          >
+            <BotvisMobileBotAvatar
+              botId={bot.id}
+              avatar={bot.avatar}
+              size={26}
+              storeApp={isStoreInstalledAiApp(bot)}
+            />
+            <Text className="flex-1 text-foreground">{bot.name}</Text>
+            <Text textRole="caption" className="text-foreground-muted">
+              {t("Bot", "Bot")}
+            </Text>
+          </Pressable>
+        ))}
+        {projectsFound.map((project) => (
+          <View key={project.projectKey} className="min-h-12 flex-row items-center">
+            <Pressable
+              accessibilityRole="button"
+              className="min-h-12 min-w-0 flex-1 flex-row items-center gap-2 active:opacity-70"
+              onPress={() => openAllSessionsTab({ projectKey: project.projectKey })}
+            >
+              <SessionProjectIcon project={project} size={22} />
+              <View className="min-w-0 flex-1">
+                <Text className="text-foreground" numberOfLines={1}>
+                  {project.name}
+                </Text>
+                <Text numberOfLines={1} textRole="caption" className="text-foreground-muted">
+                  {compressBreadcrumbPath(project.path, 3)}
+                </Text>
+              </View>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("New project session", "新建项目会话")}
+              className="size-12 items-center justify-center active:opacity-70"
+              onPress={() => openProjectDraft(project)}
+            >
+              <SymbolView name="plus" size={18} tintColorClassName="accent-icon" />
+            </Pressable>
+          </View>
+        ))}
+        {tasksFound.map((task) => (
+          <Pressable
+            accessibilityRole="button"
+            key={task.key}
+            className="min-h-12 flex-row items-center gap-2"
+            onPress={() =>
+              navigation.navigate("ScheduleDetail", {
+                kind: task.kind,
+                scheduleId: task.id,
+                environmentId: task.environmentId,
+              })
+            }
+          >
+            <SymbolView name="calendar.badge.clock" size={20} tintColorClassName="accent-icon" />
+            <Text className="flex-1 text-foreground">
+              {task.kind === "bot" ? task.name : task.title}
+            </Text>
+            <Text textRole="caption" className="text-foreground-muted">
+              {t("Schedule", "定时")}
+            </Text>
+          </Pressable>
+        ))}
+        {results.length ? (
+          <Text textRole="caption" className="py-2 text-foreground-muted">
+            {query ? t("Sessions", "会话") : t("Recently viewed", "最近看过")}
+          </Text>
+        ) : null}
+        {results.slice(0, 40).map((item) => (
+          <SessionRow
+            key={item.id}
+            item={item}
+            identityFor={model.identityFor}
+            locale={locale}
+            t={t}
+            onPress={handleSelectItem}
+            onLongPress={handleLongPressItem}
+          />
+        ))}
+        {results.length > 40 ? (
+          <Pressable
+            className="min-h-12 justify-center"
+            onPress={() => updateFilter({ historyMode: true, historyPage: 1 })}
+          >
+            <Text className="text-primary">{t("All Sessions", "所有会话")}</Text>
+          </Pressable>
+        ) : null}
+        {!results.length && !tasksFound.length && !botsFound.length && !projectsFound.length ? (
+          <Text className="py-8 text-center text-foreground-muted">
+            {t("No matching sessions.", "没有符合当前筛选条件的会话。")}
+          </Text>
+        ) : null}
+      </ScrollView>
+    );
+  };
   const mainBody = (
-    <View collapsable={false} style={{ flex: 1 }} className="flex-1 bg-screen">
+    <View
+      onTouchStart={() => {
+        resume.current = null;
+      }}
+      collapsable={false}
+      style={{ flex: 1 }}
+      className="flex-1 bg-screen"
+    >
+      {phone && !searching ? (
+        <View className="px-3">
+          <View className="min-h-14 flex-row items-center">
+            <View className="min-w-0 flex-1">
+              <BotsHeaderControls onOpenEnvironments={openEnvironments} />
+            </View>
+            {headerMarkReadAction ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={headerMarkReadAction.accessibilityLabel}
+                onPress={headerMarkReadAction.onPress}
+                className="size-12 items-center justify-center active:opacity-60"
+              >
+                <SymbolView name="checkmark.circle" size={20} tintColorClassName="accent-icon" />
+              </Pressable>
+            ) : null}
+            {showMenu && !bots && !viewingTasks ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("New session", "新建会话")}
+                onPress={() => {
+                  props.onDismiss?.();
+                  startNewTask();
+                }}
+                className="size-12 items-center justify-center active:opacity-60"
+              >
+                <SymbolView name="plus" size={20} tintColorClassName="accent-icon" />
+              </Pressable>
+            ) : null}
+            {showMenu ? <SessionMenu menu={menu} /> : null}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={searchLabel}
+            onPress={openSearch}
+            className="min-h-12 flex-row items-center gap-2 rounded-xl bg-subtle px-3 active:opacity-70"
+          >
+            <SymbolView name="magnifyingglass" size={16} tintColorClassName="accent-icon-muted" />
+            <Text textRole="footnote" numberOfLines={1} className="flex-1 text-foreground-muted">
+              {searchLabel}
+            </Text>
+          </Pressable>
+          {!filterState.historyMode ? (
+            <View className="flex-row border-b border-border-subtle">
+              {(["recent", "bots", "project", "tasks"] as const).map((id) => {
+                const selected = bots ? id === "bots" : id === activeGroupingMode;
+                return (
+                  <Pressable
+                    key={id}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected }}
+                    onPress={() =>
+                      id === "bots"
+                        ? setBots(true)
+                        : selected
+                          ? handleReselectActiveGroup()
+                          : handleSelectGroupingMode(id)
+                    }
+                    className={cn(
+                      "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-b-2 active:opacity-70",
+                      selected ? "border-primary" : "border-transparent",
+                    )}
+                  >
+                    <Text
+                      textRole="footnote"
+                      className={
+                        selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"
+                      }
+                    >
+                      {id === "bots" ? t("Bot", "Bot") : labels[id]}
+                    </Text>
+                    {id === "recent" && recentBadge ? (
+                      <View
+                        style={{
+                          backgroundColor: SESSION_CENTER_TAB_BADGE_COLORS[recentBadge.tone],
+                        }}
+                        className="rounded-md px-1"
+                      >
+                        <Text textRole="micro" className="font-t3-semibold text-white">
+                          {recentBadge.text}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
       {topTabsHeader}
-      {filterState.historyMode ? (
+      {phone && !filterState.historyMode && searching ? (
+        renderSearchResults()
+      ) : phone && !filterState.historyMode && bots ? (
+        <BotsTabScreen compact onSelectThread={enterThread} />
+      ) : filterState.historyMode ? (
         <ScrollView
           ref={historyScrollRef}
           style={{ flex: 1 }}
@@ -2122,6 +2427,7 @@ export function SessionCenterScreen(props: {
         </ScrollView>
       ) : (
         <SessionCenterSwipePager
+          compact={phone}
           tabs={swipeTabs}
           activeGroup={activeGroupingMode}
           showTabBar={!searching}
@@ -2538,6 +2844,31 @@ export function SessionCenterScreen(props: {
         />
       )}
 
+      {phone && !searching ? (
+        <View
+          className="flex-row items-center border-t border-border-subtle px-3"
+          style={{ paddingBottom: insets.bottom }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            onPress={openEnvironments}
+            className="min-h-12 min-w-0 flex-1 flex-row items-center gap-2"
+          >
+            <SymbolView name="desktopcomputer" size={18} tintColorClassName="accent-icon" />
+            <Text textRole="footnote" numberOfLines={1} className="flex-1 text-foreground">
+              {model.primaryEnv.label || t("Environments", "环境")}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel={t("Settings", "设置")}
+            accessibilityRole="button"
+            onPress={openQuickSettingsDrawer}
+            className="size-12 items-center justify-center"
+          >
+            <SymbolView name="gearshape" size={18} tintColorClassName="accent-icon" />
+          </Pressable>
+        </View>
+      ) : null}
       {/* Session Row Long-Press Action Sheet */}
       <Modal
         visible={sessionActionTarget !== null}
@@ -2780,5 +3111,21 @@ export function SessionCenterScreen(props: {
       {workspaceHeader}
       <ScreenContent surface="screen">{mainBody}</ScreenContent>
     </View>
+  );
+}
+
+function SessionMenu({ menu }: { readonly menu: AppBarMenu }) {
+  return (
+    <Menu
+      accessibilityLabel={menu.title}
+      actions={menuActionsFromAppBarItems(menu.items)}
+      onPressAction={({ nativeEvent }) =>
+        findAppBarMenuItem(menu.items, nativeEvent.event)?.onPress()
+      }
+    >
+      <View className="size-12 items-center justify-center">
+        <SymbolView name="ellipsis" size={20} tintColorClassName="accent-icon" />
+      </View>
+    </Menu>
   );
 }

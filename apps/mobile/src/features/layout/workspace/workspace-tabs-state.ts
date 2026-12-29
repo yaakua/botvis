@@ -78,7 +78,7 @@ export function initialWorkspaceTabsState(selectedTab: WorkspaceTab = "bots"): W
 }
 
 export type WorkspaceTabsAction =
-  | { readonly type: "select"; readonly tab: WorkspaceTab }
+  | { readonly type: "select"; readonly tab: WorkspaceTab; readonly reopen?: boolean }
   | { readonly type: "search"; readonly tab?: WorkspaceSearchTab }
   | { readonly type: "query"; readonly query: string; readonly tab?: WorkspaceSearchTab }
   | { readonly type: "expand"; readonly tab?: WorkspaceSearchTab }
@@ -90,7 +90,7 @@ export function workspaceTabsReducer(
   action: WorkspaceTabsAction,
 ): WorkspaceTabsState {
   if (action.type === "select")
-    return action.tab === state.selectedTab
+    return action.tab === state.selectedTab && !action.reopen
       ? state
       : {
           ...state,
@@ -184,4 +184,18 @@ export function workspaceTabForNativeSlot(order: readonly WorkspaceTab[], slot: 
   if (slot === "settings") return "settings";
   const index = NATIVE_WORKSPACE_TAB_SLOTS.findIndex((candidate) => candidate === slot);
   return order[index] ?? null;
+}
+
+export function phoneWorkspaceGroup(state: WorkspaceTabsState) {
+  if (state.selectionRevision === 0) return "recent";
+  switch (state.selectedTab) {
+    case "bots":
+      return "bot";
+    case "projects":
+      return "project";
+    case "schedules":
+      return "tasks";
+    case "threads":
+      return "recent";
+  }
 }

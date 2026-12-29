@@ -53,6 +53,7 @@ import {
   collectMobileScheduleRuns,
   toUnifiedBotScheduleItem,
   toUnifiedProjectScheduleItem,
+  type UnifiedMobileScheduleItem,
 } from "./schedules.logic";
 import {
   useAllMobileThreadLastVisitedAt,
@@ -306,6 +307,7 @@ interface MobileSessionCenterComputedCacheKey {
 }
 
 interface MobileSessionCenterComputedResult {
+  readonly schedules: readonly UnifiedMobileScheduleItem[];
   readonly items: SessionCenterItem[];
   readonly itemsById: Map<string, SessionCenterItem>;
   readonly identityFor: (
@@ -529,13 +531,14 @@ export function useMobileSessionCenter(options?: {
     return map;
   }, [normalizedProjects]);
 
-  const { items, itemsById, identityFor, parentTaskMetaById, counts } = useMemo(() => {
+  const { items, itemsById, identityFor, parentTaskMetaById, counts, schedules } = useMemo(() => {
     if (!enabled) {
       const emptyBotMap = new Map<string, (typeof snapshot.bots)[number]>();
       return {
         identityFor: (item: SessionCenterItem) =>
           resolveSessionIdentity(item, emptyBotMap, projectByKey),
         items: [] as SessionCenterItem[],
+        schedules: [],
         itemsById: new Map<string, SessionCenterItem>(),
         parentTaskMetaById: new Map<string, SessionCenterParentTaskMeta>(),
         counts: EMPTY_SESSION_CENTER_COUNTS,
@@ -1081,6 +1084,7 @@ export function useMobileSessionCenter(options?: {
     const computed: MobileSessionCenterComputedResult = {
       identityFor: (item: SessionCenterItem) => resolveSessionIdentity(item, botById, projectByKey),
       items: built,
+      schedules: unifiedSchedules,
       itemsById: new Map(built.map((item) => [item.id, item] as const)),
       parentTaskMetaById: parentMeta,
       counts: computeSessionCenterCounts(built),
@@ -1119,6 +1123,7 @@ export function useMobileSessionCenter(options?: {
     identityFor,
     counts,
     bots: snapshot.bots,
+    schedules,
     projects: normalizedProjects,
     projectByKey,
     parentTaskMetaById,

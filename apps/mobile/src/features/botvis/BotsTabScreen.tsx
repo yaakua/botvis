@@ -1,3 +1,7 @@
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useGT } from "gt-react-native";
 import { StoreShortcutIcon } from "./StoreShortcutIcon";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
@@ -918,6 +922,8 @@ function MoveBotToGroupModal(props: {
 export function BotsTabScreen(
   props: {
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
+    readonly compact?: boolean;
+    readonly onSelectThread?: (environmentId: string, threadId: string) => void;
   } = {},
 ) {
   const navigation = useNavigation();
@@ -943,7 +949,7 @@ export function BotsTabScreen(
   const homeVisible = useHomeRouteVisible();
   const threadShells = useAtomValueWhileVisible(
     environmentThreadShells.threadShellsAtom,
-    homeVisible,
+    props.compact || homeVisible,
   );
   const {
     openingBotId,
@@ -978,7 +984,13 @@ export function BotsTabScreen(
   const [handledCreateBotRequestVersion, setHandledCreateBotRequestVersion] =
     useState(createBotRequestVersion);
   const isDemoMode = isBotvisDemoEnvironmentId(primaryEnv.environmentId);
-  const botLayoutMode = syncedAppearance.botLayout;
+  const botLayoutMode = props.compact ? "list" : syncedAppearance.botLayout;
+  const grouped = useAtomValue(
+    mobilePreferencesAtom,
+    (state) => AsyncResult.isSuccess(state) && state.value.showBotGroups === true,
+  );
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const showGroups = !props.compact || grouped;
   const inlineSearchRef = useRef<TextInputInstance>(null);
 
   if (createBotRequestVersion !== handledCreateBotRequestVersion) {
@@ -991,7 +1003,7 @@ export function BotsTabScreen(
   const tabsRecord = workspace?.state.tabs as
     | Partial<Record<string, { readonly query?: string }>>
     | undefined;
-  const hasWorkspaceBotsTab = tabsRecord?.bots !== undefined;
+  const hasWorkspaceBotsTab = !props.compact && tabsRecord?.bots !== undefined;
   const searchQuery = hasWorkspaceBotsTab ? (tabsRecord?.bots?.query ?? "") : localSearchQuery;
   const setSearchQuery = (query: string) => {
     if (workspace && hasWorkspaceBotsTab) {
@@ -1145,8 +1157,8 @@ export function BotsTabScreen(
   }, [botEntries, searchQuery]);
 
   const partitioned = useMemo(
-    () => partitionBotsForSidebar(filteredEntries, sidebarPreferences),
-    [filteredEntries, sidebarPreferences],
+    () => partitionBotsForSidebar(filteredEntries, sidebarPreferences, showGroups),
+    [filteredEntries, sidebarPreferences, showGroups],
   );
 
   const pinnedIdSet = useMemo(
@@ -1240,6 +1252,7 @@ export function BotsTabScreen(
   };
 
   const navigateToThread = (environmentId: EnvironmentId, threadId: string) => {
+    if (props.onSelectThread) return props.onSelectThread(String(environmentId), threadId);
     selectDetail({
       name: "Thread",
       params: {
@@ -1359,7 +1372,7 @@ export function BotsTabScreen(
 
   return (
     <View className="flex-1 bg-screen">
-      {Platform.OS === "android" ? (
+      {props.compact ? null : Platform.OS === "android" ? (
         <AppBar
           title={t("Botvis, Bots", "Botvis, Bots")}
           titleContent={
@@ -1508,7 +1521,7 @@ export function BotsTabScreen(
                   onExitDemo={() => disableBotvisDemoMode()}
                 />
               ) : null}
-              {!hasWorkspaceBotsTab && Platform.OS === "ios" ? (
+              {!props.compact && !hasWorkspaceBotsTab && Platform.OS === "ios" ? (
                 <View className="flex-row items-center px-3.5 py-2">
                   <SearchField
                     autoFocus={false}
@@ -1570,11 +1583,26 @@ export function BotsTabScreen(
               ) : (
                 <>
                   <View className="flex-row flex-wrap items-center justify-between gap-2 pr-2 pl-4 py-2">
-                    <View className="gap-0.5">
+                    {props.compact ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => void savePreferences({ showBotGroups: !showGroups })}
+                        className="min-h-12 flex-row items-center gap-2 active:opacity-70"
+                      >
+                        <SymbolView
+                          name={showGroups ? "line.3.horizontal" : "folder"}
+                          size={16}
+                          tintColorClassName="accent-icon-muted"
+                        />
+                        <Text textRole="footnote" className="text-foreground">
+                          {showGroups ? t("Flat list", "平铺查看") : t("Show groups", "按分组查看")}
+                        </Text>
+                      </Pressable>
+                    ) : (
                       <Text textRole="headline" className="font-t3-bold text-foreground">
                         {gt("My Bots")}
                       </Text>
-                    </View>
+                    )}
                     <View className="flex-row items-center">
                       <Pressable
                         accessibilityRole="button"
@@ -1587,21 +1615,23 @@ export function BotsTabScreen(
                       >
                         <StoreShortcutIcon size={18} />
                       </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={t("New Group", "新建分组")}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          openCreateGroupModal(null);
-                        }}
-                        className="size-12 items-center justify-center rounded-xl active:bg-subtle"
-                      >
-                        <SymbolView
-                          name="folder.badge.plus"
-                          size={18}
-                          tintColorClassName="accent-icon-muted"
-                        />
-                      </Pressable>
+                      {showGroups ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t("New Group", "新建分组")}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            openCreateGroupModal(null);
+                          }}
+                          className="size-12 items-center justify-center rounded-xl active:bg-subtle"
+                        >
+                          <SymbolView
+                            name="folder.badge.plus"
+                            size={18}
+                            tintColorClassName="accent-icon-muted"
+                          />
+                        </Pressable>
+                      ) : null}
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={t("Create Bot", "创建 Bot")}

@@ -1,6 +1,7 @@
-import { memo } from "react";
+import { OpenPhoneSessions } from "../botvis/PhoneSessionDrawer";
+import { memo, use } from "react";
 import { useGT, useMessages } from "gt-react-native";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
@@ -105,6 +106,8 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
   readonly onComposeOverride?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const openSessions = use(OpenPhoneSessions);
+  const history = props.onOpenBotConversations ?? props.onOpenProjectSessions;
   const m = useMessages();
   const navigateBack = useWorkspaceBackNavigation();
   const goBack = () => {
@@ -154,15 +157,28 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
     <AppBar
       title={props.title}
       titleContent={
-        <ThreadHeaderTitleContent
-          title={props.title}
-          subtitle={props.subtitle}
-          environmentLabel={props.environmentLabel}
-          connectionState={props.connectionState}
-        />
+        <Pressable
+          disabled={!history}
+          onPress={history}
+          accessibilityRole="button"
+          className="min-h-11 justify-center"
+        >
+          <ThreadHeaderTitleContent
+            title={props.title}
+            subtitle={props.subtitle}
+            environmentLabel={props.environmentLabel}
+            connectionState={props.connectionState}
+          />
+        </Pressable>
       }
       subtitle={iosSubtitle}
-      onBackToList={goBack}
+      onBackToList={openSessions ? undefined : goBack}
+      leadingAction={
+        openSessions
+          ? { accessibilityLabel: gt("Sessions"), icon: "line.3.horizontal", onPress: openSessions }
+          : undefined
+      }
+      replaceBack={!!openSessions}
       onCompose={
         props.draft || props.botMode ? undefined : (props.onComposeOverride ?? startNewTask)
       }

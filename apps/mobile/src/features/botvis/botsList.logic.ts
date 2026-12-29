@@ -1147,9 +1147,17 @@ export interface PartitionedBotSidebar<T> {
  */
 export function partitionBotsForSidebar<
   T extends { readonly bot: Pick<BotRosterItem, "id" | "name" | "createdAt"> },
->(entries: ReadonlyArray<T>, preferences: BotSidebarPreferences): PartitionedBotSidebar<T> {
+>(
+  entries: ReadonlyArray<T>,
+  preferences: BotSidebarPreferences,
+  showGroups = true,
+): PartitionedBotSidebar<T> {
   const normalizedPinned = normalizePinnedBotIds(preferences.pinnedBotIds);
-  const normalizedLayout = normalizeBotSidebarLayout(preferences.layout);
+  const normalizedLayout = normalizeBotSidebarLayout(
+    showGroups
+      ? preferences.layout
+      : { ...EMPTY_BOT_SIDEBAR_LAYOUT, botOrder: preferences.layout.botOrder },
+  );
   const pinnedSet = new Set(normalizedPinned);
 
   const pinnedEntries: T[] = [];

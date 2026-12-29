@@ -125,22 +125,28 @@ export function workspaceSelectionsIn(
   const threadId = stringParam(thread?.params, "threadId");
   if (environmentId && threadId && isBotConversationThreadId(threadId)) {
     if (
+      next.lastChatTab !== "bots" ||
       next.bots?.environmentId !== environmentId ||
       next.bots.threadId !== threadId ||
       next.bots.key !== thread?.key
     ) {
-      next = { ...next, bots: { environmentId, threadId, key: thread?.key } };
+      next = { ...next, lastChatTab: "bots", bots: { environmentId, threadId, key: thread?.key } };
     }
   } else if (
     environmentId &&
     threadId &&
-    (next.threads?.environmentId !== environmentId ||
+    (next.lastChatTab !== "threads" ||
+      next.threads?.environmentId !== environmentId ||
       next.threads.threadId !== threadId ||
       next.threads.key !== thread?.key ||
       next.threadsDraft)
   ) {
     const { threadsDraft: _, ...rest } = next;
-    next = { ...rest, threads: { environmentId, threadId, key: thread?.key } };
+    next = {
+      ...rest,
+      lastChatTab: "threads",
+      threads: { environmentId, threadId, key: thread?.key },
+    };
   } else if (
     thread?.key !== undefined &&
     !threadId &&

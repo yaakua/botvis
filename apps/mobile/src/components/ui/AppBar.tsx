@@ -14,6 +14,7 @@ import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/AdaptiveWorkspaceLayout";
 import { useSidebarToggle } from "../../features/layout/useSidebarToggle";
+import { PhoneSessionDrawerMounted } from "../../features/botvis/PhoneSessionDrawer";
 import { InspectorCloseContext } from "../../features/layout/inspector-bar-store";
 import {
   createNativeMailSearchToolbarItem,
@@ -54,6 +55,7 @@ export function AppBar(props: AppBarProps) {
   const { layout } = useAdaptiveWorkspaceLayout();
   const sidebarToggle = useSidebarToggle();
   const closeInspector = use(InspectorCloseContext);
+  const phoneDrawerMounted = use(PhoneSessionDrawerMounted);
   const setOptions = useScreenOptionsWriter();
   const ownsInspectorBar = closeInspector !== null && !props.embedded && !props.sheet;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an inspector pane that stops drawing its bar must not leave it in the out-of-tree inspector bar
@@ -85,11 +87,12 @@ export function AppBar(props: AppBarProps) {
       : props.guardBack && props.onBack
         ? props.onBack
         : null;
-  const customLeftBack =
-    props.onClose === undefined &&
-    props.leadingAction !== undefined &&
-    splitBack === null &&
-    !listBeside
+  const customLeftBack = props.replaceBack
+    ? null
+    : props.onClose === undefined &&
+        props.leadingAction !== undefined &&
+        splitBack === null &&
+        !listBeside
       ? (rootBack ??
         props.onBack ??
         props.onBackToList ??
@@ -181,15 +184,18 @@ export function AppBar(props: AppBarProps) {
       <NativeStackScreenOptions
         optionsVersion={[props.optionsVersion, compactSearch ? menu : undefined, locale]}
         options={{
-          headerShown: true,
+          headerShown: !(props.replaceBack && phoneDrawerMounted),
           headerBackVisible:
             props.onClose === undefined &&
             splitBack === null &&
             !listBeside &&
             props.leadingAction === undefined &&
             !(props.guardBack && props.onBack),
-          ...(props.guardBack ? { gestureEnabled: false } : undefined),
+          ...(props.guardBack || props.replaceBack ? { gestureEnabled: false } : undefined),
           title: props.title,
+          ...(props.replaceBack && props.titleContent
+            ? { headerTitle: () => props.titleContent }
+            : {}),
           unstable_headerSubtitle: props.subtitle || undefined,
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }

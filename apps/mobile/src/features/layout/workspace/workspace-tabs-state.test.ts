@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { WorkspaceRootScreen } from "./WorkspaceRootScreen.android";
 import {
   initialWorkspaceTabsState,
+  phoneWorkspaceGroup,
   workspaceTabsReducer,
   shouldRestoreNativeSearch,
   workspaceTabForNativeSlot,
@@ -17,6 +18,20 @@ import {
 } from "./workspace-tabs-state";
 
 describe("compact list clearance", () => {
+  it("opens recent by default and respects explicit phone destinations even for a reselected tab", () => {
+    const initial = initialWorkspaceTabsState();
+    expect(phoneWorkspaceGroup(initial)).toBe("recent");
+    for (const [tab, expected] of [
+      ["bots", "bot"],
+      ["projects", "project"],
+      ["schedules", "tasks"],
+      ["threads", "recent"],
+    ] as const) {
+      expect(
+        phoneWorkspaceGroup(workspaceTabsReducer(initial, { type: "select", tab, reopen: true })),
+      ).toBe(expected);
+    }
+  });
   it.each([
     { bottomInset: 34, keyboardHeight: 300, clearance: 380 },
     { bottomInset: 34, keyboardHeight: 0, clearance: 114 },
@@ -177,6 +192,10 @@ describe("workspace root navigation", () => {
     expect(state.tabs.threads).toMatchObject({ query: "keyboard", searchMode: "expanded" });
     expect(state.tabs.projects.searchMode).toBe("resting");
     expect(workspaceTabsReducer(state, { type: "select", tab: "projects" })).toBe(state);
+    expect(
+      workspaceTabsReducer(state, { type: "select", tab: "projects", reopen: true })
+        .selectionRevision,
+    ).toBe(state.selectionRevision + 1);
   });
 
   it("keeps an empty search closed after iOS closes it with only a blur", () => {
@@ -248,7 +267,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("../AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({
-    layout: { usesSplitView: mocks.split },
+    layout: { variant: mocks.split ? "expanded" : "medium", usesSplitView: mocks.split },
     startNewTask: () => undefined,
   }),
 }));
@@ -265,7 +284,10 @@ vi.mock("../../botvis/state", () => ({
   }),
 }));
 vi.mock("../adaptive-workspace-context", () => ({
-  useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
+  useAdaptiveWorkspaceLayout: () => ({
+    layout: { variant: mocks.split ? "expanded" : "medium" },
+    openWorkspaceTab: mocks.openWorkspaceTab,
+  }),
 }));
 vi.mock("./navigation-tabs", () => ({
   useEnabledNavigationTabs: () => ["bots", "projects", "threads", "schedules"],
