@@ -8,7 +8,8 @@ import { videoMimeType } from "@t3tools/shared/video";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { Paths } from "expo-file-system";
-import { Image, Pressable, ScrollView, View } from "react-native";
+import { Image, Pressable, View } from "react-native";
+import { DrawerSafeHorizontalScrollView } from "../features/botvis/PhoneDrawerHorizontalScrollGuard";
 
 import { AppText as Text } from "./ui/AppText";
 import { MaterializedPreviewKey, materializedPreviewAtom } from "../lib/composerImagePreview";
@@ -343,8 +344,7 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
 
   return (
     <FilePreviewGallery value={gallery}>
-      <ScrollView
-        horizontal
+      <DrawerSafeHorizontalScrollView
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="always"
         className="grow-0"
@@ -390,7 +390,7 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
             </View>
           ))}
         </View>
-      </ScrollView>
+      </DrawerSafeHorizontalScrollView>
     </FilePreviewGallery>
   );
 }

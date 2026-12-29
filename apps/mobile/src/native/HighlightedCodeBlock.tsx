@@ -1,9 +1,10 @@
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, ScrollView, Text } from "react-native";
+import { Pressable, Text } from "react-native";
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 
 import { Menu } from "../components/ui/Menu";
+import { DrawerSafeHorizontalScrollView } from "../features/botvis/PhoneDrawerHorizontalScrollGuard";
 import { useMarkdownCodeHighlight } from "../features/threads/markdownCodeHighlightState";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
 import type { HighlightScheme } from "../lib/highlights";
@@ -130,14 +131,13 @@ export function HighlightedCodeBlock(props: {
       {wrapped ? (
         content
       ) : (
-        <ScrollView
-          horizontal
+        <DrawerSafeHorizontalScrollView
           // As in the thread feed: with the keyboard open, the first long-press reaches the copy menu.
           keyboardShouldPersistTaps="always"
           contentContainerStyle={{ flexGrow: 1 }}
         >
           {content}
-        </ScrollView>
+        </DrawerSafeHorizontalScrollView>
       )}
     </CodeBlockFrame>
   );

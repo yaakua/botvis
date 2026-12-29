@@ -16,11 +16,12 @@ import {
 } from "@t3tools/client-runtime/bot-form-card";
 import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, Share, TextInput, View } from "react-native";
+import { Pressable, Share, TextInput, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
+import { DrawerSafeHorizontalScrollView } from "./PhoneDrawerHorizontalScrollGuard";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 
 export interface BotFormCardMobileProps {
@@ -38,12 +39,73 @@ export interface BotFormCardMobileProps {
     | undefined;
 }
 
+function formatUnknownError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 function shouldRenderCompactChips(options: ReadonlyArray<BotFormOption>): boolean {
   return (
     options.length > 0 &&
     options.length <= 4 &&
     options.every((opt) => !opt.description && opt.label.length <= 12)
   );
+}
+
+async function pickBotFormFiles(
+  multiple: boolean,
+): Promise<ReadonlyArray<BotFormUploadedFileValue> | null> {
+  const [{ getDocumentAsync }, { File }] = await Promise.all([
+    import("expo-document-picker"),
+    import("expo-file-system"),
+  ]);
+  const result = await getDocumentAsync({
+    copyToCacheDirectory: true,
+    multiple,
+  });
+  if (result.canceled || !result.assets?.length) return null;
+  const picked: BotFormUploadedFileValue[] = [];
+  for (const asset of result.assets) {
+    const mimeType = asset.mimeType ?? "application/octet-stream";
+    const isText =
+      mimeType.startsWith("text/") || /\.(json|csv|tsv|md|txt|xml|yaml|yml)$/i.test(asset.name);
+    const file = new File(asset.uri);
+    if (isText) {
+      const contentText = await file.text();
+      picked.push({
+        name: asset.name,
+        size: asset.size ?? contentText.length,
+        mimeType: mimeType || "text/plain",
+        contentText: contentText.slice(0, 200_000),
+      });
+    } else {
+      const dataBase64 = await file.base64();
+      picked.push({
+        name: asset.name,
+        size: asset.size ?? Math.round((dataBase64.length * 3) / 4),
+        mimeType,
+        dataBase64: dataBase64.slice(0, 700_000),
+      });
+    }
+  }
+  return picked;
+}
+
+async function pickBotFormCsv(): Promise<{
+  readonly text: string;
+  readonly parsed: BotFormCsvImportValue;
+} | null> {
+  const [{ getDocumentAsync }, { File }] = await Promise.all([
+    import("expo-document-picker"),
+    import("expo-file-system"),
+  ]);
+  const result = await getDocumentAsync({
+    copyToCacheDirectory: true,
+    multiple: false,
+  });
+  const asset = result.canceled ? undefined : result.assets?.[0];
+  if (!asset) return null;
+  const text = await new File(asset.uri).text();
+  return { text, parsed: parseDelimitedText(text, asset.name) };
 }
 
 async function exportContentOnMobile(
@@ -128,68 +190,32 @@ export function BotFormCardMobile({
 
   const handlePickFiles = async (field: BotFormField) => {
     if (isLocked) return;
+    const multiple = Boolean(field.multiple);
+    let picked: ReadonlyArray<BotFormUploadedFileValue> | null = null;
     try {
-      const [{ getDocumentAsync }, { File }] = await Promise.all([
-        import("expo-document-picker"),
-        import("expo-file-system"),
-      ]);
-      const result = await getDocumentAsync({
-        copyToCacheDirectory: true,
-        multiple: Boolean(field.multiple),
-      });
-      if (result.canceled || !result.assets?.length) return;
-      const picked: BotFormUploadedFileValue[] = [];
-      for (const asset of result.assets) {
-        const mimeType = asset.mimeType ?? "application/octet-stream";
-        const isText =
-          mimeType.startsWith("text/") || /\.(json|csv|tsv|md|txt|xml|yaml|yml)$/i.test(asset.name);
-        const file = new File(asset.uri);
-        if (isText) {
-          const contentText = await file.text();
-          picked.push({
-            name: asset.name,
-            size: asset.size ?? contentText.length,
-            mimeType: mimeType || "text/plain",
-            contentText: contentText.slice(0, 200_000),
-          });
-        } else {
-          const dataBase64 = await file.base64();
-          picked.push({
-            name: asset.name,
-            size: asset.size ?? Math.round((dataBase64.length * 3) / 4),
-            mimeType,
-            dataBase64: dataBase64.slice(0, 700_000),
-          });
-        }
-      }
-      void Haptics.selectionAsync();
-      setFieldValue(field.name, field.multiple ? picked : picked.slice(0, 1));
+      picked = await pickBotFormFiles(multiple);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
+      setSubmitError(formatUnknownError(err));
+      return;
     }
+    if (!picked) return;
+    void Haptics.selectionAsync();
+    setFieldValue(field.name, multiple ? picked : picked.slice(0, 1));
   };
 
   const handlePickCsv = async (field: BotFormField) => {
     if (isLocked) return;
+    let picked: { readonly text: string; readonly parsed: BotFormCsvImportValue } | null = null;
     try {
-      const [{ getDocumentAsync }, { File }] = await Promise.all([
-        import("expo-document-picker"),
-        import("expo-file-system"),
-      ]);
-      const result = await getDocumentAsync({
-        copyToCacheDirectory: true,
-        multiple: false,
-      });
-      const asset = result.canceled ? undefined : result.assets?.[0];
-      if (!asset) return;
-      const text = await new File(asset.uri).text();
-      const parsed = parseDelimitedText(text, asset.name);
-      void Haptics.selectionAsync();
-      setCsvRawText((prev) => ({ ...prev, [field.name]: text }));
-      setFieldValue(field.name, parsed.totalRows > 0 ? parsed : null);
+      picked = await pickBotFormCsv();
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err));
+      setSubmitError(formatUnknownError(err));
+      return;
     }
+    if (!picked) return;
+    void Haptics.selectionAsync();
+    setCsvRawText((prev) => ({ ...prev, [field.name]: picked.text }));
+    setFieldValue(field.name, picked.parsed.totalRows > 0 ? picked.parsed : null);
   };
 
   const handleSubmit = async () => {
@@ -202,36 +228,48 @@ export function BotFormCardMobile({
     }
 
     const normalized = normalizeSubmittedValues(card, displayedValues);
+    const mcpTarget =
+      card.submitTarget?.mode === "mcp_tool" && onSubmitMcpTool ? card.submitTarget : null;
+    const fallbackMcpSummary = mcpTarget
+      ? t(
+          `Submitted to ${mcpTarget.appSlug}.${mcpTarget.toolName}`,
+          `已提交到关联系统 ${mcpTarget.appSlug}.${mcpTarget.toolName}`,
+        )
+      : "";
+    const alsoNotifyChat = Boolean(mcpTarget?.alsoNotifyChat);
+    const formattedChat = mcpTarget ? "" : formatFormSubmissionForChat(card, normalized, isZh);
+    const chatSummary = t("Submitted to conversation", "已提交并回传给 AI");
+
+    const submitMcp = mcpTarget ? onSubmitMcpTool : undefined;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      if (card.submitTarget?.mode === "mcp_tool" && onSubmitMcpTool) {
-        const result = await onSubmitMcpTool({ card, values: normalized });
+      if (submitMcp) {
+        const result = await submitMcp({ card, values: normalized });
         setLockedSubmitted(true);
-        setSubmitSummary(
-          result.summary ??
-            t(
-              `Submitted to ${card.submitTarget.appSlug}.${card.submitTarget.toolName}`,
-              `已提交到关联系统 ${card.submitTarget.appSlug}.${card.submitTarget.toolName}`,
-            ),
-        );
+        let summaryText = fallbackMcpSummary;
+        if (result.summary) {
+          summaryText = result.summary;
+        }
+        setSubmitSummary(summaryText);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        if (card.submitTarget.alsoNotifyChat && result.notifyChatText) {
-          await onSubmitChat(result.notifyChatText, normalized);
+        if (alsoNotifyChat) {
+          const notifyText = result.notifyChatText;
+          if (notifyText) {
+            await onSubmitChat(notifyText, normalized);
+          }
         }
       } else {
-        const formatted = formatFormSubmissionForChat(card, normalized, isZh);
-        await onSubmitChat(formatted, normalized);
+        await onSubmitChat(formattedChat, normalized);
         setLockedSubmitted(true);
-        setSubmitSummary(t("Submitted to conversation", "已提交并回传给 AI"));
+        setSubmitSummary(chatSummary);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
     } catch (err) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      setSubmitError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
+      setSubmitError(formatUnknownError(err));
     }
+    setSubmitting(false);
   };
 
   return (
@@ -709,7 +747,7 @@ export function BotFormCardMobile({
                                 `已解析 ${csv.totalRows} 行 · ${csv.headers.length} 列`,
                               )}
                             </Text>
-                            <ScrollView horizontal showsHorizontalScrollIndicator>
+                            <DrawerSafeHorizontalScrollView showsHorizontalScrollIndicator>
                               <View className="rounded-lg border border-border-subtle bg-card">
                                 <View className="flex-row border-b border-border-subtle bg-subtle/60">
                                   {csv.headers.map((header) => (
@@ -741,7 +779,7 @@ export function BotFormCardMobile({
                                   </View>
                                 ))}
                               </View>
-                            </ScrollView>
+                            </DrawerSafeHorizontalScrollView>
                           </View>
                         );
                       })()
@@ -796,7 +834,7 @@ export function BotFormCardMobile({
                             />
                           </View>
                         ) : null}
-                        <ScrollView horizontal showsHorizontalScrollIndicator>
+                        <DrawerSafeHorizontalScrollView showsHorizontalScrollIndicator>
                           <View className="rounded-xl border border-border-subtle bg-sheet">
                             <View className="flex-row items-center border-b border-border-subtle bg-subtle/60 px-2 py-1.5">
                               {selectable ? (
@@ -900,7 +938,7 @@ export function BotFormCardMobile({
                               );
                             })}
                           </View>
-                        </ScrollView>
+                        </DrawerSafeHorizontalScrollView>
                         {selectable ? (
                           <Text textRole="micro" className="text-foreground-secondary">
                             {t(

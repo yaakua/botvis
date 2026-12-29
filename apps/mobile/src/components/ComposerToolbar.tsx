@@ -2,7 +2,6 @@ import type { ComponentProps, ReactNode } from "react";
 import { useCallback, useRef, useState } from "react";
 import {
   Pressable,
-  ScrollView,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -14,6 +13,7 @@ import {
 
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 
+import { DrawerSafeHorizontalScrollView } from "../features/botvis/PhoneDrawerHorizontalScrollGuard";
 import { cn } from "../lib/cn";
 import { MOBILE_PRESS_SCALE } from "../lib/designTokens";
 import { AppText as Text } from "./ui/AppText";
@@ -215,8 +215,7 @@ export function ComposerToolbarScroller(props: {
 
   return (
     <View className="relative min-w-0 flex-1">
-      <ScrollView
-        horizontal
+      <DrawerSafeHorizontalScrollView
         keyboardShouldPersistTaps="always"
         onContentSizeChange={handleContentSizeChange}
         onLayout={handleLayout}
@@ -233,7 +232,7 @@ export function ComposerToolbarScroller(props: {
         }}
       >
         {props.children}
-      </ScrollView>
+      </DrawerSafeHorizontalScrollView>
       {scrollEdges.showLeftFade ? (
         <View
           className={cn(

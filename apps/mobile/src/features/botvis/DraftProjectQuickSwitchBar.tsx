@@ -1,13 +1,14 @@
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import * as Haptics from "expo-haptics";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { scopedProjectKey } from "../../lib/scopedEntities";
+import { DrawerSafeHorizontalScrollView } from "./PhoneDrawerHorizontalScrollGuard";
 import { useBotvisMobileText } from "./i18n";
 import { isInternalBotvisChatProject } from "./projectIdentity";
 
@@ -69,8 +70,7 @@ export function DraftProjectQuickSwitchBar(props: DraftProjectQuickSwitchBarProp
 
   return (
     <View className="pb-1.5">
-      <ScrollView
-        horizontal
+      <DrawerSafeHorizontalScrollView
         keyboardShouldPersistTaps="always"
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{
@@ -164,7 +164,7 @@ export function DraftProjectQuickSwitchBar(props: DraftProjectQuickSwitchBarProp
           </Text>
           <SymbolView name="chevron.down" size={10} tintColorClassName="accent-icon-muted" />
         </Pressable>
-      </ScrollView>
+      </DrawerSafeHorizontalScrollView>
     </View>
   );
 }

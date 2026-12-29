@@ -7,6 +7,7 @@ import {
 import {
   extractInitialEnrichedLinkUrls,
   prepareNativeMarkdownWithEmbedsCached,
+  splitMarkdownHorizontalScrollBlocks,
   splitOversizedMarkdownForMobile,
   splitStandaloneMarkdownMediaEmbeds,
 } from "../lib/markdownDocument";
@@ -38,7 +39,11 @@ import { MermaidCodeBlock } from "./MermaidCodeBlock";
 import type { SelectableMarkdownTextProps } from "./SelectableMarkdownText.types";
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
-import { PhoneSessionDrawerMounted } from "../features/botvis/phoneSessionDrawer.context";
+import {
+  PhoneSessionDrawerGestureLock,
+  PhoneSessionDrawerMounted,
+} from "../features/botvis/phoneSessionDrawer.context";
+import { PhoneDrawerHorizontalScrollGuard } from "../features/botvis/PhoneDrawerHorizontalScrollGuard";
 import { Menu } from "../components/ui/Menu";
 import { useEnrichedLinkVariants } from "./useEnrichedLinkVariants";
 import { useRetryingImageSource } from "./useRetryingImageSource";
@@ -211,6 +216,7 @@ function codeBlockElement(
         containerStyle={{ flexShrink: 1, minWidth: 0 }}
         flavor="github"
         selectable={selectable}
+        enableBlockContextMenu={selectable}
         selectionColor={textStyle.selectionColor}
         selectionHandleColor={textStyle.selectionHandleColor}
         accessibilityLabels={accessibilityLabels}
@@ -272,6 +278,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const gt = useGT();
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();
   const phoneDrawerMounted = use(PhoneSessionDrawerMounted);
+  const hasPhoneDrawerGestureLock = use(PhoneSessionDrawerGestureLock) !== undefined;
   const selectable = !phoneDrawerMounted;
   // The library fills in {n}, {content} and {speech} itself when VoiceOver or TalkBack speaks.
   const accessibilityLabels = useMemo<AccessibilityLabels>(
@@ -311,7 +318,10 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     () => (standaloneMediaSegments ? null : splitOversizedMarkdownForMobile(markdown)),
     [markdown, standaloneMediaSegments],
   );
-  const isMultiChunk = standaloneMediaSegments !== null || oversizedMarkdownChunks !== null;
+  const isMultiChunk =
+    standaloneMediaSegments !== null ||
+    oversizedMarkdownChunks !== null ||
+    hasPhoneDrawerGestureLock;
   const textLinkRegex = useMemo(
     () => enrichedTextLinkRegex(props.skills, props.models),
     [props.skills, props.models],
@@ -400,7 +410,9 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     else onFileContextMenuAction?.(url, actionId);
   };
   const linkContextMenuItems =
-    Platform.OS === "ios" && (fileContextMenu || props.onLinkPress || props.onImagePress)
+    Platform.OS === "ios" &&
+    !phoneDrawerMounted &&
+    (fileContextMenu || props.onLinkPress || props.onImagePress)
       ? Object.fromEntries(
           linkUrls.map((url) => {
             const menu = modelContextMenu(url) ??
@@ -489,7 +501,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const resolveNativeImageSource = useRetryingImageSource(resolveImageSource);
   const renderMarkdown = (openAndroidMenu?: () => void) => {
     const onLinkLongPress =
-      Platform.OS === "android" && props.fileContextMenu
+      Platform.OS === "android" && props.fileContextMenu && !phoneDrawerMounted
         ? ({ url }: { url: string }) => {
             const menu = modelContextMenu(url) ??
               props.fileContextMenu?.(url) ?? {
@@ -504,69 +516,120 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           }
         : undefined;
 
-    const renderEnrichedChunk = (chunkMarkdown: string, key?: string) => (
-      <AndroidSlotLayoutScope key={key}>
-        {(slotLayoutRevision) => (
-          <EnrichedMarkdownText
-            nativeID={slotLayoutRevision > 0 ? `md-slot-rev-${slotLayoutRevision}` : undefined}
-            markdown={chunkMarkdown}
-            markdownStyle={markdownStyle}
-            writingDirection={props.writingDirection}
-            onLinksChange={onLinksChange}
-            renderers={renderers}
-            resolveImageSource={resolveNativeImageSource}
-            onImagePress={
-              props.onImagePress || props.onLinkPress
-                ? ({ url }) => (props.onImagePress ?? props.onLinkPress)?.(url)
-                : undefined
-            }
-            linkRecognition={linkRecognition}
-            containerStyle={{ flexShrink: 1, minWidth: 0 }}
-            flavor="github"
-            selectable={selectable}
-            contextMenuItems={
-              props.onCiteText
-                ? [
-                    {
-                      text: gt("Cite", { $context: "verb, quote selected text" }),
-                      icon: "quote.bubble",
-                      onPress: ({ text }) => props.onCiteText?.(text),
-                    },
-                  ]
-                : undefined
-            }
-            selectionClipboard={selectionClipboard}
-            selectionColor={props.textStyle.selectionColor}
-            selectionHandleColor={props.textStyle.selectionHandleColor}
-            md4cFlags={{
-              latexMath: mathRenderingEnabled,
-              hardSoftBreaks: props.preserveSoftBreaks ?? false,
-              admonitions: true,
-              preserveWindowsPaths: true,
-            }}
-            enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
-            onTaskListItemPress={props.onTaskListItemPress}
-            enableCodeBlockWrapToggle
-            spoilerOverlay="solid"
-            onLinkPress={
-              props.onLinkPress || props.onImagePress ? ({ url }) => onLinkPress(url) : undefined
-            }
-            onLinkLongPress={onLinkLongPress}
-            linkContextMenuItems={linkContextMenuItems}
-            linkPillContent={linkPillContent}
-            accessibilityLabels={accessibilityLabels}
-          />
-        )}
-      </AndroidSlotLayoutScope>
-    );
+    const renderEnrichedChunk = (
+      chunkMarkdown: string,
+      key?: string,
+      allowTrailingMargin?: boolean,
+      suppressContextMenus = false,
+    ) => {
+      const chunkSelectable = selectable && !suppressContextMenus;
+      return (
+        <AndroidSlotLayoutScope key={key}>
+          {(slotLayoutRevision) => (
+            <EnrichedMarkdownText
+              nativeID={slotLayoutRevision > 0 ? `md-slot-rev-${slotLayoutRevision}` : undefined}
+              markdown={chunkMarkdown}
+              markdownStyle={markdownStyle}
+              writingDirection={props.writingDirection}
+              onLinksChange={onLinksChange}
+              renderers={renderers}
+              resolveImageSource={resolveNativeImageSource}
+              onImagePress={
+                props.onImagePress || props.onLinkPress
+                  ? ({ url }) => (props.onImagePress ?? props.onLinkPress)?.(url)
+                  : undefined
+              }
+              linkRecognition={linkRecognition}
+              containerStyle={{ flexShrink: 1, minWidth: 0 }}
+              flavor="github"
+              selectable={chunkSelectable}
+              enableBlockContextMenu={chunkSelectable}
+              allowTrailingMargin={allowTrailingMargin}
+              contextMenuItems={
+                props.onCiteText
+                  ? [
+                      {
+                        text: gt("Cite", { $context: "verb, quote selected text" }),
+                        icon: "quote.bubble",
+                        onPress: ({ text }) => props.onCiteText?.(text),
+                      },
+                    ]
+                  : undefined
+              }
+              selectionClipboard={selectionClipboard}
+              selectionColor={props.textStyle.selectionColor}
+              selectionHandleColor={props.textStyle.selectionHandleColor}
+              md4cFlags={{
+                latexMath: mathRenderingEnabled,
+                hardSoftBreaks: props.preserveSoftBreaks ?? false,
+                admonitions: true,
+                preserveWindowsPaths: true,
+              }}
+              enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
+              onTaskListItemPress={props.onTaskListItemPress}
+              enableCodeBlockWrapToggle
+              spoilerOverlay="solid"
+              onLinkPress={
+                props.onLinkPress || props.onImagePress ? ({ url }) => onLinkPress(url) : undefined
+              }
+              onLinkLongPress={suppressContextMenus ? undefined : onLinkLongPress}
+              linkContextMenuItems={suppressContextMenus ? undefined : linkContextMenuItems}
+              linkPillContent={linkPillContent}
+              accessibilityLabels={accessibilityLabels}
+            />
+          )}
+        </AndroidSlotLayoutScope>
+      );
+    };
+
+    const renderGuardedChunk = (
+      chunkMarkdown: string,
+      keyPrefix: string,
+      trailingMargin = false,
+    ) => {
+      if (!hasPhoneDrawerGestureLock) {
+        return renderEnrichedChunk(chunkMarkdown, keyPrefix, trailingMargin || undefined);
+      }
+      const guardedSegments = splitMarkdownHorizontalScrollBlocks(chunkMarkdown);
+      if (guardedSegments === null) {
+        return renderEnrichedChunk(chunkMarkdown, keyPrefix, trailingMargin || undefined);
+      }
+      return guardedSegments.map((segment, index) => {
+        const segmentTrailingMargin = trailingMargin || index < guardedSegments.length - 1;
+        const segmentKey = `${keyPrefix}:hs:${segment.sourceOffset}:${index}`;
+        if (segment.kind === "horizontal_scroll") {
+          return (
+            <GuardedMarkdownScrollBlock key={segmentKey}>
+              {(dragSuppressed) =>
+                renderEnrichedChunk(
+                  segment.markdown,
+                  segmentKey,
+                  segmentTrailingMargin || undefined,
+                  dragSuppressed,
+                )
+              }
+            </GuardedMarkdownScrollBlock>
+          );
+        }
+        return renderEnrichedChunk(
+          segment.markdown,
+          segmentKey,
+          segmentTrailingMargin || undefined,
+        );
+      });
+    };
 
     const renderMarkdownSegment = (segmentMarkdown: string, keyPrefix: string) => {
       const subChunks = splitOversizedMarkdownForMobile(segmentMarkdown);
       if (subChunks === null) {
-        return renderEnrichedChunk(segmentMarkdown, keyPrefix);
+        return renderGuardedChunk(segmentMarkdown, keyPrefix);
       }
-      return subChunks.map((chunk) =>
-        renderEnrichedChunk(chunk.markdown, `${keyPrefix}:${chunk.sourceOffset}`),
+      return subChunks.map((chunk, index) =>
+        renderGuardedChunk(
+          chunk.markdown,
+          `${keyPrefix}:${chunk.sourceOffset}`,
+          index < subChunks.length - 1,
+        ),
       );
     };
 
@@ -614,10 +677,14 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         {hasExtractedMediaElements
           ? renderedMediaSegments
           : oversizedMarkdownChunks
-            ? oversizedMarkdownChunks.map((chunk) =>
-                renderEnrichedChunk(chunk.markdown, `chunk:${chunk.sourceOffset}`),
+            ? oversizedMarkdownChunks.map((chunk, index) =>
+                renderGuardedChunk(
+                  chunk.markdown,
+                  `chunk:${chunk.sourceOffset}`,
+                  index < oversizedMarkdownChunks.length - 1,
+                ),
               )
-            : renderEnrichedChunk(markdown)}
+            : renderGuardedChunk(markdown, "root")}
       </View>
     );
   };
@@ -642,6 +709,17 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     </Menu>
   ) : (
     renderMarkdown()
+  );
+}
+
+function GuardedMarkdownScrollBlock(props: {
+  readonly children: (dragSuppressed: boolean) => ReactNode;
+}) {
+  const [dragSuppressed, setDragSuppressed] = useState(false);
+  return (
+    <PhoneDrawerHorizontalScrollGuard mode="edge_only" onDragSuppressChange={setDragSuppressed}>
+      {props.children(dragSuppressed)}
+    </PhoneDrawerHorizontalScrollGuard>
   );
 }
 

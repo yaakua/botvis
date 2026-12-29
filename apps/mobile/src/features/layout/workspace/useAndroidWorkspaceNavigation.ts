@@ -25,7 +25,7 @@ export function useAndroidWorkspaceBack() {
       const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
         if (Keyboard.isVisible()) Keyboard.dismiss();
         else if (phoneDrawer && (!navigation.canGoBack() || firstWorkspaceDetailOpen(navigation))) {
-          if (phoneDrawer.isOpen()) phoneDrawer.close();
+          if (phoneDrawer.isOpen()) phoneDrawer.handleBack();
           else phoneDrawer.open();
         } else {
           cancelOpeningEnvironmentThread();

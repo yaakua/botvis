@@ -34,6 +34,7 @@ import {
 } from "../../state/use-composer-drafts";
 import { ActionPillButton } from "./ActionPillButton";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { DrawerSafeHorizontalScrollView } from "./PhoneDrawerHorizontalScrollGuard";
 import { localizeBuiltInBotDescription, resolveBotRoleLabel, useBotvisMobileText } from "./i18n";
 import {
   addInlineMention,
@@ -405,8 +406,7 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   return (
     <View className="gap-1.5 pb-1.5">
       {starterPrompts.length > 0 ? (
-        <ScrollView
-          horizontal
+        <DrawerSafeHorizontalScrollView
           keyboardShouldPersistTaps="always"
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 4 }}
@@ -437,11 +437,10 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
               </Text>
             </Pressable>
           ))}
-        </ScrollView>
+        </DrawerSafeHorizontalScrollView>
       ) : null}
 
-      <ScrollView
-        horizontal
+      <DrawerSafeHorizontalScrollView
         keyboardShouldPersistTaps="always"
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 4 }}
@@ -521,7 +520,7 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
             </Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </DrawerSafeHorizontalScrollView>
 
       <Modal
         visible={pickerVisible}

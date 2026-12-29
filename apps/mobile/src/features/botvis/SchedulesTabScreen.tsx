@@ -109,7 +109,7 @@ import {
   markMobileThreadVisited,
   restoreMobileScheduleRunReadOverrides,
   setMobileScheduleRunReadOverrides,
-  useBotvisWorkspaceSnapshot,
+  useBotvisWorkspaceSnapshotView,
   useMobileScheduleRunReadState,
   usePrimaryBotvisEnvironment,
 } from "./state";
@@ -215,10 +215,12 @@ function scheduleStatusTone(
 
 export function SchedulesTabScreen(
   props: {
+    readonly active?: boolean;
     readonly embeddedSearchQuery?: string;
     readonly embeddedScrollToTopRef?: { current: (() => void) | null } | undefined;
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
-    readonly onPullDownSearch?: () => void;
+    readonly disableRefreshControl?: boolean;
+    readonly onScrollAtTopChange?: (atTop: boolean) => void;
   } = {},
 ) {
   const t = useBotvisMobileText();
@@ -256,14 +258,18 @@ export function SchedulesTabScreen(
   const bottomSafeArea =
     Platform.OS === "ios" ? (columnSafeBottom ?? insets.bottom) : insets.bottom;
 
+  const isActive = props.active !== false;
   const { state: _catalogState } = useWorkspaceState();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const homeVisible = useHomeRouteVisible();
-  const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
+  const snapshot = useBotvisWorkspaceSnapshotView(primaryEnv.environmentId, {
+    subscribe: !props.disableRefreshControl,
+    deferInitialFetch: !isActive,
+  });
   const workspaceProjects = useProjects();
   const allThreads = useAtomValueWhileVisible(
     steadyNavigationThreadShellsAtom,
-    embedded ? true : homeVisible,
+    isActive && (embedded ? true : homeVisible),
   );
   const hostTasksQuery = useEnvironmentQuery(
     primaryEnv.environmentId
@@ -896,24 +902,29 @@ export function SchedulesTabScreen(
         keyExtractor={(row) => row.key}
         estimatedItemSize={128}
         recycleItems
-        alwaysBounceVertical
+        bounces={!props.disableRefreshControl}
+        alwaysBounceVertical={!props.disableRefreshControl}
+        overScrollMode={props.disableRefreshControl ? "never" : undefined}
         nestedScrollEnabled={embedded || undefined}
         renderScrollComponent={NativeScrollView}
         contentInsetAdjustmentBehavior="never"
         contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
-        refreshControl={
-          <RefreshControl
-            refreshing={props.onPullDownSearch ? false : manualRefreshing}
-            onRefresh={() => {
-              if (props.onPullDownSearch) {
-                void Haptics.selectionAsync();
-                props.onPullDownSearch();
-              } else {
-                void handleRefresh();
+        onScroll={
+          props.onScrollAtTopChange
+            ? (event) => {
+                props.onScrollAtTopChange?.(event.nativeEvent.contentOffset.y <= 2);
               }
-            }}
-            progressViewOffset={Platform.OS === "ios" ? 60 : undefined}
-          />
+            : undefined
+        }
+        scrollEventThrottle={props.onScrollAtTopChange ? 32 : undefined}
+        refreshControl={
+          props.disableRefreshControl ? undefined : (
+            <RefreshControl
+              refreshing={manualRefreshing}
+              onRefresh={() => void handleRefresh()}
+              progressViewOffset={Platform.OS === "ios" ? 60 : undefined}
+            />
+          )
         }
         contentContainerStyle={{
           paddingHorizontal: 16,

@@ -14,9 +14,10 @@ import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
-import { ScrollView, View } from "react-native";
+import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { DrawerSafeHorizontalScrollView } from "../botvis/PhoneDrawerHorizontalScrollGuard";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
@@ -97,8 +98,7 @@ export function ThreadWorkflowGroup(props: {
           />
         </View>
         {rail.length > 0 ? (
-          <ScrollView
-            horizontal
+          <DrawerSafeHorizontalScrollView
             showsHorizontalScrollIndicator={false}
             contentContainerClassName="gap-2 px-4 pb-3"
           >
@@ -135,7 +135,7 @@ export function ThreadWorkflowGroup(props: {
                 />
               );
             })}
-          </ScrollView>
+          </DrawerSafeHorizontalScrollView>
         ) : null}
         {open === undefined ? null : open.members.length === 0 ? (
           <Text

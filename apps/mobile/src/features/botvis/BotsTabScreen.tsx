@@ -104,7 +104,7 @@ import {
   updateBotvisMobileSidebarPreferences,
   useBotvisMobileAppearance,
   useBotvisMobileSidebarPreferences,
-  useBotvisWorkspaceSnapshot,
+  useBotvisWorkspaceSnapshotView,
   useCreateBotSheetRequestVersion,
   useEnsureBotvisProjects,
   useOpenBotConversation,
@@ -923,8 +923,10 @@ export function BotsTabScreen(
   props: {
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
     readonly compact?: boolean;
+    readonly active?: boolean;
     readonly onSelectThread?: (environmentId: string, threadId: string) => void;
-    readonly onPullDownSearch?: () => void;
+    readonly disableRefreshControl?: boolean;
+    readonly onScrollAtTopChange?: (atTop: boolean) => void;
   } = {},
 ) {
   const navigation = useNavigation();
@@ -942,15 +944,19 @@ export function BotsTabScreen(
       animated: true,
     });
   });
+  const isActive = props.active !== false;
   const selectDetail = useSelectWorkspaceDetail();
   const primaryEnv = usePrimaryBotvisEnvironment();
-  const snapshot = useBotvisWorkspaceSnapshot(primaryEnv.environmentId);
+  const snapshot = useBotvisWorkspaceSnapshotView(primaryEnv.environmentId, {
+    subscribe: !props.compact,
+    deferInitialFetch: !isActive,
+  });
   const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
   const homeVisible = useHomeRouteVisible();
   const threadShells = useAtomValueWhileVisible(
     environmentThreadShells.threadShellsAtom,
-    props.compact || homeVisible,
+    isActive && (props.compact || homeVisible),
   );
   const {
     openingBotId,
@@ -1022,8 +1028,9 @@ export function BotsTabScreen(
 
   useFocusEffect(
     useCallback(() => {
+      if (!isActive || props.compact) return;
       void silentRefresh({ maxAgeMs: 15_000 });
-    }, [silentRefresh]),
+    }, [isActive, props.compact, silentRefresh]),
   );
 
   const silentConversationIds = useMemo(
@@ -1484,8 +1491,10 @@ export function BotsTabScreen(
       <ScreenContent surface="screen">
         <ScreenScrollView
           ref={scrollViewRef}
-          alwaysBounceVertical
-          contentInsetAdjustmentBehavior="automatic"
+          bounces={!props.disableRefreshControl}
+          alwaysBounceVertical={!props.disableRefreshControl}
+          overScrollMode={props.disableRefreshControl ? "never" : undefined}
+          contentInsetAdjustmentBehavior={props.disableRefreshControl ? "never" : "automatic"}
           showsVerticalScrollIndicator={false}
           className="flex-1"
           contentContainerClassName="px-0 pt-0"
@@ -1493,18 +1502,21 @@ export function BotsTabScreen(
             flexGrow: !primaryEnv.isConnected ? 1 : 0,
             paddingBottom: bottomClearance + 12,
           }}
-          refreshControl={
-            <RefreshControl
-              refreshing={props.onPullDownSearch ? false : snapshot.isRefreshing}
-              onRefresh={() => {
-                if (props.onPullDownSearch) {
-                  void Haptics.selectionAsync();
-                  props.onPullDownSearch();
-                } else {
-                  void handleRefresh();
+          onScroll={
+            props.onScrollAtTopChange
+              ? (event) => {
+                  props.onScrollAtTopChange?.(event.nativeEvent.contentOffset.y <= 2);
                 }
-              }}
-            />
+              : undefined
+          }
+          scrollEventThrottle={props.onScrollAtTopChange ? 32 : undefined}
+          refreshControl={
+            props.disableRefreshControl ? undefined : (
+              <RefreshControl
+                refreshing={snapshot.isRefreshing}
+                onRefresh={() => void handleRefresh()}
+              />
+            )
           }
         >
           {!hasHost ? (

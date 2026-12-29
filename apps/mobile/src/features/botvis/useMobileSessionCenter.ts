@@ -55,6 +55,7 @@ import {
   toUnifiedProjectScheduleItem,
   type UnifiedMobileScheduleItem,
 } from "./schedules.logic";
+import { PHONE_DRAWER_SWR_STALE_MS } from "./phoneSessionDrawer.logic";
 import {
   useAllMobileThreadLastVisitedAt,
   useBotvisMobileLocalReadState,
@@ -64,6 +65,7 @@ import {
   usePrimaryBotvisEnvironment,
 } from "./state";
 import type { BotInboxTask, BotRosterItem, ProjectInstance } from "./types";
+import { registerBotvisWorkspaceCacheClearListener } from "./workspaceDatabaseCache";
 
 function parseMs(iso: string | null | undefined): number {
   if (!iso) return Number.NaN;
@@ -322,6 +324,21 @@ interface CachedMobileSessionCenterComputed extends MobileSessionCenterComputedC
 }
 
 let cachedMobileSessionCenterComputed: CachedMobileSessionCenterComputed | null = null;
+const lastNonEmptyComputedByEnv = new Map<string, MobileSessionCenterComputedResult>();
+
+registerBotvisWorkspaceCacheClearListener((environmentId) => {
+  cachedMobileSessionCenterComputed = null;
+  if (environmentId === undefined) {
+    lastNonEmptyComputedByEnv.clear();
+    inboxTasksCacheByEnv.clear();
+    optimisticTaskReadsByEnv.clear();
+  } else {
+    lastNonEmptyComputedByEnv.delete(String(environmentId));
+    inboxTasksCacheByEnv.delete(String(environmentId));
+    optimisticTaskReadsByEnv.delete(String(environmentId));
+  }
+  notifyInboxTasksListeners();
+});
 
 function readCachedMobileSessionCenterComputed(
   key: MobileSessionCenterComputedCacheKey,
@@ -436,6 +453,11 @@ export function useMobileSessionCenter(options?: {
   const refreshOnReturn = useCallback(() => {
     void silentRefresh({ maxAgeMs: 1_500 });
     fetchInboxTasks({ force: true });
+  }, [fetchInboxTasks, silentRefresh]);
+
+  const refreshOnDrawerOpen = useCallback(() => {
+    void silentRefresh({ maxAgeMs: PHONE_DRAWER_SWR_STALE_MS });
+    fetchInboxTasks({ force: false });
   }, [fetchInboxTasks, silentRefresh]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Botvis inbox tasks when environment connects or refreshes (with short TTL cache to avoid tab-switch churn)
@@ -1083,6 +1105,13 @@ export function useMobileSessionCenter(options?: {
       });
     }
 
+    if (built.length === 0 && primaryEnv.environmentId && snapshot.isLoading) {
+      const staleFallback = lastNonEmptyComputedByEnv.get(primaryEnv.environmentId);
+      if (staleFallback) {
+        return staleFallback;
+      }
+    }
+
     const computed: MobileSessionCenterComputedResult = {
       identityFor: (item: SessionCenterItem) => resolveSessionIdentity(item, botById, projectByKey),
       items: built,
@@ -1091,6 +1120,9 @@ export function useMobileSessionCenter(options?: {
       parentTaskMetaById: parentMeta,
       counts: computeSessionCenterCounts(built),
     };
+    if (built.length > 0 && primaryEnv.environmentId) {
+      lastNonEmptyComputedByEnv.set(primaryEnv.environmentId, computed);
+    }
     writeCachedMobileSessionCenterComputed(cacheKey, computed);
     return computed;
   }, [
@@ -1108,6 +1140,7 @@ export function useMobileSessionCenter(options?: {
     rawProjects,
     snapshot.bots,
     snapshot.conversations,
+    snapshot.isLoading,
     snapshot.occurrences,
     snapshot.projects,
     snapshot.schedules,
@@ -1132,5 +1165,6 @@ export function useMobileSessionCenter(options?: {
     botLayout: sidebarPreferences.layout,
     pinnedBotIds: sidebarPreferences.pinnedBotIds,
     refreshOnReturn,
+    refreshOnDrawerOpen,
   };
 }

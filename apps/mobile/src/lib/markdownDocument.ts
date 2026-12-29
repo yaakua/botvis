@@ -1062,6 +1062,126 @@ export interface MobileMarkdownChunk {
   readonly sourceOffset: number;
 }
 
+export interface MarkdownHorizontalScrollSegment {
+  readonly kind: "prose" | "horizontal_scroll";
+  readonly markdown: string;
+  readonly sourceOffset: number;
+}
+
+const horizontalScrollSegmentsCache = new Map<
+  string,
+  ReadonlyArray<MarkdownHorizontalScrollSegment> | null
+>();
+
+const INDENTED_CODE_BLOCK_RE = /(?:^|\n)(?: {4}|\t)\S/;
+
+function nodeHasHorizontalScrollBlock(node: MarkdownNode, markdown: string): boolean {
+  if (node.type === "table" || node.type === "code") {
+    return true;
+  }
+  if (node.type === "paragraph") {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined) {
+      const slice = markdown.slice(start, end).trim();
+      if (slice.startsWith("$$") && slice.endsWith("$$") && slice.length > 4) {
+        return true;
+      }
+    }
+  }
+  if ("children" in node) {
+    for (const child of node.children) {
+      if (nodeHasHorizontalScrollBlock(child, markdown)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Splits Markdown into prose vs horizontally scrollable blocks (tables, code blocks,
+ * display math) so phone drawer horizontal-scroll guards only wrap scrollable blocks.
+ */
+export function splitMarkdownHorizontalScrollBlocks(
+  markdown: string,
+): ReadonlyArray<MarkdownHorizontalScrollSegment> | null {
+  if (
+    !markdown.includes("|") &&
+    !markdown.includes("```") &&
+    !markdown.includes("~~~") &&
+    !markdown.includes("$$") &&
+    !INDENTED_CODE_BLOCK_RE.test(markdown)
+  ) {
+    return null;
+  }
+
+  const cached = horizontalScrollSegmentsCache.get(markdown);
+  if (cached !== undefined) {
+    horizontalScrollSegmentsCache.delete(markdown);
+    horizontalScrollSegmentsCache.set(markdown, cached);
+    return cached;
+  }
+
+  const root = parseMarkdownAstCached(markdown);
+  let hasHorizontalScroll = false;
+  const blocks: Array<{
+    readonly kind: "prose" | "horizontal_scroll";
+    readonly start: number;
+    readonly end: number;
+  }> = [];
+
+  for (const child of root.children) {
+    if (child.type === "definition") continue;
+    const start = child.position?.start.offset;
+    const end = child.position?.end.offset;
+    if (start === undefined || end === undefined || end <= start) continue;
+    const isScrollable = nodeHasHorizontalScrollBlock(child, markdown);
+    if (isScrollable) hasHorizontalScroll = true;
+    blocks.push({
+      kind: isScrollable ? "horizontal_scroll" : "prose",
+      start,
+      end,
+    });
+  }
+
+  let result: ReadonlyArray<MarkdownHorizontalScrollSegment> | null = null;
+  if (hasHorizontalScroll && blocks.length > 0) {
+    const replyDefinitions = markdown.includes("]:") ? markdownReferenceDefinitions(markdown) : [];
+    const segments: MarkdownHorizontalScrollSegment[] = [];
+    for (const block of blocks) {
+      const prev = segments[segments.length - 1];
+      if (prev && prev.kind === block.kind && prev.kind === "prose") {
+        // Merge consecutive prose blocks into a single EnrichedMarkdownText chunk.
+        const mergedEnd = block.end;
+        const rawSlice = markdown.slice(prev.sourceOffset, mergedEnd).trim();
+        segments[segments.length - 1] = {
+          kind: "prose",
+          markdown: withReferenceDefinitions(rawSlice, replyDefinitions),
+          sourceOffset: prev.sourceOffset,
+        };
+      } else {
+        const rawSlice = markdown.slice(block.start, block.end).trim();
+        if (rawSlice.length > 0) {
+          segments.push({
+            kind: block.kind,
+            markdown: withReferenceDefinitions(rawSlice, replyDefinitions),
+            sourceOffset: block.start,
+          });
+        }
+      }
+    }
+    result = segments.length > 0 ? segments : null;
+  }
+
+  horizontalScrollSegmentsCache.set(markdown, result);
+  if (horizontalScrollSegmentsCache.size > NATIVE_MARKDOWN_CACHE_LIMIT) {
+    const oldestKey = horizontalScrollSegmentsCache.keys().next().value;
+    if (oldestKey !== undefined) horizontalScrollSegmentsCache.delete(oldestKey);
+  }
+  return result;
+}
+
 export const MOBILE_OVERSIZED_MARKDOWN_THRESHOLD = 6_000;
 export const MOBILE_MARKDOWN_CHUNK_TARGET_CHARS = 4_000;
 const MOBILE_MARKDOWN_HEADING_SPLIT_MIN_CHARS = 2_000;

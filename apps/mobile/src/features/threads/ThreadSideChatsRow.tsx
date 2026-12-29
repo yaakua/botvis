@@ -1,11 +1,12 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react-native";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import { useSideChats } from "../../state/entities";
+import { DrawerSafeHorizontalScrollView } from "../botvis/PhoneDrawerHorizontalScrollGuard";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 /**
@@ -35,7 +36,11 @@ export function ThreadSideChatsRow(props: {
       <Text className="text-xs text-foreground-muted">
         <T>Side chats</T>
       </Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-1">
+      <DrawerSafeHorizontalScrollView
+        showsHorizontalScrollIndicator={false}
+        guardClassName="flex-1"
+        className="flex-1"
+      >
         <View className="flex-row gap-1 pr-4">
           {sideChats.map((sideChat) => {
             const needs =
@@ -75,7 +80,7 @@ export function ThreadSideChatsRow(props: {
             );
           })}
         </View>
-      </ScrollView>
+      </DrawerSafeHorizontalScrollView>
     </View>
   );
 }

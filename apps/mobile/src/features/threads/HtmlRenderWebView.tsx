@@ -20,6 +20,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
+import { PhoneDrawerHorizontalScrollGuard } from "../botvis/PhoneDrawerHorizontalScrollGuard";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 
@@ -109,7 +110,8 @@ export function HtmlRenderWebView(props: {
   };
   const scrollable = !props.nested || overflow.x || overflow.y;
   return (
-    <View
+    <PhoneDrawerHorizontalScrollGuard
+      mode={props.nested && overflow.x ? "block" : "none"}
       style={
         props.nested
           ? { flex: 1 }
@@ -168,7 +170,7 @@ export function HtmlRenderWebView(props: {
           <AppActivityIndicator />
         </View>
       )}
-    </View>
+    </PhoneDrawerHorizontalScrollGuard>
   );
 }
 

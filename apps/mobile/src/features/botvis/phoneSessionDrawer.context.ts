@@ -1,9 +1,16 @@
 import { createContext } from "react";
+import type { SharedValue } from "react-native-reanimated";
+import type { PhoneDrawerTouchClaim } from "./phoneSessionDrawer.logic";
 
 export interface PhoneSessionDrawerHandle {
   readonly open: () => void;
   readonly close: () => void;
   readonly isOpen: () => boolean;
+  readonly handleBack: () => boolean;
+}
+
+export interface PhoneSessionDrawerGestureLockContextValue {
+  readonly claim: SharedValue<PhoneDrawerTouchClaim>;
 }
 
 export const OpenPhoneSessions = createContext<(() => void) | undefined>(undefined);
@@ -11,6 +18,9 @@ export const PhoneSessionDrawerMounted = createContext(false);
 export const PhoneSessionDrawerControl = createContext<PhoneSessionDrawerHandle | undefined>(
   undefined,
 );
+export const PhoneSessionDrawerGestureLock = createContext<
+  PhoneSessionDrawerGestureLockContextValue | undefined
+>(undefined);
 
 /**
  * Width of the temporary phone sidebar drawer.

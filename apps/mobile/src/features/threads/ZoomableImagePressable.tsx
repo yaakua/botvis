@@ -1,7 +1,9 @@
-import { useEffectEvent, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { use, useEffectEvent, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
+import { PhoneSessionDrawerGestureLock } from "../botvis/phoneSessionDrawer.context";
+import { PHONE_DRAWER_LOCK_BLOCK } from "../botvis/phoneSessionDrawer.logic";
 
 const MAX_INLINE_ZOOM = 6;
 // Below UIScrollView's drag hysteresis, so a zoomed pan wins over the feed scroll.
@@ -47,6 +49,7 @@ function IosZoomableImagePressable({
 }: ZoomableImagePressableProps) {
   const gestured = useRef(false);
   const layoutSize = useRef<Size | null>(null);
+  const drawerLock = use(PhoneSessionDrawerGestureLock);
   const zoom = useSharedValue(FIT);
   const size = useSharedValue<Size>({ width: 0, height: 0 });
   const pinching = useSharedValue(false);
@@ -104,9 +107,21 @@ function IosZoomableImagePressable({
       });
     const pan = Gesture.Pan()
       .minDistance(ZOOMED_PAN_MIN_DISTANCE)
-      .onTouchesDown((_event, manager) => {
+      .onTouchesDown((event, manager) => {
         // At fit, a one-finger drag belongs to the feed.
-        if (zoom.get().scale <= 1) manager.fail();
+        if (zoom.get().scale <= 1) {
+          manager.fail();
+          return;
+        }
+        const touch = event.allTouches[0];
+        if (drawerLock && touch) {
+          drawerLock.claim.set({
+            touchId: touch.id,
+            absX: touch.absoluteX,
+            absY: touch.absoluteY,
+            mode: PHONE_DRAWER_LOCK_BLOCK,
+          });
+        }
       })
       .onStart((event) => {
         panStart.set({

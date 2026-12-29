@@ -8,6 +8,7 @@ import {
   markdownWithInlineFileLinks,
   prepareNativeMarkdownCached,
   prepareNativeMarkdownWithEmbedsCached,
+  splitMarkdownHorizontalScrollBlocks,
   splitOversizedMarkdownForMobile,
   splitStandaloneMarkdownMediaEmbeds,
 } from "./markdownDocument";
@@ -231,5 +232,61 @@ describe("markdownDocument", () => {
       expect(fenceLines.length % 2).toBe(0);
     }
     expect(chunks!.at(-1)!.markdown).toContain("[ref]: https://example.com/guide");
+  });
+
+  it("splits tables, code blocks, and display math for phone drawer horizontal-scroll guarding", () => {
+    expect(splitMarkdownHorizontalScrollBlocks("Plain paragraph\n\nSecond paragraph.")).toBeNull();
+
+    const doc = [
+      "Intro paragraph with [link][doc].",
+      "",
+      "| Col A | Col B | Col C |",
+      "| --- | --- | --- |",
+      "| 1 | 2 | 3 |",
+      "",
+      "Middle prose.",
+      "",
+      "```ts",
+      "const value = 42;",
+      "```",
+      "",
+      "Outro prose.",
+      "",
+      "[doc]: https://example.com/docs",
+    ].join("\n");
+
+    const segments = splitMarkdownHorizontalScrollBlocks(doc);
+    expect(segments).not.toBeNull();
+    expect(segments!.map((segment) => segment.kind)).toEqual([
+      "prose",
+      "horizontal_scroll",
+      "prose",
+      "horizontal_scroll",
+      "prose",
+    ]);
+    expect(segments![0]!.markdown).toContain("Intro paragraph");
+    expect(segments![0]!.markdown).toContain("[doc]: https://example.com/docs");
+    expect(segments![1]!.markdown).toContain("| Col A | Col B | Col C |");
+    expect(segments![3]!.markdown).toContain("const value = 42;");
+
+    const onlyTable = splitMarkdownHorizontalScrollBlocks("| A | B |\n| --- | --- |\n| 1 | 2 |");
+    expect(onlyTable).toHaveLength(1);
+    expect(onlyTable![0]!.kind).toBe("horizontal_scroll");
+
+    const nestedInQuote = splitMarkdownHorizontalScrollBlocks(
+      "Before.\n\n> ```js\n> console.log(1)\n> ```\n\nAfter.",
+    );
+    expect(nestedInQuote!.map((segment) => segment.kind)).toEqual([
+      "prose",
+      "horizontal_scroll",
+      "prose",
+    ]);
+
+    const withMath = splitMarkdownHorizontalScrollBlocks("Before.\n\n$$\nE = mc^2\n$$\n\nAfter.");
+    expect(withMath!.map((segment) => segment.kind)).toEqual([
+      "prose",
+      "horizontal_scroll",
+      "prose",
+    ]);
   });
 });

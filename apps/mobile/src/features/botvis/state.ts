@@ -1886,9 +1886,14 @@ export function useBotvisWorkspaceSnapshotView(
   const activeData =
     sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
   const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
+  const hasAnyCachedData =
+    activeData.bots.length > 0 ||
+    activeData.conversations.length > 0 ||
+    activeData.projects.length > 0 ||
+    activeData.schedules.length > 0;
   const hasWarmData =
     environmentId !== null &&
-    (hasSettledForEnv || (sharedView.hydratedFromDisk && activeData.bots.length > 0));
+    (hasSettledForEnv || (sharedView.hydratedFromDisk && hasAnyCachedData));
   const isLoading = environmentId !== null && isEnvConnected && !hasWarmData;
   const isRefreshing = subscribe
     ? sharedView.isManualRefreshing ||
