@@ -78,18 +78,20 @@ import {
   type TextInputInstance,
   View,
 } from "react-native";
-import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import { GestureDetector, GestureStateManager, usePanGesture } from "react-native-gesture-handler";
 import Reanimated, {
   Easing,
   interpolate,
   runOnJS,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { BotvisLogoMark } from "../../components/BotvisLogoMark";
 import { BreathingStatusDot, useBreathingStatusMotion } from "../../components/BreathingStatusDot";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -117,8 +119,17 @@ import { BotsHeaderControls } from "./BotsHeaderControls";
 import { DemoFirstUseHero } from "./DemoFirstUseHero";
 import { enableBotvisDemoMode } from "./demoWorkspace";
 import {
+  BADGE_DRAG_CLEAR_THRESHOLD,
+  BADGE_DRAG_HYSTERESIS_THRESHOLD,
   PHONE_DRAWER_SWR_REFRESH_DELAY_MS,
   PHONE_DRAWER_SWR_STALE_MS,
+  PULL_TO_SEARCH_COMMIT_PROGRESS,
+  PULL_TO_SEARCH_HYSTERESIS_PROGRESS,
+  computeBadgeDragOffset,
+  computePullToSearchProgress,
+  decidePullToSearchPanMove,
+  shouldClearUnreadOnBadgeRelease,
+  shouldCommitPullToSearch,
   shouldTriggerDrawerSwrRefresh,
 } from "./phoneSessionDrawer.logic";
 import { SchedulesTabScreen } from "./SchedulesTabScreen";
@@ -628,19 +639,33 @@ export function SessionCenterScreen(props: {
     });
   const filterState = embedded ? externalFilterState : standaloneFilterState;
   const activeGroupingMode = normalizeMobileSessionCenterGroupingMode(filterState.groupingMode);
+  const reduceMotion = useReducedMotion();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
-  const [atTop, setAtTop] = useState(true);
-  const [pullReady, setPullReady] = useState(false);
-  const pullProgress = useSharedValue(0);
+  const searchOpenRef = useRef(false);
+  const atTopShared = useSharedValue(true);
+  const pullAllowedShared = useSharedValue(false);
+  const pullActiveShared = useSharedValue(false);
+  const pullTouchId = useSharedValue(-1);
+  const pullTouchStartX = useSharedValue(0);
+  const pullTouchStartY = useSharedValue(0);
+  const pullTouchDecided = useSharedValue(false);
+  const pullActivateOriginY = useSharedValue(0);
   const searchProgress = useSharedValue(0);
   const pullThresholdHit = useSharedValue(false);
   const viewingTasks = !filterState.historyMode && activeGroupingMode === "tasks";
   const searching = searchOpen || filterState.searchQuery.length > 0;
   const phoneOverlaySearch = phone && !filterState.historyMode;
-  const handleScrollAtTopChange = useCallback((nextAtTop: boolean) => {
-    setAtTop((prev) => (prev === nextAtTop ? prev : nextAtTop));
-  }, []);
+  const handleScrollAtTopChange = useCallback(
+    (nextAtTop: boolean) => {
+      atTopShared.set(nextAtTop);
+    },
+    [atTopShared],
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep UI-thread pull-to-search eligibility synced with drawer, tab, and search overlay state
+  useEffect(() => {
+    pullAllowedShared.set(phoneOverlaySearch && !searchOpen && drawerOpen);
+  }, [drawerOpen, phoneOverlaySearch, pullAllowedShared, searchOpen]);
   const [retainedIds, setRetainedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [sessionActionTarget, setSessionActionTarget] = useState<SessionCenterItem | null>(null);
   const [expandedBucketKeys, setExpandedBucketKeys] = useState<ReadonlySet<string>>(
@@ -715,6 +740,7 @@ export function SessionCenterScreen(props: {
   };
 
   const scrollActiveTabToTop = (animated: boolean) => {
+    atTopShared.set(true);
     if (filterState.historyMode) {
       historyScrollRef.current?.scrollTo({ y: 0, animated });
       return;
@@ -740,7 +766,7 @@ export function SessionCenterScreen(props: {
 
   const handleSelectGroupingMode = (id: MobileSessionCenterGroupingMode) => {
     setBots(false);
-    setAtTop(true);
+    atTopShared.set(true);
     setRetainedIds(new Set());
     updateFilter({
       historyMode: false,
@@ -776,6 +802,7 @@ export function SessionCenterScreen(props: {
   };
 
   const finishCloseSearchOverlay = () => {
+    if (searchOpenRef.current) return;
     setSearchMounted(false);
     setRetainedIds(new Set());
     updateFilter({ searchQuery: "", historyPage: 1 });
@@ -783,11 +810,12 @@ export function SessionCenterScreen(props: {
 
   const closeSearch = (immediate = false) => {
     Keyboard.dismiss();
+    searchOpenRef.current = false;
     setSearchOpen(false);
-    setPullReady(false);
-    pullProgress.set(0);
+    pullActiveShared.set(false);
     pullThresholdHit.set(false);
-    if (phoneOverlaySearch && !immediate) {
+    pullAllowedShared.set(phoneOverlaySearch && drawerOpen);
+    if (phoneOverlaySearch && !immediate && !reduceMotion) {
       searchProgress.set(
         withTiming(0, { duration: 170, easing: Easing.out(Easing.cubic) }, (done) => {
           if (done) runOnJS(finishCloseSearchOverlay)();
@@ -805,6 +833,7 @@ export function SessionCenterScreen(props: {
     if (phoneOverlaySearch) {
       closeSearch(true);
     } else {
+      searchOpenRef.current = false;
       setSearchOpen(false);
     }
     props.onDismiss?.();
@@ -814,7 +843,7 @@ export function SessionCenterScreen(props: {
 
   const exitAllSessions = () => {
     setRetainedIds(new Set());
-    setAtTop(true);
+    atTopShared.set(true);
     updateFilter({ historyMode: false, searchQuery: "" });
     scrollActiveTabToTop(false);
   };
@@ -868,10 +897,10 @@ export function SessionCenterScreen(props: {
   }, [drawerOpen, props.phone]);
 
   const resetDrawerTransientState = useEffectEvent(() => {
+    searchOpenRef.current = false;
     setSearchOpen(false);
     setSearchMounted(false);
-    setPullReady(false);
-    pullProgress.set(0);
+    pullActiveShared.set(false);
     searchProgress.set(0);
     pullThresholdHit.set(false);
     if (filterState.searchQuery) {
@@ -891,6 +920,11 @@ export function SessionCenterScreen(props: {
     };
   }, [onRegisterResetTransient]);
 
+  const viewingPhoneTasks = phone && !bots && viewingTasks;
+  const exitPhoneTasks = () => {
+    handleSelectGroupingMode("recent");
+  };
+
   const handleDrawerBackPress = useEffectEvent(() => {
     if (searchOpen || searchMounted || filterState.searchQuery.length > 0) {
       closeSearch();
@@ -900,10 +934,14 @@ export function SessionCenterScreen(props: {
       exitAllSessions();
       return true;
     }
+    if (viewingPhoneTasks) {
+      exitPhoneTasks();
+      return true;
+    }
     return false;
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register deterministic drawer back handler (Search -> All Sessions -> Drawer) so Android Back never skips closing Search
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register deterministic drawer back handler (Search -> All Sessions / Tasks -> Drawer) so Android Back never skips closing Search
   useEffect(() => {
     if (!onRegisterBackHandler) return;
     onRegisterBackHandler(() => handleDrawerBackPress());
@@ -915,10 +953,14 @@ export function SessionCenterScreen(props: {
   useHardwareBack(
     !onRegisterBackHandler &&
       isActiveScreen &&
-      (searching || searchMounted || (filterState.historyMode && !props.initialHistoryMode)),
+      (searching ||
+        searchMounted ||
+        (filterState.historyMode && !props.initialHistoryMode) ||
+        viewingPhoneTasks),
     () => {
       if (searching || searchMounted) closeSearch();
-      else exitAllSessions();
+      else if (filterState.historyMode && !props.initialHistoryMode) exitAllSessions();
+      else exitPhoneTasks();
       return true;
     },
   );
@@ -930,10 +972,11 @@ export function SessionCenterScreen(props: {
     readonly owner?: AllSessionsOwnerFilter | undefined;
   }) => {
     Keyboard.dismiss();
+    searchOpenRef.current = false;
     setSearchOpen(false);
     setSearchMounted(false);
+    pullActiveShared.set(false);
     searchProgress.set(0);
-    pullProgress.set(0);
     setRetainedIds(new Set());
     updateFilter({
       historyMode: true,
@@ -1137,6 +1180,9 @@ export function SessionCenterScreen(props: {
         ),
       );
       return;
+    }
+    if (phoneOverlaySearch) {
+      closeSearch(true);
     }
     props.onDismiss?.();
     navigation.dispatch(
@@ -1556,20 +1602,17 @@ export function SessionCenterScreen(props: {
     : viewingTasks
       ? t("Search tasks", "搜索任务")
       : t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot");
-  const openSearch = (fromPull = false) => {
-    if (!fromPull) {
-      scrollActiveTabToTop(false);
-    }
-    setPullReady(false);
+  const openSearch = () => {
+    scrollActiveTabToTop(false);
     pullThresholdHit.set(false);
+    pullActiveShared.set(false);
+    searchOpenRef.current = true;
+    pullAllowedShared.set(false);
     if (phoneOverlaySearch) {
-      const startProgress = fromPull ? Math.max(0.25, pullProgress.value) : 0;
-      pullProgress.set(0);
-      searchProgress.set(startProgress);
       setSearchMounted(true);
       setSearchOpen(true);
       searchProgress.set(
-        withTiming(1, { duration: fromPull ? 185 : 210, easing: Easing.out(Easing.cubic) }),
+        reduceMotion ? 1 : withTiming(1, { duration: 210, easing: Easing.out(Easing.cubic) }),
       );
       requestAnimationFrame(() => {
         searchInputRef.current?.focus();
@@ -1581,73 +1624,175 @@ export function SessionCenterScreen(props: {
   };
 
   const triggerPullThresholdHaptic = () => {
-    setPullReady(true);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
   };
 
-  const clearPullReady = () => {
-    setPullReady(false);
+  const beginPullToSearch = () => {
+    setSearchMounted(true);
   };
 
-  const openSearchFromPull = () => {
-    openSearch(true);
+  const commitPullToSearch = () => {
+    searchOpenRef.current = true;
+    pullAllowedShared.set(false);
+    setSearchMounted(true);
+    setSearchOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  };
+
+  const cancelPullToSearch = () => {
+    if (searchOpenRef.current) return;
+    setSearchMounted(false);
   };
 
   const pullToSearchGesture = usePanGesture({
-    enabled: phoneOverlaySearch && atTop && !searchMounted && drawerOpen,
-    activeOffsetY: 14,
-    failOffsetY: -10,
-    failOffsetX: [-16, 16],
+    manualActivation: true,
     cancelsTouchesInView: true,
-    onActivate: () => {
+    cancelsJSResponder: true,
+    shouldCancelWhenOutside: false,
+    onTouchesDown: (event) => {
+      "worklet";
+      const touch = event.allTouches[0];
+      if (!touch || event.numberOfTouches > 1 || !pullAllowedShared.get() || !atTopShared.get()) {
+        pullTouchDecided.set(true);
+        GestureStateManager.fail(event.handlerTag);
+        return;
+      }
+      pullTouchId.set(touch.id);
+      pullTouchStartX.set(touch.absoluteX);
+      pullTouchStartY.set(touch.absoluteY);
+      pullTouchDecided.set(false);
+    },
+    onTouchesMove: (event) => {
+      "worklet";
+      if (pullTouchDecided.get()) return;
+      if (event.numberOfTouches > 1) {
+        pullTouchDecided.set(true);
+        GestureStateManager.fail(event.handlerTag);
+        return;
+      }
+      const activeId = pullTouchId.get();
+      let touch = event.allTouches[0];
+      for (let i = 0; i < event.allTouches.length; i += 1) {
+        const candidate = event.allTouches[i];
+        if (candidate && candidate.id === activeId) {
+          touch = candidate;
+          break;
+        }
+      }
+      if (!touch) return;
+      const decision = decidePullToSearchPanMove({
+        allowed: pullAllowedShared.get(),
+        atTop: atTopShared.get(),
+        dx: touch.absoluteX - pullTouchStartX.get(),
+        dy: touch.absoluteY - pullTouchStartY.get(),
+      });
+      if (decision === "fail") {
+        pullTouchDecided.set(true);
+        GestureStateManager.fail(event.handlerTag);
+      } else if (decision === "activate") {
+        pullTouchDecided.set(true);
+        GestureStateManager.activate(event.handlerTag);
+      }
+    },
+    onTouchesUp: (event) => {
+      "worklet";
+      if (!pullTouchDecided.get()) {
+        pullTouchDecided.set(true);
+        GestureStateManager.fail(event.handlerTag);
+      }
+    },
+    onTouchesCancel: () => {
+      "worklet";
+      pullTouchDecided.set(true);
+    },
+    onActivate: (event) => {
+      "worklet";
+      pullActivateOriginY.set(event.translationY);
+      pullActiveShared.set(true);
       pullThresholdHit.set(false);
+      runOnJS(beginPullToSearch)();
     },
     onUpdate: (event) => {
-      const dy = Math.max(0, event.translationY);
-      const next = Math.min(1, dy / 68);
-      pullProgress.set(next);
-      if (dy >= 60 && !pullThresholdHit.value) {
+      "worklet";
+      const dy = Math.max(0, event.translationY - pullActivateOriginY.get());
+      const next = computePullToSearchProgress(dy);
+      searchProgress.set(next);
+      if (next >= PULL_TO_SEARCH_COMMIT_PROGRESS && !pullThresholdHit.get()) {
         pullThresholdHit.set(true);
         runOnJS(triggerPullThresholdHaptic)();
-      } else if (dy < 48 && pullThresholdHit.value) {
+      } else if (next < PULL_TO_SEARCH_HYSTERESIS_PROGRESS && pullThresholdHit.get()) {
         pullThresholdHit.set(false);
-        runOnJS(clearPullReady)();
       }
     },
     onDeactivate: (event) => {
-      const shouldOpen = !event.canceled && (pullProgress.value >= 0.82 || event.velocityY > 450);
-      if (shouldOpen) {
-        runOnJS(openSearchFromPull)();
+      "worklet";
+      pullActiveShared.set(false);
+      const shouldCommit = shouldCommitPullToSearch({
+        progress: searchProgress.get(),
+        velocityY: event.velocityY,
+        canceled: event.canceled,
+      });
+      if (shouldCommit) {
+        searchProgress.set(
+          reduceMotion ? 1 : withTiming(1, { duration: 180, easing: Easing.out(Easing.cubic) }),
+        );
+        runOnJS(commitPullToSearch)();
       } else {
         pullThresholdHit.set(false);
-        runOnJS(clearPullReady)();
-        pullProgress.set(
-          withSpring(0, { damping: 24, stiffness: 320, mass: 0.85, overshootClamping: true }),
+        if (reduceMotion) {
+          searchProgress.set(0);
+          runOnJS(cancelPullToSearch)();
+        } else {
+          searchProgress.set(
+            withSpring(
+              0,
+              { damping: 26, stiffness: 340, mass: 0.85, overshootClamping: true },
+              (done) => {
+                if (done) runOnJS(cancelPullToSearch)();
+              },
+            ),
+          );
+        }
+      }
+    },
+    onFinalize: () => {
+      "worklet";
+      pullTouchDecided.set(true);
+      if (pullActiveShared.get()) {
+        pullActiveShared.set(false);
+        pullThresholdHit.set(false);
+        searchProgress.set(
+          reduceMotion
+            ? 0
+            : withSpring(
+                0,
+                { damping: 26, stiffness: 340, mass: 0.85, overshootClamping: true },
+                (done) => {
+                  if (done) runOnJS(cancelPullToSearch)();
+                },
+              ),
         );
+        if (reduceMotion) {
+          runOnJS(cancelPullToSearch)();
+        }
       }
     },
   });
 
-  const pullPreviewStyle = useAnimatedStyle(() => {
-    const p = pullProgress.value;
-    return {
-      opacity: interpolate(p, [0, 0.18, 1], [0, 0.65, 1]),
-      transform: [
-        { translateY: interpolate(p, [0, 1], [-14, 6]) },
-        { scale: interpolate(p, [0, 1], [0.94, 1]) },
-      ],
-    };
-  });
-
   const phoneBodyAnimatedStyle = useAnimatedStyle(() => {
-    const pull = pullProgress.value;
-    const search = searchProgress.value;
-    const dim = Math.max(pull * 0.42, search * 0.92);
+    const p = searchProgress.value;
     return {
-      opacity: Math.max(0, 1 - dim),
-      transform: [{ translateY: pull * 28 }, { scale: interpolate(search, [0, 1], [1, 0.985]) }],
+      opacity: interpolate(p, [0, 0.72, 1], [1, 0.14, 0]),
+      transform: reduceMotion
+        ? []
+        : [
+            { translateY: interpolate(p, [0, 1], [0, 20]) },
+            { scale: interpolate(p, [0, 1], [1, 0.985]) },
+          ],
     };
-  });
+  }, [reduceMotion]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensure software keyboard opens reliably after pull-down touch release on both iOS and Android
   useEffect(() => {
@@ -1659,7 +1804,7 @@ export function SessionCenterScreen(props: {
   }, [phoneOverlaySearch, searchOpen, searchMounted]);
 
   const searchBackSwipeGesture = usePanGesture({
-    enabled: phoneOverlaySearch && searchMounted,
+    enabled: phoneOverlaySearch && searchOpen,
     activeOffsetX: 20,
     failOffsetX: -12,
     failOffsetY: [-18, 18],
@@ -1670,10 +1815,34 @@ export function SessionCenterScreen(props: {
     },
   });
 
-  const searchOverlayAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: searchProgress.value,
-    transform: [{ translateY: interpolate(searchProgress.value, [0, 1], [12, 0]) }],
-  }));
+  const searchFieldWrapAnimatedStyle = useAnimatedStyle(() => {
+    const p = searchProgress.value;
+    return {
+      opacity: interpolate(p, [0.05, 0.48, 1], [0, 0.9, 1]),
+      transform: reduceMotion
+        ? []
+        : [
+            { translateY: interpolate(p, [0, 1], [-2, 0]) },
+            { scaleX: interpolate(p, [0, 1], [0.96, 1]) },
+          ],
+    };
+  }, [reduceMotion]);
+
+  const searchCloseAnimatedStyle = useAnimatedStyle(() => {
+    const p = searchProgress.value;
+    return {
+      opacity: interpolate(p, [0.25, 0.85, 1], [0, 0.95, 1]),
+      transform: reduceMotion ? [] : [{ scale: interpolate(p, [0.25, 1], [0.78, 1]) }],
+    };
+  }, [reduceMotion]);
+
+  const searchResultsAnimatedStyle = useAnimatedStyle(() => {
+    const p = searchProgress.value;
+    return {
+      opacity: interpolate(p, [0.14, 0.82, 1], [0, 0.92, 1]),
+      transform: reduceMotion ? [] : [{ translateY: interpolate(p, [0, 1], [-12, 0]) }],
+    };
+  }, [reduceMotion]);
   const showMenu = showControls && !searching && !filterState.historyMode;
   const showHeaderMarkRead =
     (!bots || filterState.historyMode) &&
@@ -1716,6 +1885,44 @@ export function SessionCenterScreen(props: {
         title: t("Add Project", "添加项目"),
         icon: "folder.badge.plus",
         onPress: () => navigation.navigate("AddProject"),
+      },
+    ],
+  };
+  const phoneMenu: AppBarMenu = {
+    title: t("More actions", "更多操作"),
+    icon: "ellipsis",
+    items: [
+      {
+        id: "new-session",
+        title: t("New session", "新建会话"),
+        icon: "plus",
+        onPress: () => {
+          props.onDismiss?.();
+          startNewTask();
+        },
+      },
+      ...(viewingPhoneTasks
+        ? []
+        : [
+            {
+              id: "tasks",
+              title: labels.tasks,
+              icon: "calendar.badge.clock" as const,
+              onPress: () => handleSelectGroupingMode("tasks"),
+            },
+          ]),
+      ...menu.items,
+      {
+        id: "environments",
+        title: t("Environments", "运行环境"),
+        icon: "desktopcomputer",
+        onPress: openEnvironments,
+      },
+      {
+        id: "settings",
+        title: t("Settings", "设置"),
+        icon: "gearshape",
+        onPress: openQuickSettingsDrawer,
       },
     ],
   };
@@ -1810,7 +2017,7 @@ export function SessionCenterScreen(props: {
       ) : null}
       {(searching && Platform.OS === "android" && !phone) ||
       (phoneOverlaySearch && searching) ||
-      (!searching && !filterState.historyMode) ? null : (
+      (!searching && !filterState.historyMode && !viewingPhoneTasks) ? null : (
         <View
           className="px-2 pt-1"
           style={tabBarTopPadding !== undefined ? { paddingTop: tabBarTopPadding } : undefined}
@@ -1835,6 +2042,34 @@ export function SessionCenterScreen(props: {
                 accessibilityLabel={searchLabel}
                 clearAccessibilityLabel={t("Clear search", "清空搜索")}
               />
+            </View>
+          ) : viewingPhoneTasks ? (
+            <View className="flex-row items-center justify-between gap-2">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("Back", "返回")}
+                onPress={exitPhoneTasks}
+                style={{ minHeight: MIN_TOUCH }}
+                className="flex-row items-center gap-1 rounded-lg px-2 active:bg-subtle"
+              >
+                <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />
+                <Text textRole="caption" className="font-t3-semibold text-foreground">
+                  {t("Back", "返回")}
+                </Text>
+              </Pressable>
+              <View className="flex-row items-center gap-1.5">
+                <Text textRole="footnote" className="font-t3-bold text-foreground">
+                  {labels.tasks}
+                </Text>
+                {model.schedules.length > 0 ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="tabular-nums text-foreground-muted">
+                      {model.schedules.length}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <View style={{ width: 64 }} />
             </View>
           ) : (
             <View className="flex-row items-center justify-between gap-2">
@@ -2445,13 +2680,14 @@ export function SessionCenterScreen(props: {
             accessibilityRole="button"
             key={task.key}
             className="min-h-12 flex-row items-center gap-2"
-            onPress={() =>
+            onPress={() => {
+              Keyboard.dismiss();
               navigation.navigate("ScheduleDetail", {
                 kind: task.kind,
                 scheduleId: task.id,
                 environmentId: task.environmentId,
-              })
-            }
+              });
+            }}
           >
             <SymbolView name="calendar.badge.clock" size={20} tintColorClassName="accent-icon" />
             <Text className="flex-1 text-foreground">
@@ -2467,7 +2703,7 @@ export function SessionCenterScreen(props: {
             {query ? t("Sessions", "会话") : t("Recently viewed", "最近看过")}
           </Text>
         ) : null}
-        {results.slice(0, 50).map((item) => (
+        {results.slice(0, query || searchOpen ? 50 : 14).map((item) => (
           <SessionRow
             key={item.id}
             item={item}
@@ -2478,15 +2714,16 @@ export function SessionCenterScreen(props: {
             onLongPress={handleLongPressItem}
           />
         ))}
-        {results.length > 50 ? (
+        {results.length > 50 && (query || searchOpen) ? (
           <Pressable
             className="min-h-12 justify-center"
             onPress={() => {
               Keyboard.dismiss();
+              searchOpenRef.current = false;
               setSearchOpen(false);
               setSearchMounted(false);
+              pullActiveShared.set(false);
               searchProgress.set(0);
-              pullProgress.set(0);
               updateFilter({ historyMode: true, historyPage: 1 });
             }}
           >
@@ -2513,58 +2750,78 @@ export function SessionCenterScreen(props: {
       <GestureDetector gesture={pullToSearchGesture}>
         <Reanimated.View
           collapsable={false}
-          pointerEvents={searchMounted ? "none" : "auto"}
+          pointerEvents={searchOpen ? "none" : "auto"}
           style={[{ flex: 1 }, phone ? phoneBodyAnimatedStyle : undefined]}
         >
-          {phone ? (
-            <View className="border-b border-border-subtle px-3">
-              <View className="min-h-13 flex-row items-center gap-0.5">
-                <View className="min-w-0 flex-1 pr-1">
-                  <BotsHeaderControls
-                    compactHostOnly
-                    mode="sessions"
-                    onOpenEnvironments={openEnvironments}
-                  />
-                </View>
-                {headerMarkReadAction ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={headerMarkReadAction.accessibilityLabel}
-                    hitSlop={4}
-                    onPress={headerMarkReadAction.onPress}
-                    className="size-10 items-center justify-center active:opacity-60"
-                  >
-                    <SymbolView
-                      name="checkmark.circle"
-                      size={19}
-                      tintColorClassName="accent-icon"
-                    />
-                  </Pressable>
-                ) : null}
-                {showMenu && !bots && !viewingTasks ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t("New session", "新建会话")}
-                    hitSlop={4}
-                    onPress={() => {
-                      props.onDismiss?.();
-                      startNewTask();
-                    }}
-                    className="size-10 items-center justify-center active:opacity-60"
-                  >
-                    <SymbolView name="plus" size={19} tintColorClassName="accent-icon" />
-                  </Pressable>
-                ) : null}
+          {phone && !(filterState.historyMode && searching) ? (
+            <View className="border-b border-border-subtle px-3 py-1.5">
+              <View className="flex-row items-center gap-2">
                 <Pressable
-                  accessibilityLabel={t("Settings", "设置")}
+                  testID="botvis-quick-settings-trigger"
                   accessibilityRole="button"
-                  hitSlop={4}
-                  onPress={openQuickSettingsDrawer}
-                  className="size-10 items-center justify-center active:opacity-60"
+                  accessibilityLabel={t("Open Botvis quick settings", "打开 Botvis 快捷设置侧边栏")}
+                  accessibilityHint={t(
+                    "Opens the quick settings sidebar",
+                    "展开常用设置快捷侧边栏",
+                  )}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 4 }}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    openQuickSettingsDrawer();
+                  }}
+                  className="relative size-9 shrink-0 items-center justify-center rounded-xl active:opacity-70"
                 >
-                  <SymbolView name="gearshape" size={18} tintColorClassName="accent-icon" />
+                  <BotvisLogoMark size={24} />
+                  <View
+                    pointerEvents="none"
+                    className={cn(
+                      "absolute right-0.5 bottom-0.5 size-2.5 rounded-full border-2 border-screen",
+                      model.primaryEnv.isConnected
+                        ? "bg-emerald-500"
+                        : model.primaryEnv.isConnecting
+                          ? "bg-amber-500"
+                          : "bg-foreground-tertiary",
+                    )}
+                  />
                 </Pressable>
-                {showMenu ? <SessionMenu menu={menu} /> : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={searchLabel}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={openSearch}
+                  className="h-10 min-w-0 flex-1 flex-row items-center justify-between gap-2 rounded-full border border-border-subtle/70 bg-subtle/85 px-3.5 active:opacity-75"
+                >
+                  <Text
+                    textRole="footnote"
+                    numberOfLines={1}
+                    className="min-w-0 shrink text-foreground-muted"
+                  >
+                    {t("Search chats, Bots...", "搜索会话、Bot、项目")}
+                  </Text>
+                  <SymbolView
+                    name="magnifyingglass"
+                    size={15}
+                    tintColorClassName="accent-icon-muted"
+                  />
+                </Pressable>
+                <View className="flex-row items-center">
+                  {headerMarkReadAction ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={headerMarkReadAction.accessibilityLabel}
+                      hitSlop={4}
+                      onPress={headerMarkReadAction.onPress}
+                      className="size-9 shrink-0 items-center justify-center rounded-full active:bg-subtle"
+                    >
+                      <SymbolView
+                        name="checkmark.circle"
+                        size={18}
+                        tintColorClassName="accent-icon"
+                      />
+                    </Pressable>
+                  ) : null}
+                  {showMenu ? <SessionMenu menu={phoneMenu} compact /> : null}
+                </View>
               </View>
             </View>
           ) : null}
@@ -2744,7 +3001,7 @@ export function SessionCenterScreen(props: {
                           setPersistedMobileSessionCenterScrollOffset(y);
                         }
                       }}
-                      scrollEventThrottle={phone ? 32 : 120}
+                      scrollEventThrottle={phone ? 16 : 120}
                       keyboardShouldPersistTaps="handled"
                       keyboardDismissMode="on-drag"
                     >
@@ -2937,7 +3194,7 @@ export function SessionCenterScreen(props: {
                           setPersistedMobileSessionCenterScrollOffset(y);
                         }
                       }}
-                      scrollEventThrottle={phone ? 32 : 120}
+                      scrollEventThrottle={phone ? 16 : 120}
                       keyboardShouldPersistTaps="handled"
                       keyboardDismissMode="on-drag"
                     >
@@ -3164,10 +3421,10 @@ export function SessionCenterScreen(props: {
               className="flex-row items-center border-t border-border-subtle px-2"
               style={{ paddingBottom: insets.bottom }}
             >
-              {filterState.historyMode ? (
+              {filterState.historyMode || viewingPhoneTasks ? (
                 <Pressable
                   accessibilityRole="button"
-                  onPress={exitAllSessions}
+                  onPress={filterState.historyMode ? exitAllSessions : exitPhoneTasks}
                   className="min-h-12 flex-1 flex-row items-center gap-1.5 px-2 active:opacity-70"
                 >
                   <SymbolView name="chevron.left" size={15} tintColorClassName="accent-icon" />
@@ -3177,23 +3434,48 @@ export function SessionCenterScreen(props: {
                 </Pressable>
               ) : (
                 <View className="flex-1 flex-row">
-                  {(["recent", "bots", "project", "tasks"] as const).map((id) => {
+                  {(["recent", "bots", "project"] as const).map((id) => {
                     const selected = bots ? id === "bots" : id === activeGroupingMode;
+                    const handlePress = () => {
+                      if (id === "bots") {
+                        atTopShared.set(true);
+                        setBots(true);
+                      } else if (selected) {
+                        handleReselectActiveGroup();
+                      } else {
+                        handleSelectGroupingMode(id);
+                      }
+                    };
+                    if (id === "recent") {
+                      return (
+                        <PhoneRecentTabButton
+                          key={id}
+                          selected={selected}
+                          label={labels.recent}
+                          badge={
+                            recentBadge
+                              ? {
+                                  text: recentBadge.text,
+                                  color: SESSION_CENTER_TAB_BADGE_COLORS[recentBadge.tone],
+                                }
+                              : null
+                          }
+                          canClearUnread={recentBadge !== null && model.counts.unreadCount > 0}
+                          clearHint={t(
+                            "Drag upward to mark all unread as read",
+                            "按住向上滑动可全部标为已读",
+                          )}
+                          onPress={handlePress}
+                          onClearUnread={handleMarkAllUnreadRead}
+                        />
+                      );
+                    }
                     return (
                       <Pressable
                         key={id}
                         accessibilityRole="tab"
                         accessibilityState={{ selected }}
-                        onPress={() => {
-                          if (id === "bots") {
-                            setAtTop(true);
-                            setBots(true);
-                          } else if (selected) {
-                            handleReselectActiveGroup();
-                          } else {
-                            handleSelectGroupingMode(id);
-                          }
-                        }}
+                        onPress={handlePress}
                         className={cn(
                           "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
                           selected ? "border-primary" : "border-transparent",
@@ -3208,88 +3490,50 @@ export function SessionCenterScreen(props: {
                         >
                           {id === "bots" ? t("Bot", "Bot") : labels[id]}
                         </Text>
-                        {id === "recent" && recentBadge ? (
-                          <View
-                            style={{
-                              backgroundColor: SESSION_CENTER_TAB_BADGE_COLORS[recentBadge.tone],
-                            }}
-                            className="rounded-md px-1"
-                          >
-                            <Text textRole="micro" className="font-t3-semibold text-white">
-                              {recentBadge.text}
-                            </Text>
-                          </View>
-                        ) : null}
                       </Pressable>
                     );
                   })}
                 </View>
               )}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={searchLabel}
-                hitSlop={4}
-                onPress={() => openSearch(false)}
-                className="ml-1 size-10 items-center justify-center rounded-full bg-subtle active:opacity-70"
-              >
-                <SymbolView name="magnifyingglass" size={17} tintColorClassName="accent-icon" />
-              </Pressable>
             </View>
           ) : null}
         </Reanimated.View>
       </GestureDetector>
-      {phoneOverlaySearch && !searchMounted ? (
-        <Reanimated.View
-          pointerEvents="none"
-          style={[{ position: "absolute", top: 8, left: 12, right: 12 }, pullPreviewStyle]}
-        >
-          <View className="h-11 flex-row items-center gap-2 rounded-full border border-border-subtle bg-card px-4">
-            <SymbolView
-              name="magnifyingglass"
-              size={15}
-              tintColorClassName={pullReady ? "accent-primary-text" : "accent-foreground-muted"}
-            />
-            <Text
-              textRole="footnote"
-              numberOfLines={1}
-              className={pullReady ? "font-t3-medium text-foreground" : "text-foreground-muted"}
-            >
-              {pullReady
-                ? t("Release to search", "松开进入搜索")
-                : t("Pull down to search", "下拉搜索")}
-            </Text>
-          </View>
-        </Reanimated.View>
-      ) : null}
       {phoneOverlaySearch && searchMounted ? (
         <GestureDetector gesture={searchBackSwipeGesture}>
           <Reanimated.View
-            style={[
-              { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
-              searchOverlayAnimatedStyle,
-            ]}
-            className="bg-screen"
+            pointerEvents={searchOpen ? "auto" : "none"}
+            style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
           >
-            <View className="flex-row items-center gap-2 px-3 pt-2 pb-1.5">
-              <SearchField
-                inputRef={searchInputRef}
-                autoFocus
-                value={filterState.searchQuery}
-                onChangeText={changeSearch}
-                placeholder={searchLabel}
-                accessibilityLabel={searchLabel}
-                clearAccessibilityLabel={t("Clear search", "清空搜索")}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t("Close search", "关闭搜索")}
-                onPress={() => closeSearch(false)}
-                className="size-11 shrink-0 items-center justify-center rounded-full bg-subtle active:opacity-70"
+            <View className="flex-row items-center gap-2 px-3 pt-1.5 pb-1.5">
+              <Reanimated.View
+                className="min-w-0 flex-1 flex-row"
+                style={searchFieldWrapAnimatedStyle}
               >
-                <SymbolView name="xmark" size={16} tintColorClassName="accent-icon" />
-              </Pressable>
+                <SearchField
+                  inputRef={searchInputRef}
+                  autoFocus={false}
+                  value={filterState.searchQuery}
+                  onChangeText={changeSearch}
+                  placeholder={searchLabel}
+                  accessibilityLabel={searchLabel}
+                  clearAccessibilityLabel={t("Clear search", "清空搜索")}
+                />
+              </Reanimated.View>
+              <Reanimated.View style={searchCloseAnimatedStyle}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("Close search", "关闭搜索")}
+                  onPress={() => closeSearch(false)}
+                  className="size-11 shrink-0 items-center justify-center rounded-full bg-subtle active:opacity-70"
+                >
+                  <SymbolView name="xmark" size={16} tintColorClassName="accent-icon" />
+                </Pressable>
+              </Reanimated.View>
             </View>
-            {renderSearchResults()}
+            <Reanimated.View className="flex-1" style={searchResultsAnimatedStyle}>
+              {renderSearchResults()}
+            </Reanimated.View>
           </Reanimated.View>
         </GestureDetector>
       ) : null}
@@ -3473,7 +3717,181 @@ export function SessionCenterScreen(props: {
   );
 }
 
-function SessionMenu({ menu }: { readonly menu: AppBarMenu }) {
+function PhoneRecentTabButton({
+  selected,
+  label,
+  badge,
+  canClearUnread,
+  clearHint,
+  onPress,
+  onClearUnread,
+}: {
+  readonly selected: boolean;
+  readonly label: string;
+  readonly badge: { readonly text: string; readonly color: string } | null;
+  readonly canClearUnread: boolean;
+  readonly clearHint: string;
+  readonly onPress: () => void;
+  readonly onClearUnread: () => void;
+}) {
+  const reduceMotion = useReducedMotion();
+  const dragX = useSharedValue(0);
+  const dragY = useSharedValue(0);
+  const dragProgress = useSharedValue(0);
+  const badgeScale = useSharedValue(1);
+  const badgeOpacity = useSharedValue(1);
+  const armed = useSharedValue(false);
+
+  const triggerArmHaptic = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  };
+
+  const commitClearUnread = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    onClearUnread();
+  };
+
+  const dragClearGesture = usePanGesture({
+    enabled: canClearUnread,
+    activeOffsetY: -10,
+    failOffsetY: 8,
+    failOffsetX: [-14, 14],
+    cancelsTouchesInView: true,
+    cancelsJSResponder: true,
+    onActivate: () => {
+      "worklet";
+      armed.set(false);
+      badgeOpacity.set(1);
+      badgeScale.set(1);
+    },
+    onUpdate: (event) => {
+      "worklet";
+      const next = computeBadgeDragOffset(event.translationX, event.translationY);
+      dragX.set(reduceMotion ? 0 : next.x);
+      dragY.set(reduceMotion ? 0 : next.y);
+      dragProgress.set(next.progress);
+      badgeScale.set(reduceMotion ? 1 : interpolate(next.progress, [0, 1], [1, 1.18]));
+      if (-event.translationY >= BADGE_DRAG_CLEAR_THRESHOLD && !armed.get()) {
+        armed.set(true);
+        runOnJS(triggerArmHaptic)();
+      } else if (-event.translationY < BADGE_DRAG_HYSTERESIS_THRESHOLD && armed.get()) {
+        armed.set(false);
+      }
+    },
+    onDeactivate: (event) => {
+      "worklet";
+      const shouldClear = shouldClearUnreadOnBadgeRelease({
+        dy: event.translationY,
+        velocityY: event.velocityY,
+        canceled: event.canceled,
+      });
+      armed.set(false);
+      if (shouldClear) {
+        runOnJS(commitClearUnread)();
+        if (reduceMotion) {
+          dragX.set(0);
+          dragY.set(0);
+          dragProgress.set(0);
+          badgeScale.set(1);
+          badgeOpacity.set(1);
+        } else {
+          badgeScale.set(withTiming(1.45, { duration: 130, easing: Easing.out(Easing.cubic) }));
+          badgeOpacity.set(
+            withTiming(0, { duration: 130, easing: Easing.out(Easing.cubic) }, (done) => {
+              if (done) {
+                dragX.set(0);
+                dragY.set(0);
+                dragProgress.set(0);
+                badgeScale.set(1);
+                badgeOpacity.set(1);
+              }
+            }),
+          );
+        }
+        return;
+      }
+      const spring = { damping: 18, stiffness: 320, mass: 0.7 };
+      dragX.set(reduceMotion ? 0 : withSpring(0, spring));
+      dragY.set(reduceMotion ? 0 : withSpring(0, spring));
+      dragProgress.set(reduceMotion ? 0 : withTiming(0, { duration: 150 }));
+      badgeScale.set(reduceMotion ? 1 : withSpring(1, spring));
+    },
+  });
+
+  const floatingBadgeStyle = useAnimatedStyle(() => ({
+    opacity: badgeOpacity.value,
+    transform: [
+      { translateX: dragX.value },
+      { translateY: dragY.value },
+      { scale: badgeScale.value },
+    ],
+  }));
+
+  const anchorDotStyle = useAnimatedStyle(() => ({
+    opacity: reduceMotion
+      ? 0
+      : interpolate(dragProgress.value, [0, 0.12, 0.85, 1], [0, 0.42, 0.18, 0]),
+    transform: [
+      { scale: reduceMotion ? 0.5 : interpolate(dragProgress.value, [0, 1], [0.9, 0.35]) },
+    ],
+  }));
+
+  return (
+    <GestureDetector gesture={dragClearGesture}>
+      <Pressable
+        accessibilityRole="tab"
+        accessibilityState={{ selected }}
+        accessibilityHint={canClearUnread ? clearHint : undefined}
+        onPress={onPress}
+        className={cn(
+          "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
+          selected ? "border-primary" : "border-transparent",
+        )}
+      >
+        <Text
+          textRole="footnote"
+          numberOfLines={1}
+          className={selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"}
+        >
+          {label}
+        </Text>
+        {badge ? (
+          <View className="relative items-center justify-center">
+            <Reanimated.View
+              pointerEvents="none"
+              style={[
+                {
+                  position: "absolute",
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  backgroundColor: badge.color,
+                },
+                anchorDotStyle,
+              ]}
+            />
+            <Reanimated.View
+              style={[{ backgroundColor: badge.color }, floatingBadgeStyle]}
+              className="rounded-md px-1"
+            >
+              <Text textRole="micro" className="font-t3-semibold text-white">
+                {badge.text}
+              </Text>
+            </Reanimated.View>
+          </View>
+        ) : null}
+      </Pressable>
+    </GestureDetector>
+  );
+}
+
+function SessionMenu({
+  menu,
+  compact = false,
+}: {
+  readonly menu: AppBarMenu;
+  readonly compact?: boolean | undefined;
+}) {
   return (
     <Menu
       accessibilityLabel={menu.title}
@@ -3482,8 +3900,8 @@ function SessionMenu({ menu }: { readonly menu: AppBarMenu }) {
         findAppBarMenuItem(menu.items, nativeEvent.event)?.onPress()
       }
     >
-      <View className="size-10 items-center justify-center">
-        <SymbolView name="ellipsis" size={19} tintColorClassName="accent-icon" />
+      <View className={cn("items-center justify-center", compact ? "size-9" : "size-10")}>
+        <SymbolView name="ellipsis" size={compact ? 18 : 19} tintColorClassName="accent-icon" />
       </View>
     </Menu>
   );

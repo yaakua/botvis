@@ -72,6 +72,36 @@ export const PHONE_DRAWER_SWR_STALE_MS = 15_000;
 /** Default delay (ms) after drawer open animation before triggering SWR refresh. */
 export const PHONE_DRAWER_SWR_REFRESH_DELAY_MS = 220;
 
+/** Vertical drag distance (in pt/dp) mapped to full pull-to-search progress (`1.0`). */
+export const PULL_TO_SEARCH_DISTANCE = 92;
+
+/** Progress threshold (`0..1`) at which releasing commits the search overlay open. */
+export const PULL_TO_SEARCH_COMMIT_PROGRESS = 0.52;
+
+/** Lower hysteresis threshold (`0..1`) for resetting pull-to-search haptic feedback. */
+export const PULL_TO_SEARCH_HYSTERESIS_PROGRESS = 0.4;
+
+/** Downward flick velocity (pt/s) that commits search open after a brief intentional pull. */
+export const PULL_TO_SEARCH_COMMIT_VELOCITY = 420;
+
+/** Upward flick velocity (pt/s) that cancels search even if pulled past commit progress. */
+export const PULL_TO_SEARCH_CANCEL_VELOCITY = -260;
+
+/** Upward drag distance (in pt/dp) on the Recent unread badge to clear all unread items. */
+export const BADGE_DRAG_CLEAR_THRESHOLD = 38;
+
+/** Lower hysteresis distance (in pt/dp) for resetting badge drag-clear haptic feedback. */
+export const BADGE_DRAG_HYSTERESIS_THRESHOLD = 28;
+
+/** Maximum upward visual travel (in pt/dp) while dragging the unread badge. */
+export const BADGE_DRAG_MAX_OFFSET_Y = 84;
+
+/** Upward flick velocity (pt/s) that commits unread clear after a short intentional pull. */
+export const BADGE_DRAG_CLEAR_VELOCITY = -360;
+
+/** Downward flick velocity (pt/s) that cancels unread clear even if dragged past threshold. */
+export const BADGE_DRAG_CANCEL_VELOCITY = 220;
+
 export type PhoneDrawerPanDecision = "activate" | "fail" | "wait";
 
 /**
@@ -188,4 +218,111 @@ export function shouldTriggerDrawerSwrRefresh(input: {
     return true;
   }
   return input.nowMs - input.lastRefreshAtMs >= staleMs;
+}
+
+/**
+ * UI-thread activation decision for the phone sidebar pull-down-to-search gesture.
+ * Activates only on an intentional downward pull while the active list is settled at top,
+ * yielding immediately to upward scrolling and horizontal drawer-dismiss swipes.
+ */
+export function decidePullToSearchPanMove(input: {
+  readonly allowed: boolean;
+  readonly atTop: boolean;
+  readonly dx: number;
+  readonly dy: number;
+}): PhoneDrawerPanDecision {
+  "worklet";
+  if (!input.allowed || !input.atTop) {
+    return "fail";
+  }
+  const absDx = Math.abs(input.dx);
+  if (input.dy <= -6) {
+    return "fail";
+  }
+  if (absDx >= 10 && absDx > Math.max(0, input.dy) * 1.05) {
+    return "fail";
+  }
+  if (input.dy >= 8 && input.dy > absDx * 1.25) {
+    return "activate";
+  }
+  return "wait";
+}
+
+/** Maps downward pull offset (in pt/dp) to normalized `[0, 1]` morph progress. */
+export function computePullToSearchProgress(dy: number): number {
+  "worklet";
+  if (dy <= 0) {
+    return 0;
+  }
+  if (dy >= PULL_TO_SEARCH_DISTANCE) {
+    return 1;
+  }
+  return dy / PULL_TO_SEARCH_DISTANCE;
+}
+
+/**
+ * Decides on touch release whether an interactive pull-to-search drag should commit
+ * open (and focus the keyboard) or spring back to the normal sidebar.
+ */
+export function shouldCommitPullToSearch(input: {
+  readonly progress: number;
+  readonly velocityY: number;
+  readonly canceled: boolean;
+}): boolean {
+  "worklet";
+  if (input.canceled) {
+    return false;
+  }
+  if (input.velocityY <= PULL_TO_SEARCH_CANCEL_VELOCITY) {
+    return false;
+  }
+  if (input.progress >= PULL_TO_SEARCH_COMMIT_PROGRESS) {
+    return true;
+  }
+  return input.progress >= 0.16 && input.velocityY >= PULL_TO_SEARCH_COMMIT_VELOCITY;
+}
+
+/**
+ * Computes clamped visual translation and normalized clear progress `[0, 1]`
+ * while dragging the bottom Recent unread badge upward.
+ */
+export function computeBadgeDragOffset(
+  dx: number,
+  dy: number,
+): { readonly x: number; readonly y: number; readonly progress: number } {
+  "worklet";
+  const clampedX = Math.max(-28, Math.min(28, dx * 0.35));
+  let y = dy;
+  if (y > 6) {
+    y = 6;
+  } else if (y < -BADGE_DRAG_CLEAR_THRESHOLD) {
+    const extra = -y - BADGE_DRAG_CLEAR_THRESHOLD;
+    const damped = BADGE_DRAG_CLEAR_THRESHOLD + extra * 0.48;
+    y = -Math.min(BADGE_DRAG_MAX_OFFSET_Y, damped);
+  }
+  const progress = Math.max(0, Math.min(1, -y / BADGE_DRAG_CLEAR_THRESHOLD));
+  return { x: clampedX, y, progress };
+}
+
+/**
+ * Decides on touch release whether dragging the bottom Recent unread badge upward
+ * should mark all unread items as read or spring the badge back into place.
+ */
+export function shouldClearUnreadOnBadgeRelease(input: {
+  readonly dy: number;
+  readonly velocityY: number;
+  readonly canceled: boolean;
+}): boolean {
+  "worklet";
+  if (input.canceled) {
+    return false;
+  }
+  if (input.velocityY >= BADGE_DRAG_CANCEL_VELOCITY) {
+    return false;
+  }
+  const upwardDistance = -input.dy;
+  if (upwardDistance >= BADGE_DRAG_CLEAR_THRESHOLD) {
+    return true;
+  }
+  return upwardDistance >= 16 && input.velocityY <= BADGE_DRAG_CLEAR_VELOCITY;
 }

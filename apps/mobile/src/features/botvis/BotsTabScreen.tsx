@@ -1509,7 +1509,7 @@ export function BotsTabScreen(
                 }
               : undefined
           }
-          scrollEventThrottle={props.onScrollAtTopChange ? 32 : undefined}
+          scrollEventThrottle={props.onScrollAtTopChange ? 16 : undefined}
           refreshControl={
             props.disableRefreshControl ? undefined : (
               <RefreshControl
