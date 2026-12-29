@@ -16,7 +16,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { buildTriageAppPrompt, type TriageSourceClone } from "./triagePrompt.ts";
 import { triageSourceCacheDir, writeTriageSession } from "./triageSession.ts";
 
-const UPCOMPUTER_REPOSITORY_URL = "https://github.com/krl-gr/upcomputer";
+const UPCOMPUTER_REPOSITORY_URL = "https://github.com/yaakua/botvis";
 
 /** Stable releases are tagged `core-v<version>`; nightlies and older releases `v<version>`. */
 const releaseTags = (version: string) => [`core-v${version}`, `v${version}`];

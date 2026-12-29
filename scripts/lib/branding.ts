@@ -406,11 +406,11 @@ export const BRANDING_REGISTRY: ReadonlyArray<BrandingRegistryEntry> = [
     path: "packages/shared/src/cliRelease.ts",
     requires: ["CLI_RELEASE_REPOSITORY = UPCOMPUTER_UPDATE_REPOSITORY"],
   },
-  { path: "packages/shared/src/git.ts", requires: ['WORKTREE_BRANCH_PREFIX = "upcomputer"'] },
+  { path: "packages/shared/src/git.ts", requires: ['WORKTREE_BRANCH_PREFIX = "botvis"'] },
   {
     path: "packages/contracts/src/settings.ts",
     requires: [
-      'branchNamePrefix: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("upcomputer")))',
+      'branchNamePrefix: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("botvis")))',
     ],
   },
   {
@@ -461,25 +461,25 @@ export const BRANDING_REGISTRY: ReadonlyArray<BrandingRegistryEntry> = [
   },
   {
     path: "docs/user/t3-connect-troubleshooting.md",
-    requires: ["https://github.com/krl-gr/upcomputer/issues"],
-    forbids: ["pingdotgg/t3code"],
+    requires: ["https://github.com/yaakua/botvis/issues"],
+    forbids: ["pingdotgg/t3code", "krl-gr/upcomputer"],
   },
   { path: "apps/server/src/policy/policyTemplates.ts", forbids: ["app.t3.codes"] },
   // Triage clones, searches and files issues in our repository at our release tags.
   {
     path: "apps/server/src/triage/TriageService.ts",
-    requires: ['"https://github.com/krl-gr/upcomputer"', "`core-v${version}`"],
-    forbids: ["app.t3.codes", "pingdotgg/t3code"],
+    requires: ['"https://github.com/yaakua/botvis"', "`core-v${version}`"],
+    forbids: ["app.t3.codes", "pingdotgg/t3code", "krl-gr/upcomputer"],
   },
   ...["apps/server/src/triage/triagePrompt.ts", ".github/triage/PLAYBOOK.md"].map((path) => ({
     path,
     requires: [
-      "https://raw.githubusercontent.com/krl-gr/upcomputer/main/.github/triage/PLAYBOOK.md",
+      "https://raw.githubusercontent.com/yaakua/botvis/main/.github/triage/PLAYBOOK.md",
       "core-v",
-      "repos/krl-gr/upcomputer --jq .node_id",
-      "https://github.com/krl-gr/upcomputer/issues/new?template=via-triage.yml",
+      "repos/yaakua/botvis --jq .node_id",
+      "https://github.com/yaakua/botvis/issues/new?template=via-triage.yml",
     ],
-    forbids: ["pingdotgg/t3code", "app.t3.codes", "npx t3"],
+    forbids: ["pingdotgg/t3code", "app.t3.codes", "npx t3", "krl-gr/upcomputer"],
   })),
   {
     path: ".github/ISSUE_TEMPLATE/via-triage.yml",
@@ -494,9 +494,9 @@ export const BRANDING_REGISTRY: ReadonlyArray<BrandingRegistryEntry> = [
   {
     path: "packages/contracts/src/environmentHttp.ts",
     requires: [
-      "https://github.com/krl-gr/upcomputer/blob/main/docs/user/t3-connect-troubleshooting.md",
+      "https://github.com/yaakua/botvis/blob/main/docs/user/t3-connect-troubleshooting.md",
     ],
-    forbids: ["github.com/pingdotgg/t3code"],
+    forbids: ["github.com/pingdotgg/t3code", "krl-gr/upcomputer"],
   },
   // Web shell.
   {

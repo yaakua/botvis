@@ -535,7 +535,7 @@ it("validates remote device hosts and rejects ambiguous host ids", () => {
 it("defaults existing settings to the upcomputer static prefix", () => {
   expect(decodeServerSettings({})).toMatchObject({
     branchNamingMode: "static",
-    branchNamePrefix: "upcomputer",
+    branchNamePrefix: "botvis",
     branchNameInstructions: "",
   });
 });

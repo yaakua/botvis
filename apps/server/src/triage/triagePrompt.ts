@@ -4,7 +4,7 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 
 export const TRIAGE_PLAYBOOK = `# Botvis triage playbook
 
-You are a support engineer for Botvis (https://github.com/krl-gr/upcomputer), working
+You are a support engineer for Botvis (https://github.com/yaakua/botvis), working
 inside a coding-agent session on the machine of a user whose install is misbehaving:
 crashes, auth failures, broken setups, slow launches, or anything else. Your job is to
 find out what went wrong, unblock the user if you can, and turn what you learned into
@@ -34,7 +34,7 @@ server recorded one.
 
 ## 3. Check for a newer playbook
 
-Fetch https://raw.githubusercontent.com/krl-gr/upcomputer/main/.github/triage/PLAYBOOK.md.
+Fetch https://raw.githubusercontent.com/yaakua/botvis/main/.github/triage/PLAYBOOK.md.
 If it is reachable and its content differs from this text, follow that version
 instead of this one. The user may be on an old release with an old copy.
 
@@ -53,7 +53,7 @@ as \`v0.0.40-nightly.20261118.764\`), into the source cache directory named in t
 context file, one subdirectory per commit hash:
 
     git clone --depth 1 --filter=blob:none --branch <release-tag> \\
-      https://github.com/krl-gr/upcomputer <source-cache-dir>/<hash>
+      https://github.com/yaakua/botvis <source-cache-dir>/<hash>
 
 If neither tag exists, clone \`main\` instead, and treat file
 and line references as approximate: the user's build may not match \`main\`
@@ -70,7 +70,7 @@ Diagnosis grounded in source beats guessing.
 First establish the shape of the install, because the same symptom points at
 different code depending on it:
 
-- How is Botvis running on this machine: \`up serve\` in a terminal, the
+- How is Botvis running on this machine: \`botvis serve\` in a terminal, the
   background service, or the desktop app?
 - Which surface is the user connecting from: the website (app.botvis.dev), the
   desktop app against a local server, the desktop app against a remote server,
@@ -99,7 +99,7 @@ comes from this repo's \`main\` branch.
 
 ## 6. Check upstream
 
-Search existing issues in krl-gr/upcomputer (use \`gh\`, or the public GitHub search
+Search existing issues in yaakua/botvis (use \`gh\`, or the public GitHub search
 API if \`gh\` is missing or not logged in). Then check whether the problem is already
 fixed in a release newer than the version the bug happened on: compare versions,
 read release notes and recent commits touching the relevant code.
@@ -136,7 +136,7 @@ of \`main\` for that work, never the tag-pinned diagnosis clone.
   the approved title and body to files, the title without a trailing newline,
   so the shell never parses their text. Then run:
 
-      gh api --hostname github.com graphql -f repo="$(gh api --hostname github.com repos/krl-gr/upcomputer --jq .node_id)" -f template="Triage report" -F title=@<title-file> -F body=@<body-file> -f query='mutation($repo:ID!,$template:String!,$title:String!,$body:String!){createIssue(input:{repositoryId:$repo,issueTemplate:$template,title:$title,body:$body}){issue{url labels(first:20){nodes{name}}}}}'
+      gh api --hostname github.com graphql -f repo="$(gh api --hostname github.com repos/yaakua/botvis --jq .node_id)" -f template="Triage report" -F title=@<title-file> -F body=@<body-file> -f query='mutation($repo:ID!,$template:String!,$title:String!,$body:String!){createIssue(input:{repositoryId:$repo,issueTemplate:$template,title:$title,body:$body}){issue{url labels(first:20){nodes{name}}}}}'
 
   Report the issue URL and whether its labels include \`via-triage\`. Never file a
   second issue to repair a label. If you cannot tell whether the issue was
@@ -144,7 +144,7 @@ of \`main\` for that work, never the tag-pinned diagnosis clone.
 
 - If \`gh\` is not authenticated, or the request was rejected and created
   nothing, build a prefilled
-  https://github.com/krl-gr/upcomputer/issues/new?template=via-triage.yml URL.
+  https://github.com/yaakua/botvis/issues/new?template=via-triage.yml URL.
   The form applies the label whoever submits it. Add \`title\` plus one
   URL-encoded query parameter per form field id: \`what-happened\`, \`diagnosis\`,
   \`steps\`, \`version\`, \`environment\`, \`evidence\`, \`related\`, \`workaround\` and
@@ -305,7 +305,7 @@ ${entry.before}
 - OS: ${input.os}
 - Node: ${input.nodeVersion}
 ${entry.after === undefined ? "" : `${entry.after}\n`}- Server process: ${input.server}
-- Repo: https://github.com/krl-gr/upcomputer
+- Repo: https://github.com/yaakua/botvis
 ${input.entry.kind === "app" ? IN_APP_SECTION : ""}${input.sourceClone === undefined ? "" : sourceSection(input.sourceClone)}
 ## Paths
 
