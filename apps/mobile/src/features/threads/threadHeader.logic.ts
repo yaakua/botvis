@@ -5,15 +5,26 @@ export function buildThreadHeaderActions(input: {
   readonly botSessionsLabel: string;
   readonly newBotConversationLabel: string;
   readonly projectSessionsLabel: string;
+  readonly newProjectSessionLabel?: string | undefined;
   readonly botConversationsOpen?: boolean | undefined;
   readonly projectSessionsOpen?: boolean | undefined;
   readonly creatingNewBotConversation?: boolean | undefined;
   readonly onCreateNewBotConversation?: (() => void) | undefined;
   readonly onOpenBotConversations?: (() => void) | undefined;
+  readonly onCreateNewProjectSession?: (() => void) | undefined;
   readonly onOpenProjectSessions?: (() => void) | undefined;
 }): AppBarAction[] {
+  const actions: AppBarAction[] = [];
   if (input.botMode) {
-    const actions: AppBarAction[] = [];
+    if (input.onOpenBotConversations) {
+      actions.push({
+        accessibilityLabel: input.botSessionsLabel,
+        icon: "sidebar.right",
+        selected: input.botConversationsOpen,
+        separateBackground: false,
+        onPress: input.onOpenBotConversations,
+      });
+    }
     if (input.onCreateNewBotConversation) {
       actions.push({
         accessibilityLabel: input.newBotConversationLabel,
@@ -24,30 +35,27 @@ export function buildThreadHeaderActions(input: {
         onPress: input.onCreateNewBotConversation,
       });
     }
-    if (input.onOpenBotConversations) {
-      actions.push({
-        accessibilityLabel: input.botSessionsLabel,
-        icon: "sidebar.right",
-        selected: input.botConversationsOpen,
-        separateBackground: false,
-        onPress: input.onOpenBotConversations,
-      });
-    }
     return actions;
   }
 
-  if (!input.onOpenProjectSessions) {
-    return [];
-  }
-  return [
-    {
+  if (input.onOpenProjectSessions) {
+    actions.push({
       accessibilityLabel: input.projectSessionsLabel,
       icon: "sidebar.right",
       selected: input.projectSessionsOpen,
       separateBackground: false,
       onPress: input.onOpenProjectSessions,
-    },
-  ];
+    });
+  }
+  if (input.onCreateNewProjectSession) {
+    actions.push({
+      accessibilityLabel: input.newProjectSessionLabel ?? input.newBotConversationLabel,
+      icon: "square.and.pencil",
+      separateBackground: false,
+      onPress: input.onCreateNewProjectSession,
+    });
+  }
+  return actions;
 }
 
 export function resolveEnvironmentConnectionDotClass(

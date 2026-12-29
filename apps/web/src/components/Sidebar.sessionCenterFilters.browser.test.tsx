@@ -129,6 +129,30 @@ it("opens Session Center secondary sidebar from the fixed menu and More actions 
       projectSearch!.getBoundingClientRect().top - projectNewThread!.getBoundingClientRect().top,
     ),
   ).toBeLessThan(12);
+  const projectFolder = projectList!.querySelector<HTMLElement>(
+    '[data-testid="sidebar-project-folder"]',
+  );
+  expect(projectFolder).not.toBeNull();
+  const folderStatusCounts = projectFolder!.querySelector<HTMLElement>(
+    '[data-testid="sidebar-project-folder-status-counts"]',
+  );
+  expect(folderStatusCounts).not.toBeNull();
+  expect(folderStatusCounts!.getAttribute("data-badge-tone")).toBe("attention");
+  expect(folderStatusCounts!.getAttribute("data-attention")).toBe("1");
+  expect(folderStatusCounts!.getAttribute("data-running")).toBe("0");
+  expect(folderStatusCounts!.getAttribute("data-unread")).toBe("1");
+  expect(
+    Array.from(folderStatusCounts!.querySelectorAll("[data-status-tone]")).map((el) => ({
+      tone: el.getAttribute("data-status-tone"),
+      text: el.textContent,
+    })),
+  ).toEqual([
+    { tone: "attention", text: "1" },
+    { tone: "unread", text: "1" },
+  ]);
+  expect(projectFolder!.querySelector('button[aria-label^="New thread in "]')).not.toBeNull();
+  expect(projectFolder!.querySelector('button[aria-label^="Project settings"]')).toBeNull();
+  expect(projectFolder!.querySelector('button[aria-label^="More actions"]')).toBeNull();
   await expect.element(screen.getByTestId("session-center-all-sessions")).toBeVisible();
   await expect.element(screen.getByTestId("session-center-manage-projects")).toBeVisible();
   await expect.element(screen.getByTestId("session-center-add-project")).toBeVisible();

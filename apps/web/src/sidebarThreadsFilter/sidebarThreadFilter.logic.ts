@@ -1,5 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { SessionCenterCounts } from "@t3tools/client-runtime/state/session-center";
 import { threadAttentionPriorityRank } from "@t3tools/client-runtime/state/thread-attention-badge";
 
 import {
@@ -97,6 +98,47 @@ export function classifySidebarThreadFilterState(
     isFailureNeedingAttention;
   const needsAttention = isAwaitingAction || isUnread;
   return { status, isAwaitingAction, isRunning, needsAttention, isUnread };
+}
+
+/**
+ * Counts active sidebar threads under mutually exclusive priority
+ * (`attention` > `running` > `unread`), matching Session Center counts.
+ */
+export function computeSidebarProjectStatusCounts<
+  T extends Pick<
+    EnvironmentThreadShell,
+    | "environmentId"
+    | "id"
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "pendingGuestMessageCount"
+    | "runtime"
+    | "blockedOnThreadWait"
+    | "lastVisitedAt"
+    | "latestRun"
+    | "interactionMode"
+    | "hasActionableProposedPlan"
+  >,
+>(
+  threads: ReadonlyArray<T>,
+  localLastVisitedAtById: Readonly<Record<string, string | undefined>>,
+): Pick<SessionCenterCounts, "attentionCount" | "runningCount" | "unreadCount"> {
+  let attentionCount = 0;
+  let runningCount = 0;
+  let unreadCount = 0;
+  for (const thread of threads) {
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const classified = classifySidebarThreadFilterState(thread, localLastVisitedAtById[key]);
+    if (classified.isAwaitingAction) {
+      attentionCount += 1;
+    } else if (classified.isRunning) {
+      runningCount += 1;
+    } else if (classified.isUnread) {
+      unreadCount += 1;
+    }
+  }
+  return { attentionCount, runningCount, unreadCount };
 }
 
 function parseTimestamp(value: string | null | undefined): number {

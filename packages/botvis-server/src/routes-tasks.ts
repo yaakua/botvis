@@ -56,6 +56,7 @@ import {
   resolveDispatchedRuntimeMode,
   retryBotvisChatMessage,
   retryBotvisTaskSession,
+  shouldAdvanceBotReadWatermarkForConversation,
   syncBotReadWatermarkToHostThreads,
 } from "./chatBridge.ts";
 import {
@@ -422,16 +423,33 @@ export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             ? body.conversationId.trim()
             : undefined;
         const syncThreads = typeof body.syncThreads === "boolean" ? body.syncThreads : undefined;
+        const shouldAdvanceBotRead =
+          unread ||
+          !conversationId ||
+          shouldAdvanceBotReadWatermarkForConversation(cp, botId, conversationId);
         const res = yield* Effect.try({
-          try: () =>
-            cp.markBotRead(botId, {
-              ...(readAt !== undefined ? { readAt } : {}),
-              unread,
-            }),
+          try: () => {
+            if (shouldAdvanceBotRead) {
+              return cp.markBotRead(botId, {
+                ...(readAt !== undefined ? { readAt } : {}),
+                unread,
+              });
+            }
+            const bot = cp.store.getBot(botId);
+            if (!bot) {
+              throw new NotFoundError(`Bot "${botId}" not found`);
+            }
+            const rosterEntry = cp.listBotRoster().find((item) => item.id === botId);
+            return {
+              botId,
+              lastReadAt: rosterEntry?.lastReadAt ?? null,
+              hasUnreadCompletion: Boolean(rosterEntry?.hasUnreadCompletion),
+            };
+          },
           catch: (err) => err,
         });
         yield* syncBotReadWatermarkToHostThreads(cp, botId, {
-          readAt: res.lastReadAt ?? readAt,
+          readAt: shouldAdvanceBotRead ? (res.lastReadAt ?? readAt) : readAt,
           unread,
           conversationId,
           syncThreads,

@@ -365,12 +365,14 @@ function writeCachedMobileSessionCenterComputed(
 export function useMobileSessionCenter(options?: {
   readonly active?: boolean | undefined;
   readonly enabled?: boolean | undefined;
+  readonly subscribeSnapshot?: boolean | undefined;
 }) {
   const enabled = options?.enabled !== false;
   const active = enabled && options?.active !== false;
   const primaryEnv = usePrimaryBotvisEnvironment();
   const snapshot = useBotvisWorkspaceSnapshotView(enabled ? primaryEnv.environmentId : null, {
     deferInitialFetch: !active,
+    subscribe: options?.subscribeSnapshot === true,
   });
   const rawProjects = useProjects();
   const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, active);

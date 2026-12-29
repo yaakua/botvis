@@ -950,7 +950,9 @@ export function useSessionCenterModel() {
       }
 
       for (const botRead of plan.botReads) {
-        markBotvisBotReadOptimistic(botRead.botId, botRead.readAt);
+        if (!botRead.conversationId) {
+          markBotvisBotReadOptimistic(botRead.botId, botRead.readAt);
+        }
         void api
           .markBotRead(botRead.botId, {
             readAt: botRead.readAt,

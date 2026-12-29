@@ -47,6 +47,7 @@ import {
   resolveHostModelSelection,
   retryBotvisChatMessage,
   retryBotvisTaskSession,
+  shouldAdvanceBotReadWatermarkForConversation,
   syncBotReadWatermarkToHostThreads,
   createWatchedHostThreadState,
   watchBotvisHostThreads,
@@ -4488,7 +4489,8 @@ describe("Botvis chatBridge", () => {
     () =>
       Effect.gen(function* () {
         const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-read-sync-"));
-        const cp = new BotvisControlPlane({ dataDir: tmpDir });
+        let clockMs = Date.parse("2026-12-16T09:58:00.000Z");
+        const cp = new BotvisControlPlane({ dataDir: tmpDir, now: () => new Date(clockMs) });
         try {
           const bot = cp.createBot({ name: "Read Scope Bot" });
           const convA = cp.store.inbox.createConversation({
@@ -4496,6 +4498,7 @@ describe("Botvis chatBridge", () => {
             title: "Conv A",
             scope: "bot",
           });
+          clockMs += 60_000;
           const convB = cp.store.inbox.createConversation({
             botId: bot.id,
             title: "Conv B",
@@ -4511,6 +4514,18 @@ describe("Botvis chatBridge", () => {
           } as unknown as (typeof ThreadManagementService)["Service"]);
 
           // Single conversation scope only visits Conv A, preserving Conv B's unread state.
+          expect(shouldAdvanceBotReadWatermarkForConversation(cp, bot.id, "conv_sched_run_1")).toBe(
+            false,
+          );
+          clockMs += 60_000;
+          cp.store.inbox.addConversationMessage({
+            conversationId: convB.id,
+            senderType: "bot",
+            senderId: bot.id,
+            content: "Latest reply in Conv B",
+          });
+          expect(shouldAdvanceBotReadWatermarkForConversation(cp, bot.id, convA.id)).toBe(false);
+          expect(shouldAdvanceBotReadWatermarkForConversation(cp, bot.id, convB.id)).toBe(true);
           yield* syncBotReadWatermarkToHostThreads(cp, bot.id, {
             readAt: "2026-12-16T10:00:00.000Z",
             conversationId: convA.id,

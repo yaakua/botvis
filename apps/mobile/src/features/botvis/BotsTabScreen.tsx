@@ -924,6 +924,7 @@ export function BotsTabScreen(
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
     readonly compact?: boolean;
     readonly onSelectThread?: (environmentId: string, threadId: string) => void;
+    readonly onPullDownSearch?: () => void;
   } = {},
 ) {
   const navigation = useNavigation();
@@ -1494,8 +1495,15 @@ export function BotsTabScreen(
           }}
           refreshControl={
             <RefreshControl
-              refreshing={snapshot.isRefreshing}
-              onRefresh={() => void handleRefresh()}
+              refreshing={props.onPullDownSearch ? false : snapshot.isRefreshing}
+              onRefresh={() => {
+                if (props.onPullDownSearch) {
+                  void Haptics.selectionAsync();
+                  props.onPullDownSearch();
+                } else {
+                  void handleRefresh();
+                }
+              }}
             />
           }
         >

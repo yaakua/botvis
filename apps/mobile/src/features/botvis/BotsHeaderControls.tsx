@@ -168,14 +168,16 @@ function EnvironmentSwitcherModal(props: {
 export function BotsHeaderControls(props: {
   readonly mode?: "bots" | "projects" | "sessions" | "schedules";
   readonly maxWidth?: number;
+  readonly compactHostOnly?: boolean;
   readonly onOpenEnvironments: () => void;
 }) {
   const mode = props.mode ?? "bots";
+  const compactHostOnly = props.compactHostOnly === true;
   const t = useBotvisMobileText();
   const { scale } = useAndroidControlSizing();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
-  const showHostSwitcherPill = syncedAppearance.hostSwitcherEnabled;
+  const showHostSwitcherPill = compactHostOnly || syncedAppearance.hostSwitcherEnabled;
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherDismiss = useAfterModalDismiss();
 
@@ -222,14 +224,16 @@ export function BotsHeaderControls(props: {
         className="shrink-0 flex-row items-center gap-1.5 active:opacity-70"
       >
         <BotvisLogoMark size={Math.round(22 * scale)} />
-        <Text
-          allowFontScaling={false}
-          maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
-          className="font-t3-bold text-foreground"
-          style={{ fontSize: 18 * scale, letterSpacing: -0.4 * scale }}
-        >
-          Botvis
-        </Text>
+        {!compactHostOnly ? (
+          <Text
+            allowFontScaling={false}
+            maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
+            className="font-t3-bold text-foreground"
+            style={{ fontSize: 18 * scale, letterSpacing: -0.4 * scale }}
+          >
+            Botvis
+          </Text>
+        ) : null}
       </Pressable>
 
       {showHostSwitcherPill ? (

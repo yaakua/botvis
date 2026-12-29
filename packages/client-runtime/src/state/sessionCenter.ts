@@ -141,7 +141,7 @@ export interface SessionCenterParentTaskMeta {
 
 const BOTVIS_CHAT_PROJECT_ID = "proj_botvis_chat";
 export const SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT = 7;
-export const SESSION_CENTER_RECENT_READ_MAX_LIMIT = 20;
+export const SESSION_CENTER_RECENT_READ_MAX_LIMIT = 50;
 const SESSION_CENTER_GROUP_PREVIEW_LIMIT = 5;
 export const SESSION_CENTER_GROUP_MAX_LIMIT = 15;
 export const ALL_SESSIONS_DEFAULT_PAGE_SIZE = 20;
@@ -1932,6 +1932,23 @@ export function isSessionCenterBotConversationUnread(input: {
     botLocalReadOverride.targetCompletedAt === completedAt
   ) {
     return true;
+  }
+
+  const threadReadCandidates = [input.threadLastVisitedAt, input.localThreadVisitedAt];
+  let latestThreadReadMs = Number.NaN;
+  for (const iso of threadReadCandidates) {
+    const ms = parseMs(iso);
+    if (Number.isFinite(ms) && (!Number.isFinite(latestThreadReadMs) || ms > latestThreadReadMs)) {
+      latestThreadReadMs = ms;
+    }
+  }
+
+  // Non-latest Bot conversations that already carry their own host-thread visit
+  // watermark must track unread independently so chatting in another conversation
+  // of the same Bot (which advances botLastReadAt) never wipes sibling unread items.
+  // Explicit Bot-wide "Mark all read" also updates every conversation's host thread.
+  if (!isLatestBotConversation && Number.isFinite(latestThreadReadMs)) {
+    return completedMs > latestThreadReadMs;
   }
 
   const readCandidates = [

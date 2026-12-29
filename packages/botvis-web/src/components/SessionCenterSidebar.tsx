@@ -17,6 +17,7 @@ import {
   buildRecentSessionCenterSections,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
+  computeSessionCenterCounts,
   filterSessionCenterItems,
   formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
@@ -26,6 +27,7 @@ import {
   resolveSessionCenterBotDefaultExpanded,
   resolveSessionCenterProjectDefaultExpanded,
   resolveSessionCenterProjectExpandKey,
+  resolveSessionCenterStatusBreakdownDisplay,
   resolveSessionCenterTabBadgeDisplay,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
   SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
@@ -35,6 +37,7 @@ import {
   sessionCenterLabels,
   type SessionCenterItem,
   type SessionCenterSourceFilter,
+  type SessionCenterStatusBadgeTone,
 } from "@t3tools/client-runtime/state/session-center";
 import {
   ArrowLeftIcon,
@@ -98,7 +101,23 @@ import {
   toggleSessionCenterProjectExpanded,
   useSessionCenterState,
 } from "./sessionCenterStore.ts";
-import { SESSION_CENTER_TAB_BADGE_TONE_CLASS, SidebarStatusPill } from "./StatusBadges.tsx";
+import {
+  BreathingStatusDot,
+  SESSION_CENTER_TAB_BADGE_TONE_CLASS,
+  SidebarStatusPill,
+} from "./StatusBadges.tsx";
+
+const PROJECT_STATUS_COUNT_PILL_CLASS: Readonly<Record<SessionCenterStatusBadgeTone, string>> = {
+  attention: "bg-amber-500/12 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300",
+  running: "bg-sky-500/12 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300",
+  unread: "bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-400",
+};
+
+const PROJECT_STATUS_COUNT_DOT_CLASS: Readonly<Record<SessionCenterStatusBadgeTone, string>> = {
+  attention: "bg-amber-500",
+  running: "bg-sky-500",
+  unread: "bg-emerald-500",
+};
 import { useSessionCenterModel, type SessionCenterProjectEntry } from "./useSessionCenterModel.ts";
 
 function subscribeViewport(onChange: () => void): () => void {
@@ -722,50 +741,105 @@ export function SessionCenterSidebar() {
       sublabelParts.push(compressBreadcrumbPath(project.path, 2));
     }
     const sublabel = sublabelParts.join(" · ");
+    const projectCounts = computeSessionCenterCounts(projectItems);
+    const statusBreakdown = resolveSessionCenterStatusBreakdownDisplay(projectCounts);
+    const statusSummary = statusBreakdown
+      ? formatSessionCenterCountsSummary(statusBreakdown.counts, t)
+      : null;
 
     return (
       <div key={bucketKey} data-session-center-project={project.projectKey} className="rounded-lg">
         <div className="group/sc-proj flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-sidebar-row-hover">
-          <button
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => toggleSessionCenterProjectExpanded(projectExpandKey, defaultExpanded)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {expanded ? (
-              <ChevronDownIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-            ) : (
-              <ChevronRightIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-            )}
-            {project.rawEnvironmentProject ? (
-              <ProjectFavicon project={project.rawEnvironmentProject} className="size-4 shrink-0" />
-            ) : (
-              <FolderIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
-            )}
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1">
-                <span className="truncate text-[12.5px] font-medium text-sidebar-foreground">
-                  {project.name}
-                </span>
-                {project.offline ? (
-                  <WifiOffIcon
-                    aria-label={t("Environment offline", "环境离线")}
-                    className="size-3 shrink-0 text-amber-500"
-                  />
-                ) : null}
-              </span>
-              {sublabel ? (
-                <span className="block truncate text-[10px] text-sidebar-muted-foreground">
-                  {sublabel}
-                </span>
-              ) : null}
-            </span>
-            {projectItems.length > 0 ? (
-              <span className="shrink-0 font-mono text-[10px] text-sidebar-muted-foreground tabular-nums">
-                {projectItems.length}
-              </span>
-            ) : null}
-          </button>
+          <Tooltip disabled={!statusSummary}>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  aria-description={statusSummary ?? undefined}
+                  onClick={() =>
+                    toggleSessionCenterProjectExpanded(projectExpandKey, defaultExpanded)
+                  }
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {expanded ? (
+                    <ChevronDownIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+                  ) : (
+                    <ChevronRightIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+                  )}
+                  {project.rawEnvironmentProject ? (
+                    <ProjectFavicon
+                      project={project.rawEnvironmentProject}
+                      className="size-4 shrink-0"
+                    />
+                  ) : (
+                    <FolderIcon className="size-3.5 shrink-0 text-sidebar-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1">
+                      <span className="truncate text-[12.5px] font-medium text-sidebar-foreground">
+                        {project.name}
+                      </span>
+                      {project.offline ? (
+                        <WifiOffIcon
+                          aria-label={t("Environment offline", "环境离线")}
+                          className="size-3 shrink-0 text-amber-500"
+                        />
+                      ) : null}
+                    </span>
+                    {sublabel ? (
+                      <span className="block truncate text-[10px] text-sidebar-muted-foreground">
+                        {sublabel}
+                      </span>
+                    ) : null}
+                  </span>
+                  {statusBreakdown ? (
+                    <span
+                      data-testid="session-center-project-status-counts"
+                      data-badge-tone={statusBreakdown.tone}
+                      data-attention={statusBreakdown.counts.attentionCount}
+                      data-running={statusBreakdown.counts.runningCount}
+                      data-unread={statusBreakdown.counts.unreadCount}
+                      className="inline-flex shrink-0 items-center gap-1"
+                    >
+                      {statusBreakdown.segments.map((segment) => (
+                        <span
+                          key={segment.tone}
+                          data-status-tone={segment.tone}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold tabular-nums",
+                            PROJECT_STATUS_COUNT_PILL_CLASS[segment.tone],
+                          )}
+                        >
+                          {segment.tone === "running" ? (
+                            <BreathingStatusDot
+                              className="size-1.5"
+                              dotClassName="bg-sky-500"
+                              haloClassName="bg-sky-500/45"
+                            />
+                          ) : (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                PROJECT_STATUS_COUNT_DOT_CLASS[segment.tone],
+                              )}
+                            />
+                          )}
+                          <span>{segment.text}</span>
+                        </span>
+                      ))}
+                    </span>
+                  ) : projectItems.length > 0 ? (
+                    <span className="shrink-0 font-mono text-[10px] text-sidebar-muted-foreground tabular-nums">
+                      {projectItems.length}
+                    </span>
+                  ) : null}
+                </button>
+              }
+            />
+            {statusSummary ? <TooltipPopup side="top">{statusSummary}</TooltipPopup> : null}
+          </Tooltip>
 
           <Tooltip>
             <TooltipTrigger
@@ -791,44 +865,44 @@ export function SessionCenterSidebar() {
             </TooltipPopup>
           </Tooltip>
 
-          <Menu>
-            <MenuTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={t(`More actions for ${project.name}`, `${project.name} 更多操作`)}
-                  onClick={(e) => e.stopPropagation()}
-                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-foreground/10 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <MoreHorizontalIcon className="size-3.5" />
-                </button>
-              }
-            />
-            <MenuPopup side="bottom" align="end">
-              {options?.ownerBotId ? (
+          {options?.ownerBotId ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={t(`More actions for ${project.name}`, `${project.name} 更多操作`)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-foreground/10 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <MoreHorizontalIcon className="size-3.5" />
+                  </button>
+                }
+              />
+              <MenuPopup side="bottom" align="end">
                 <MenuItem onClick={() => model.letBotHandleProject(options.ownerBotId!, project)}>
                   <MessagesSquareIcon className="size-3.5" />
                   <span>{t("Let this Bot handle project", "让这个 Bot 处理该项目")}</span>
                 </MenuItem>
-              ) : null}
-              <MenuItem onClick={() => void model.newProjectSession(project)}>
-                <PlusIcon className="size-3.5" />
-                <span>{t("New project session", "新建项目会话")}</span>
-              </MenuItem>
-              <MenuItem onClick={() => model.openProjectSettings(project)}>
-                <SettingsIcon className="size-3.5" />
-                <span>{t("Project settings", "项目设置")}</span>
-              </MenuItem>
-              <MenuItem onClick={() => void handleCopyPath(project.path)}>
-                <CopyIcon className="size-3.5" />
-                <span>{t("Copy path", "复制路径")}</span>
-              </MenuItem>
-              <MenuItem onClick={model.manageProjects}>
-                <FolderCogIcon className="size-3.5" />
-                <span>{t("Manage projects", "管理项目")}</span>
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
+                <MenuItem onClick={() => void model.newProjectSession(project)}>
+                  <PlusIcon className="size-3.5" />
+                  <span>{t("New project session", "新建项目会话")}</span>
+                </MenuItem>
+                <MenuItem onClick={() => model.openProjectSettings(project)}>
+                  <SettingsIcon className="size-3.5" />
+                  <span>{t("Project settings", "项目设置")}</span>
+                </MenuItem>
+                <MenuItem onClick={() => void handleCopyPath(project.path)}>
+                  <CopyIcon className="size-3.5" />
+                  <span>{t("Copy path", "复制路径")}</span>
+                </MenuItem>
+                <MenuItem onClick={model.manageProjects}>
+                  <FolderCogIcon className="size-3.5" />
+                  <span>{t("Manage projects", "管理项目")}</span>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
         </div>
 
         {expanded ? (

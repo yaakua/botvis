@@ -1963,6 +1963,13 @@ function ThreadRouteContent(
                     : undefined
                 }
                 botConversationsOpen={botConversationsVisible}
+                onCreateNewProjectSession={
+                  !isBotThread && selectedThreadProject
+                    ? () => {
+                        handleStartNewProjectSession(selectedThreadProject);
+                      }
+                    : undefined
+                }
                 onOpenProjectSessions={
                   !isBotThread && selectedThreadProject
                     ? () => {

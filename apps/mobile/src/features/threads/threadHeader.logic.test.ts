@@ -94,8 +94,9 @@ describe("threadHeader.logic", () => {
     ).toBeNull();
   });
 
-  it("places New conversation before the sidebar.right drawer action for Bot threads", () => {
+  it("places New conversation / New session on the far right after the sidebar drawer action", () => {
     const onCreateNew = vi.fn();
+    const onCreateNewProject = vi.fn();
     const onOpenBot = vi.fn();
     const onOpenProject = vi.fn();
 
@@ -111,19 +112,19 @@ describe("threadHeader.logic", () => {
     });
     expect(botActions).toEqual([
       {
+        accessibilityLabel: "Conversations",
+        icon: "sidebar.right",
+        selected: true,
+        separateBackground: false,
+        onPress: onOpenBot,
+      },
+      {
         accessibilityLabel: "New conversation",
         icon: "square.and.pencil",
         loading: false,
         disabled: false,
         separateBackground: false,
         onPress: onCreateNew,
-      },
-      {
-        accessibilityLabel: "Conversations",
-        icon: "sidebar.right",
-        selected: true,
-        separateBackground: false,
-        onPress: onOpenBot,
       },
     ]);
 
@@ -151,7 +152,9 @@ describe("threadHeader.logic", () => {
       botSessionsLabel: "Conversations",
       newBotConversationLabel: "New conversation",
       projectSessionsLabel: "Project sessions",
+      newProjectSessionLabel: "New session",
       projectSessionsOpen: false,
+      onCreateNewProjectSession: onCreateNewProject,
       onOpenProjectSessions: onOpenProject,
     });
     expect(projectActions).toEqual([
@@ -161,6 +164,12 @@ describe("threadHeader.logic", () => {
         selected: false,
         separateBackground: false,
         onPress: onOpenProject,
+      },
+      {
+        accessibilityLabel: "New session",
+        icon: "square.and.pencil",
+        separateBackground: false,
+        onPress: onCreateNewProject,
       },
     ]);
 

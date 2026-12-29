@@ -13,6 +13,7 @@ import {
 import { useGT } from "gt-react-native";
 import {
   isValidElement,
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -37,6 +38,7 @@ import { MermaidCodeBlock } from "./MermaidCodeBlock";
 import type { SelectableMarkdownTextProps } from "./SelectableMarkdownText.types";
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
+import { PhoneSessionDrawerMounted } from "../features/botvis/phoneSessionDrawer.context";
 import { Menu } from "../components/ui/Menu";
 import { useEnrichedLinkVariants } from "./useEnrichedLinkVariants";
 import { useRetryingImageSource } from "./useRetryingImageSource";
@@ -191,6 +193,7 @@ function codeBlockElement(
   mathRenderingEnabled: boolean,
   scheme: HighlightScheme,
   accessibilityLabels: AccessibilityLabels,
+  selectable: boolean,
 ): ReactElement | undefined {
   const renderer = codeFenceRenderer(block.language, mathRenderingEnabled);
   if (renderer.kind === "mermaid") {
@@ -207,7 +210,7 @@ function codeBlockElement(
         md4cFlags={{ latexMath: true }}
         containerStyle={{ flexShrink: 1, minWidth: 0 }}
         flavor="github"
-        selectable
+        selectable={selectable}
         selectionColor={textStyle.selectionColor}
         selectionHandleColor={textStyle.selectionHandleColor}
         accessibilityLabels={accessibilityLabels}
@@ -268,6 +271,8 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const { renderImage, resolveImageSource, fileEmbedLabel } = props;
   const gt = useGT();
   const { themeAppearance, mathRenderingEnabled } = useAppearancePreferences();
+  const phoneDrawerMounted = use(PhoneSessionDrawerMounted);
+  const selectable = !phoneDrawerMounted;
   // The library fills in {n}, {content} and {speech} itself when VoiceOver or TalkBack speaks.
   const accessibilityLabels = useMemo<AccessibilityLabels>(
     () => ({
@@ -478,6 +483,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         mathRenderingEnabled,
         themeAppearance,
         accessibilityLabels,
+        selectable,
       ),
   };
   const resolveNativeImageSource = useRetryingImageSource(resolveImageSource);
@@ -517,7 +523,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
             linkRecognition={linkRecognition}
             containerStyle={{ flexShrink: 1, minWidth: 0 }}
             flavor="github"
-            selectable
+            selectable={selectable}
             contextMenuItems={
               props.onCiteText
                 ? [

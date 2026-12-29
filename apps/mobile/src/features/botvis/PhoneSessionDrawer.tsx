@@ -73,8 +73,10 @@ export function PhoneSessionDrawer({
     return true;
   });
   const gesture = usePanGesture({
-    activeOffsetX: open ? -12 : 12,
+    activeOffsetX: open ? -10 : 10,
     failOffsetY: [-18, 18],
+    cancelsTouchesInView: true,
+    shouldCancelWhenOutside: false,
     onActivate: () => {
       start.set(progress.value);
       runOnJS(mount)();
@@ -133,27 +135,31 @@ export function PhoneSessionDrawer({
                   mounted && "border-l border-border-subtle",
                 )}
                 style={contentStyle}
-                pointerEvents={mounted ? "none" : "auto"}
-                importantForAccessibility={mounted ? "no-hide-descendants" : "auto"}
-                accessibilityElementsHidden={mounted}
               >
-                {children}
+                <View
+                  className="flex-1"
+                  pointerEvents={mounted ? "none" : "auto"}
+                  importantForAccessibility={mounted ? "no-hide-descendants" : "auto"}
+                  accessibilityElementsHidden={mounted}
+                  collapsable={false}
+                >
+                  {children}
+                </View>
                 {mounted ? (
-                  <Animated.View
-                    pointerEvents="none"
-                    className="absolute inset-0 bg-black"
-                    style={dimStyle}
-                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("Close sidebar", "收起侧栏")}
+                    onPress={close}
+                    style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
+                  >
+                    <Animated.View
+                      pointerEvents="none"
+                      className="flex-1 bg-black"
+                      style={dimStyle}
+                    />
+                  </Pressable>
                 ) : null}
               </Animated.View>
-              {open ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("Close sidebar", "收起侧栏")}
-                  onPress={close}
-                  style={{ position: "absolute", left: width, top: 0, bottom: 0, right: 0 }}
-                />
-              ) : null}
             </View>
           </GestureDetector>
         </PhoneSessionDrawerMounted>

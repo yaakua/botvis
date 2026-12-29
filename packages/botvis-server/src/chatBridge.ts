@@ -6200,6 +6200,37 @@ function recordBotReadSyncState(
 }
 
 /**
+ * Returns true when visiting `conversationId` may safely advance the Bot-wide
+ * `lastReadAt` watermark. Schedule child runs (`conv_sched_*`) and older sibling
+ * conversations must only update their own host thread's `lastVisitedAt` so they
+ * never clear unread badges on newer sibling conversations of the same Bot.
+ */
+export function shouldAdvanceBotReadWatermarkForConversation(
+  cp: BotvisControlPlane,
+  botId: string,
+  conversationId: string,
+): boolean {
+  const normalizedId = conversationId.trim();
+  if (!normalizedId || normalizedId.startsWith("conv_sched_")) {
+    return false;
+  }
+  const conversations = cp.store.inbox.listConversations({ botId });
+  let latestId: string | null = null;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  for (const conv of conversations) {
+    if (conv.archivedAt || conv.silent || conv.id.startsWith("conv_sched_")) continue;
+    const rawTs = conv.updatedAt ?? conv.createdAt;
+    const ms = Date.parse(rawTs);
+    if (!Number.isFinite(ms)) continue;
+    if (ms > latestMs || (ms === latestMs && conv.id === normalizedId)) {
+      latestMs = ms;
+      latestId = conv.id;
+    }
+  }
+  return latestId === null || latestId === normalizedId;
+}
+
+/**
  * Mirrors a Bot-level read/unread action (`markBotRead`) onto the Bot's mirrored
  * `botvis:conv:*` host threads so all connected web, desktop, and mobile clients
  * receive updated `lastVisitedAt` watermarks over the shared orchestration stream.
@@ -6426,7 +6457,9 @@ const processWatchedHostThreadEvent = Effect.fn("BotvisChatBridge.processWatched
           unread: false,
           visitedAt: visitedAtIso,
         });
-        cp.markBotRead(conv.botId, { readAt: visitedAtIso });
+        if (shouldAdvanceBotReadWatermarkForConversation(cp, conv.botId, conv.id)) {
+          cp.markBotRead(conv.botId, { readAt: visitedAtIso });
+        }
       }
       return;
     }

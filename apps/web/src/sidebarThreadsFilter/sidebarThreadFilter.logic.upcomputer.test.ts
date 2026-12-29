@@ -5,6 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   classifySidebarThreadFilterState,
+  computeSidebarProjectStatusCounts,
   filterSidebarThreads,
   resolveAttentionBadgeTone,
   sortSidebarProjectFolders,
@@ -546,5 +547,49 @@ describe("sidebarThreadFilter.logic", () => {
     });
     expect(resolveAttentionBadgeTone(mixed.counts)).toBe("warning");
     expect(resolveAttentionBadgeTone({ awaitingAction: 0, unread: 0 })).toBe("warning");
+  });
+
+  it("counts project folder status badges under mutually exclusive attention > running > unread priority", () => {
+    const runningAndUnread = makeThread("running-unread", {
+      lastVisitedAt: "2026-12-01T10:00:00.000Z",
+      runtime: { status: "running", lastErrorClass: null } as EnvironmentThreadShell["runtime"],
+      latestRun: {
+        runId: "run-1",
+        status: "completed",
+        completedAt: "2026-12-01T10:05:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+    const approvalAndRunning = makeThread("approval-running", {
+      hasPendingApprovals: true,
+      runtime: { status: "running", lastErrorClass: null } as EnvironmentThreadShell["runtime"],
+    });
+    const unread = makeThread("unread-only", {
+      lastVisitedAt: "2026-12-01T10:00:00.000Z",
+      latestRun: {
+        runId: "run-2",
+        status: "completed",
+        completedAt: "2026-12-01T10:05:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+    const visitedLocally = makeThread("visited-locally", {
+      lastVisitedAt: undefined as unknown as null,
+      latestRun: {
+        runId: "run-3",
+        status: "completed",
+        completedAt: "2026-12-01T10:05:00.000Z",
+      } as unknown as EnvironmentThreadShell["latestRun"],
+    });
+    const idle = makeThread("idle");
+
+    expect(
+      computeSidebarProjectStatusCounts(
+        [runningAndUnread, approvalAndRunning, unread, visitedLocally, idle],
+        { [keyOf("visited-locally")]: "2026-12-01T10:06:00.000Z" },
+      ),
+    ).toEqual({
+      attentionCount: 1,
+      runningCount: 1,
+      unreadCount: 1,
+    });
   });
 });

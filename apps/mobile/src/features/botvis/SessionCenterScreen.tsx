@@ -25,6 +25,7 @@ import {
   buildSessionCenterOpenItemReadPlan,
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
+  computeSessionCenterCounts,
   filterSessionCenterItems,
   formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
@@ -33,6 +34,7 @@ import {
   queryAllSessionsPage,
   resolveSessionCenterProjectDefaultExpanded,
   resolveSessionCenterProjectExpandKey,
+  resolveSessionCenterStatusBreakdownDisplay,
   resolveSessionCenterStatusFilterUpdate,
   resolveSessionCenterTabBadgeDisplay,
   SESSION_CENTER_RECENT_READ_MAX_LIMIT,
@@ -78,6 +80,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 
 import { BreathingStatusDot, useBreathingStatusMotion } from "../../components/BreathingStatusDot";
 import { AppBar } from "../../components/ui/AppBar";
+import { RefreshControl } from "../../components/ui/RefreshControl";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
@@ -524,11 +527,15 @@ export function SessionCenterScreen(props: {
   const { openExistingConversation, openLatestOrCreateBotConversation } = useOpenBotConversation();
   const threadListActions = useThreadListActions();
   const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
-  const model = useMobileSessionCenter({ active: isActiveScreen });
+  const model = useMobileSessionCenter({
+    active: isActiveScreen,
+    subscribeSnapshot: props.phone === "home",
+  });
   const { refreshOnReturn } = model;
   const current = use(CurrentDrawerThread);
   const enterThread = (environmentId: string, threadId: string) => {
     if (!navigation.isFocused()) return;
+    setSearchOpen(false);
     props.onDismiss?.();
     if (current?.environmentId === environmentId && current.threadId === threadId) return;
     selectDetail({ name: "Thread", params: { environmentId, threadId } });
@@ -568,12 +575,12 @@ export function SessionCenterScreen(props: {
   useFocusEffect(
     useCallback(() => {
       if (!isTabActive) return;
-      if (hasFocusedOnceRef.current) {
+      if (hasFocusedOnceRef.current || props.phone === "drawer") {
         refreshOnReturn();
       } else {
         hasFocusedOnceRef.current = true;
       }
-    }, [isTabActive, refreshOnReturn]),
+    }, [isTabActive, props.phone, refreshOnReturn]),
   );
 
   const externalFilterState = useSyncExternalStore(
@@ -606,9 +613,6 @@ export function SessionCenterScreen(props: {
   const viewingTasks = !filterState.historyMode && activeGroupingMode === "tasks";
   const searching = searchOpen || filterState.searchQuery.length > 0;
   const [retainedIds, setRetainedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [projectActionTarget, setProjectActionTarget] = useState<{
-    readonly project: MobileSessionCenterProjectEntry;
-  } | null>(null);
   const [sessionActionTarget, setSessionActionTarget] = useState<SessionCenterItem | null>(null);
   const [expandedBucketKeys, setExpandedBucketKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -858,7 +862,9 @@ export function SessionCenterScreen(props: {
     () =>
       !filterState.historyMode
         ? buildRecentSessionCenterSections(recentFilteredItems, {
-            readLimit: SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
+            readLimit: phone
+              ? SESSION_CENTER_RECENT_READ_MAX_LIMIT
+              : SESSION_CENTER_RECENT_READ_PREVIEW_LIMIT,
             maxReadLimit: SESSION_CENTER_RECENT_READ_MAX_LIMIT,
             expandedRead: filterState.expandedRead,
           })
@@ -872,7 +878,7 @@ export function SessionCenterScreen(props: {
             hiddenReadCount: 0,
             canExpandMoreInPlace: false,
           },
-    [filterState.expandedRead, filterState.historyMode, recentFilteredItems],
+    [filterState.expandedRead, filterState.historyMode, phone, recentFilteredItems],
   );
 
   const allSessionsPage = useMemo(
@@ -997,7 +1003,9 @@ export function SessionCenterScreen(props: {
       if (!options?.skipBotReads) {
         for (const botRead of plan.botReads) {
           if (!envId) continue;
-          markBotvisMobileBotReadOptimistic(envId, botRead.botId, botRead.readAt);
+          if (!botRead.conversationId) {
+            markBotvisMobileBotReadOptimistic(envId, botRead.botId, botRead.readAt);
+          }
           void botvisMobileApi
             .markBotRead(envId, botRead.botId, {
               readAt: botRead.readAt,
@@ -1085,7 +1093,7 @@ export function SessionCenterScreen(props: {
         (await botvisMobileApi.ensureScheduleOccurrenceSession(envId, item.occurrenceId))
           .conversation;
       if (targetConv) {
-        const opened = await openExistingConversation(targetConv);
+        const opened = await openExistingConversation(targetConv, { skipBotWideRead: true });
         if (opened) {
           retainIfTracked();
           applySessionReadPlan(openReadPlan, {
@@ -1103,7 +1111,7 @@ export function SessionCenterScreen(props: {
     if (item.conversationId) {
       const conv = model.snapshot.conversations.find((c) => c.id === item.conversationId);
       if (conv) {
-        const opened = await openExistingConversation(conv);
+        const opened = await openExistingConversation(conv, { skipBotWideRead: true });
         if (opened) {
           retainIfTracked();
           applySessionReadPlan(openReadPlan, {
@@ -1211,17 +1219,11 @@ export function SessionCenterScreen(props: {
       expandedKeys: filterState.expandedProjectKeys,
       collapsedKeys: filterState.collapsedProjectKeys,
     });
-    const topItem = projectItems[0];
-    const collapsedStatusDot =
-      !expanded && topItem
-        ? topItem.status === "attention"
-          ? "attention"
-          : topItem.status === "running"
-            ? "running"
-            : topItem.status === "unread" && !topItem.isSilent
-              ? "unread"
-              : null
-        : null;
+    const projectCounts = computeSessionCenterCounts(projectItems);
+    const statusBreakdown = resolveSessionCenterStatusBreakdownDisplay(projectCounts);
+    const statusSummary = statusBreakdown
+      ? formatSessionCenterCountsSummary(statusBreakdown.counts, t)
+      : null;
     const capped = capSessionCenterBucketItems(projectItems, {
       expanded: expandedBucketKeys.has(bucketKey),
     });
@@ -1239,9 +1241,10 @@ export function SessionCenterScreen(props: {
         <View style={{ minHeight: MIN_TOUCH }} className="flex-row items-center rounded-lg bg-card">
           <Pressable
             accessibilityRole="button"
+            accessibilityLabel={statusSummary ? `${project.name}, ${statusSummary}` : project.name}
             accessibilityState={{ expanded }}
             onPress={() => toggleProjectExpanded(projectExpandKey, defaultExpanded)}
-            className="min-w-0 flex-1 flex-row items-center gap-1.5 self-stretch py-1 pl-2 active:opacity-70"
+            className="min-w-0 flex-1 flex-row items-center gap-1.5 self-stretch py-1 pl-2 pr-1 active:opacity-70"
           >
             <SymbolView
               name={expanded ? "chevron.down" : "chevron.right"}
@@ -1270,14 +1273,52 @@ export function SessionCenterScreen(props: {
                 tintColorClassName="accent-warning-foreground"
               />
             ) : null}
-            {collapsedStatusDot === "running" ? (
-              <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
-            ) : collapsedStatusDot === "attention" ? (
-              <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
-            ) : collapsedStatusDot === "unread" ? (
-              <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
-            ) : null}
-            {projectItems.length > 0 ? (
+            {statusBreakdown ? (
+              <View className="shrink-0 flex-row items-center gap-1">
+                {statusBreakdown.segments.map((segment) =>
+                  segment.tone === "running" ? (
+                    <View
+                      key={segment.tone}
+                      className="flex-row items-center gap-1 rounded-md bg-adaptive-sky-500-a12-a16 px-1.5 py-0.5"
+                    >
+                      <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+                      <Text
+                        textRole="micro"
+                        className="font-t3-semibold tabular-nums text-adaptive-sky-700-300"
+                      >
+                        {segment.text}
+                      </Text>
+                    </View>
+                  ) : segment.tone === "attention" ? (
+                    <View
+                      key={segment.tone}
+                      className="flex-row items-center gap-1 rounded-md bg-adaptive-amber-500-a12-a16 px-1.5 py-0.5"
+                    >
+                      <View className="size-1.5 rounded-full bg-adaptive-amber-700-400" />
+                      <Text
+                        textRole="micro"
+                        className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
+                      >
+                        {segment.text}
+                      </Text>
+                    </View>
+                  ) : (
+                    <View
+                      key={segment.tone}
+                      className="flex-row items-center gap-1 rounded-md bg-adaptive-emerald-500-a12-a16 px-1.5 py-0.5"
+                    >
+                      <View className="size-1.5 rounded-full bg-adaptive-emerald-600-400" />
+                      <Text
+                        textRole="micro"
+                        className="font-t3-semibold tabular-nums text-adaptive-emerald-700-300"
+                      >
+                        {segment.text}
+                      </Text>
+                    </View>
+                  ),
+                )}
+              </View>
+            ) : projectItems.length > 0 ? (
               <Text textRole="micro" className="font-t3-medium tabular-nums text-foreground-muted">
                 {projectItems.length}
               </Text>
@@ -1295,20 +1336,6 @@ export function SessionCenterScreen(props: {
             className="items-center justify-center rounded-lg active:bg-subtle"
           >
             <SymbolView name="plus" size={16} tintColorClassName="accent-icon" />
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t(`More actions for ${project.name}`, `${project.name} 更多操作`)}
-            onPress={() => setProjectActionTarget({ project })}
-            style={{ width: MIN_TOUCH, height: MIN_TOUCH }}
-            className="items-center justify-center rounded-lg active:bg-subtle"
-          >
-            <SymbolView
-              name="slider.horizontal.3"
-              size={15}
-              tintColorClassName="accent-icon-muted"
-            />
           </Pressable>
         </View>
 
@@ -1353,9 +1380,11 @@ export function SessionCenterScreen(props: {
   };
 
   const openEnvironments = () => openSettings(navigation, "SettingsEnvironments");
-  const bottomClearance = embedded
-    ? Math.max(workspace?.bottomClearance ?? 0, insets.bottom + 12)
-    : Math.max(insets.bottom, 12);
+  const bottomClearance = phone
+    ? 12
+    : embedded
+      ? Math.max(workspace?.bottomClearance ?? 0, insets.bottom + 12)
+      : Math.max(insets.bottom, 12);
 
   const labels = sessionCenterLabels(t);
   const recentBadge = resolveSessionCenterTabBadgeDisplay(model.counts);
@@ -2053,13 +2082,17 @@ export function SessionCenterScreen(props: {
     const query = filterState.searchQuery.trim().toLowerCase();
     const matches = (value: string) => value.toLowerCase().includes(query);
     const botsFound = query
-      ? model.bots.filter((bot) => bot.enabled !== false && matches(bot.name))
+      ? model.bots.filter(
+          (bot) =>
+            bot.enabled !== false &&
+            (matches(bot.name) ||
+              matches(bot.description ?? "") ||
+              matches(bot.customRoleLabel ?? "")),
+        )
       : [];
     const projectsFound = query
       ? model.projects.filter(
-          (project) =>
-            !project.archived &&
-            (matches(project.name) || (query.includes("/") && matches(project.path ?? ""))),
+          (project) => !project.archived && (matches(project.name) || matches(project.path ?? "")),
         )
       : [];
     const tasksFound = query
@@ -2157,7 +2190,7 @@ export function SessionCenterScreen(props: {
             {query ? t("Sessions", "会话") : t("Recently viewed", "最近看过")}
           </Text>
         ) : null}
-        {results.slice(0, 40).map((item) => (
+        {results.slice(0, 50).map((item) => (
           <SessionRow
             key={item.id}
             item={item}
@@ -2168,7 +2201,7 @@ export function SessionCenterScreen(props: {
             onLongPress={handleLongPressItem}
           />
         ))}
-        {results.length > 40 ? (
+        {results.length > 50 ? (
           <Pressable
             className="min-h-12 justify-center"
             onPress={() => updateFilter({ historyMode: true, historyPage: 1 })}
@@ -2194,100 +2227,58 @@ export function SessionCenterScreen(props: {
       className="flex-1 bg-screen"
     >
       {phone && !searching ? (
-        <View className="px-3">
-          <View className="min-h-14 flex-row items-center">
-            <View className="min-w-0 flex-1">
-              <BotsHeaderControls onOpenEnvironments={openEnvironments} />
+        <View className="border-b border-border-subtle px-3">
+          <View className="min-h-13 flex-row items-center gap-0.5">
+            <View className="min-w-0 flex-1 pr-1">
+              <BotsHeaderControls
+                compactHostOnly
+                mode="sessions"
+                onOpenEnvironments={openEnvironments}
+              />
             </View>
             {headerMarkReadAction ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={headerMarkReadAction.accessibilityLabel}
+                hitSlop={4}
                 onPress={headerMarkReadAction.onPress}
-                className="size-12 items-center justify-center active:opacity-60"
+                className="size-10 items-center justify-center active:opacity-60"
               >
-                <SymbolView name="checkmark.circle" size={20} tintColorClassName="accent-icon" />
+                <SymbolView name="checkmark.circle" size={19} tintColorClassName="accent-icon" />
               </Pressable>
             ) : null}
             {showMenu && !bots && !viewingTasks ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("New session", "新建会话")}
+                hitSlop={4}
                 onPress={() => {
                   props.onDismiss?.();
                   startNewTask();
                 }}
-                className="size-12 items-center justify-center active:opacity-60"
+                className="size-10 items-center justify-center active:opacity-60"
               >
-                <SymbolView name="plus" size={20} tintColorClassName="accent-icon" />
+                <SymbolView name="plus" size={19} tintColorClassName="accent-icon" />
               </Pressable>
             ) : null}
+            <Pressable
+              accessibilityLabel={t("Settings", "设置")}
+              accessibilityRole="button"
+              hitSlop={4}
+              onPress={openQuickSettingsDrawer}
+              className="size-10 items-center justify-center active:opacity-60"
+            >
+              <SymbolView name="gearshape" size={18} tintColorClassName="accent-icon" />
+            </Pressable>
             {showMenu ? <SessionMenu menu={menu} /> : null}
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={searchLabel}
-            onPress={openSearch}
-            className="min-h-12 flex-row items-center gap-2 rounded-xl bg-subtle px-3 active:opacity-70"
-          >
-            <SymbolView name="magnifyingglass" size={16} tintColorClassName="accent-icon-muted" />
-            <Text textRole="footnote" numberOfLines={1} className="flex-1 text-foreground-muted">
-              {searchLabel}
-            </Text>
-          </Pressable>
-          {!filterState.historyMode ? (
-            <View className="flex-row border-b border-border-subtle">
-              {(["recent", "bots", "project", "tasks"] as const).map((id) => {
-                const selected = bots ? id === "bots" : id === activeGroupingMode;
-                return (
-                  <Pressable
-                    key={id}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected }}
-                    onPress={() =>
-                      id === "bots"
-                        ? setBots(true)
-                        : selected
-                          ? handleReselectActiveGroup()
-                          : handleSelectGroupingMode(id)
-                    }
-                    className={cn(
-                      "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-b-2 active:opacity-70",
-                      selected ? "border-primary" : "border-transparent",
-                    )}
-                  >
-                    <Text
-                      textRole="footnote"
-                      className={
-                        selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"
-                      }
-                    >
-                      {id === "bots" ? t("Bot", "Bot") : labels[id]}
-                    </Text>
-                    {id === "recent" && recentBadge ? (
-                      <View
-                        style={{
-                          backgroundColor: SESSION_CENTER_TAB_BADGE_COLORS[recentBadge.tone],
-                        }}
-                        className="rounded-md px-1"
-                      >
-                        <Text textRole="micro" className="font-t3-semibold text-white">
-                          {recentBadge.text}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
         </View>
       ) : null}
       {topTabsHeader}
       {phone && !filterState.historyMode && searching ? (
         renderSearchResults()
       ) : phone && !filterState.historyMode && bots ? (
-        <BotsTabScreen compact onSelectThread={enterThread} />
+        <BotsTabScreen compact onSelectThread={enterThread} onPullDownSearch={openSearch} />
       ) : filterState.historyMode ? (
         <ScrollView
           ref={historyScrollRef}
@@ -2441,6 +2432,17 @@ export function SessionCenterScreen(props: {
                   style={{ flex: 1 }}
                   className="flex-1"
                   contentContainerStyle={pageScrollContentStyle}
+                  refreshControl={
+                    phone ? (
+                      <RefreshControl
+                        refreshing={false}
+                        onRefresh={() => {
+                          void Haptics.selectionAsync();
+                          openSearch();
+                        }}
+                      />
+                    ) : undefined
+                  }
                   onScroll={(event) => {
                     if (activeGroupingMode === "recent") {
                       setPersistedMobileSessionCenterScrollOffset(
@@ -2624,6 +2626,17 @@ export function SessionCenterScreen(props: {
                   style={{ flex: 1 }}
                   className="flex-1"
                   contentContainerStyle={pageScrollContentStyle}
+                  refreshControl={
+                    phone ? (
+                      <RefreshControl
+                        refreshing={false}
+                        onRefresh={() => {
+                          void Haptics.selectionAsync();
+                          openSearch();
+                        }}
+                      />
+                    ) : undefined
+                  }
                   onScroll={(event) => {
                     if (activeGroupingMode === "project") {
                       setPersistedMobileSessionCenterScrollOffset(
@@ -2835,6 +2848,7 @@ export function SessionCenterScreen(props: {
               <SchedulesTabScreen
                 embeddedSearchQuery={activeGroupingMode === "tasks" ? filterState.searchQuery : ""}
                 embeddedScrollToTopRef={tasksScrollToTopRef}
+                onPullDownSearch={phone ? openSearch : undefined}
               />
             );
           }}
@@ -2843,26 +2857,75 @@ export function SessionCenterScreen(props: {
 
       {phone && !searching ? (
         <View
-          className="flex-row items-center border-t border-border-subtle px-3"
+          className="flex-row items-center border-t border-border-subtle px-2"
           style={{ paddingBottom: insets.bottom }}
         >
+          {filterState.historyMode ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={exitAllSessions}
+              className="min-h-12 flex-1 flex-row items-center gap-1.5 px-2 active:opacity-70"
+            >
+              <SymbolView name="chevron.left" size={15} tintColorClassName="accent-icon" />
+              <Text textRole="footnote" className="font-t3-medium text-foreground">
+                {t("Back to Recent", "返回最近")}
+              </Text>
+            </Pressable>
+          ) : (
+            <View className="flex-1 flex-row">
+              {(["recent", "bots", "project", "tasks"] as const).map((id) => {
+                const selected = bots ? id === "bots" : id === activeGroupingMode;
+                return (
+                  <Pressable
+                    key={id}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected }}
+                    onPress={() =>
+                      id === "bots"
+                        ? setBots(true)
+                        : selected
+                          ? handleReselectActiveGroup()
+                          : handleSelectGroupingMode(id)
+                    }
+                    className={cn(
+                      "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
+                      selected ? "border-primary" : "border-transparent",
+                    )}
+                  >
+                    <Text
+                      textRole="footnote"
+                      numberOfLines={1}
+                      className={
+                        selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"
+                      }
+                    >
+                      {id === "bots" ? t("Bot", "Bot") : labels[id]}
+                    </Text>
+                    {id === "recent" && recentBadge ? (
+                      <View
+                        style={{
+                          backgroundColor: SESSION_CENTER_TAB_BADGE_COLORS[recentBadge.tone],
+                        }}
+                        className="rounded-md px-1"
+                      >
+                        <Text textRole="micro" className="font-t3-semibold text-white">
+                          {recentBadge.text}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
           <Pressable
             accessibilityRole="button"
-            onPress={openEnvironments}
-            className="min-h-12 min-w-0 flex-1 flex-row items-center gap-2"
+            accessibilityLabel={searchLabel}
+            hitSlop={4}
+            onPress={openSearch}
+            className="ml-1 size-10 items-center justify-center rounded-full bg-subtle active:opacity-70"
           >
-            <SymbolView name="desktopcomputer" size={18} tintColorClassName="accent-icon" />
-            <Text textRole="footnote" numberOfLines={1} className="flex-1 text-foreground">
-              {model.primaryEnv.label || t("Environments", "环境")}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityLabel={t("Settings", "设置")}
-            accessibilityRole="button"
-            onPress={openQuickSettingsDrawer}
-            className="size-12 items-center justify-center"
-          >
-            <SymbolView name="gearshape" size={18} tintColorClassName="accent-icon" />
+            <SymbolView name="magnifyingglass" size={17} tintColorClassName="accent-icon" />
           </Pressable>
         </View>
       ) : null}
@@ -3031,71 +3094,6 @@ export function SessionCenterScreen(props: {
           </View>
         </View>
       </Modal>
-
-      {/* Project Action Sheet */}
-      <Modal
-        visible={projectActionTarget !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setProjectActionTarget(null)}
-      >
-        <View className="flex-1 justify-end bg-backdrop">
-          <Pressable className="flex-1" onPress={() => setProjectActionTarget(null)} />
-          <View className="rounded-t-[24px] border-t border-border bg-sheet px-4 pt-4 pb-6">
-            <SafeAreaView edges={["bottom"]}>
-              {projectActionTarget ? (
-                <View className="gap-2">
-                  <Text
-                    textRole="headline"
-                    numberOfLines={1}
-                    className="px-1 font-t3-bold text-foreground"
-                  >
-                    {projectActionTarget.project.name}
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      const project = projectActionTarget.project;
-                      setProjectActionTarget(null);
-                      openProjectDraft(project);
-                    }}
-                    style={{ minHeight: MIN_TOUCH }}
-                    className="justify-center rounded-xl border border-border-subtle bg-card px-4"
-                  >
-                    <Text textRole="body" className="font-t3-medium text-foreground">
-                      {t("New project session", "新建项目会话")}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      const project = projectActionTarget.project;
-                      setProjectActionTarget(null);
-                      openAllSessionsTab({ projectKey: project.projectKey, botId: "" });
-                    }}
-                    style={{ minHeight: MIN_TOUCH }}
-                    className="justify-center rounded-xl border border-border-subtle bg-card px-4"
-                  >
-                    <Text textRole="body" className="font-t3-medium text-foreground">
-                      {t("View all sessions in project", "查看项目全部会话")}
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setProjectActionTarget(null)}
-                    style={{ minHeight: MIN_TOUCH }}
-                    className="items-center justify-center rounded-xl border border-border-subtle bg-card"
-                  >
-                    <Text textRole="body" className="text-foreground-muted">
-                      {t("Cancel", "取消")}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
-            </SafeAreaView>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 
@@ -3120,8 +3118,8 @@ function SessionMenu({ menu }: { readonly menu: AppBarMenu }) {
         findAppBarMenuItem(menu.items, nativeEvent.event)?.onPress()
       }
     >
-      <View className="size-12 items-center justify-center">
-        <SymbolView name="ellipsis" size={20} tintColorClassName="accent-icon" />
+      <View className="size-10 items-center justify-center">
+        <SymbolView name="ellipsis" size={19} tintColorClassName="accent-icon" />
       </View>
     </Menu>
   );

@@ -218,6 +218,7 @@ export function SchedulesTabScreen(
     readonly embeddedSearchQuery?: string;
     readonly embeddedScrollToTopRef?: { current: (() => void) | null } | undefined;
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
+    readonly onPullDownSearch?: () => void;
   } = {},
 ) {
   const t = useBotvisMobileText();
@@ -902,8 +903,15 @@ export function SchedulesTabScreen(
         contentInset={Platform.OS === "ios" ? { top: contentTopInset } : undefined}
         refreshControl={
           <RefreshControl
-            refreshing={manualRefreshing}
-            onRefresh={() => void handleRefresh()}
+            refreshing={props.onPullDownSearch ? false : manualRefreshing}
+            onRefresh={() => {
+              if (props.onPullDownSearch) {
+                void Haptics.selectionAsync();
+                props.onPullDownSearch();
+              } else {
+                void handleRefresh();
+              }
+            }}
             progressViewOffset={Platform.OS === "ios" ? 60 : undefined}
           />
         }

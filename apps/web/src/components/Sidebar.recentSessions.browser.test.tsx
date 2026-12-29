@@ -39,7 +39,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 function installSessionHistory() {
   const first = threadWithQuestion("alpha", "Confirm alpha?");
   const second = threadWithQuestion("beta", "Confirm beta?");
-  const historicalRead = Array.from({ length: 24 }, (_, index) => {
+  const historicalRead = Array.from({ length: 54 }, (_, index) => {
     const base = threadWithHistory(`session-${String(index + 1).padStart(2, "0")}`, 1);
     return {
       ...base,
@@ -161,10 +161,10 @@ it("caps Session Center recent list and paginates full history on the real /sess
   await userEvent.click(screen.getByTestId("session-center-grouping-recent"));
   await userEvent.click(screen.getByTestId("session-center-pin"));
 
-  // Recently viewed is capped at preview (7) initially and at most 20 after expanding, never dumping all 24+.
+  // Recently viewed is capped at preview (7) initially and at most 50 after expanding, never dumping all 54+.
   await expect
     .poll(() => panel.element().querySelectorAll("[data-session-center-item]").length)
-    .toBeLessThanOrEqual(22);
+    .toBeLessThanOrEqual(52);
   const viewAllBtn = screen.getByTestId("session-center-recent-view-all");
   await expect.element(viewAllBtn).toBeVisible();
 
@@ -174,7 +174,9 @@ it("caps Session Center recent list and paginates full history on the real /sess
   await expect.element(page.getByRole("dialog", { name: "All Sessions" })).not.toBeInTheDocument();
   await expect.poll(() => document.querySelector("[data-botvis-all-sessions-page]")).not.toBeNull();
 
-  // Page 1 shows 20 rows; clicking Next advances to page 2 with the remaining rows.
+  // Page 1 shows 20 rows; clicking Next advances across pages through the final partial page.
+  await expect.poll(() => document.querySelectorAll("[data-all-session-row]").length).toBe(20);
+  await userEvent.click(screen.getByTestId("all-sessions-next-page"));
   await expect.poll(() => document.querySelectorAll("[data-all-session-row]").length).toBe(20);
   await userEvent.click(screen.getByTestId("all-sessions-next-page"));
   await expect

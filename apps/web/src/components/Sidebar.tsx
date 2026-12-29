@@ -761,6 +761,7 @@ function useSidebarThreads(input: {
             group: folder.group,
             collapsed,
             totalThreadCount: sortedThreads.length,
+            allThreads: sortedThreads,
             // A closed folder still shows the open thread, and hints at the rest.
             threads: collapsed
               ? routeThreadOnly(sortedThreads, routeRowThreadKey)
@@ -4557,6 +4558,7 @@ export default function Sidebar({
                                   collapsed={folder.collapsed}
                                   active={activeRouteProjectKey === folder.group.projectKey}
                                   highlighted={locatedProjectKey === folder.group.projectKey}
+                                  allThreads={folder.allThreads}
                                   hiddenThreads={folder.hiddenThreads}
                                   onToggle={(group) => {
                                     if (locatedProjectKey !== null) setLocatedProjectKey(null);

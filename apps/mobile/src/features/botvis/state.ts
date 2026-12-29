@@ -1663,6 +1663,24 @@ function updateSharedEnvPollInterval(
 export function useBotvisWorkspaceSnapshot(
   environmentId: EnvironmentId | null,
 ): BotvisWorkspaceSnapshot {
+  return useBotvisWorkspaceSnapshotView(environmentId, { subscribe: true });
+}
+
+/**
+ * Lightweight read-only view of the shared Botvis workspace snapshot for detail
+ * screens. Pass `subscribe: true` on the owning workspace surface so one shared
+ * foreground-resume, periodic poll, and thread/project atom observer stays active
+ * per environment without re-rendering React callers on streaming ticks.
+ */
+export function useBotvisWorkspaceSnapshotView(
+  environmentId: EnvironmentId | null,
+  options?: {
+    readonly deferInitialFetch?: boolean | undefined;
+    readonly subscribe?: boolean | undefined;
+  },
+): BotvisWorkspaceSnapshot {
+  const subscribe = options?.subscribe === true;
+  const deferInitialFetch = !subscribe && options?.deferInitialFetch === true;
   const version = useBotvisRefreshVersion();
   const environments = useWorkspaceEnvironments();
 
@@ -1691,17 +1709,20 @@ export function useBotvisWorkspaceSnapshot(
     getSharedView,
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot once per environment per refresh version
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot per refresh version when subscribed, or once when unpopulated for read-only views
   useEffect(() => {
-    if (environmentId === null || !isEnvConnected) {
+    if (environmentId === null || !isEnvConnected || deferInitialFetch) {
       return;
     }
     const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
-    if (entry.settledVersion === version && entry.data.environmentId === environmentId) {
+    if (
+      entry.data.environmentId === environmentId &&
+      (subscribe ? entry.settledVersion === version : entry.settledVersion >= 0)
+    ) {
       return;
     }
     void runSharedEnvSnapshotFetch(environmentId, { manual: false, targetVersion: version });
-  }, [environmentId, isEnvConnected, version]);
+  }, [deferInitialFetch, environmentId, isEnvConnected, subscribe, version]);
 
   const refresh = useCallback(async () => {
     if (environmentId === null) {
@@ -1737,7 +1758,7 @@ export function useBotvisWorkspaceSnapshot(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- share a single foreground, periodic poll, and thread/project atom observer per environment without re-rendering React callers on streaming ticks
   useEffect(() => {
-    if (environmentId === null || !isEnvConnected) {
+    if (!subscribe || environmentId === null || !isEnvConnected) {
       return;
     }
     const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
@@ -1853,7 +1874,7 @@ export function useBotvisWorkspaceSnapshot(
         }
       }
     };
-  }, [environmentId, isEnvConnected]);
+  }, [environmentId, isEnvConnected, subscribe]);
 
   const loadEarlierOccurrences = useCallback(async () => {
     if (environmentId === null || !isEnvConnected) {
@@ -1869,133 +1890,13 @@ export function useBotvisWorkspaceSnapshot(
     environmentId !== null &&
     (hasSettledForEnv || (sharedView.hydratedFromDisk && activeData.bots.length > 0));
   const isLoading = environmentId !== null && isEnvConnected && !hasWarmData;
-  const isRefreshing =
-    sharedView.isManualRefreshing ||
-    (environmentId !== null &&
-      isEnvConnected &&
-      hasSettledForEnv &&
-      sharedView.settledVersion !== version);
-  const error = hasSettledForEnv ? sharedView.error : null;
-  const currentTodayKey = getLocalDayKey();
-  const hasLoadedEarlierOccurrences =
-    environmentId !== null && sharedView.earlierLoadedDayKey === currentTodayKey;
-
-  return {
-    bots: activeData.bots,
-    conversations: activeData.conversations,
-    silentConversationIds: activeData.silentConversationIds,
-    projects: activeData.projects,
-    schedules: activeData.schedules,
-    occurrences: activeData.occurrences,
-    hasLoadedEarlierOccurrences,
-    isLoadingEarlierOccurrences: environmentId !== null && sharedView.isLoadingEarlierOccurrences,
-    earlierOccurrencesError: environmentId !== null ? sharedView.earlierOccurrencesError : null,
-    isLoading,
-    isRefreshing,
-    error,
-    refresh,
-    silentRefresh,
-    loadEarlierOccurrences,
-  };
-}
-
-/**
- * Lightweight read-only view of the shared Botvis workspace snapshot for detail
- * screens. Avoids subscribing to high-frequency live thread-shell updates or
- * registering duplicate poll/sync effects when a workspace tab already owns them.
- */
-export function useBotvisWorkspaceSnapshotView(
-  environmentId: EnvironmentId | null,
-  options?: { readonly deferInitialFetch?: boolean | undefined },
-): BotvisWorkspaceSnapshot {
-  const deferInitialFetch = options?.deferInitialFetch === true;
-  const version = useBotvisRefreshVersion();
-  const environments = useWorkspaceEnvironments();
-
-  const envEntry = useMemo(
-    () =>
-      environmentId === null
-        ? null
-        : (environments.find((item) => item.environmentId === environmentId) ?? null),
-    [environmentId, environments],
-  );
-  const isEnvConnected =
-    isBotvisDemoEnvironmentId(environmentId) ||
-    envEntry === null ||
-    envEntry.connectionState === "connected";
-
-  const getSharedView = useCallback(
-    () =>
-      environmentId !== null
-        ? getOrCreateSharedEnvSnapshotEntry(environmentId).snapshotObj
-        : EMPTY_SHARED_ENV_SNAPSHOT_VIEW,
-    [environmentId],
-  );
-  const sharedView = useSyncExternalStore(
-    subscribeSharedEnvSnapshots,
-    getSharedView,
-    getSharedView,
-  );
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot only if not yet populated (e.g. direct deep link to a detail route), deferring while a thread is still synchronizing
-  useEffect(() => {
-    if (environmentId === null || !isEnvConnected || deferInitialFetch) {
-      return;
-    }
-    const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
-    if (entry.settledVersion >= 0 && entry.data.environmentId === environmentId) {
-      return;
-    }
-    void runSharedEnvSnapshotFetch(environmentId, { manual: false, targetVersion: version });
-  }, [deferInitialFetch, environmentId, isEnvConnected, version]);
-
-  const refresh = useCallback(async () => {
-    if (environmentId === null) {
-      return;
-    }
-    await runSharedEnvSnapshotFetch(environmentId, {
-      manual: true,
-      targetVersion: refreshVersion,
-    });
-  }, [environmentId]);
-
-  const silentRefresh = useCallback(
-    async (options?: { readonly maxAgeMs?: number | undefined }) => {
-      if (environmentId === null || !isEnvConnected) {
-        return;
-      }
-      if (options?.maxAgeMs !== undefined && options.maxAgeMs > 0) {
-        const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
-        if (
-          entry.lastSuccessFetchAt > 0 &&
-          Date.now() - entry.lastSuccessFetchAt < options.maxAgeMs
-        ) {
-          return;
-        }
-      }
-      await runSharedEnvSnapshotFetch(environmentId, {
-        manual: false,
-        targetVersion: refreshVersion,
-      });
-    },
-    [environmentId, isEnvConnected],
-  );
-
-  const loadEarlierOccurrences = useCallback(async () => {
-    if (environmentId === null || !isEnvConnected) {
-      return;
-    }
-    await loadSharedEnvEarlierOccurrences(environmentId);
-  }, [environmentId, isEnvConnected]);
-
-  const activeData =
-    sharedView.data.environmentId === environmentId ? sharedView.data : EMPTY_SNAPSHOT_DATA;
-  const hasSettledForEnv = environmentId !== null && sharedView.settledVersion >= 0;
-  const hasWarmData =
-    environmentId !== null &&
-    (hasSettledForEnv || (sharedView.hydratedFromDisk && activeData.bots.length > 0));
-  const isLoading = environmentId !== null && isEnvConnected && !hasWarmData;
-  const isRefreshing = sharedView.isManualRefreshing;
+  const isRefreshing = subscribe
+    ? sharedView.isManualRefreshing ||
+      (environmentId !== null &&
+        isEnvConnected &&
+        hasSettledForEnv &&
+        sharedView.settledVersion !== version)
+    : sharedView.isManualRefreshing;
   const error = hasSettledForEnv ? sharedView.error : null;
   const currentTodayKey = getLocalDayKey();
   const hasLoadedEarlierOccurrences =

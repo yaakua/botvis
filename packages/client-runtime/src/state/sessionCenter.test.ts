@@ -988,6 +988,20 @@ describe("sessionCenter", () => {
       }),
     ).toBe(false);
 
+    // Visiting another conversation of the same Bot must not clear an unread sibling
+    // conversation that already has its own older threadLastVisitedAt watermark.
+    expect(
+      isSessionCenterBotConversationUnread({
+        completedAt: "2026-12-27T10:05:00.000Z",
+        completedStatus: "completed",
+        threadLastVisitedAt: "2026-12-27T10:00:00.000Z",
+        botLastReadAt: "2026-12-27T10:06:00.000Z",
+        botLocalReadOverride: { mode: "read", readAt: "2026-12-27T10:06:00.000Z" },
+        botCompletionUnread: false,
+        isLatestBotConversation: false,
+      }),
+    ).toBe(true);
+
     // Never-read Bot only marks its latest conversation unread, not older history.
     expect(
       isSessionCenterBotConversationUnread({

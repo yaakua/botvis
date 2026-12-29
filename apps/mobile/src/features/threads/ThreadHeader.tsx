@@ -101,6 +101,7 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
   readonly creatingNewBotConversation?: boolean | undefined;
   readonly onOpenBotConversations?: (() => void) | undefined;
   readonly botConversationsOpen?: boolean | undefined;
+  readonly onCreateNewProjectSession?: (() => void) | undefined;
   readonly onOpenProjectSessions?: (() => void) | undefined;
   readonly projectSessionsOpen?: boolean | undefined;
   readonly onComposeOverride?: (() => void) | undefined;
@@ -125,27 +126,30 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
     botSessionsLabel: gt("Conversations"),
     newBotConversationLabel: gt("New conversation"),
     projectSessionsLabel: gt("Project sessions"),
+    newProjectSessionLabel: gt("New session"),
     botConversationsOpen: props.botConversationsOpen,
     projectSessionsOpen: props.projectSessionsOpen,
     creatingNewBotConversation: props.creatingNewBotConversation,
     onCreateNewBotConversation: props.onCreateNewBotConversation,
     onOpenBotConversations: props.onOpenBotConversations,
+    onCreateNewProjectSession: props.draft ? undefined : props.onCreateNewProjectSession,
     onOpenProjectSessions: props.onOpenProjectSessions,
   });
 
-  const moreMenu = props.botMode
-    ? null
-    : buildThreadHeaderMoreMenu({
-        title: gt("More actions"),
-        hasThreadCwd: props.hasThreadCwd,
-        filesVisible,
-        canOpenFiles: props.gitControls.canOpenFiles,
-        openFilesLabel: gt("Open files"),
-        closeFilesLabel: gt("Close files"),
-        onToggleFiles: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
-        gitMenu,
-        terminalMenu,
-      });
+  const moreMenu =
+    props.botMode || Boolean(openSessions)
+      ? null
+      : buildThreadHeaderMoreMenu({
+          title: gt("More actions"),
+          hasThreadCwd: props.hasThreadCwd,
+          filesVisible,
+          canOpenFiles: props.gitControls.canOpenFiles,
+          openFilesLabel: gt("Open files"),
+          closeFilesLabel: gt("Close files"),
+          onToggleFiles: filesVisible ? toggleAuxiliaryPane : props.onOpenFilesInspector,
+          gitMenu,
+          terminalMenu,
+        });
 
   const menus: AppBarMenu[] = moreMenu ? [moreMenu] : [];
   const iosSubtitle = buildThreadHeaderIosSubtitle({
