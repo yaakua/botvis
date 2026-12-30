@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  buildBotWelcomeForm,
   hasLegacyBoilerplateChatProfile,
   isLegacyBoilerplateChatIntro,
   isLegacyBoilerplateStarterPrompt,
@@ -132,12 +133,12 @@ describe("botWelcome", () => {
     expect(declaredOnly.shouldAutoEnsureChatProfile).toBe(false);
   });
 
-  it("hides intro paragraph for Store AI Apps without associated apps and shows up to 4 quick entries", () => {
+  it("shows the saved opening question with store quick entries", () => {
     const withEntries = resolveBotEmptyWelcomeState({
       bot: {
         id: "bot-writer",
         publisherType: "developer",
-        chatIntro: "即使写了简介也不在顶部显示",
+        chatIntro: "你想从哪里开始？",
         starterPrompts: [
           { label: "写公众号标题", prompt: "帮我写 5 个标题" },
           { label: "改写口语脚本", prompt: "帮我改成口语脚本" },
@@ -146,10 +147,22 @@ describe("botWelcome", () => {
       },
     });
     expect(withEntries.mode).toBe("store_quick_entries");
-    expect(withEntries.showIntroText).toBe(false);
-    expect(withEntries.introText).toBeNull();
+    expect(withEntries.showIntroText).toBe(true);
+    expect(withEntries.introText).toBe("你想从哪里开始？");
     expect(withEntries.starterPrompts).toHaveLength(3);
     expect(withEntries.shouldAutoEnsureChatProfile).toBe(false);
+
+    expect(buildBotWelcomeForm([], withEntries)).toBeNull();
+    const form = buildBotWelcomeForm(["welcome:form"], {
+      ...withEntries,
+      introText: "你好！\n点选即可。\n想做什么？",
+    });
+    expect(form?.messages).toEqual(["你好！", "点选即可。"]);
+    expect(form?.card.title).toBe("想做什么？");
+    expect(form?.card.fields[0]?.options?.[1]).toEqual({
+      label: "改写口语脚本",
+      value: "帮我改成口语脚本",
+    });
 
     const withoutEntries = resolveBotEmptyWelcomeState({
       bot: {
@@ -160,6 +173,7 @@ describe("botWelcome", () => {
       },
     });
     expect(withoutEntries.mode).toBe("store_quick_entries");
+    expect(buildBotWelcomeForm(["welcome:form"], withoutEntries)).toBeNull();
     expect(withoutEntries.showIntroText).toBe(false);
     expect(withoutEntries.starterPrompts).toEqual([]);
   });

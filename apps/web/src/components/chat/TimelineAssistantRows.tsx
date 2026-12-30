@@ -1,3 +1,4 @@
+import { stripBotFormFence } from "@t3tools/client-runtime/bot-form-card";
 import { MessageId, type RunId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
@@ -65,7 +66,9 @@ export function AssistantTimelineRow({
   );
   const text = liveText ?? row.message.text;
   const messageText =
-    text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
+    text && ctx.isBotMode
+      ? stripBotFormFence(text, Boolean(row.message.streaming))
+      : text || (row.message.streaming || row.suppressEmptyResponse ? "" : gt("(empty response)"));
   const runId = row.projectedItem?.item.runId ?? row.message.runId ?? null;
 
   return (

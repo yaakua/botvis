@@ -533,9 +533,9 @@ export function formatBotMessagePreview(
 ): string | null {
   if (!raw) return null;
   const cleaned = raw
-    // Strip structured choice / project-action / quick-command fenced blocks before flattening.
+    .replace(/<botvis_form_submission>\s*\{[\s\S]*?<\/botvis_form_submission>\s*$/i, " ")
     .replace(
-      /```(?:botvis-choice|botvis-project-action|botvis-quick-command)[\s\S]*?(?:```|$)/gi,
+      /```(?:botvis-form|botvis-choice|botvis-project-action|botvis-quick-command)[\s\S]*?(?:```|$)/gi,
       " ",
     )
     // Remove code fence markers while preserving readable code text.

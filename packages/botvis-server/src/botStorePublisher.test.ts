@@ -675,6 +675,9 @@ describe("botStorePublisher", () => {
             logicalKey: "primary",
             name: "社媒视频发布专家",
             instructions: "Guide user to social-pub-demo",
+            suggestedTags: ["welcome:form"],
+            chatIntro: "从模板还是参考视频开始？",
+            starterPrompts: [{ label: "选模板", prompt: "用模板制作我的第一条视频" }],
             uiSurface: {
               defaultView: "split",
               kind: "embedded_app",
@@ -768,6 +771,12 @@ describe("botStorePublisher", () => {
         listingId: "lst_test",
         acceptPermissions: true,
         autoBindDataModels: true,
+      });
+      expect(installed.bots[0]?.tags).toContain("welcome:form");
+      expect(installed.bots[0]?.chatIntro).toBe("从模板还是参考视频开始？");
+      expect(installed.bots[0]?.starterPrompts?.[0]).toEqual({
+        label: "选模板",
+        prompt: "用模板制作我的第一条视频",
       });
       expect(installed.bots[0]?.defaultModel).toBe("gpt-6.3-astra");
       expect(installed.bots[0]?.uiSurface?.embeddedAppSlug).toBe("social-pub-demo");

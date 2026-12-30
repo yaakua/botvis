@@ -236,6 +236,35 @@ function normalizeSubmitTarget(raw: unknown): BotFormSubmitTarget | undefined {
   return undefined;
 }
 
+export function formatBotPreviewText(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  // The sidebar may receive an already truncated message without the closing tag.
+  const cleaned = raw
+    .replace(/<botvis_form_submission>\s*\{[\s\S]*$/i, "")
+    .replace(/```botvis-form\b[\s\S]*?(?:```|$)/gi, " ")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+\.\s+)/gm, "")
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+export function stripBotFormFence(text: string, streaming: boolean): string {
+  if (!text.includes("```")) return text;
+  const start = /^```botvis-form\b/im.exec(text);
+  if (!start) return text;
+  const body = start.index + start[0].length;
+  const end = text.indexOf("```", body);
+  if (end < 0) return streaming ? text.slice(0, start.index).trimEnd() : text;
+  try {
+    if (!normalizeBotFormCard(JSON.parse(text.slice(body, end)))) return text;
+    return (text.slice(0, start.index) + text.slice(end + 3)).trim();
+  } catch {
+    return text;
+  }
+}
+
 export function normalizeBotFormCard(raw: unknown): BotFormCard | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
@@ -549,6 +578,23 @@ export function validateFormValues(
   return errors;
 }
 
+export function collectFormAttachments<T>(
+  card: BotFormCard,
+  values: Readonly<Record<string, unknown>>,
+  selected: WeakMap<object, T>,
+): T[] {
+  const attachments: T[] = [];
+  for (const field of card.fields) {
+    const files = values[field.name];
+    if (field.type !== "file_upload" || !Array.isArray(files)) continue;
+    for (const file of files) {
+      const attachment = selected.get(file);
+      if (attachment !== undefined) attachments.push(attachment);
+    }
+  }
+  return attachments;
+}
+
 export function normalizeSubmittedValues(
   card: BotFormCard,
   rawValues: Readonly<Record<string, unknown>>,
@@ -564,6 +610,16 @@ export function normalizeSubmittedValues(
         const parsed = Number(value);
         normalized[field.name] = Number.isFinite(parsed) ? parsed : value;
       }
+      continue;
+    }
+    if (
+      field.type === "file_upload" &&
+      card.submitTarget?.mode !== "mcp_tool" &&
+      Array.isArray(value)
+    ) {
+      normalized[field.name] = value
+        .filter(isPlainRecord)
+        .map(({ name, size, mimeType }) => ({ name, size, mimeType }));
       continue;
     }
     if (field.type === "data_table" && field.rows) {

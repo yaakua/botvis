@@ -319,6 +319,9 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
     role: member.customRoleLabel || member.role || "",
     avatar: member.avatar || manifest.avatar || "sparkles",
     instructions: member.instructions || "",
+    chatIntro: member.chatIntro ?? null,
+    starterEntries: member.starterPrompts ?? [],
+    suggestedTags: member.suggestedTags ?? [],
     starterPrompts: (member.starterPrompts ?? [])
       .map((sp) => (typeof sp === "string" ? sp : sp.prompt))
       .map((s) => s.trim())

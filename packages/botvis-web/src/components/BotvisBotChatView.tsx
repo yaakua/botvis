@@ -30,7 +30,11 @@ import {
 } from "lucide-react";
 import { botConversationThreadId } from "@botvis/contracts";
 import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
-import { resolveBotEmptyWelcomeState } from "@t3tools/client-runtime/bot-welcome";
+import { BotFormCardView } from "./BotFormCard.tsx";
+import {
+  buildBotWelcomeForm,
+  resolveBotEmptyWelcomeState,
+} from "@t3tools/client-runtime/bot-welcome";
 import type {
   BotProjectExecutionMode,
   BotStarterPrompt,
@@ -804,7 +808,7 @@ export function BotvisBotChatView({
   const isActiveBotStoreApp = isStoreInstalledAiApp(activeBot);
   const activeDeclarativeSchema = activeBot.uiSurface?.declarativeSchema ?? null;
 
-  const customEmptyState = useMemo(() => {
+  const customEmptyState = useMemo<ChatViewBotModeConfig["customEmptyState"]>(() => {
     if (isBuiltInDefaultBot) {
       const iconForEntry = (id: DefaultBotGuidedEntryId) => {
         switch (id) {
@@ -937,10 +941,53 @@ export function BotvisBotChatView({
       }
     }
 
+    const welcome = buildBotWelcomeForm(activeBot.tags, emptyWelcomeState, t);
+    if (welcome) {
+      return (send, busy) => (
+        <div className="mx-auto my-auto w-full max-w-lg px-4 py-4">
+          <div className="mb-2 flex items-center gap-2">
+            <BotvisBotAvatar
+              avatar={activeBot.avatar}
+              botId={activeBot.id}
+              state={activeBotCharacterState}
+              active
+              size={32}
+              storeApp={isActiveBotStoreApp}
+            />
+            <strong className="text-sm font-semibold">{activeBot.name}</strong>
+          </div>
+          <div className="space-y-2">
+            {welcome.messages.map((message) => (
+              <p
+                key={message}
+                className="w-fit rounded-xl rounded-tl-sm bg-muted px-3 py-2 text-sm text-foreground"
+              >
+                {message}
+              </p>
+            ))}
+          </div>
+          <BotFormCardView
+            key={effectiveConversationId ?? activeBot.id}
+            card={welcome.card}
+            disabled={busy}
+            onSubmitChat={async (_, values) => {
+              await send(String(values.intent));
+            }}
+            transient
+          />
+        </div>
+      );
+    }
     const visibleStarterPrompts = emptyWelcomeState.starterPrompts;
+    const guided =
+      emptyWelcomeState.mode === "store_quick_entries" && emptyWelcomeState.showIntroText;
     return (
-      <div className="flex min-h-full flex-1 flex-col items-center px-4 text-center">
-        <div className="flex flex-1 flex-col items-center justify-center gap-3.5 py-8">
+      <div
+        className={`flex min-h-full flex-1 flex-col items-center px-4 text-center ${guided ? "justify-center" : ""}`}
+      >
+        <div
+          className={`flex flex-col items-center justify-center gap-3.5 ${guided ? "pt-4 pb-2" : "flex-1 py-8"}`}
+        >
           <div className="botvis-workspace-emblem">
             <BotvisBotAvatar
               avatar={activeBot.avatar}
@@ -1120,6 +1167,7 @@ export function BotvisBotChatView({
     activeBot.devBuildVersion,
     activeBot.id,
     activeBot.name,
+    activeBot.tags,
     activeDeclarativeSchema,
     activeBotCharacterState,
     api,

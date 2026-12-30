@@ -50,6 +50,7 @@ import {
   answerRpc,
   assistantItem,
   dispatchedCommands,
+  emitServerConfig,
   emitThreadEvent,
   hasPendingAssetUrl,
   installFakeEnvironment,
@@ -834,6 +835,8 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
   const composer = page.getByTestId("composer-editor");
   const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
   await composer.click();
+  // The shared shell can still be subscribed to the previous fixture's shortcuts.
+  await act(() => emitServerConfig());
   await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await composer.click();

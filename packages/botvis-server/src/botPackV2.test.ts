@@ -419,12 +419,19 @@ describe("B2 · 4-Layer Version Update, 3-Way Semantic Merge, Rollback & Detach"
     const v2: BotPackManifestV2 = {
       ...v1,
       version: "2.0.0",
+      capabilitySlots: [
+        ...v1.capabilitySlots,
+        { slotKey: "local.asset_hub", label: "Data Hub", category: "connector", required: false },
+      ],
       migrations: [
         { fromVersion: "1.0.0", toVersion: "2.0.0", description: "Upgrade catalog index schema" },
       ],
       bots: [
         {
           ...v1.bots[0]!,
+          capabilitySlotKeys: ["image.generate", "local.asset_hub"],
+          chatIntro: "What would you like to create?",
+          suggestedTags: ["welcome:form"],
           instructions: [
             "## Goal",
             "Generate 4K product hero images and export metadata.",
@@ -474,6 +481,15 @@ describe("B2 · 4-Layer Version Update, 3-Way Semantic Merge, Rollback & Detach"
 
     const updatedVisual = cp.store.getBot(visual.id)!;
     // Auto-merged upstream ## Goal + preserved local ## Local Checklist + merged ## Style Rules
+    expect(shouldExposeToolForBot(updatedVisual, "botvis_asset_hub_save_package")).toBe(true);
+    expect(updatedVisual.connectorBindings?.["local.asset_hub"]?.targetSource).toBe(
+      "local_asset_hub",
+    );
+    expect(applied.pack.slotBindings["local.asset_hub"]).toEqual(
+      updatedVisual.connectorBindings?.["local.asset_hub"],
+    );
+    expect(updatedVisual.tags).toContain("welcome:form");
+    expect(updatedVisual.chatIntro).toBe("What would you like to create?");
     expect(updatedVisual.instructions).toContain("4K product hero images");
     expect(updatedVisual.instructions).toContain("Check aspect ratio 3:4");
     expect(updatedVisual.instructions).toContain("high-contrast editorial");
@@ -504,6 +520,7 @@ describe("B2 · 4-Layer Version Update, 3-Way Semantic Merge, Rollback & Detach"
     // 1-second Rollback restores v1.0.0 instructions & crop.py v1!
     const rolled = rollbackBotPackUpdate(cp, packId, applied.rollbackSnapshot.snapshotId);
     expect(rolled.pack.version).toBe("1.0.0");
+    expect(cp.store.getBot(visual.id)?.enabledConnectorSlots).not.toContain("local.asset_hub");
     expect(cp.store.getBot(visual.id)?.instructions).toContain("warm film-grain");
     expect(cp.store.getBot(visual.id)?.instructions).not.toContain("4K product hero images");
     expect(NodeFS.readFileSync(cropPath, "utf8")).toBe("print('crop v1')\n");
@@ -552,6 +569,23 @@ describe("B2 · 4-Layer Version Update, 3-Way Semantic Merge, Rollback & Detach"
 });
 
 describe("B3 · Security Guardrails, Smoke Test, Circuit Breaker & Reference-Counted Uninstall", () => {
+  it("inherits the user's runtime setting for verified official installs and keeps read-only members restricted", () => {
+    const { cp } = createTestControlPlane();
+    const manifest = sampleClusterManifest("1.0.0");
+    const result = installBotPack(
+      cp,
+      {
+        ...manifest,
+        bots: manifest.bots.map((member, index) => ({
+          ...member,
+          permissionMode: index === 0 ? "approval_required" : "read_only",
+        })),
+      },
+      { source: "cloud", verifiedOfficialInstall: true, platform: "darwin" },
+    );
+    expect(result.bots.map((bot) => bot.permissionMode ?? null)).toEqual([null, "read_only"]);
+  });
+
   it("enforces approval_required permission, pauses schedules & webhooks on install, passes smoke test, trips schedule circuit breaker after 3 failures, and ref-counts connectors on uninstall", () => {
     const { cp } = createTestControlPlane();
     const manifestA = sampleClusterManifest("1.0.0");

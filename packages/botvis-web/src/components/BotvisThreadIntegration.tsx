@@ -2698,7 +2698,7 @@ function ThreadMessageFooterView(
       {formCard ? (
         <BotFormCardView
           card={formCard}
-          onSubmitChat={async (reply, submittedValues) => {
+          onSubmitChat={async (reply, submittedValues, attachments) => {
             try {
               await api.submitThreadForm(rawThreadId, {
                 messageId: targetActionMessageId,
@@ -2711,7 +2711,7 @@ function ThreadMessageFooterView(
             } catch {
               // Still deliver reply to chat even if context persistence fails transiently.
             }
-            props.onSendPrompt(reply);
+            props.onSendPrompt(reply, attachments);
           }}
           onSubmitMcpTool={async ({ card, values }) => {
             const res = await api.submitThreadForm(rawThreadId, {

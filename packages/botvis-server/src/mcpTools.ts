@@ -4377,6 +4377,10 @@ const ASSET_HUB_LIST_PACKAGES_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   additionalProperties: false,
   properties: {
+    package_id: {
+      type: "string",
+      description: "Exact content package ID to check attachments and publication records.",
+    },
     project_id: { type: "string" },
     platform: { type: "string" },
     status: { type: "string" },
@@ -4408,7 +4412,8 @@ const ASSET_HUB_RECORD_PUBLISH_SCHEMA: JsonSchema.JsonSchema = {
 };
 
 const BotvisAssetHubListProjectsTool = Tool.dynamic("botvis_asset_hub_list_projects", {
-  description: "List projects and storage/API status in the user's built-in Botvis Local Data Hub.",
+  description:
+    "List built-in Data Hub projects and local API status. recentExtensionRead indicates a browser extension read packages within five minutes. It cannot verify extension identity or platform login.",
   parameters: ASSET_HUB_LIST_PROJECTS_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -7471,6 +7476,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             return {
               storageDir: status.effectiveStorageDir,
               localApiUrl: status.localApiUrl,
+              ...cp.assetHub.getPublishingStatus(),
               projects: store.listProjects({
                 includeInactive: Boolean(raw.include_inactive),
                 query: typeof raw.query === "string" ? raw.query : undefined,
@@ -7751,6 +7757,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             >;
             return {
               packages: store.listPackages({
+                package_id: typeof raw.package_id === "string" ? raw.package_id : undefined,
                 project_id: typeof raw.project_id === "string" ? raw.project_id : undefined,
                 platform: typeof raw.platform === "string" ? raw.platform : undefined,
                 status: typeof raw.status === "string" ? raw.status : undefined,

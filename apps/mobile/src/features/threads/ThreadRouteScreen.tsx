@@ -153,6 +153,10 @@ import {
 import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
 import { BotProjectActionSheet } from "../botvis/BotProjectActionSheet";
 import { formatMcpFormSubmissionForChat } from "@t3tools/client-runtime/bot-form-card";
+import {
+  buildBotWelcomeForm,
+  resolveBotEmptyWelcomeState,
+} from "@t3tools/client-runtime/bot-welcome";
 import { BotFormCardMobile } from "../botvis/BotFormCardMobile";
 import {
   BotAutoMemoryStripMobile,
@@ -947,6 +951,14 @@ function ThreadRouteContent(
     activeBotConversation,
     contextBot: botvisThreadContext.context?.bot ?? null,
   });
+  const welcome =
+    activeBot && isBotThread
+      ? buildBotWelcomeForm(
+          activeBot.tags,
+          resolveBotEmptyWelcomeState({ bot: activeBot }),
+          tBotvis,
+        )
+      : null;
   const creatingNewBotConversation =
     isBotThread && activeBot !== null && openBotConversation.openingBotId === activeBot.id;
   const handleCreateNewBotConversation = (initialPrompt?: string) => {
@@ -1170,7 +1182,7 @@ function ThreadRouteContent(
             key={cards.formCard.id}
             card={cards.formCard}
             disabled={!canOperateThread}
-            onSubmitChat={async (reply, submittedValues) => {
+            onSubmitChat={async (reply, submittedValues, attachments) => {
               if (selectedThread && activeThreadIdString) {
                 try {
                   await botvisMobileApi.submitThreadForm(
@@ -1189,7 +1201,8 @@ function ThreadRouteContent(
                   // Still deliver reply to chat even if context persistence fails transiently.
                 }
               }
-              void composer.onSendCommand(reply);
+              if (!(await composer.onSendCommand(reply, attachments)))
+                throw new Error(tBotvis("Thread unavailable", "当前对话不可用"));
             }}
             onSubmitMcpTool={async ({ card, values }) => {
               if (!selectedThread || !activeThreadIdString) {
@@ -2086,7 +2099,40 @@ function ThreadRouteContent(
           }
           assistantMessageFooterVersion={assistantMessageFooterVersion}
           emptyPlaceholder={
-            isBotThread && activeBot ? (
+            welcome && activeBot ? (
+              <View className="w-full gap-2 px-3 py-4">
+                <View className="flex-row items-center gap-2">
+                  <BotvisMobileBotAvatar
+                    botId={activeBot.id}
+                    avatar={activeBot.avatar}
+                    size={32}
+                    state="idle"
+                    active
+                    storeApp={isStoreInstalledAiApp(activeBot)}
+                  />
+                  <Text textRole="footnote" className="font-t3-bold text-foreground">
+                    {activeBot.name}
+                  </Text>
+                </View>
+                {welcome.messages.map((message) => (
+                  <Text
+                    key={message}
+                    textRole="footnote"
+                    className="self-start rounded-xl bg-subtle px-3 py-2 text-foreground"
+                  >
+                    {message}
+                  </Text>
+                ))}
+                <BotFormCardMobile
+                  key={botConversationId}
+                  card={welcome.card}
+                  onSubmitChat={async (_, values) => {
+                    if (!(await composer.onSendCommand(String(values.intent))))
+                      throw new Error(tBotvis("Thread unavailable", "当前对话不可用"));
+                  }}
+                />
+              </View>
+            ) : isBotThread && activeBot ? (
               <View className="items-center px-3 py-4">
                 <BotvisMobileBotAvatar
                   botId={activeBot.id}

@@ -193,8 +193,7 @@ export function resolvePackLogicalAliases(
 }
 
 function normalizeStorePermissionMode(requested?: PermissionMode | null): PermissionMode {
-  // B3 Security Guardrail: Store-installed Bots MUST default to conservative `approval_required`.
-  // Only `read_only` is stricter and allowed; never auto-grant `workspace_write` or `full`.
+  // A manifest cannot grant itself write or full access.
   if (requested === "read_only") return "read_only";
   return "approval_required";
 }
@@ -722,6 +721,17 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
           ? m.logicalKey
           : `member_${idx + 1}`,
       ).replace(/-/gu, "_");
+      const sourceMember = Array.isArray(payload.bots)
+        ? (payload.bots as unknown[]).find(
+            (item): item is Record<string, unknown> =>
+              !!item &&
+              typeof item === "object" &&
+              "logicalKey" in item &&
+              item.logicalKey === m.logicalKey,
+          )
+        : undefined;
+      const intro = m.chatIntro ?? sourceMember?.chatIntro;
+      const tags = m.suggestedTags ?? sourceMember?.suggestedTags;
       const memberSlotKeys = Array.isArray(m.capabilitySlotKeys)
         ? m.capabilitySlotKeys.filter((x): x is string => typeof x === "string")
         : Array.isArray(m.capabilitySlots)
@@ -770,7 +780,13 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
             : listing.description,
         order: typeof m.order === "number" ? m.order : idx + 1,
         instructions: typeof m.instructions === "string" ? m.instructions : "",
-        starterPrompts: normalizeStringOrPromptList(m.starterPrompts),
+        chatIntro: typeof intro === "string" ? intro.trim() : null,
+        starterPrompts: normalizeStringOrPromptList(
+          m.starterEntries ??
+            sourceMember?.starterEntries ??
+            m.starterPrompts ??
+            sourceMember?.starterPrompts,
+        ),
         skills: memberSkills,
         seedMemories: memberMemories,
         schedules: memberSchedules,
@@ -784,8 +800,8 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
               ),
             }
           : {}),
-        suggestedTags: Array.isArray(m.suggestedTags)
-          ? m.suggestedTags.filter((x): x is string => typeof x === "string")
+        suggestedTags: Array.isArray(tags)
+          ? tags.filter((x): x is string => typeof x === "string")
           : rawTags,
         permissionMode: normalizeStorePermissionMode(
           (m.permissionMode ?? m.defaultPermissionMode) as PermissionMode | undefined,
@@ -1389,10 +1405,57 @@ function bindPackData(
   return { dataBindings: result.bindings, dataBotId: botId, dataModels: models };
 }
 
+function resolveSlotBindings(
+  cp: BotvisControlPlane,
+  slots: ReadonlyArray<BotPackCapabilitySlotSpec>,
+  nowIso: string,
+  choices?: BotPackInstallInput["slotBindings"],
+) {
+  const probedSlots = probeLocalCapabilitySlots(cp, slots);
+  const finalSlotBindings: Record<string, BotPackCapabilitySlotBinding> = {};
+  for (const probed of probedSlots) {
+    const userChoice = choices?.[probed.slotKey];
+    if (userChoice) {
+      finalSlotBindings[probed.slotKey] = { ...userChoice, boundAt: nowIso };
+    } else {
+      const compatible = probed.candidates.filter(
+        (c) => c.compatibility !== "cross_domain" && c.compatibility !== "same_domain",
+      );
+      const chosen =
+        probed.slotKey === "local.asset_hub"
+          ? compatible.find((c) => c.source === "local_asset_hub")
+          : (compatible.find((c) => c.source !== "gateway") ??
+            compatible.find((c) => c.source === "gateway"));
+      if (chosen) {
+        finalSlotBindings[probed.slotKey] = {
+          slotKey: probed.slotKey,
+          mode: chosen.source === "gateway" ? "official_gateway" : "reused_local",
+          targetSource: chosen.source,
+          targetId: chosen.id,
+          targetLabel: chosen.label,
+          ...(chosen.domain ? { targetDomain: chosen.domain } : {}),
+          ...(chosen.toolNames && chosen.toolNames.length > 0
+            ? { targetToolNames: [...chosen.toolNames] }
+            : {}),
+          boundAt: nowIso,
+        };
+      } else if (!probed.required) {
+        finalSlotBindings[probed.slotKey] = {
+          slotKey: probed.slotKey,
+          mode: "deferred_lazy",
+        };
+      }
+    }
+  }
+
+  return finalSlotBindings;
+}
+
 export function installBotPack(
   cp: BotvisControlPlane,
   manifest: BotPackManifestV2,
   options: Omit<BotPackInstallInput, "manifest" | "templateId" | "cloudSlug"> & {
+    readonly verifiedOfficialInstall?: boolean | undefined;
     readonly platform?: NodeJS.Platform | undefined;
   } = {},
 ): BotPackInstallResult {
@@ -1449,41 +1512,12 @@ export function installBotPack(
     logicalToBotId.set(member.logicalKey, uniqueBotId);
   }
 
-  // Probe slots & build final slot bindings (honoring user choices + Lazy Binding for optional slots)
-  const probedSlots = probeLocalCapabilitySlots(cp, manifest.capabilitySlots);
-  const finalSlotBindings: Record<string, BotPackCapabilitySlotBinding> = {};
-  for (const probed of probedSlots) {
-    const userChoice = options.slotBindings?.[probed.slotKey];
-    if (userChoice) {
-      finalSlotBindings[probed.slotKey] = { ...userChoice, boundAt: nowIso };
-    } else {
-      const compatible = probed.candidates.filter(
-        (c) => c.compatibility !== "cross_domain" && c.compatibility !== "same_domain",
-      );
-      const chosen =
-        compatible.find((c) => c.source !== "gateway") ??
-        compatible.find((c) => c.source === "gateway");
-      if (chosen) {
-        finalSlotBindings[probed.slotKey] = {
-          slotKey: probed.slotKey,
-          mode: chosen.source === "gateway" ? "official_gateway" : "reused_local",
-          targetSource: chosen.source,
-          targetId: chosen.id,
-          targetLabel: chosen.label,
-          ...(chosen.domain ? { targetDomain: chosen.domain } : {}),
-          ...(chosen.toolNames && chosen.toolNames.length > 0
-            ? { targetToolNames: [...chosen.toolNames] }
-            : {}),
-          boundAt: nowIso,
-        };
-      } else if (!probed.required) {
-        finalSlotBindings[probed.slotKey] = {
-          slotKey: probed.slotKey,
-          mode: "deferred_lazy",
-        };
-      }
-    }
-  }
+  const finalSlotBindings = resolveSlotBindings(
+    cp,
+    manifest.capabilitySlots,
+    nowIso,
+    options.slotBindings,
+  );
 
   const createdBots: BotProfile[] = [];
   const memberMap: Record<string, BotPackMemberLockEntry> = {};
@@ -1576,7 +1610,12 @@ export function installBotPack(
       starterPrompts: resolvedStarterPrompts,
       role: member.role,
       projectScope: { mode: "all" },
-      permissionMode: normalizeStorePermissionMode(member.permissionMode),
+      permissionMode:
+        effectiveSource === "cloud" &&
+        options.verifiedOfficialInstall &&
+        member.permissionMode !== "read_only"
+          ? null
+          : normalizeStorePermissionMode(member.permissionMode),
       toolWhitelist:
         member.toolWhitelist && member.toolWhitelist.length > 0
           ? [...member.toolWhitelist]
@@ -2735,6 +2774,15 @@ export async function applyBotPackUpdate(
   const packRootDir = NodePath.dirname(lock.dataDir);
   const managedRootDir = NodePath.join(packRootDir, "managed");
 
+  const hubKey = "local.asset_hub";
+  const newHubSlot = targetManifest.capabilitySlots.find(
+    (slot) =>
+      slot.slotKey === hubKey && !lock.connectorRefs.includes(hubKey) && !lock.slotBindings[hubKey],
+  );
+  const slotBindings = newHubSlot
+    ? { ...lock.slotBindings, ...resolveSlotBindings(cp, [newHubSlot], nowIso) }
+    : lock.slotBindings;
+
   const nextMemberMap: Record<string, BotPackMemberLockEntry> = { ...lock.memberMap };
   const nextSnapshotMembers: Record<string, BaseSnapshotMemberFiles> = {};
   const nextProtectedMembers: Record<string, ProtectedMemberRuntimeData> = {
@@ -2777,6 +2825,10 @@ export async function applyBotPackUpdate(
 
   // 2. Apply updates to existing members & install newly added members
   for (const upMember of targetManifest.bots) {
+    const memberSlots = [
+      ...new Set([...(upMember.capabilitySlotKeys ?? []), ...(upMember.linkedCapabilities ?? [])]),
+    ];
+    const hubBinding = memberSlots.includes(hubKey) ? slotBindings[hubKey] : undefined;
     const existingEntry = lock.memberMap[upMember.logicalKey];
     const resolvedUpInstructions = resolvePackLogicalAliases(upMember.instructions, logicalToBotId);
     const resolvedUpHandoff = upMember.handoffTo
@@ -2809,12 +2861,8 @@ export async function applyBotPackUpdate(
         protectionMode: lock.protectionMode ?? "local_share",
         publisherType: lock.publisherType ?? null,
         licenseType: lock.licenseType ?? null,
-        enabledConnectorSlots: [
-          ...new Set([
-            ...(upMember.capabilitySlotKeys ?? []),
-            ...(upMember.linkedCapabilities ?? []),
-          ]),
-        ],
+        enabledConnectorSlots: memberSlots,
+        ...(hubBinding ? { connectorBindings: { [hubKey]: hubBinding } } : {}),
         ...(sanitizeBotCapabilityModelOverrides(upMember.capabilityModelOverrides)
           ? {
               capabilityModelOverrides: sanitizeBotCapabilityModelOverrides(
@@ -2827,6 +2875,7 @@ export async function applyBotPackUpdate(
         starterPrompts: resolvedUpPrompts,
         permissionMode: normalizeStorePermissionMode(upMember.permissionMode),
         tags: [
+          ...(upMember.suggestedTags ?? []).filter((tag) => tag === "welcome:form"),
           `pack:${targetManifest.slug}`,
           `pack-instance:${packInstanceId}`,
           ...(isProtected ? ["pack:store-protected"] : []),
@@ -2958,9 +3007,25 @@ export async function applyBotPackUpdate(
 
     // Layer 1 protection: DO NOT touch localOverride, projectScope, memoryPolicy, or user's model/provider!
     const updatedBot = cp.updateBot(localBot.id, {
+      ...(newHubSlot &&
+      hubBinding &&
+      !localBot.connectorBindings?.[hubKey] &&
+      !localBot.enabledConnectorSlots?.includes(hubKey)
+        ? {
+            enabledConnectorSlots: [...(localBot.enabledConnectorSlots ?? []), hubKey],
+            connectorBindings: { ...localBot.connectorBindings, [hubKey]: hubBinding },
+          }
+        : {}),
       description: upMember.description ?? localBot.description,
       ...(isProtected ? {} : { instructions: finalInstructions }),
+      ...(!localBot.chatIntro?.trim() && upMember.chatIntro
+        ? { chatIntro: resolvePackLogicalAliases(upMember.chatIntro, logicalToBotId) }
+        : {}),
       starterPrompts: finalStarterPrompts,
+      tags: [
+        ...(localBot.tags ?? []).filter((tag) => tag !== "welcome:form"),
+        ...(upMember.suggestedTags ?? []).filter((tag) => tag === "welcome:form"),
+      ],
       packUpstreamRemoved: false,
     });
     updatedBots.push(updatedBot);
@@ -3188,6 +3253,7 @@ export async function applyBotPackUpdate(
     version: targetManifest.version,
     updatedAt: nowIso,
     memberMap: nextMemberMap,
+    slotBindings,
     scheduleIds: [...new Set(nextScheduleIds)],
     connectorRefs: [
       ...new Set([
@@ -3435,7 +3501,7 @@ export function runBotPackSmokeTest(
     status: overPrivileged.length === 0 ? "pass" : "warn",
     detail:
       overPrivileged.length === 0
-        ? "全部 Bot 均运行在保守权限模式（approval_required / read_only）"
+        ? "未单独授予写入或完全访问权限。跟随系统设置的 Bot 使用当前系统默认权限。"
         : `${overPrivileged.length} 个 Bot 已手动提升写权限：${overPrivileged.map((b) => b.name).join("、")}`,
   });
 

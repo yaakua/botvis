@@ -1068,6 +1068,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     const body = ctx.readBody() as unknown as BotPackInstallInput;
     let manifest: BotPackManifestV2;
     let source = body.source ?? "builtin";
+    let verifiedOfficialInstall = false;
     let listingId = body.listingId ?? null;
     let cloudListing: {
       readonly id: string;
@@ -1088,6 +1089,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       source = "builtin";
     } else if (body.cloudSlug) {
       const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(body.cloudSlug);
+      verifiedOfficialInstall = pulled.verifiedOfficialInstall;
       manifest = cloudListingToManifestV2(pulled.listing);
       source = "cloud";
       listingId = pulled.listing.id;
@@ -1099,6 +1101,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     const installStartedMs = Date.now();
     try {
       const result = installBotPack(ctx.cp, manifest, {
+        verifiedOfficialInstall,
         source,
         listingId,
         acceptPermissions: body.acceptPermissions,

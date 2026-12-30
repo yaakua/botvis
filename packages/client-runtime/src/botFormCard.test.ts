@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildInitialFormValues,
+  collectFormAttachments,
   extractMessageFormCard,
   extractSelectedDataTableIds,
   formatFormSubmissionDisplayText,
@@ -12,6 +13,7 @@ import {
   serializeTableToCsv,
   serializeTableToJson,
   stripBotFormSubmissionPayload,
+  stripBotFormFence,
   validateFormValues,
 } from "./botFormCard.ts";
 
@@ -77,6 +79,32 @@ describe("botFormCard shared logic", () => {
     expect(card?.submissionSummary).toBe("Invoked yt-ops.apply_auth");
   });
 
+  it("keeps recording bytes out of chat and retains the file for attachment upload", () => {
+    const card = normalizeBotFormCard({
+      title: "Recording",
+      fields: [{ type: "file_upload", name: "recording", label: "Video" }],
+    })!;
+    const file = { name: "sample.mp4", size: 252247, mimeType: "video/mp4" };
+    const selected = {
+      recording: [{ ...file, dataBase64: "a".repeat(336332), attachment: "device-local" }],
+    };
+    const bytes = new Uint8Array(600000);
+    const picked = new WeakMap([[selected.recording[0]!, bytes]]);
+    expect(collectFormAttachments(card, selected, picked)[0]).toBe(bytes);
+    expect(collectFormAttachments(card, { recording: [] }, picked)).toEqual([]);
+    const normalized = normalizeSubmittedValues(card, selected);
+    expect(normalized.recording).toEqual([file]);
+    const message = formatFormSubmissionForChat(card, normalized, true);
+    expect(message).toContain("sample.mp4");
+    expect(message.length).toBeLessThan(1024);
+    expect(
+      normalizeSubmittedValues(
+        { ...card, submitTarget: { mode: "mcp_tool", appSlug: "editor", toolName: "import" } },
+        selected,
+      ),
+    ).toEqual(selected);
+  });
+
   it("rejects malformed cards and deduplicates field names", () => {
     expect(normalizeBotFormCard(null)).toBeNull();
     expect(normalizeBotFormCard({ title: "", fields: [{ name: "a", type: "text" }] })).toBeNull();
@@ -91,6 +119,11 @@ describe("botFormCard shared logic", () => {
         ],
       },
     });
+    const start = "请选择\n```botvis-form\n";
+    expect(stripBotFormFence(start + '{"title":', true)).toBe("请选择");
+    expect(stripBotFormFence(start + JSON.stringify(deduped) + "\n```", false)).toBe("请选择");
+    const invalid = start + "{}\n```";
+    expect(stripBotFormFence(invalid, false)).toBe(invalid);
     expect(deduped?.fields).toHaveLength(1);
     expect(deduped?.fields[0]?.label).toBe("Channel 1");
   });

@@ -1685,6 +1685,7 @@ function ThreadDetailBody(
                   skills={selectedProviderSkills}
                   onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
                   onUseArtifactTemplate={handleUseArtifactTemplate}
+                  isBotMode={Boolean(props.botConversationId)}
                   renderAssistantMessageFooter={props.renderAssistantMessageFooter}
                   assistantMessageFooterVersion={props.assistantMessageFooterVersion}
                   emptyPlaceholder={props.emptyPlaceholder}

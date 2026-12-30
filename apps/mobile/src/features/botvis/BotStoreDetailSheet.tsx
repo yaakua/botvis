@@ -713,12 +713,12 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                           <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle pt-2.5">
                             <View className="min-w-0 flex-1">
                               <Text textRole="caption" className="font-t3-medium text-foreground">
-                                {t("Safe Defaults Enabled", "启用默认安全护栏")}
+                                {t("Confirm installation permissions", "确认安装权限")}
                               </Text>
                               <Text textRole="micro" className="text-foreground-muted">
                                 {t(
-                                  "Runs with approval_required and schedules paused until you enable them.",
-                                  "默认采用人工审批模式，定时任务与 Webhook 安装后保持暂停。",
+                                  "Verified official apps use your system default, which may allow full access. Other apps require approval. Read-only restrictions stay in place. Schedules and webhooks start paused.",
+                                  "经验证的官方应用沿用系统默认权限，可能获得完全访问权限。其他应用需审批。只读限制仍生效。定时任务和 Webhook 默认暂停。",
                                 )}
                               </Text>
                             </View>

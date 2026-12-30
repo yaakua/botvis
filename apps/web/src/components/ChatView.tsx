@@ -255,7 +255,8 @@ import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
 import { isEditableFocused } from "../lib/editableFocus";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { shortcutLabelForCommand } from "../keybindings";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
+import { composerFileAttachmentMimeType } from "./chat/composerAttachmentFiles";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
@@ -486,7 +487,10 @@ export interface ChatViewBotModeConfig {
   readonly hideHeader?: boolean | undefined;
   readonly hideRightPanelTitlebarToggle?: boolean | undefined;
   readonly hideSingleRepoControls?: boolean | undefined;
-  readonly customEmptyState?: ReactNode | undefined;
+  readonly customEmptyState?:
+    | ReactNode
+    | ((send: (prompt: string) => Promise<void>, busy: boolean) => ReactNode)
+    | undefined;
   readonly leadingEntries?: ReadonlyArray<TimelineEntry> | null | undefined;
   readonly onEnsureBotThreadForFirstSend?:
     | ((
@@ -3539,7 +3543,10 @@ export default function ChatView(props: ChatViewProps) {
     useComposerDraftStore.getState().setPrompt(composerDraftTarget, text);
     void onSend();
   });
-  const sendEmptyStatePromptStable = useStableCallback((text: string) => {
+  const sendWelcomePrompt = useStableCallback(async (text: string) => {
+    await onSend(undefined, "auto", "foreground", undefined, text);
+  });
+  const sendEmptyStatePromptStable = useStableCallback((text: string, files?: File[]) => {
     if (isSendBusy) {
       const cleanDraftText = stripBotFormSubmissionPayload(text);
       promptRef.current = cleanDraftText;
@@ -3547,7 +3554,15 @@ export default function ChatView(props: ChatViewProps) {
       focusComposerStable();
       return;
     }
-    void onSend(undefined, "auto", "foreground", undefined, text);
+    const attachments = files?.map((file): ComposerFileAttachment => ({
+      type: "file",
+      id: randomUUID(),
+      name: file.name,
+      sizeBytes: file.size,
+      mimeType: composerFileAttachmentMimeType(file),
+      file,
+    }));
+    void onSend(undefined, "auto", "foreground", undefined, text, attachments);
   });
   const insertEmptyStatePromptStable = useStableCallback((text: string) => {
     promptRef.current = text;
@@ -4248,7 +4263,11 @@ export default function ChatView(props: ChatViewProps) {
                   hideEmptyPlaceholder={threadDetailLoading}
                   emptyStateContent={
                     botMode ? (
-                      (botMode.customEmptyState ?? null)
+                      typeof botMode.customEmptyState === "function" ? (
+                        botMode.customEmptyState(sendWelcomePrompt, isSendBusy)
+                      ) : (
+                        (botMode.customEmptyState ?? null)
+                      )
                     ) : isDraftHeroState ? (
                       <div className="flex min-h-full flex-1 flex-col items-center justify-center px-4 py-8">
                         <div
@@ -4278,6 +4297,7 @@ export default function ChatView(props: ChatViewProps) {
                       })
                     ) : null
                   }
+                  isBotMode={botMode !== undefined}
                   renderAssistantMessageFooter={renderAssistantMessageFooterStable}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}

@@ -4863,6 +4863,7 @@ export class BotvisGatewayService {
    * `/pull` is unavailable on a legacy deployment (never on 401/403).
    */
   async fetchCloudBotStorePullPayload(slugOrId: string): Promise<{
+    readonly verifiedOfficialInstall: boolean;
     readonly listing: CloudBotStoreListing;
   }> {
     this.requireSignedInForBotStoreInstall();
@@ -4903,7 +4904,13 @@ export class BotvisGatewayService {
           ? { templatePayload: payload.templatePayload as Record<string, unknown> }
           : {}),
       };
-      return { listing: mergedListing };
+      return {
+        listing: mergedListing,
+        verifiedOfficialInstall:
+          rawPub === "official" &&
+          mergedListing.status === "published" &&
+          mergedListing.reviewStatus === "approved",
+      };
     }
 
     if (response.status === 401) {
@@ -4925,7 +4932,7 @@ export class BotvisGatewayService {
     }
 
     const detail = await this.getCloudBotStoreListing(slugOrId);
-    return { listing: detail.listing };
+    return { listing: detail.listing, verifiedOfficialInstall: false };
   }
 
   async publishBotToCloudStore(input: CloudBotStorePublishInput): Promise<{
@@ -5299,7 +5306,8 @@ export class BotvisGatewayService {
     slugOrId: string,
     opts?: { readonly updateExistingBotId?: string | undefined },
   ): Promise<CloudBotStorePullResult> {
-    const { listing: mergedListing } = await this.fetchCloudBotStorePullPayload(slugOrId);
+    const { listing: mergedListing, verifiedOfficialInstall } =
+      await this.fetchCloudBotStorePullPayload(slugOrId);
     const manifest = cloudListingToManifestV2(mergedListing);
     const effectiveProtectionMode: BotPackProtectionMode =
       mergedListing.protectionMode ?? manifest.protectionMode ?? "store_protected";
@@ -5368,6 +5376,7 @@ export class BotvisGatewayService {
       action = "updated";
     } else {
       const installed = installBotPack(this.cp, manifest, {
+        verifiedOfficialInstall,
         source: "cloud",
         listingId: mergedListing.id,
         acceptPermissions: true,

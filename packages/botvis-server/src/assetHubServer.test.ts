@@ -129,6 +129,17 @@ describe("LocalAssetHubManager & PAH-compatible HTTP API", () => {
     });
     expect(badAuthRes.status).toBe(401);
 
+    const extensionRead = (credential: string) =>
+      fetch(`${origin}/api/mcp`, {
+        method: "POST",
+        headers: {
+          Origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${credential}`,
+        },
+        body: JSON.stringify({ tool: "list_content_packages", arguments: {} }),
+      });
+    expect((await extensionRead("invalid")).status).toBe(401);
     // 3. Create project, upload asset, submit package via /api/mcp (token mode)
     const mcpCall = async <T>(tool: string, args: Record<string, unknown>, useToken = true) => {
       const res = await fetch(`${origin}/api/mcp`, {
@@ -232,6 +243,12 @@ describe("LocalAssetHubManager & PAH-compatible HTTP API", () => {
     );
     const packageId = pkgReply.result.package.id;
 
+    await mcpCall("list_content_packages", {});
+    expect(liveMgr.getPublishingStatus().recentExtensionRead).toBe(false);
+    expect((await extensionRead(token)).status).toBe(200);
+    expect(liveMgr.getPublishingStatus().recentExtensionRead).toBe(true);
+    expect(liveMgr.requireStore().listPackages({ package_id: packageId })).toHaveLength(1);
+    expect(liveMgr.requireStore().listPackages({ package_id: "unknown" })).toHaveLength(0);
     // Review approve via /api/mcp (browser extension checks queued_task_id!)
     const reviewReply = await mcpCall<{
       package_id: string;
@@ -308,8 +325,13 @@ describe("LocalAssetHubManager & PAH-compatible HTTP API", () => {
     expect(mutatedEvents).toContain("asset_hub.publish_record_created");
     expect(mutatedEvents).toContain("asset_hub.mcp_mutated");
 
+    await liveMgr.updateSettings({ customStorageDir: makeTempDir("botvis-ah-replacement-") });
+    expect(liveMgr.getPublishingStatus().recentExtensionRead).toBe(false);
+    expect((await extensionRead(token)).status).toBe(200);
+    expect(liveMgr.getPublishingStatus().recentExtensionRead).toBe(true);
     // Disable Data Hub -> server stops & requireStore throws
     const disabledStatus = await liveMgr.updateSettings({ enabled: false });
+    expect(liveMgr.getPublishingStatus().recentExtensionRead).toBe(false);
     expect(disabledStatus.enabled).toBe(false);
     expect(disabledStatus.serverListening).toBe(false);
     expect(() => liveMgr.requireStore()).toThrow(/disabled/i);

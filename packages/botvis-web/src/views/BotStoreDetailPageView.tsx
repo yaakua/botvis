@@ -268,6 +268,10 @@ export function BotStoreDetailPageView({
   const description = effectiveTemplate.description;
   const isCluster = effectiveTemplate.kind === "cluster";
   const publisherType = resolveTemplatePublisherType(effectiveTemplate);
+  const permissionLabel =
+    effectiveTemplate.source === "cloud" && publisherType === "official"
+      ? t("Uses system permissions", "跟随系统权限")
+      : t("Approval required", "需审批确认");
   const isStoreProtected = resolveTemplateProtectionMode(effectiveTemplate) === "store_protected";
   const localesLabel = formatStoreLocalesLabel(effectiveTemplate.availableLocales, installLocale);
   const chapters = effectiveTemplate.demoVideo?.chapters ?? [];
@@ -1599,7 +1603,9 @@ export function BotStoreDetailPageView({
                         tier:{member.recommendedModelTier}
                       </Badge>
                       <Badge variant="outline" size="sm">
-                        perm:{member.defaultPermissionMode}
+                        {member.defaultPermissionMode === "read_only"
+                          ? t("Read only", "只读")
+                          : permissionLabel}
                       </Badge>
                     </div>
                   </div>
@@ -2634,7 +2640,7 @@ export function BotStoreDetailPageView({
                     OS: {preflight.supportedOs.join(" / ")}
                   </Badge>
                   <Badge variant="secondary" size="sm">
-                    {t("Default: approval_required", "默认权限：需审批确认")}
+                    {permissionLabel}
                   </Badge>
                 </div>
               </div>
@@ -2675,7 +2681,7 @@ export function BotStoreDetailPageView({
               ) : null}
 
               <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
-                <table className="w-full border-collapse text-left text-xs">
+                <table className="w-full border-collapse text-left text-xs [overflow-wrap:anywhere] max-sm:[&_tr]:grid max-sm:[&_th]:w-full max-sm:[&_td]:min-w-0">
                   <tbody className="divide-y divide-border/60">
                     <tr>
                       <th className="w-44 bg-muted/35 px-4 py-3 font-medium text-muted-foreground">
@@ -2710,8 +2716,8 @@ export function BotStoreDetailPageView({
                       </th>
                       <td className="px-4 py-3 text-muted-foreground">
                         {t(
-                          "All schedules & webhooks start paused; approval_required by default.",
-                          "定时任务与 Webhook 安装后默认暂停；默认权限为 approval_required。",
+                          "Schedules and webhooks start paused. Verified official apps follow your system default, which may grant full access. Read-only restrictions stay in place.",
+                          "定时任务与 Webhook 安装后默认暂停。经验证的官方应用沿用系统默认权限，可能获得完全访问权限。只读限制仍生效。",
                         )}
                       </td>
                     </tr>

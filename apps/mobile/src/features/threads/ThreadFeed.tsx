@@ -1,3 +1,4 @@
+import { stripBotFormFence } from "@t3tools/client-runtime/bot-form-card";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -438,6 +439,7 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly isBotMode?: boolean;
   readonly renderAssistantMessageFooter?:
     | ((message: {
         readonly id: MessageId;
@@ -2215,6 +2217,7 @@ function renderFeedEntry(
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
     readonly userMessageGrouping: GroupedThreadFeedRow["userMessageGrouping"];
+    readonly isBotMode: boolean;
     readonly renderAssistantMessageFooter?: ThreadFeedProps["renderAssistantMessageFooter"];
     readonly m: ReturnType<typeof useMessages>;
   },
@@ -2467,7 +2470,10 @@ function renderFeedEntry(
     const { message } = entry;
     const isUser = message.role === "user";
     const presentation = resolveUserMessagePresentation(message);
-    const renderedText = presentation.text;
+    const renderedText =
+      !isUser && props.isBotMode
+        ? stripBotFormFence(presentation.text, Boolean(message.streaming))
+        : presentation.text;
     const styles = isUser ? markdownStyles.user : markdownStyles.assistant;
     const timestampLabel = props.formatMessageTime(isUser ? message.createdAt : message.updatedAt);
     const attachments = message.attachments ?? [];
@@ -4809,6 +4815,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             skills: props.skills,
             workspaceRoot: props.workspaceRoot,
             workflowOpening,
+            isBotMode: Boolean(props.isBotMode),
             renderAssistantMessageFooter: props.renderAssistantMessageFooter,
           })}
           {props.worktreeSetup && info.index === setupAnchorIndex ? (

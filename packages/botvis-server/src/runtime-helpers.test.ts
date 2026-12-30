@@ -52,6 +52,14 @@ describe("formatBotMessagePreview", () => {
       "```",
     ].join("\n");
     expect(formatBotMessagePreview(raw)).toBe("巡检结果 站点 docs 响应 正常");
+    expect(
+      formatBotMessagePreview(
+        '平台：抖音\n<botvis_form_submission> {"formId":"video","fields":[]} </botvis_form_submission>',
+      ),
+    ).toBe("平台：抖音");
+    expect(formatBotMessagePreview('请选择\n```botvis-form\n{"id":"platform"}\n```')).toBe(
+      "请选择",
+    );
   });
 
   it("returns null for empty or placeholder responses", () => {

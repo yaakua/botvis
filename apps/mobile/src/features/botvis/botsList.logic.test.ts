@@ -296,6 +296,9 @@ describe("live Bot preview resolution", () => {
       "检查完成 所有站点 200 OK",
     );
     expect(formatBotPreviewText("   ")).toBeNull();
+    expect(
+      formatBotPreviewText('平台：抖音 <botvis_form_submission> { "formId": "video", "fields"…'),
+    ).toBe("平台：抖音");
   });
 
   it("extracts live turn progress from streaming assistant text or latest turn item", () => {

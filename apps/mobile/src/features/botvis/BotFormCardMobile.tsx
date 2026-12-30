@@ -1,5 +1,6 @@
 import {
   buildInitialFormValues,
+  collectFormAttachments,
   extractSelectedDataTableIds,
   formatFormSubmissionForChat,
   normalizeSubmittedValues,
@@ -14,6 +15,7 @@ import {
   type BotFormTableRow,
   type BotFormUploadedFileValue,
 } from "@t3tools/client-runtime/bot-form-card";
+import { pickComposerFiles, type DraftComposerAttachment } from "../../lib/composerImages";
 import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
 import { Pressable, Share, TextInput, View } from "react-native";
@@ -30,6 +32,7 @@ export interface BotFormCardMobileProps {
   readonly onSubmitChat: (
     formattedReply: string,
     values: Record<string, unknown>,
+    attachments?: DraftComposerAttachment[],
   ) => Promise<void> | void;
   readonly onSubmitMcpTool?:
     | ((input: {
@@ -148,6 +151,7 @@ export function BotFormCardMobile({
   const locale = useBotvisMobileLocale();
   const isZh = locale === "zh";
 
+  const [attachments] = useState(() => new WeakMap<object, DraftComposerAttachment>());
   const [values, setValues] = useState<Record<string, unknown>>(() => buildInitialFormValues(card));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -159,7 +163,8 @@ export function BotFormCardMobile({
   const [csvRawText, setCsvRawText] = useState<Record<string, string>>({});
 
   const isSubmitted = Boolean(card.submitted) || lockedSubmitted;
-  const effectiveSummary = card.submissionSummary ?? submitSummary;
+  const effectiveSummary =
+    card.submissionSummary === "Submitted" ? null : (card.submissionSummary ?? submitSummary);
   const displayedValues =
     card.submitted && card.submittedValues && !lockedSubmitted ? card.submittedValues : values;
   const isLocked = disabled || isSubmitted || submitting;
@@ -191,9 +196,21 @@ export function BotFormCardMobile({
   const handlePickFiles = async (field: BotFormField) => {
     if (isLocked) return;
     const multiple = Boolean(field.multiple);
+    const isToolSubmission = card.submitTarget?.mode === "mcp_tool";
     let picked: ReadonlyArray<BotFormUploadedFileValue> | null = null;
     try {
-      picked = await pickBotFormFiles(multiple);
+      if (!isToolSubmission) {
+        const result = await pickComposerFiles({ existingCount: 0, multiple });
+        setSubmitError(result.error);
+        if (!result.files.length) return;
+        picked = result.files.map((file) => {
+          const item = { name: file.name, size: file.sizeBytes, mimeType: file.mimeType };
+          attachments.set(item, file);
+          return item;
+        });
+      } else {
+        picked = await pickBotFormFiles(multiple);
+      }
     } catch (err) {
       setSubmitError(formatUnknownError(err));
       return;
@@ -260,7 +277,11 @@ export function BotFormCardMobile({
           }
         }
       } else {
-        await onSubmitChat(formattedChat, normalized);
+        await onSubmitChat(
+          formattedChat,
+          normalized,
+          collectFormAttachments(card, displayedValues, attachments),
+        );
         setLockedSubmitted(true);
         setSubmitSummary(chatSummary);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -417,7 +438,7 @@ export function BotFormCardMobile({
               {field.type === "select"
                 ? (() => {
                     const options = field.options ?? [];
-                    const compact = shouldRenderCompactChips(options);
+                    const compact = card.fields.length > 1 && shouldRenderCompactChips(options);
                     return (
                       <View
                         accessibilityRole="radiogroup"
@@ -514,7 +535,7 @@ export function BotFormCardMobile({
               {field.type === "multi_select"
                 ? (() => {
                     const options = field.options ?? [];
-                    const compact = shouldRenderCompactChips(options);
+                    const compact = card.fields.length > 1 && shouldRenderCompactChips(options);
                     const selectedList = Array.isArray(val) ? (val as string[]) : [];
                     return (
                       <View

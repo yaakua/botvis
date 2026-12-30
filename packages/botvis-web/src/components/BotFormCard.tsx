@@ -1,3 +1,4 @@
+import { collectFormAttachments } from "@t3tools/client-runtime/bot-form-card";
 import { useMemo, useState } from "react";
 import {
   CheckCircle2Icon,
@@ -34,9 +35,11 @@ import {
 export interface BotFormCardViewProps {
   readonly card: BotFormCard;
   readonly disabled?: boolean;
+  readonly transient?: boolean;
   readonly onSubmitChat: (
     formattedReply: string,
     values: Record<string, unknown>,
+    attachments?: File[],
   ) => Promise<void> | void;
   readonly onSubmitMcpTool?:
     | ((input: {
@@ -61,11 +64,13 @@ function triggerFileDownload(fileName: string, content: string, mimeType: string
 export function BotFormCardView({
   card,
   disabled = false,
+  transient = false,
   onSubmitChat,
   onSubmitMcpTool,
 }: BotFormCardViewProps) {
   const t = useBotvisText();
   const isZh = t("en", "zh") === "zh";
+  const [picked] = useState(() => new WeakMap<object, File>());
   const [values, setValues] = useState<Record<string, unknown>>(() => buildInitialFormValues(card));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -74,8 +79,12 @@ export function BotFormCardView({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [tableFilter, setTableFilter] = useState<Record<string, string>>({});
 
+  const choiceOnly =
+    card.fields.length === 1 &&
+    (card.fields[0]?.type === "select" || card.fields[0]?.type === "multi_select");
   const isSubmitted = Boolean(card.submitted) || lockedSubmitted;
-  const effectiveSummary = card.submissionSummary ?? submitSummary;
+  const effectiveSummary =
+    card.submissionSummary === "Submitted" ? null : (card.submissionSummary ?? submitSummary);
   const displayedValues =
     card.submitted && card.submittedValues && !lockedSubmitted ? card.submittedValues : values;
   const isLocked = disabled || isSubmitted || submitting;
@@ -104,6 +113,16 @@ export function BotFormCardView({
     if (!fileList || fileList.length === 0) return;
     const files: BotFormUploadedFileValue[] = [];
     for (const file of Array.from(fileList)) {
+      if (card.submitTarget?.mode !== "mcp_tool") {
+        const item = {
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || "application/octet-stream",
+        };
+        picked.set(item, file);
+        files.push(item);
+        continue;
+      }
       const isText =
         file.type.startsWith("text/") || /\.(json|csv|tsv|md|txt|xml|yaml|yml)$/i.test(file.name);
       if (isText) {
@@ -165,7 +184,8 @@ export function BotFormCardView({
         }
       } else {
         const formatted = formatFormSubmissionForChat(card, normalized, isZh);
-        await onSubmitChat(formatted, normalized);
+        await onSubmitChat(formatted, normalized, collectFormAttachments(card, values, picked));
+        if (transient) return;
         setLockedSubmitted(true);
         setSubmitSummary(t("Submitted to conversation", "已提交并回传给 AI"));
       }
@@ -178,7 +198,7 @@ export function BotFormCardView({
 
   return (
     <div
-      className="mt-3 space-y-3 workspace-card p-3.5"
+      className={`mt-3 space-y-3 workspace-card p-4 ${choiceOnly ? "max-w-lg" : ""}`}
       data-botvis-form-card={card.id}
       data-submitted={isSubmitted ? "true" : "false"}
     >
@@ -279,7 +299,7 @@ export function BotFormCardView({
               {field.type === "select" ? (
                 field.options && field.options.length <= 6 ? (
                   <div
-                    className="flex flex-wrap gap-1.5"
+                    className={choiceOnly ? "grid gap-2" : "flex flex-wrap gap-1.5"}
                     role="radiogroup"
                     aria-label={field.label}
                   >
@@ -293,12 +313,18 @@ export function BotFormCardView({
                           aria-checked={active}
                           disabled={isLocked}
                           onClick={() => setFieldValue(field.name, opt.value)}
-                          className={`rounded-md border px-2.5 py-1 text-xs transition-colors disabled:opacity-60 ${
+                          className={`${choiceOnly ? "flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm" : "rounded-md px-2.5 py-1 text-xs"} border transition-colors disabled:opacity-60 ${
                             active
                               ? "border-primary bg-primary/10 font-medium text-primary"
                               : "border-border/70 bg-background/60 text-foreground hover:bg-accent/50"
                           }`}
                         >
+                          {choiceOnly ? (
+                            <span
+                              aria-hidden
+                              className={`size-4 shrink-0 rounded-full border ${active ? "border-4 border-primary" : "border-muted-foreground"}`}
+                            />
+                          ) : null}
                           {opt.label}
                         </button>
                       );
@@ -322,7 +348,11 @@ export function BotFormCardView({
               ) : null}
 
               {field.type === "multi_select" ? (
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label={field.label}>
+                <div
+                  className={choiceOnly ? "grid grid-cols-2 gap-2" : "flex flex-wrap gap-1.5"}
+                  role="group"
+                  aria-label={field.label}
+                >
                   {(field.options ?? []).map((opt) => {
                     const selected = Array.isArray(val) ? val.includes(opt.value) : false;
                     return (
@@ -339,14 +369,23 @@ export function BotFormCardView({
                             : [...prev, opt.value];
                           setFieldValue(field.name, next);
                         }}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition-colors disabled:opacity-60 ${
+                        className={`inline-flex items-center border transition-colors disabled:opacity-60 ${choiceOnly ? "min-h-11 gap-2 rounded-lg px-3 py-2 text-left text-sm" : "gap-1 rounded-md px-2.5 py-1 text-xs"} ${
                           selected
                             ? "border-primary bg-primary/10 font-medium text-primary"
                             : "border-border/70 bg-background/60 text-foreground hover:bg-accent/50"
                         }`}
                       >
-                        {selected ? <CheckIcon className="size-3" /> : null}
-                        <span>{opt.label}</span>
+                        {choiceOnly ? (
+                          <span
+                            aria-hidden
+                            className="grid size-4 shrink-0 place-items-center rounded-sm border border-current"
+                          >
+                            {selected ? <CheckIcon className="size-3" /> : null}
+                          </span>
+                        ) : selected ? (
+                          <CheckIcon className="size-3" />
+                        ) : null}
+                        <span className="min-w-0 break-words">{opt.label}</span>
                       </button>
                     );
                   })}
@@ -672,9 +711,14 @@ export function BotFormCardView({
         <div className="flex items-center justify-end gap-2 pt-1">
           <Button
             type="button"
-            size="xs"
+            size={choiceOnly ? "lg" : "xs"}
             variant="default"
-            disabled={isLocked}
+            disabled={
+              isLocked ||
+              (choiceOnly &&
+                card.fields[0]?.required === true &&
+                !String(values[card.fields[0].name] ?? ""))
+            }
             onClick={() => void handleSubmit()}
           >
             {submitting

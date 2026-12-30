@@ -78,6 +78,7 @@ export interface TimelineRowSharedState {
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate: (template: CodexArtifactTemplate) => void;
   onSendAppMessage: ((text: string) => Promise<void>) | undefined;
+  isBotMode?: boolean;
   assistantMessageFooter: { readonly messageId: MessageId; readonly content: ReactNode } | null;
   renderAssistantMessageFooter?:
     | ((messageId: MessageId, runId: RunId | null) => ReactNode)

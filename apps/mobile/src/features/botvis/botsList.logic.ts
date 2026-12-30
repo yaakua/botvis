@@ -1,3 +1,4 @@
+import { formatBotPreviewText } from "@t3tools/client-runtime/bot-form-card";
 import { sanitizeBotChatIntro } from "@t3tools/client-runtime/bot-welcome";
 import {
   isScheduleChildConversationId,
@@ -105,20 +106,7 @@ function isListedBotHostThread(thread: EnvironmentThreadShell): boolean {
   );
 }
 
-/**
- * Strips basic markdown syntax and collapses whitespace for single-line Bot list previews,
- * matching PC's `formatSidebarPreviewText`.
- */
-export function formatBotPreviewText(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(/[\u200B-\u200D\uFEFF]/g, "")
-    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+\.\s+)/gm, "")
-    .replace(/\*\*|__|~~|`/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > 0 ? cleaned : null;
-}
+export { formatBotPreviewText };
 
 const RAW_INTERNAL_THREAD_TITLE_RE = /^(?:thread\s+)?botvis:conv:/i;
 

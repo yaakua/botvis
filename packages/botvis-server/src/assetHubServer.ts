@@ -199,6 +199,7 @@ export class LocalAssetHubManager {
   private store: LocalAssetHubStore | null = null;
   private server: NodeHttp.Server | null = null;
   private serverListening = false;
+  private lastExtensionReadAt: number | null = null;
   private actualBoundPort: number | null = null;
   private serverError: string | null = null;
 
@@ -281,6 +282,7 @@ export class LocalAssetHubManager {
     }
   }
   private closeStores() {
+    this.lastExtensionReadAt = null;
     this.dataHub?.access.close();
     this.dataHub?.store.close();
     this.dataHub = null;
@@ -306,6 +308,17 @@ export class LocalAssetHubManager {
     this.closeStores();
     this.store = new LocalAssetHubStore(resolved.effectiveStorageDir);
     return this.store;
+  }
+
+  getPublishingStatus() {
+    return {
+      serverListening: this.serverListening,
+      allowLocalNoAuth: this.settings.allowLocalNoAuth,
+      lastExtensionReadAt:
+        this.lastExtensionReadAt === null ? null : new Date(this.lastExtensionReadAt).toISOString(),
+      recentExtensionRead:
+        this.lastExtensionReadAt !== null && Date.now() - this.lastExtensionReadAt < 5 * 60_000,
+    };
   }
 
   getStatus(): LocalAssetHubStatus {
@@ -466,6 +479,7 @@ export class LocalAssetHubManager {
   }
 
   async stopHttpServer(): Promise<void> {
+    this.lastExtensionReadAt = null;
     const server = this.server;
     this.server = null;
     this.serverListening = false;
@@ -693,6 +707,12 @@ export class LocalAssetHubManager {
         const args = body.arguments && typeof body.arguments === "object" ? body.arguments : {};
         const result = this.dispatchPahMcpTool(store, tool, args);
         if (
+          tool === "list_content_packages" &&
+          /^chrome-extension:\/\/[a-p]{32}$/iu.test(req.headers.origin ?? "")
+        ) {
+          this.lastExtensionReadAt = Date.now();
+        }
+        if (
           [
             "create_project",
             "update_project",
@@ -804,6 +824,7 @@ export class LocalAssetHubManager {
 
       case "list_content_packages": {
         const packages = store.listPackages({
+          package_id: typeof args.package_id === "string" ? args.package_id : undefined,
           project_id: typeof args.project_id === "string" ? args.project_id : undefined,
           platform: typeof args.platform === "string" ? args.platform : undefined,
           status: typeof args.status === "string" ? args.status : undefined,

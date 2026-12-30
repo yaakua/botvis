@@ -1,3 +1,4 @@
+import { formatBotPreviewText as formatSidebarPreviewText } from "@t3tools/client-runtime/bot-form-card";
 import type { BotCharacterState } from "~/components/bot-character-configurable/catalog";
 
 import type { BotRosterItem } from "../api.ts";
@@ -245,16 +246,7 @@ export function resolveBotSidebarStatus(
   };
 }
 
-export function formatSidebarPreviewText(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw
-    .replace(/[\u200B-\u200D\uFEFF]/g, "")
-    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+\.\s+)/gm, "")
-    .replace(/\*\*|__|~~|`/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return cleaned.length > 0 ? cleaned : null;
-}
+export { formatSidebarPreviewText };
 
 export function resolveBotSidebarPreview(
   bot: Pick<BotRosterItem, "lastMessagePreview" | "description" | "customRoleLabel">,

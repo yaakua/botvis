@@ -269,6 +269,7 @@ export async function createComposerFileAttachment(input: {
 }
 
 export async function pickComposerFiles(input: {
+  readonly multiple?: boolean;
   readonly existingCount: number;
   readonly maxBytes?: number;
 }): Promise<{
@@ -292,7 +293,10 @@ export async function pickComposerFiles(input: {
   let result: DocumentPickerResult;
   try {
     // Import a readable cache copy because FileSystem may not read provider URIs directly.
-    result = await getDocumentAsync({ multiple: true, copyToCacheDirectory: true });
+    result = await getDocumentAsync({
+      multiple: input.multiple ?? true,
+      copyToCacheDirectory: true,
+    });
   } catch (cause) {
     return {
       files: [],

@@ -1,3 +1,4 @@
+import type { BotFormCard } from "./botFormCard.ts";
 import { resolveBotOriginKind, type BotOriginKind, type BotOriginLike } from "./botSource.ts";
 
 export const MAX_BOT_STARTER_PROMPTS = 4 as const;
@@ -56,6 +57,37 @@ export interface ResolvedBotEmptyWelcomeState<
   readonly systems: ReadonlyArray<TSystem>;
   readonly shouldAutoEnsureChatProfile: boolean;
   readonly hasLegacyBoilerplate: boolean;
+}
+
+export function buildBotWelcomeForm(
+  tags: BotOriginLike["tags"],
+  state: ResolvedBotEmptyWelcomeState,
+  t: (en: string, zh: string) => string = (en) => en,
+) {
+  if (!tags?.includes("welcome:form") || !state.showIntroText || !state.starterPrompts.length)
+    return null;
+  const messages =
+    state.introText
+      ?.split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean) ?? [];
+  const title = messages.pop();
+  if (!title) return null;
+  const card: BotFormCard = {
+    id: "welcome",
+    title,
+    fields: [
+      {
+        name: "intent",
+        type: "select",
+        label: t("Select one", "请选择一项"),
+        required: true,
+        options: state.starterPrompts.map(({ label, prompt }) => ({ label, value: prompt })),
+      },
+    ],
+    submitLabel: t("Continue", "继续"),
+  };
+  return { messages: [...new Set(messages)], card };
 }
 
 const LEGACY_INTRO_PATTERNS: ReadonlyArray<RegExp> = [
@@ -237,15 +269,14 @@ export function resolveBotEmptyWelcomeState<
       };
     }
 
-    const hasNoPersistedProfile =
-      !sanitizeBotChatIntro(bot.chatIntro) &&
-      !sanitizeBotChatIntro(input.overrideChatIntro) &&
-      starterPrompts.length === 0;
+    const savedIntro =
+      sanitizeBotChatIntro(bot.chatIntro) ?? sanitizeBotChatIntro(input.overrideChatIntro);
+    const hasNoPersistedProfile = !savedIntro && starterPrompts.length === 0;
     return {
       mode: "store_quick_entries",
       originKind,
-      showIntroText: false,
-      introText: null,
+      showIntroText: Boolean(savedIntro) && starterPrompts.length > 0,
+      introText: starterPrompts.length > 0 ? savedIntro : null,
       starterPrompts,
       hasAssociatedApp: false,
       embeddedKind: null,

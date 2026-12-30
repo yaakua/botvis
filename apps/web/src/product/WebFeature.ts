@@ -96,7 +96,7 @@ export interface ExperimentalWebChatMessageFooterProps {
   readonly messageId: MessageId;
   readonly runId: RunId | null;
   readonly isBotMode: boolean;
-  readonly onSendPrompt: (text: string) => void;
+  readonly onSendPrompt: (text: string, attachments?: File[]) => void;
 }
 
 /** What a feature's thread action can do when chosen. */

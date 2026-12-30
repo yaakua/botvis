@@ -585,6 +585,7 @@ export interface ListAssetsFilter {
 }
 
 export interface ListPackagesFilter {
+  package_id?: string | undefined;
   readonly project_id?: string | undefined;
   readonly platform?: string | undefined;
   readonly status?: string | undefined;
@@ -1389,6 +1390,10 @@ export class LocalAssetHubStore {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
+    if (filter.package_id !== undefined) {
+      clauses.push("cp.id = ?");
+      params.push(filter.package_id);
+    }
     if (filter.project_id) {
       const proj = this.getProject(filter.project_id);
       clauses.push("cp.project_id = ?");

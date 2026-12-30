@@ -65,6 +65,7 @@ import {
 
 import {
   type DraftComposerImageAttachment,
+  type DraftComposerAttachment,
   isFileBackedComposerAttachment,
 } from "../lib/composerImages";
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
@@ -996,7 +997,7 @@ export function useThreadComposerState(input: {
   })();
 
   /** Queues a standalone text command such as `/goal clear` and leaves the composer draft alone. */
-  const onSendCommand = async (text: string) => {
+  const onSendCommand = async (text: string, attachments: DraftComposerAttachment[] = []) => {
     if (
       !selectedThreadShell ||
       selectedThreadCreation !== null ||
@@ -1030,7 +1031,7 @@ export function useThreadComposerState(input: {
       commandId: CommandId.make(metadata.commandId),
       text,
       restoreToDraft: false,
-      attachments: [],
+      attachments,
       modelSelection,
       runtimeMode: thread.runtimeMode,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,

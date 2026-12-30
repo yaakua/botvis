@@ -445,6 +445,7 @@ export function useComposerSend(input: ComposerSendInput) {
       image: ComposerImageAttachment | null;
     },
     directPrompt?: string,
+    directFiles?: ComposerFileAttachment[],
   ) => {
     e?.preventDefault();
     const isDirectPrompt = directPrompt !== undefined;
@@ -878,7 +879,7 @@ export function useComposerSend(input: ComposerSendInput) {
       selectedPromptEffort: ctxSelectedPromptEffort,
       selectedModelSelection: ctxSelectedModelSelection,
     } = sendCtx;
-    const composerFiles = isDirectPrompt ? [] : sendContextFiles;
+    const composerFiles = isDirectPrompt ? (directFiles ?? []) : sendContextFiles;
     const composerTerminalContexts = isDirectPrompt ? [] : sendContextTerminalContexts;
     const composerReviewComments = isDirectPrompt ? [] : sendContextReviewComments;
     const composerThreadContexts = isDirectPrompt ? [] : sendContextThreadContexts;

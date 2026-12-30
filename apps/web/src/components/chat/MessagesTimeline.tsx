@@ -279,6 +279,7 @@ interface MessagesTimelineProps {
   /** Which request is waiting, so a second one of the same kind is announced too. */
   awaitingRequestId?: string | null;
   footer?: ReactNode;
+  isBotMode?: boolean;
   /** Controls shown under one assistant message's text, such as quick replies. */
   assistantMessageFooter?: { readonly messageId: MessageId; readonly content: ReactNode } | null;
   /** Dynamic per-message footer rendered for assistant messages (for example feedback/actions). */
@@ -412,6 +413,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   providerStartingLabel = null,
   worktreeSetup = null,
   footer = null,
+  isBotMode = false,
   assistantMessageFooter = null,
   renderAssistantMessageFooter = null,
   onCancelWorktreeSetup,
@@ -1286,6 +1288,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const activeRunId = resolveActiveTurnRunId(runningRunId, latestRun);
   const turnHeaderOwnership = resolveTurnHeaderOwnership({ rows, activeRunId });
   const sharedState: TimelineRowSharedState = {
+    isBotMode,
     assistantMessageFooter,
     renderAssistantMessageFooter,
     pendingApprovals: pendingApprovalsByRequestId,

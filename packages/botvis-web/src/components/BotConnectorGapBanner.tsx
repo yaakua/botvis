@@ -53,7 +53,7 @@ export function BotConnectorGapBanner({ bot, onOpenConnectorsPanel }: BotConnect
   if (!hasDeclaredSlots || loadedBotId !== bot.id || dismissedBotIds.has(bot.id) || !readiness) {
     return null;
   }
-  if (readiness.gapCount === 0) {
+  if (readiness.requiredGapCount === 0) {
     return null;
   }
 
