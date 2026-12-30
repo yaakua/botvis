@@ -735,6 +735,16 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
             !Array.isArray(rawV2Record.memberUiSurfaces)
           ? (rawV2Record.memberUiSurfaces as Record<string, BotUiSurfaceConfig>)
           : {};
+    const rawMemberManagedFiles =
+      payload.memberManagedFiles &&
+      typeof payload.memberManagedFiles === "object" &&
+      !Array.isArray(payload.memberManagedFiles)
+        ? (payload.memberManagedFiles as Record<string, unknown>)
+        : rawV2Record.memberManagedFiles &&
+            typeof rawV2Record.memberManagedFiles === "object" &&
+            !Array.isArray(rawV2Record.memberManagedFiles)
+          ? (rawV2Record.memberManagedFiles as Record<string, unknown>)
+          : {};
 
     const normalizedBots: BotPackMemberSpec[] = (
       rawV2Record.bots as Array<Record<string, unknown>>
@@ -767,7 +777,7 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
             .filter((x, i, arr) => arr.indexOf(x) === i);
       const memberSkills = [...normalizeCloudSkills(m.skills), ...(idx === 0 ? topSkills : [])];
       const memberManagedFiles = normalizeCloudManagedFiles(
-        m.managedFiles ?? sourceMember?.managedFiles,
+        m.managedFiles ?? sourceMember?.managedFiles ?? rawMemberManagedFiles[logicalKey],
       );
       const memberMemories = [
         ...normalizeCloudSeedMemories(m.seedMemories ?? m.knowledgeSeeds),

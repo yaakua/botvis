@@ -995,14 +995,35 @@ describe("botStorePublisher", () => {
       );
 
       // Submit to mock cloud store and verify managedFiles + dependencies survive cloud payload roundtrip
+      // even when botvis.dev Zod schema strips unknown fields from manifest.bots[]
       const submitted = await submitStorePack(cp, { draftId: prepared.draftId });
       expect(submitted.ok).toBe(true);
       const savedListing = mockCloud.listings.get("clipcraft-portable-test")!;
-      const restored = cloudListingToManifestV2(savedListing);
+      const strippedBots = (
+        (savedListing.templatePayload?.bots as Array<Record<string, unknown>>) ?? []
+      ).map(({ managedFiles: _stripped, ...rest }) => rest);
+      const botvisDevSimulatedListing = {
+        ...savedListing,
+        manifest: {
+          ...savedListing.manifest,
+          bots: strippedBots,
+        },
+        templatePayload: {
+          ...savedListing.templatePayload,
+          bots: strippedBots,
+        },
+      };
+      const restored = cloudListingToManifestV2(botvisDevSimulatedListing);
       expect(restored.bots[0]?.managedFiles?.map((f) => f.path)).toEqual([
         "kit/scripts/render_cover.py",
         "kit/templates/stage.css",
       ]);
+      const redactedForClient = sanitizeCloudListingForClient(botvisDevSimulatedListing);
+      const redactedMap = redactedForClient.templatePayload?.memberManagedFiles as Record<
+        string,
+        Array<{ path: string; content: string }>
+      >;
+      expect(Object.values(redactedMap)[0]?.every((f) => f.content === "")).toBe(true);
       expect(restored.bots[0]?.instructions).toContain(
         "{{PACK_FILES_DIR}}/kit/scripts/render_cover.py",
       );

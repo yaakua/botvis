@@ -639,6 +639,23 @@ function redactEmbeddedSystemsForClient(raw: unknown): unknown {
   });
 }
 
+function redactMemberManagedFilesMapForClient(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      out[k] = v.map((item) =>
+        item && typeof item === "object"
+          ? { ...(item as Record<string, unknown>), content: "" }
+          : item,
+      );
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 function redactTemplatePayloadObject(payload: Record<string, unknown>): Record<string, unknown> {
   const next: Record<string, unknown> = { ...payload };
   if ("instructions" in next) {
@@ -651,6 +668,9 @@ function redactTemplatePayloadObject(payload: Record<string, unknown>): Record<s
   }
   if (Array.isArray(next.embeddedSystems)) {
     next.embeddedSystems = redactEmbeddedSystemsForClient(next.embeddedSystems);
+  }
+  if (next.memberManagedFiles && typeof next.memberManagedFiles === "object") {
+    next.memberManagedFiles = redactMemberManagedFilesMapForClient(next.memberManagedFiles);
   }
   if (next.manifest && typeof next.manifest === "object" && !Array.isArray(next.manifest)) {
     const manifestObj = next.manifest as Record<string, unknown>;
@@ -665,6 +685,13 @@ function redactTemplatePayloadObject(payload: Record<string, unknown>): Record<s
         : {}),
       ...(Array.isArray(manifestObj.embeddedSystems)
         ? { embeddedSystems: redactEmbeddedSystemsForClient(manifestObj.embeddedSystems) }
+        : {}),
+      ...(manifestObj.memberManagedFiles && typeof manifestObj.memberManagedFiles === "object"
+        ? {
+            memberManagedFiles: redactMemberManagedFilesMapForClient(
+              manifestObj.memberManagedFiles,
+            ),
+          }
         : {}),
     };
   }

@@ -448,6 +448,18 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
       .filter((member) => Boolean(member.uiSurface))
       .map((member) => [member.logicalKey, member.uiSurface]),
   );
+  const memberManagedFiles = Object.fromEntries(
+    manifest.bots
+      .filter((member) => (member.managedFiles?.length ?? 0) > 0)
+      .map((member) => [
+        member.logicalKey,
+        (member.managedFiles ?? []).map((mf) => ({
+          path: mf.path,
+          content: mf.content,
+          ...(mf.executable ? { executable: true } : {}),
+        })),
+      ]),
+  );
 
   return {
     schemaVersion: 2,
@@ -473,6 +485,7 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
       ? { embeddedSystems: manifest.embeddedSystems }
       : {}),
     ...(Object.keys(memberUiSurfaces).length > 0 ? { memberUiSurfaces } : {}),
+    ...(Object.keys(memberManagedFiles).length > 0 ? { memberManagedFiles } : {}),
     ...(demoVideo ? { demoVideo } : {}),
     highlights: (manifest.highlights ?? []).map((h) => h.trim()).filter(Boolean),
     ...(declaredLocales.length > 0 ? { supportedLocales: declaredLocales } : {}),
