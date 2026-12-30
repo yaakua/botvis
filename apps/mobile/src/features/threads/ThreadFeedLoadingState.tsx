@@ -18,7 +18,8 @@ const SKELETON_STATIC_OPACITY = 0.78;
 const SKELETON_PULSE_MIN_OPACITY = 0.42;
 const SKELETON_PULSE_MAX_OPACITY = 0.92;
 const SKELETON_PULSE_HALF_CYCLE_MS = 850;
-const ELAPSED_HINT_THRESHOLD_SECONDS = 2;
+const STATUS_PILL_SLOW_THRESHOLD_SECONDS = 2;
+const DIAGNOSTIC_CAUSE_THRESHOLD_SECONDS = 3;
 
 function resolveCategoryDotClass(category: ThreadSyncCategory): string {
   switch (category) {
@@ -94,10 +95,20 @@ export function ThreadFeedLoadingState(props: {
     return () => loop.stop();
   }, [pulseOpacity, shouldAnimate]);
 
-  const primaryLabel = props.diagnostic?.label ?? props.label;
-  const causeLabel = props.diagnostic?.causeLabel ?? null;
+  const isNetworkIssue = props.diagnostic?.category === "network";
+  const isLocalRendering = props.diagnostic?.reason === "rendering-messages";
+  // Keep fast transitions calm: show only the subtle skeleton shimmer for the first ~2s and
+  // never flash an engineering "Rendering messages..." box during local list settling.
+  const showStatusPill =
+    !isLocalRendering && (isNetworkIssue || elapsedSeconds >= STATUS_PILL_SLOW_THRESHOLD_SECONDS);
+  const primaryLabel = isNetworkIssue ? (props.diagnostic?.label ?? props.label) : props.label;
+  const showCauseLabel =
+    props.diagnostic !== null &&
+    props.diagnostic !== undefined &&
+    (isNetworkIssue || elapsedSeconds >= DIAGNOSTIC_CAUSE_THRESHOLD_SECONDS);
+  const causeLabel = showCauseLabel ? props.diagnostic.causeLabel : null;
   const elapsedSuffix =
-    elapsedSeconds >= ELAPSED_HINT_THRESHOLD_SECONDS ? ` · ${elapsedSeconds}s` : "";
+    elapsedSeconds >= STATUS_PILL_SLOW_THRESHOLD_SECONDS ? ` · ${elapsedSeconds}s` : "";
 
   return (
     <View
@@ -139,31 +150,33 @@ export function ThreadFeedLoadingState(props: {
         </View>
       </Animated.View>
 
-      <View
-        accessible
-        accessibilityRole="progressbar"
-        accessibilityLabel={causeLabel ? `${primaryLabel} (${causeLabel})` : primaryLabel}
-        accessibilityState={{ busy: true }}
-        className="mt-6 self-center items-center gap-1 rounded-2xl border border-border-subtle bg-card px-4 py-2.5"
-      >
-        <View className="flex-row items-center gap-2">
-          <AppActivityIndicator size="small" color={props.indicatorColor} />
-          <Text className="font-t3-medium text-xs text-foreground">{primaryLabel}</Text>
-        </View>
-        {causeLabel ? (
-          <View className="flex-row items-center gap-1.5">
-            <View
-              className={cn(
-                "size-1.5 rounded-full",
-                resolveCategoryDotClass(props.diagnostic!.category),
-              )}
-            />
-            <Text className="font-t3-regular text-[11px] text-foreground-muted">
-              {`${causeLabel}${elapsedSuffix}`}
-            </Text>
+      {showStatusPill ? (
+        <View
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={causeLabel ? `${primaryLabel} (${causeLabel})` : primaryLabel}
+          accessibilityState={{ busy: true }}
+          className="mt-6 self-center items-center gap-1 rounded-2xl border border-border-subtle bg-card px-4 py-2.5"
+        >
+          <View className="flex-row items-center gap-2">
+            <AppActivityIndicator size="small" color={props.indicatorColor} />
+            <Text className="font-t3-medium text-xs text-foreground">{primaryLabel}</Text>
           </View>
-        ) : null}
-      </View>
+          {causeLabel ? (
+            <View className="flex-row items-center gap-1.5">
+              <View
+                className={cn(
+                  "size-1.5 rounded-full",
+                  resolveCategoryDotClass(props.diagnostic!.category),
+                )}
+              />
+              <Text className="font-t3-regular text-[11px] text-foreground-muted">
+                {`${causeLabel}${elapsedSuffix}`}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }

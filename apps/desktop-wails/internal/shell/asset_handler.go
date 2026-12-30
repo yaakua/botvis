@@ -427,39 +427,40 @@ type AssetHandlerOptions struct {
 // desktop bridge at the top of <head>, authenticates desktop IPC calls via a per-process nonce,
 // and proxies control-plane API/WebSocket/SSE endpoints to the Go gateway.
 type AssetHandler struct {
-	mu               sync.RWMutex
-	baseDir          string
-	desktopStateDir  string
-	webDistDir       string
-	webBundleVersion string
-	webOTA           *updater.WebOTAManager
-	applyServerOTA   func(ctx context.Context, serverDir string, entryPath string, version string) error
-	otaApplyMu       sync.Mutex
-	pendingOTA       *pendingDesktopOTA
-	devURL           string
-	gatewayHTTPURL   string
-	gatewayWSURL     string
-	appVersion       string
-	nonce            string
-	bootstrapToken   func() string
-	bearerToken      func(ctx context.Context) (string, error)
-	localSecret      string
-	nativeUI         NativeShellHooks
-	openExternalFunc func(url string) error
-	httpClient       *http.Client
-	gatewayHandler   http.Handler
-	gatewayProxy     *httputil.ReverseProxy
-	devProxy         *httputil.ReverseProxy
-	updater          *updater.Manager
-	updaterOwned     bool
-	updaterCtx       context.Context
-	updaterCancel    context.CancelFunc
-	closeOnce        sync.Once
-	droppedMu        sync.Mutex
-	droppedBatches   map[string]droppedFileBatch
-	authCallbackMu   sync.Mutex
-	authCallbacks    map[string]*providerAuthCallbackSession
-	sshManager       *sshTunnelManager
+	mu                sync.RWMutex
+	baseDir           string
+	desktopStateDir   string
+	webDistDir        string
+	webBundleVersion  string
+	pendingOTAVersion string
+	webOTA            *updater.WebOTAManager
+	applyServerOTA    func(ctx context.Context, serverDir string, entryPath string, version string) error
+	otaApplyMu        sync.Mutex
+	pendingOTA        *pendingDesktopOTA
+	devURL            string
+	gatewayHTTPURL    string
+	gatewayWSURL      string
+	appVersion        string
+	nonce             string
+	bootstrapToken    func() string
+	bearerToken       func(ctx context.Context) (string, error)
+	localSecret       string
+	nativeUI          NativeShellHooks
+	openExternalFunc  func(url string) error
+	httpClient        *http.Client
+	gatewayHandler    http.Handler
+	gatewayProxy      *httputil.ReverseProxy
+	devProxy          *httputil.ReverseProxy
+	updater           *updater.Manager
+	updaterOwned      bool
+	updaterCtx        context.Context
+	updaterCancel     context.CancelFunc
+	closeOnce         sync.Once
+	droppedMu         sync.Mutex
+	droppedBatches    map[string]droppedFileBatch
+	authCallbackMu    sync.Mutex
+	authCallbacks     map[string]*providerAuthCallbackSession
+	sshManager        *sshTunnelManager
 }
 
 // NewAssetHandler constructs an AssetHandler from options.
@@ -743,6 +744,9 @@ func (h *AssetHandler) finishOTACheck(ctx context.Context) (bool, string, error)
 	}
 	if res.ServerApplied && h.applyServerOTA != nil {
 		h.pendingOTA = &pendingDesktopOTA{version: res.Version, webDir: res.WebDir, serverDir: res.ServerDir, serverEntry: res.ServerEntry}
+		h.mu.Lock()
+		h.pendingOTAVersion = res.Version
+		h.mu.Unlock()
 		if err := h.applyPendingLocked(ctx, false); err != nil {
 			return false, res.Version, err
 		}
@@ -772,6 +776,9 @@ func (h *AssetHandler) applyPendingLocked(ctx context.Context, force bool) error
 		return errors.New("cannot activate web OTA")
 	}
 	h.pendingOTA = nil
+	h.mu.Lock()
+	h.pendingOTAVersion = ""
+	h.mu.Unlock()
 	return nil
 }
 

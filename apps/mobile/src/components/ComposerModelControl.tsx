@@ -64,7 +64,7 @@ export function ComposerModelControl(props: {
       : accountDisplay.accountLabel
     : null;
   const accountBadge = accountDisplay ? (
-    <View className="max-w-[136px] shrink flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5">
+    <View className="max-w-[96px] shrink flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5">
       {accountDisplay.mode === "auto" ? (
         <>
           <SymbolView
@@ -76,18 +76,16 @@ export function ComposerModelControl(props: {
           <Text className="shrink-0 text-2xs font-t3-medium text-foreground" numberOfLines={1}>
             {autoLabel}
           </Text>
-          <Text className="shrink-0 text-2xs text-foreground-muted" numberOfLines={1}>
-            ·
-          </Text>
         </>
-      ) : null}
-      <Text
-        className="min-w-0 shrink text-2xs text-foreground-muted"
-        numberOfLines={1}
-        ellipsizeMode="tail"
-      >
-        {accountDisplay.accountLabel}
-      </Text>
+      ) : (
+        <Text
+          className="min-w-0 shrink text-2xs text-foreground-muted"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {accountDisplay.accountLabel}
+        </Text>
+      )}
     </View>
   ) : null;
   const detailText = providerNameLabel

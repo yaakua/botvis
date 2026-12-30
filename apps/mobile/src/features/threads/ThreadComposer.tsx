@@ -197,6 +197,7 @@ export interface ThreadComposerProps {
     stillSendable?: () => boolean,
   ) => Promise<MessageId | null>;
   readonly onShowUsageLimits: (report: UsageLimitsReport | null) => void;
+  readonly onOpenMentionPicker?: (() => void) | undefined;
   readonly canSwitchProvider: boolean;
   readonly onHeightChange?: (height: number) => void;
   readonly onEditorFocusChange?: (focused: boolean) => void;
@@ -538,24 +539,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     providers: props.serverConfig?.providers,
     settings: props.serverConfig?.settings,
   });
-  const footerAccountLabel = (() => {
-    if (!selectedProviderStatus) return null;
-    if (composerAccountDisplay !== null && compactEditor.isExpanded) {
-      return null;
-    }
-    if (composerAccountDisplay !== null) {
-      return composerAccountDisplay.accountLabel;
-    }
-    const explicit =
-      selectedProviderStatus.auth.email?.trim() ||
-      resolveProviderInstanceDisplayName(selectedProviderStatus) ||
-      selectedProviderStatus.auth.label?.trim();
-    if (explicit) return explicit;
-    if (String(selectedProviderStatus.instanceId) !== String(selectedProviderStatus.driver)) {
-      return String(selectedProviderStatus.instanceId);
-    }
-    return null;
-  })();
   const footerNow = useNowMinuteMs();
   const footerQuotaNow = (() => {
     const checkedAtMs = Date.parse(selectedProviderStatus?.usageLimits?.checkedAt ?? "");
@@ -619,11 +602,19 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         : "text-foreground-muted"
     : "text-foreground-muted";
   const showSlashCommandTriggerPill = !isSubmissionLocked && composerMenu.allSlashItems.length > 0;
-  const showsFooterMeta =
-    footerProjectTitle !== null ||
-    footerAccountLabel !== null ||
-    footerQuota !== null ||
-    showSlashCommandTriggerPill;
+  const footerQuotaIsLow =
+    footerQuota !== null && (footerQuota.exhausted || footerQuota.remainingPercent <= 20);
+  const quotaMenuSummaryLabel = footerQuota
+    ? footerQuota.exhausted
+      ? tBotvis("Usage limit reached", "额度已用尽")
+      : tBotvis("Usage · {pct}% left", "用量额度 · 可用 {pct}%").replace(
+          "{pct}",
+          String(footerQuota.remainingPercent),
+        )
+    : null;
+  // Keep the bottom chrome clean like Grok: only show a compact footer strip when quota is low
+  // or a non-Bot project title needs attribution; / commands & healthy quota live in the + menu.
+  const showsFooterMeta = footerProjectTitle !== null || footerQuotaIsLow;
   const selectedProviderDisplayLabel = selectedProviderStatus
     ? (resolveProviderInstanceDisplayName(selectedProviderStatus) ?? null)
     : null;
@@ -1090,6 +1081,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 supportsFiles={props.serverConfig !== null}
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
+                onOpenMentionPicker={props.onOpenMentionPicker}
+                onOpenSlashCommands={
+                  showSlashCommandTriggerPill ? openStandaloneSlashSheet : undefined
+                }
+                quotaSummaryLabel={usageLimitsOffered ? quotaMenuSummaryLabel : null}
+                onOpenUsageLimits={usageLimitsOffered ? openUsageLimits : undefined}
               />
               <Animated.View
                 className="min-w-0 flex-1"
@@ -1400,51 +1397,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               <View className="flex-1" />
             )}
             <View className="min-w-0 shrink flex-row items-center gap-2">
-              {showSlashCommandTriggerPill ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={tBotvis(
-                    "Open slash commands and skills",
-                    "打开斜杠命令与技能",
-                  )}
-                  hitSlop={6}
-                  onPress={openStandaloneSlashSheet}
-                  className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5 active:opacity-70"
-                >
-                  <SymbolView
-                    name="terminal"
-                    size={11}
-                    tintColorClassName="accent-icon-muted"
-                    type="monochrome"
-                  />
-                  <Text className="text-2xs font-t3-medium text-foreground-muted">
-                    {tBotvis("/ Commands", "/ 命令")}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {footerAccountLabel ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={footerAccountLabel}
-                  hitSlop={6}
-                  onPress={openSettings}
-                  className="min-w-0 shrink flex-row items-center gap-1 active:opacity-70"
-                >
-                  <SymbolView
-                    name="person.crop.circle"
-                    size={13}
-                    tintColorClassName="accent-icon-muted"
-                    type="monochrome"
-                  />
-                  <Text
-                    className="max-w-[96px] shrink text-2xs text-foreground-muted"
-                    numberOfLines={1}
-                  >
-                    {footerAccountLabel}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {footerQuota ? (
+              {footerQuotaIsLow && footerQuota ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={

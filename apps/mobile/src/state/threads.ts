@@ -1,5 +1,6 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
+import { useEffect } from "react";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -78,6 +79,31 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
 
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
 const OPENING_THREAD_HOLD_MS = 3_000;
+// Keep the most recently viewed threads mounted in memory (bounded by MOBILE_OPEN_THREAD_WINDOW
+// + BACKGROUND_OPEN_THREAD_WINDOW) so switching back between recent Bots renders on frame 1 (0ms)
+// with zero SQLite/host skeleton flash.
+const WARM_RECENT_THREADS_LIMIT = 6;
+
+const warmRecentThreads = new Map<string, () => void>();
+
+function retainWarmEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId): void {
+  const key = scopedThreadKey(environmentId, threadId);
+  const existing = warmRecentThreads.get(key);
+  if (existing !== undefined) {
+    // Refresh LRU order.
+    warmRecentThreads.delete(key);
+    warmRecentThreads.set(key, existing);
+    return;
+  }
+  const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
+  warmRecentThreads.set(key, release);
+  while (warmRecentThreads.size > WARM_RECENT_THREADS_LIMIT) {
+    const oldest = warmRecentThreads.entries().next().value as [string, () => void] | undefined;
+    if (!oldest) break;
+    warmRecentThreads.delete(oldest[0]);
+    oldest[1]();
+  }
+}
 
 let activeOpeningHold: {
   readonly key: string;
@@ -146,6 +172,12 @@ export function useEnvironmentThread(
   environmentId: EnvironmentId | null,
   threadId: ThreadId | null,
 ): EnvironmentThreadState {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain recently viewed threads in a bounded 6-entry LRU so switching back renders immediately from memory
+  useEffect(() => {
+    if (environmentId === null || threadId === null) return;
+    retainWarmEnvironmentThread(environmentId, threadId);
+  }, [environmentId, threadId]);
+
   const result = useAtomValue(
     environmentId !== null && threadId !== null
       ? environmentThreads.stateAtom(environmentId, threadId)

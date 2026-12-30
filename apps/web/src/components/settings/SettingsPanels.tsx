@@ -32,7 +32,16 @@ import {
   managedUpdatesDenial,
   managedUpdatesMessage,
 } from "@t3tools/client-runtime/contract-labels";
+import {
+  formatHostPlatformLabel,
+  formatHostVersionLabel,
+} from "@t3tools/client-runtime/host-update";
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import {
+  describeRemoteHostUpdateStatus,
+  RemoteHostUpdateControls,
+  useRemoteHostUpdate,
+} from "./RemoteHostUpdatePanel";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
@@ -221,8 +230,33 @@ function AboutRemoteHostRow({
     desktopAppUpdate;
   const versionCompare = compareNormalizedVersions(serverVersion, localClientVersion);
   const isRemoteNewer = versionCompare !== null && versionCompare > 0;
+  const hostUpdate = useRemoteHostUpdate(
+    environment.environmentId,
+    environment.label,
+    isConnected && !isUnsupported,
+  );
+  const hasNativeHostUpdater = hostUpdate.support === "supported" && hostUpdate.host !== null;
+  const displayVersion = hasNativeHostUpdater
+    ? normalizeVersionString(hostUpdate.host.state.currentVersion)
+    : serverVersion;
+  const hostPlatformLabel = hasNativeHostUpdater
+    ? formatHostPlatformLabel(hostUpdate.host.platform, hostUpdate.host.arch)
+    : "";
+  const hostOtaLabel =
+    hasNativeHostUpdater &&
+    hostUpdate.host.state.webOtaVersion &&
+    hostUpdate.host.state.webOtaVersion !== hostUpdate.host.state.currentVersion
+      ? formatHostVersionLabel(hostUpdate.host.state.webOtaVersion)
+      : null;
+  const activeProgressPercent = hasNativeHostUpdater
+    ? hostUpdate.host.state.installing
+      ? hostUpdate.host.state.installPercent
+      : hostUpdate.host.state.status === "downloading"
+        ? hostUpdate.host.state.downloadPercent
+        : null
+    : null;
 
-  const description = isUpdating
+  const fallbackDescription = isUpdating
     ? gt("Updating remote host…")
     : isUnsupported
       ? gt("This remote host needs an update before it can reconnect.")
@@ -242,6 +276,11 @@ function AboutRemoteHostRow({
             ? gt("Remote host is running a newer version than this client.")
             : gt("Connected remote host version matches this client.");
 
+  const descriptionText =
+    hasNativeHostUpdater || hostUpdate.awaitingReconnect
+      ? describeRemoteHostUpdateStatus(hostUpdate, isConnected, gt)
+      : fallbackDescription;
+
   return (
     <SettingsRow
       title={
@@ -255,12 +294,35 @@ function AboutRemoteHostRow({
               <T>Active</T>
             </span>
           ) : null}
-          {serverVersion ? (
-            <code className="text-2xs font-medium text-muted-foreground">v{serverVersion}</code>
+          {displayVersion ? (
+            <code className="text-2xs font-medium text-muted-foreground">v{displayVersion}</code>
+          ) : null}
+          {hostPlatformLabel ? (
+            <span className="text-2xs text-muted-foreground">{hostPlatformLabel}</span>
+          ) : null}
+          {hostOtaLabel ? (
+            <code className="rounded bg-muted px-1 py-0.5 text-2xs text-muted-foreground">
+              {gt("OTA {version}", { version: hostOtaLabel })}
+            </code>
           ) : null}
         </span>
       }
-      description={description}
+      description={
+        <span className="flex flex-col gap-1.5">
+          <span>{descriptionText}</span>
+          {activeProgressPercent !== null ? (
+            <span className="block h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-muted">
+              <span
+                className="block h-full bg-primary transition-all duration-200"
+                style={{
+                  width: `${Math.max(2, Math.min(100, Math.round(activeProgressPercent)))}%`,
+                }}
+              />
+            </span>
+          ) : null}
+          {hostUpdate.error ? <span className="text-destructive">{hostUpdate.error}</span> : null}
+        </span>
+      }
       control={
         !isUpdating && isUnsupported && environment.entry.serverUpdateRequired === true ? (
           <OutdatedServerUpdateAction
@@ -270,6 +332,8 @@ function AboutRemoteHostRow({
             targetVersion={APP_VERSION}
             label={gt("Update remote host")}
           />
+        ) : hasNativeHostUpdater ? (
+          <RemoteHostUpdateControls controller={hostUpdate} connected={isConnected} />
         ) : !isUpdating && canSelfUpdate && versionMismatch ? (
           <ServerUpdateAction
             environmentId={environment.environmentId}

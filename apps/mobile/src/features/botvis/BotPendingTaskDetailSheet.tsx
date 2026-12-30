@@ -436,6 +436,8 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
     void Haptics.selectionAsync();
     const trimmedNote = proposalNote.trim();
     const note = trimmedNote.length > 0 ? trimmedNote : undefined;
+    const closesAfterResolve = decision === "acknowledge" || decision === "dismiss";
+    let resolvedOk = false;
     try {
       const res = await botvisMobileApi.resolveInboxProposal(environmentId, activeTaskId, {
         decision,
@@ -452,7 +454,10 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
       setProposalNote("");
       setProposalNoteOpen(false);
       onMutated();
-      await fetchDetail(activeTaskId);
+      resolvedOk = true;
+      if (!closesAfterResolve) {
+        await fetchDetail(activeTaskId);
+      }
     } catch (error) {
       Dialog.alert(
         t("Action failed", "处理提案失败"),
@@ -460,6 +465,9 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
       );
     }
     setBusyKey(null);
+    if (resolvedOk && closesAfterResolve) {
+      onClose();
+    }
   };
 
   const handleRetryTask = async () => {
@@ -531,6 +539,16 @@ function BotPendingTaskDetailSheetBody(props: BotPendingTaskDetailSheetBodyProps
           edges={Platform.OS === "ios" ? ["bottom"] : ["top", "bottom"]}
           style={{ flex: 1 }}
         >
+          {Platform.OS === "ios" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Close details", "关闭详情")}
+              onPress={onClose}
+              className="items-center pt-2 pb-0.5"
+            >
+              <View className="h-1 w-9 rounded-full bg-border" />
+            </Pressable>
+          ) : null}
           <SheetHeader
             presentation="inline"
             title={sheetTitle}

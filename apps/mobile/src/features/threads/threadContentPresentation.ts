@@ -67,7 +67,7 @@ export function projectThreadContentPresentation(input: {
   };
 }
 
-export const THREAD_FEED_LOADING_SHOW_DELAY_MS = 150;
+export const THREAD_FEED_LOADING_SHOW_DELAY_MS = 250;
 
 export type ThreadFeedLoadingDelayState = {
   readonly key: string;

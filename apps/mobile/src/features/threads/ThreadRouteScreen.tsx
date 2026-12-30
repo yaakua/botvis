@@ -145,11 +145,11 @@ import { botvisMobileApi } from "../botvis/api";
 import { BotvisMobileBotAvatar } from "../botvis/BotvisMobileBotAvatar";
 import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { resolveActiveBotForThread } from "../botvis/botConversations.logic";
-import { BotPendingActionsBanner } from "../botvis/BotPendingActionsBanner";
 import {
   BotPendingTaskDetailSheet,
   type BotPendingDetailTarget,
 } from "../botvis/BotPendingTaskDetailSheet";
+import { PendingInboxTriageSheet } from "../botvis/PendingInboxTriageSheet";
 import type { BotPendingTaskSessionTarget } from "../botvis/botPendingActions.logic";
 import { BotProjectActionSheet } from "../botvis/BotProjectActionSheet";
 import { formatMcpFormSubmissionForChat } from "@t3tools/client-runtime/bot-form-card";
@@ -681,6 +681,7 @@ function ThreadRouteContent(
   } = useThreadSelection();
   useRememberThreadProject(selectedThreadProject);
   const [botConversationsVisible, setBotConversationsVisible] = useState(false);
+  const [botTriageVisible, setBotTriageVisible] = useState(false);
   const [botConversationsFastClose, setBotConversationsFastClose] = useState(false);
   const [botDrawerInitialScope, setBotDrawerInitialScope] = useState<"global" | "current">(
     "current",
@@ -2192,54 +2193,40 @@ function ThreadRouteContent(
             ) : undefined
           }
           botPendingActions={
-            <>
-              <BotThreadPendingBanner
-                proactiveItems={
-                  isBotThread && activeBot && botvisThreadContext.context?.bot?.id === activeBot.id
-                    ? botvisThreadContext.context.proactiveItems
-                    : undefined
-                }
-                onNewChat={creatingNewBotConversation ? undefined : handleCreateNewBotConversation}
-                pendingProjectActions={threadPendingSummary.pendingProjectActions}
-                pendingMemoryProposals={threadPendingSummary.pendingMemoryProposals}
-                busyKey={threadContextBusyKey}
-                canOperateThread={canOperateThread}
-                onOpenProjectAction={(item: PendingThreadProjectAction) => {
-                  if (!activeThreadIdString) return;
-                  setActiveProjectActionSheet({
-                    threadId: activeThreadIdString,
-                    messageId: item.messageId,
-                    proposal: item.proposal,
-                  });
-                }}
-                onCancelProjectAction={(item: PendingThreadProjectAction) => {
-                  void handleResolveProjectAction(item.messageId, "cancel");
-                }}
-                onResolveMemoryProposal={(proposal, decision) => {
-                  void handleResolveMemoryProposal(proposal, decision);
-                }}
-              />
-              {isBotThread &&
-              threadReadyForBackgroundWorkspaceRefresh &&
-              activeBot &&
-              (activeBot.needsAction > 0 || activeBot.approvals > 0) ? (
-                <BotPendingActionsBanner
-                  key={activeBot.id}
-                  environmentId={selectedThread.environmentId}
-                  botId={activeBot.id}
-                  currentConversationId={botConversationId}
-                  expectedNeedsActionCount={activeBot.needsAction}
-                  expectedApprovalsCount={activeBot.approvals}
-                  canOperateThread={canOperateThread}
-                  onOpenSession={(target) => {
-                    void handleOpenPendingTaskSession(target);
-                  }}
-                  onMutated={() => {
-                    void botWorkspace.silentRefresh();
-                  }}
-                />
-              ) : null}
-            </>
+            <BotThreadPendingBanner
+              proactiveItems={
+                isBotThread && activeBot && botvisThreadContext.context?.bot?.id === activeBot.id
+                  ? botvisThreadContext.context.proactiveItems
+                  : undefined
+              }
+              onNewChat={creatingNewBotConversation ? undefined : handleCreateNewBotConversation}
+              pendingInboxCount={
+                isBotThread && activeBot
+                  ? Math.max(0, activeBot.needsAction) + Math.max(0, activeBot.approvals)
+                  : 0
+              }
+              onOpenPendingInbox={
+                isBotThread && activeBot ? () => setBotTriageVisible(true) : undefined
+              }
+              pendingProjectActions={threadPendingSummary.pendingProjectActions}
+              pendingMemoryProposals={threadPendingSummary.pendingMemoryProposals}
+              busyKey={threadContextBusyKey}
+              canOperateThread={canOperateThread}
+              onOpenProjectAction={(item: PendingThreadProjectAction) => {
+                if (!activeThreadIdString) return;
+                setActiveProjectActionSheet({
+                  threadId: activeThreadIdString,
+                  messageId: item.messageId,
+                  proposal: item.proposal,
+                });
+              }}
+              onCancelProjectAction={(item: PendingThreadProjectAction) => {
+                void handleResolveProjectAction(item.messageId, "cancel");
+              }}
+              onResolveMemoryProposal={(proposal, decision) => {
+                void handleResolveMemoryProposal(proposal, decision);
+              }}
+            />
           }
           onSendCommand={composer.onSendCommand}
           onReconnectEnvironment={handleReconnectEnvironment}
@@ -2347,6 +2334,24 @@ function ThreadRouteContent(
               void handleResolveProjectAction(visibleProjectActionSheet.messageId, "cancel");
             }}
           />
+          {isBotThread && activeBot ? (
+            <PendingInboxTriageSheet
+              visible={botTriageVisible}
+              environmentId={selectedThread.environmentId}
+              botId={activeBot.id}
+              currentConversationId={botConversationId}
+              canOperate={canOperateThread}
+              onClose={() => setBotTriageVisible(false)}
+              onOpenSession={(target) => {
+                setBotTriageVisible(false);
+                void handleOpenPendingTaskSession(target);
+              }}
+              onMutated={() => {
+                bumpBotvisMobileRefresh();
+                void Promise.all([botvisThreadContext.refresh(), botWorkspace.silentRefresh()]);
+              }}
+            />
+          ) : null}
           <BotPendingTaskDetailSheet
             visible={visibleInlineTaskDetailTarget !== null}
             environmentId={selectedThread.environmentId}

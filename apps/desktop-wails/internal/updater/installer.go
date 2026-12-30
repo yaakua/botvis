@@ -23,6 +23,64 @@ const utf8BOM = "\xef\xbb\xbf"
 // to opening the downloaded installer with the OS default handler.
 var errFallbackToOpener = errors.New("fallback to OS installer opener")
 
+// CanSelfInstall reports whether this running host supports unattended in-place desktop shell
+// replacement and automatic relaunch. When false, the second value is a machine-readable reason
+// ("disabled", "not-app-bundle", "dev-build", "not-appimage", "protected-install-dir", "unsupported-platform").
+func (m *Manager) CanSelfInstall() (bool, string) {
+	if m == nil || !m.enabled {
+		return false, "disabled"
+	}
+	if m.customSelfInstall {
+		return true, ""
+	}
+	switch m.platform {
+	case "darwin":
+		execPath, err := m.executablePath()
+		if err != nil {
+			return false, "not-app-bundle"
+		}
+		if resolved, evalErr := filepath.EvalSymlinks(execPath); evalErr == nil {
+			execPath = resolved
+		}
+		targetApp, ok := resolveDarwinAppBundle(execPath)
+		if !ok {
+			return false, "not-app-bundle"
+		}
+		if !isDirWritable(filepath.Dir(targetApp)) {
+			return false, "protected-install-dir"
+		}
+		return true, ""
+	case "windows":
+		execPath, err := m.executablePath()
+		if err != nil || strings.TrimSpace(execPath) == "" {
+			return false, "dev-build"
+		}
+		absExecPath, err := filepath.Abs(execPath)
+		if err != nil {
+			return false, "dev-build"
+		}
+		installDir := filepath.Dir(absExecPath)
+		if filepath.Dir(installDir) == installDir || isGoBuildTempDir(installDir) {
+			return false, "dev-build"
+		}
+		if !isDirWritable(installDir) {
+			return false, "protected-install-dir"
+		}
+		return true, ""
+	case "linux":
+		appImagePath := strings.TrimSpace(os.Getenv("APPIMAGE"))
+		if appImagePath == "" {
+			return false, "not-appimage"
+		}
+		if !isDirWritable(filepath.Dir(appImagePath)) {
+			return false, "protected-install-dir"
+		}
+		return true, ""
+	default:
+		return false, "unsupported-platform"
+	}
+}
+
 func (m *Manager) defaultSelfInstall(ctx context.Context, filePath string) error {
 	switch runtime.GOOS {
 	case "darwin":

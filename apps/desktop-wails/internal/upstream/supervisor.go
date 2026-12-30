@@ -863,7 +863,7 @@ func (s *Supervisor) ValidateAccessToken(ctx context.Context, token string) ([]s
 	s.tokenMu.Lock()
 	if s.cachedBearerToken != "" && token == s.cachedBearerToken && now.Before(s.cachedBearerExp) {
 		s.tokenMu.Unlock()
-		return []string{"access:write", "orchestration:operate", "orchestration:read"}, true
+		return []string{"access:write", "environment:maintain", "orchestration:operate", "orchestration:read"}, true
 	}
 	if entry, ok := s.validatedCache[cacheKey]; ok && now.Before(entry.expiresAt) {
 		scopes := append([]string(nil), entry.scopes...)
@@ -878,6 +878,77 @@ func (s *Supervisor) ValidateAccessToken(ctx context.Context, token string) ([]s
 		return nil, false
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+
+	var sess struct {
+		Authenticated bool     `json:"authenticated"`
+		Scopes        []string `json:"scopes"`
+		Permissions   []string `json:"permissions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&sess); err != nil || !sess.Authenticated {
+		return nil, false
+	}
+
+	granted := sess.Permissions
+	if len(granted) == 0 {
+		granted = sess.Scopes
+	}
+	if len(granted) == 0 {
+		return nil, false
+	}
+
+	s.tokenMu.Lock()
+	s.validatedCache[cacheKey] = cachedUpstreamSession{
+		scopes:    append([]string(nil), granted...),
+		expiresAt: now.Add(5 * time.Second),
+	}
+	s.tokenMu.Unlock()
+	return granted, true
+}
+
+// ValidateCookieHeader verifies an upstream browser session cookie via /api/auth/session
+// and returns its granted scopes.
+func (s *Supervisor) ValidateCookieHeader(ctx context.Context, cookieHeader string) ([]string, bool) {
+	cookieHeader = strings.TrimSpace(cookieHeader)
+	if cookieHeader == "" || !strings.Contains(cookieHeader, "t3_session") {
+		return nil, false
+	}
+
+	s.mu.RLock()
+	ready := s.status.Ready
+	baseURL := s.baseURL
+	s.mu.RUnlock()
+	if !ready || baseURL == nil {
+		return nil, false
+	}
+
+	now := time.Now().UTC()
+	cacheKey := "cookie:" + auth.HashTokenSHA256(cookieHeader)
+
+	s.tokenMu.Lock()
+	if entry, ok := s.validatedCache[cacheKey]; ok && now.Before(entry.expiresAt) {
+		scopes := append([]string(nil), entry.scopes...)
+		s.tokenMu.Unlock()
+		return scopes, true
+	}
+	s.tokenMu.Unlock()
+
+	endpoint := baseURL.ResolveReference(&url.URL{Path: "/api/auth/session"})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Cookie", cookieHeader)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := s.httpClient.Do(req)

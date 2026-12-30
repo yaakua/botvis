@@ -27,6 +27,7 @@ type Principal struct {
 	Subject            string   `json:"subject"`
 	Method             string   `json:"method"`
 	Scopes             []string `json:"scopes"`
+	UpstreamScopes     []string `json:"upstreamScopes,omitempty"`
 	ClientLabel        *string  `json:"clientLabel,omitempty"`
 	DeviceType         string   `json:"deviceType,omitempty"`
 	ProofKeyThumbprint *string  `json:"proofKeyThumbprint,omitempty"`
@@ -43,6 +44,32 @@ func (p *Principal) HasScope(scope string) bool {
 		}
 	}
 	return false
+}
+
+// HasUpstreamScope reports whether p holds the requested upstream Node permission scope.
+func (p *Principal) HasUpstreamScope(scope string) bool {
+	if p == nil {
+		return false
+	}
+	for _, s := range p.UpstreamScopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// CanMaintainHost reports whether p is authorized to check, download, or install host updates.
+func (p *Principal) CanMaintainHost() bool {
+	if p == nil || !p.CanControl() {
+		return false
+	}
+	if len(p.UpstreamScopes) > 0 {
+		return p.HasUpstreamScope("environment:maintain") ||
+			p.HasUpstreamScope("access:write") ||
+			p.HasUpstreamScope("relay:configure")
+	}
+	return true
 }
 
 // IsAdmin reports whether p holds desktop:admin.
@@ -132,6 +159,16 @@ func (s *Service) authenticateRequest(r *http.Request) (*Principal, error) {
 	// 4. Browser session cookie.
 	if cookie, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
 		return s.authenticateToken(r.Context(), cookie.Value)
+	}
+	if strings.TrimSpace(r.Header.Get("Cookie")) != "" {
+		s.mu.RLock()
+		reqValidator := s.externalRequestValidator
+		s.mu.RUnlock()
+		if reqValidator != nil {
+			if p, ok := reqValidator(r.Context(), r); ok && p != nil {
+				return p, nil
+			}
+		}
 	}
 
 	// 5. Query param token for EventSource/WebSocket/media clients that cannot set custom headers.

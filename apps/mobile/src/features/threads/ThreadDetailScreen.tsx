@@ -473,6 +473,7 @@ function ThreadDetailBody(
   // Keep the last input owner through keyboard dismissal, so closing sidebar
   // search cannot briefly lift the composer into the keyboard's closing frame.
   const [composerOwnsKeyboard, setComposerOwnsKeyboard] = useState(false);
+  const [mentionPickerSignal, setMentionPickerSignal] = useState(0);
   if (sidebarSearchActive && composerOwnsKeyboard) setComposerOwnsKeyboard(false);
   const navigation = useNavigation();
   const openLinkedThread = useOpenLinkedThread();
@@ -2062,14 +2063,8 @@ function ThreadDetailBody(
                   <>
                     {!props.draftMode && !isProviderSubagent && props.composerDraftKey !== null ? (
                       <View className={Platform.OS === "android" ? "w-full bg-screen" : "w-full"}>
-                        {Platform.OS !== "android" ? (
-                          <View
-                            className="absolute inset-0 bg-linear-to-b from-screen/0 via-screen/70 to-screen/90"
-                            pointerEvents="none"
-                          />
-                        ) : null}
                         <View
-                          className="self-center pt-1.5 pb-1"
+                          className="self-center"
                           style={{ width: "100%", maxWidth: contentMaxWidth }}
                         >
                           <MultiProjectComposerBar
@@ -2082,6 +2077,7 @@ function ThreadDetailBody(
                             disabled={!props.canOperateThread || props.isSavingQueuedEdit}
                             preselectProjects={props.botPreselectProjects}
                             mentionPicker={props.botMentionPicker}
+                            openPickerSignal={mentionPickerSignal}
                             onInsertPrompt={props.onChangeDraftMessage}
                           />
                         </View>
@@ -2169,6 +2165,11 @@ function ThreadDetailBody(
                       onResumeQueue={props.onResumeQueue}
                       onSendMessage={handleSendMessage}
                       onShowUsageLimits={showUsageLimits}
+                      onOpenMentionPicker={
+                        !props.draftMode && !isProviderSubagent && props.composerDraftKey !== null
+                          ? () => setMentionPickerSignal((n) => n + 1)
+                          : undefined
+                      }
                       canSwitchProvider={props.canSwitchThreadProvider}
                       onHeightChange={handleComposerHeightChange}
                       onEditorFocusChange={handleOwnedInputFocusChange}

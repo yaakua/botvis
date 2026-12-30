@@ -67,10 +67,11 @@ type Server struct {
 	streamCtx   context.Context
 	stopStreams context.CancelFunc
 
-	mu         sync.Mutex
-	httpServer *http.Server
-	listener   net.Listener
-	listenAddr string
+	mu          sync.Mutex
+	httpServer  *http.Server
+	listener    net.Listener
+	listenAddr  string
+	hostUpdater HostUpdater
 }
 
 // NewServer constructs a configured Botvis Gateway Server.
@@ -100,6 +101,7 @@ func NewServer(opts Options) *Server {
 	s.registerGovernanceRoutes(mux)
 	s.registerV02Routes(mux)
 	s.registerRemoteRoutes(mux)
+	s.registerHostUpdateRoutes(mux)
 	mux.HandleFunc("/", s.handleFallback)
 
 	var h http.Handler = mux
@@ -126,10 +128,31 @@ func NewServer(opts Options) *Server {
 				return nil, false
 			}
 			return &auth.Principal{
-				Subject:    "upstream-session",
-				Method:     "upstream-bearer-token",
-				Scopes:     mapped,
-				DeviceType: "desktop",
+				Subject:        "upstream-session",
+				Method:         "upstream-bearer-token",
+				Scopes:         mapped,
+				UpstreamScopes: scopes,
+				DeviceType:     "desktop",
+			}, true
+		})
+		s.auth.SetExternalRequestValidator(func(ctx context.Context, r *http.Request) (*auth.Principal, bool) {
+			if !up.IsReady() {
+				return nil, false
+			}
+			scopes, ok := up.ValidateCookieHeader(ctx, r.Header.Get("Cookie"))
+			if !ok {
+				return nil, false
+			}
+			mapped := mapUpstreamScopes(scopes)
+			if len(mapped) == 0 {
+				return nil, false
+			}
+			return &auth.Principal{
+				Subject:        "upstream-cookie-session",
+				Method:         "upstream-session-cookie",
+				Scopes:         mapped,
+				UpstreamScopes: scopes,
+				DeviceType:     "browser",
 			}, true
 		})
 	}
@@ -149,7 +172,7 @@ func mapUpstreamScopes(upstreamScopes []string) []string {
 	if has["access:write"] || has["relay:configure"] {
 		return []string{auth.ScopeDesktopAdmin}
 	}
-	if has["orchestration:operate"] {
+	if has["orchestration:operate"] || has["environment:maintain"] {
 		return []string{auth.ScopeMobileControl}
 	}
 	if has["orchestration:read"] {
@@ -161,6 +184,13 @@ func mapUpstreamScopes(upstreamScopes []string) []string {
 // Handler returns the composed root http.Handler (with CORS, Request-ID, Auth, and Routing).
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// SetHostUpdater attaches the desktop shell updater controller for remote host update APIs.
+func (s *Server) SetHostUpdater(u HostUpdater) {
+	s.mu.Lock()
+	s.hostUpdater = u
+	s.mu.Unlock()
 }
 
 // Start binds the configured TCP address and begins serving HTTP/SSE/WebSocket traffic asynchronously.

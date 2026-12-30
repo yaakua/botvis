@@ -4339,7 +4339,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures a populated feed never stays hidden at opacity 0 if LegendList.onReady or end-follow stalls
   useEffect(() => {
     if (!settling) return;
-    const timeoutMs = loadedListKey === feedThreadKey ? 250 : 500;
+    const timeoutMs = loadedListKey === feedThreadKey ? 120 : 280;
     const timer = setTimeout(() => setLandedListKey(feedThreadKey), timeoutMs);
     return () => clearTimeout(timer);
   }, [settling, loadedListKey, feedThreadKey]);
@@ -4969,6 +4969,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             }}
           />
         </View>
+        {!showLoadingOverlay &&
+        props.contentPresentation.kind === "ready" &&
+        props.loadingDiagnostic?.category === "data" ? (
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              top: topContentInset,
+              left: contentLeftInset,
+              right: contentRightInset,
+              height: 2,
+            }}
+            className="bg-primary/55"
+          />
+        ) : null}
         {showLoadingOverlay ? (
           <View
             pointerEvents="none"

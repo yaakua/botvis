@@ -1,15 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import {
+  formatHostVersionLabel,
+  type RemoteHostUpdateState,
+} from "@t3tools/client-runtime/host-update";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as Application from "expo-application";
 import { useGT, useLocale } from "gt-react-native";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { BrandMark } from "../../components/BrandMark";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListRow } from "../../components/ui/ListRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { Progress } from "../../components/ui/Progress";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -37,6 +42,7 @@ import { useNativeAppUpdate } from "../updates/useNativeAppUpdate";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { fetchRemoteHostUpdateState } from "./remoteHostUpdateApi";
 
 export function SettingsAboutRouteScreen() {
   const gt = useGT();
@@ -197,29 +203,91 @@ function UpdatesSection() {
   );
 }
 
+function describeAboutRemoteHostStatus(
+  hostUpdate: RemoteHostUpdateState | null,
+  gt: ReturnType<typeof useGT>,
+): string | undefined {
+  if (!hostUpdate) return undefined;
+  if (hostUpdate.pendingOtaVersion || hostUpdate.state.ota?.phase === "waiting") {
+    return gt("Lightweight OTA ready · Tap to update host");
+  }
+  if (hostUpdate.state.status === "downloaded" && hostUpdate.state.downloadedVersion) {
+    return gt("Update {version} downloaded · Tap to install", {
+      version: formatHostVersionLabel(hostUpdate.state.downloadedVersion),
+    });
+  }
+  if (hostUpdate.state.status === "available" && hostUpdate.state.availableVersion) {
+    return gt("Update {version} available · Tap to manage", {
+      version: formatHostVersionLabel(hostUpdate.state.availableVersion),
+    });
+  }
+  if (hostUpdate.state.status === "downloading") {
+    return gt("Downloading update on host…");
+  }
+  if (hostUpdate.state.installing) {
+    return gt("Installing update on host…");
+  }
+  return gt("Tap to check or update host client");
+}
+
 function RemoteHostVersionSection() {
   const gt = useGT();
   const navigation = useNavigation();
   const primaryEnv = usePrimaryBotvisEnvironment();
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(primaryEnv.environmentId));
+  const [loadedHostUpdate, setLoadedHostUpdate] = useState<{
+    readonly environmentId: string;
+    readonly state: RemoteHostUpdateState;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads remote host update badge from external host gateway while connected
+  useEffect(() => {
+    const envId = primaryEnv.environmentId;
+    if (!envId || !primaryEnv.isConnected) return;
+    let cancelled = false;
+    void fetchRemoteHostUpdateState(envId)
+      .then((res) => {
+        if (!cancelled) {
+          setLoadedHostUpdate(res.supported ? { environmentId: envId, state: res.host } : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedHostUpdate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryEnv.environmentId, primaryEnv.isConnected]);
+
   if (!primaryEnv.environmentId) return null;
 
+  const hostUpdate =
+    primaryEnv.isConnected && loadedHostUpdate?.environmentId === primaryEnv.environmentId
+      ? loadedHostUpdate.state
+      : null;
+
   const hostLabel = primaryEnv.label?.trim() || gt("Remote host");
-  const rawServerVersion = serverConfig?.environment.serverVersion?.trim() ?? "";
-  const versionValue = rawServerVersion
-    ? `v${rawServerVersion.replace(/^[vV]/u, "")}`
+  const rawVersion =
+    hostUpdate?.state.currentVersion?.trim() ||
+    serverConfig?.environment.serverVersion?.trim() ||
+    "";
+  const versionValue = rawVersion
+    ? formatHostVersionLabel(rawVersion)
     : primaryEnv.isConnected
       ? gt("Connected")
       : primaryEnv.isConnecting
         ? gt("Connecting…")
         : gt("Offline");
 
+  const statusDescription = describeAboutRemoteHostStatus(hostUpdate, gt);
+
   return (
     <SettingsSection title={gt("Remote host")}>
-      <SettingsRow
+      <ListRow
         icon="desktopcomputer"
         label={hostLabel}
-        value={versionValue}
+        description={statusDescription}
+        detail={versionValue}
         onPress={() => {
           if (primaryEnv.environmentId) {
             navigation.navigate("SettingsEnvironmentDetail", {

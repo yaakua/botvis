@@ -14,6 +14,7 @@ import {
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
+import { useEnvironments } from "../../state/environments";
 import { cancelOpeningEnvironmentThread } from "../../state/threads";
 import {
   threadTerminalMenu,
@@ -108,6 +109,11 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
 }) {
   const gt = useGT();
   const openSessions = use(OpenPhoneSessions);
+  const { environments } = useEnvironments();
+  const enabledEnvironmentCount = environments.filter((env) => env.entry.enabled).length;
+  const hideRoutinePhoneHostPill =
+    Boolean(openSessions) && props.connectionState === "connected" && enabledEnvironmentCount <= 1;
+  const effectiveEnvironmentLabel = hideRoutinePhoneHostPill ? null : props.environmentLabel;
   const history = props.onOpenBotConversations ?? props.onOpenProjectSessions;
   const m = useMessages();
   const navigateBack = useWorkspaceBackNavigation();
@@ -153,7 +159,7 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
 
   const menus: AppBarMenu[] = moreMenu ? [moreMenu] : [];
   const iosSubtitle = buildThreadHeaderIosSubtitle({
-    environmentLabel: props.environmentLabel,
+    environmentLabel: effectiveEnvironmentLabel,
     subtitle: props.subtitle,
   });
 
@@ -170,7 +176,7 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
           <ThreadHeaderTitleContent
             title={props.title}
             subtitle={props.subtitle}
-            environmentLabel={props.environmentLabel}
+            environmentLabel={effectiveEnvironmentLabel}
             connectionState={props.connectionState}
           />
         </Pressable>

@@ -266,6 +266,7 @@ type Manager struct {
 	openInstaller               func(filePath string) error
 	openExternal                func(targetURL string) error
 	selfInstall                 func(ctx context.Context, filePath string) error
+	customSelfInstall           bool
 	requestQuit                 func()
 	executablePath              func() (string, error)
 	launchDetached              func(cmd *exec.Cmd) error
@@ -495,10 +496,27 @@ func NewManager(opts Options) *Manager {
 	}
 	if opts.SelfInstallFunc != nil {
 		mgr.selfInstall = opts.SelfInstallFunc
+		mgr.customSelfInstall = true
 	} else {
 		mgr.selfInstall = mgr.defaultSelfInstall
 	}
 	return mgr
+}
+
+// Platform returns the normalized OS platform identifier ("darwin", "windows", "linux").
+func (m *Manager) Platform() string {
+	if m == nil {
+		return detectPlatform()
+	}
+	return m.platform
+}
+
+// Arch returns the normalized CPU architecture identifier ("arm64", "amd64", etc.).
+func (m *Manager) Arch() string {
+	if m == nil {
+		return detectArch()
+	}
+	return m.arch
 }
 
 // Start launches the automatic background check loop (initial delay + periodic working-hours interval + idle auto-install tick).
@@ -1052,24 +1070,24 @@ func (m *Manager) SetChannel(ctx context.Context, channel string) State {
 
 // DownloadUpdate downloads the available artifact into <stateDir>/updates/<version>/<safeFilename>,
 // streams download progress, verifies SHA-256 when provided, and atomically finalizes the file.
-func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
+func (m *Manager) prepareDownload(allowOpenExternal bool) (string, *Artifact, *ActionResult) {
 	if !m.enabled {
-		return ActionResult{Accepted: false, Completed: false, State: m.State()}
-	}
-	if ctx == nil {
-		ctx = context.Background()
+		res := ActionResult{Accepted: false, Completed: false, State: m.State()}
+		return "", nil, &res
 	}
 
 	m.mu.Lock()
 	if m.downloading {
 		snap := cloneState(m.state)
 		m.mu.Unlock()
-		return ActionResult{Accepted: false, Completed: false, State: snap}
+		res := ActionResult{Accepted: false, Completed: false, State: snap}
+		return "", nil, &res
 	}
 	if m.availableRelease == nil || strings.TrimSpace(m.availableRelease.LatestVersion) == "" {
 		snap := cloneState(m.state)
 		m.mu.Unlock()
-		return ActionResult{Accepted: false, Completed: false, State: snap}
+		res := ActionResult{Accepted: false, Completed: false, State: snap}
+		return "", nil, &res
 	}
 
 	rel := *m.availableRelease
@@ -1080,16 +1098,26 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	}
 	version := strings.TrimSpace(rel.LatestVersion)
 
+	if m.state.Status == "downloaded" && m.state.DownloadedVersion != nil && *m.state.DownloadedVersion == version && regularFileExists(m.downloadedPath) {
+		snap := cloneState(m.state)
+		m.mu.Unlock()
+		res := ActionResult{Accepted: true, Completed: true, State: snap}
+		return "", nil, &res
+	}
+
 	if artifact == nil || strings.TrimSpace(artifact.URL) == "" {
 		releaseURL := strings.TrimSpace(rel.ReleaseURL)
 		m.mu.Unlock()
-		if releaseURL != "" {
+		if allowOpenExternal && releaseURL != "" {
 			if err := m.openExternal(releaseURL); err != nil {
-				return m.failDownload(fmt.Sprintf("Failed to open release page: %v", err), true)
+				res := m.failDownload(fmt.Sprintf("Failed to open release page: %v", err), true)
+				return "", nil, &res
 			}
-			return ActionResult{Accepted: true, Completed: true, State: m.State()}
+			res := ActionResult{Accepted: true, Completed: true, State: m.State()}
+			return "", nil, &res
 		}
-		return m.failDownload("No downloadable update package is available for this platform.", false)
+		res := m.failDownload("No downloadable update package is available for this platform.", false)
+		return "", nil, &res
 	}
 
 	m.downloading = true
@@ -1112,7 +1140,13 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	m.mu.Unlock()
 
 	m.publish(startSnap)
+	return version, artifact, nil
+}
 
+func (m *Manager) finishDownload(ctx context.Context, version string, artifact *Artifact) ActionResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	defer func() {
 		m.mu.Lock()
 		m.downloading = false
@@ -1186,6 +1220,32 @@ func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
 	m.publish(snap)
 	m.wakeIdleLoop()
 	return ActionResult{Accepted: true, Completed: true, State: snap}
+}
+
+func (m *Manager) DownloadUpdate(ctx context.Context) ActionResult {
+	version, artifact, early := m.prepareDownload(true)
+	if early != nil {
+		return *early
+	}
+	return m.finishDownload(ctx, version, artifact)
+}
+
+// BeginDownload starts downloading the available release asynchronously on ctx and returns
+// immediately with the transitioning state so remote HTTP callers do not time out on large downloads.
+func (m *Manager) BeginDownload(ctx context.Context) ActionResult {
+	version, artifact, early := m.prepareDownload(false)
+	if early != nil {
+		// If already downloading, treat as accepted in-progress for remote callers.
+		if early.State.Status == "downloading" {
+			return ActionResult{Accepted: true, Completed: false, State: early.State}
+		}
+		return *early
+	}
+	snap := m.State()
+	go func() {
+		_ = m.finishDownload(ctx, version, artifact)
+	}()
+	return ActionResult{Accepted: true, Completed: false, State: snap}
 }
 
 func clearDownloadProgressDetails(s *State) {
@@ -1310,14 +1370,10 @@ func (m *Manager) failDownload(message string, canRetry bool) ActionResult {
 	return ActionResult{Accepted: true, Completed: false, State: snap}
 }
 
-// InstallUpdate verifies the downloaded update file and applies it in-place (with automatic restart),
-// falling back to launching the installer via the OS opener when in-place replacement is not applicable.
-func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) ActionResult {
+func (m *Manager) prepareInstall(expectedVersion string, allowFallbackOpener bool) (string, *ActionResult) {
 	if !m.enabled {
-		return ActionResult{Accepted: false, Completed: false, State: m.State()}
-	}
-	if ctx == nil {
-		ctx = context.Background()
+		res := ActionResult{Accepted: false, Completed: false, State: m.State()}
+		return "", &res
 	}
 
 	m.mu.Lock()
@@ -1329,25 +1385,38 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 		snap := cloneState(m.state)
 		m.mu.Unlock()
 		if exp := strings.TrimSpace(expectedVersion); exp != "" && downloadedVer != "" && exp != downloadedVer {
-			return ActionResult{Accepted: false, Completed: false, State: snap}
+			res := ActionResult{Accepted: false, Completed: false, State: snap}
+			return "", &res
 		}
-		return ActionResult{Accepted: true, Completed: false, State: snap}
+		res := ActionResult{Accepted: true, Completed: false, State: snap}
+		return "", &res
 	}
 	filePath := m.downloadedPath
 	if filePath == "" || downloadedVer == "" {
 		m.mu.Unlock()
-		return m.failInstall("No downloaded update is ready to install.", false)
+		res := m.failInstall("No downloaded update is ready to install.", false)
+		return "", &res
 	}
 	if exp := strings.TrimSpace(expectedVersion); exp != "" && exp != downloadedVer {
 		m.mu.Unlock()
-		return m.failInstall(
+		res := m.failInstall(
 			fmt.Sprintf("Downloaded update version (%s) does not match requested version (%s).", downloadedVer, exp),
 			false,
 		)
+		return "", &res
 	}
 	if !regularFileExists(filePath) {
 		m.mu.Unlock()
-		return m.failInstall("Downloaded update file is missing. Please download the update again.", true)
+		res := m.failInstall("Downloaded update file is missing. Please download the update again.", true)
+		return "", &res
+	}
+	if !allowFallbackOpener {
+		if canSelf, _ := m.CanSelfInstall(); !canSelf {
+			snap := cloneState(m.state)
+			m.mu.Unlock()
+			res := ActionResult{Accepted: false, Completed: false, State: snap}
+			return "", &res
+		}
 	}
 	m.installing = true
 	m.state.Status = "downloaded"
@@ -1364,7 +1433,13 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 	m.mu.Unlock()
 
 	m.publish(startSnap)
+	return filePath, nil
+}
 
+func (m *Manager) finishInstall(ctx context.Context, filePath string, allowFallbackOpener bool) ActionResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	keepInstalling := false
 	defer func() {
 		if keepInstalling {
@@ -1408,6 +1483,13 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 		if !errors.Is(err, errFallbackToOpener) {
 			return m.failInstall(fmt.Sprintf("Failed to apply update: %v", err), true)
 		}
+		if !allowFallbackOpener {
+			return m.failInstall("Unattended self-install is not supported on this host. Complete installation on that machine.", false)
+		}
+	}
+
+	if !allowFallbackOpener {
+		return m.failInstall("Unattended self-install is not supported on this host. Complete installation on that machine.", false)
 	}
 
 	if !isInstallableDesktopFile(m.platform, filePath) {
@@ -1425,6 +1507,30 @@ func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) Act
 	m.mu.Unlock()
 	m.publish(snap)
 	return ActionResult{Accepted: true, Completed: true, State: snap}
+}
+
+// InstallUpdate verifies the downloaded update file and applies it in-place (with automatic restart),
+// falling back to launching the installer via the OS opener when in-place replacement is not applicable.
+func (m *Manager) InstallUpdate(ctx context.Context, expectedVersion string) ActionResult {
+	filePath, early := m.prepareInstall(expectedVersion, true)
+	if early != nil {
+		return *early
+	}
+	return m.finishInstall(ctx, filePath, true)
+}
+
+// BeginInstall validates the downloaded update and starts unattended installation asynchronously
+// so remote HTTP clients receive a clean response before the host quits and relaunches.
+func (m *Manager) BeginInstall(ctx context.Context, expectedVersion string, allowFallbackOpener bool) ActionResult {
+	filePath, early := m.prepareInstall(expectedVersion, allowFallbackOpener)
+	if early != nil {
+		return *early
+	}
+	snap := m.State()
+	go func() {
+		_ = m.finishInstall(ctx, filePath, allowFallbackOpener)
+	}()
+	return ActionResult{Accepted: true, Completed: false, State: snap}
 }
 
 func (m *Manager) failInstall(message string, canRetry bool) ActionResult {

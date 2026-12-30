@@ -175,6 +175,8 @@ func runWithConfig(ctx context.Context, cfg config.Config, opts runDesktopOption
 	}
 	defer assetHandler.Close()
 
+	rt.Gateway.SetHostUpdater(assetHandler)
+
 	return shell.RunDesktop(ctx, shell.AppOptions{
 		Cfg:          rt.Cfg,
 		AssetHandler: assetHandler,

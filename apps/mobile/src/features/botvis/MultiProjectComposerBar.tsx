@@ -45,7 +45,6 @@ import {
   getProjectPathTail,
   hasInlineMention,
   partitionManagedProjects,
-  rankQuickTapProjectPills,
   setSelectedProjectMentions,
   toggleProjectMention,
   useSelectedProjectMentions,
@@ -72,6 +71,8 @@ export interface MultiProjectComposerBarProps {
   readonly disabled?: boolean | undefined;
   readonly preselectProjects?: string | undefined;
   readonly mentionPicker?: string | undefined;
+  /** Incrementing signal from the composer + menu to open the @ mention picker on demand. */
+  readonly openPickerSignal?: number | undefined;
   /** Receives the full updated draft prompt string. */
   readonly onInsertPrompt: (prompt: string) => void;
 }
@@ -290,6 +291,15 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
 
   const [pickerVisible, setPickerVisible] = useState(props.mentionPicker === "1");
   const [initialPickerTab, setInitialPickerTab] = useState<MentionPickerTab>("projects");
+  const [handledPickerSignal, setHandledPickerSignal] = useState(props.openPickerSignal ?? 0);
+  const incomingPickerSignal = props.openPickerSignal ?? 0;
+  if (incomingPickerSignal > handledPickerSignal) {
+    setHandledPickerSignal(incomingPickerSignal);
+    if (!props.disabled) {
+      setInitialPickerTab("projects");
+      setPickerVisible(true);
+    }
+  }
   const snapshot = useBotvisWorkspaceSnapshotView(props.environmentId, {
     deferInitialFetch: !pickerVisible,
   });
@@ -365,18 +375,6 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
     [managedProjects, snapshot.projects],
   );
 
-  const quickToggleProjects = useMemo(
-    () =>
-      rankQuickTapProjectPills({
-        managedProjects: partitionedManaged,
-        allProjects: snapshot.projects,
-        selectedNames: selectedProjectNames,
-        excludeSelected: true,
-        limit: 8,
-      }),
-    [partitionedManaged, selectedProjectNames, snapshot.projects],
-  );
-
   const starterPrompts = useMemo(() => {
     if (props.hasMessages || props.hideStarterPrompts || !resolvedBot) return [];
     return resolveBotEmptyWelcomeState({ bot: resolvedBot }).starterPrompts;
@@ -403,124 +401,114 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
         )
       : t("@Projects", "@项目");
 
+  const showSelectedStrip = selectedProjectNames.length > 0;
+  const showBarContent = starterPrompts.length > 0 || showSelectedStrip;
+
   return (
-    <View className="gap-1.5 pb-1.5">
-      {starterPrompts.length > 0 ? (
-        <DrawerSafeHorizontalScrollView
-          keyboardShouldPersistTaps="always"
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 4 }}
-        >
-          {starterPrompts.map((starter) => (
-            <Pressable
-              key={`${starter.label}:${starter.prompt}`}
-              accessibilityRole="button"
-              accessibilityLabel={starter.label}
-              disabled={props.disabled}
-              onPress={() => {
-                if (props.disabled) return;
-                void Haptics.selectionAsync();
-                props.onInsertPrompt(starter.prompt);
-              }}
-              className={cn(
-                "min-h-8 flex-row items-center gap-1.5 rounded-2xl border border-border-subtle bg-card px-3 py-1.5 active:opacity-75",
-                props.disabled && "opacity-45",
-              )}
+    <>
+      {showBarContent ? (
+        <View className="gap-1.5 pb-1.5">
+          {starterPrompts.length > 0 ? (
+            <DrawerSafeHorizontalScrollView
+              keyboardShouldPersistTaps="always"
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 4 }}
             >
-              <SymbolView name="text.bubble" size={13} tintColorClassName="accent-primary-text" />
-              <Text
-                textRole="caption"
-                numberOfLines={1}
-                className="max-w-[200px] font-t3-medium text-foreground"
+              {starterPrompts.map((starter) => (
+                <Pressable
+                  key={`${starter.label}:${starter.prompt}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={starter.label}
+                  disabled={props.disabled}
+                  onPress={() => {
+                    if (props.disabled) return;
+                    void Haptics.selectionAsync();
+                    props.onInsertPrompt(starter.prompt);
+                  }}
+                  className={cn(
+                    "min-h-8 flex-row items-center gap-1.5 rounded-2xl border border-border-subtle bg-card px-3 py-1.5 active:opacity-75",
+                    props.disabled && "opacity-45",
+                  )}
+                >
+                  <SymbolView
+                    name="text.bubble"
+                    size={13}
+                    tintColorClassName="accent-primary-text"
+                  />
+                  <Text
+                    textRole="caption"
+                    numberOfLines={1}
+                    className="max-w-[200px] font-t3-medium text-foreground"
+                  >
+                    {starter.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </DrawerSafeHorizontalScrollView>
+          ) : null}
+
+          {showSelectedStrip ? (
+            <DrawerSafeHorizontalScrollView
+              keyboardShouldPersistTaps="always"
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 4 }}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t(
+                  "Select projects or collaboration targets",
+                  "选择项目或协作对象",
+                )}
+                disabled={props.disabled}
+                onPress={() => openPicker("projects")}
+                className={cn(
+                  "min-h-8 flex-row items-center gap-1 rounded-full border border-primary bg-primary/12 px-2.5 py-1 active:opacity-75",
+                  props.disabled && "opacity-45",
+                )}
               >
-                {starter.label}
-              </Text>
-            </Pressable>
-          ))}
-        </DrawerSafeHorizontalScrollView>
+                <Text textRole="caption" className="font-t3-bold text-primary-text">
+                  {pickerBadgeText}
+                </Text>
+                <SymbolView
+                  name="chevron.down"
+                  size={10}
+                  tintColorClassName="accent-primary-text"
+                />
+              </Pressable>
+
+              {selectedProjectNames.map((projectName) => (
+                <Pressable
+                  key={`selected:${projectName.toLowerCase()}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("Remove @{name}", "移除 @{name}").replace(
+                    "{name}",
+                    projectName,
+                  )}
+                  disabled={props.disabled}
+                  onPress={() => handleToggleProject(projectName)}
+                  className={cn(
+                    "min-h-8 flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1 active:opacity-80",
+                    props.disabled && "opacity-45",
+                  )}
+                >
+                  <Text
+                    textRole="caption"
+                    numberOfLines={1}
+                    className="max-w-[140px] font-t3-medium text-primary-foreground"
+                  >
+                    {`@${projectName}`}
+                  </Text>
+                  <SymbolView
+                    name="xmark"
+                    size={11}
+                    tintColorClassName="accent-primary-foreground"
+                  />
+                </Pressable>
+              ))}
+            </DrawerSafeHorizontalScrollView>
+          ) : null}
+        </View>
       ) : null}
-
-      <DrawerSafeHorizontalScrollView
-        keyboardShouldPersistTaps="always"
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ alignItems: "center", gap: 6, paddingHorizontal: 4 }}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("Select projects or collaboration targets", "选择项目或协作对象")}
-          disabled={props.disabled}
-          onPress={() => openPicker("projects")}
-          className={cn(
-            "min-h-8 flex-row items-center gap-1 rounded-full border px-2.5 py-1 active:opacity-75",
-            selectedProjectNames.length > 0
-              ? "border-primary bg-primary/12"
-              : "border-border-subtle bg-card",
-            props.disabled && "opacity-45",
-          )}
-        >
-          <Text
-            textRole="caption"
-            className={cn(
-              "font-t3-bold",
-              selectedProjectNames.length > 0 ? "text-primary-text" : "text-foreground",
-            )}
-          >
-            {pickerBadgeText}
-          </Text>
-          <SymbolView
-            name="chevron.down"
-            size={10}
-            tintColorClassName={
-              selectedProjectNames.length > 0 ? "accent-primary-text" : "accent-icon-muted"
-            }
-          />
-        </Pressable>
-
-        {selectedProjectNames.map((projectName) => (
-          <Pressable
-            key={`selected:${projectName.toLowerCase()}`}
-            accessibilityRole="button"
-            accessibilityLabel={t("Remove @{name}", "移除 @{name}").replace("{name}", projectName)}
-            disabled={props.disabled}
-            onPress={() => handleToggleProject(projectName)}
-            className={cn(
-              "min-h-8 flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1 active:opacity-80",
-              props.disabled && "opacity-45",
-            )}
-          >
-            <Text
-              textRole="caption"
-              numberOfLines={1}
-              className="max-w-[140px] font-t3-medium text-primary-foreground"
-            >
-              {`@${projectName}`}
-            </Text>
-            <SymbolView name="xmark" size={11} tintColorClassName="accent-primary-foreground" />
-          </Pressable>
-        ))}
-
-        {quickToggleProjects.map((project) => (
-          <Pressable
-            key={`quick:${project.id}`}
-            accessibilityRole="button"
-            accessibilityLabel={t("Attach @{name}", "附带 @{name}").replace("{name}", project.name)}
-            disabled={props.disabled}
-            onPress={() => handleToggleProject(project.name)}
-            className={cn(
-              "min-h-8 flex-row items-center gap-1 rounded-full border border-border-subtle bg-subtle px-2.5 py-1 active:opacity-75",
-              props.disabled && "opacity-45",
-            )}
-          >
-            <Text
-              textRole="caption"
-              numberOfLines={1}
-              className="max-w-[130px] font-t3-medium text-foreground-muted"
-            >
-              {`@${project.name}`}
-            </Text>
-          </Pressable>
-        ))}
-      </DrawerSafeHorizontalScrollView>
 
       <Modal
         visible={pickerVisible}
@@ -548,7 +536,7 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
           />
         ) : null}
       </Modal>
-    </View>
+    </>
   );
 }
 

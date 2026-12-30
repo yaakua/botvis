@@ -4,6 +4,7 @@ import {
   ChevronRightIcon,
   ChevronsLeftRightEllipsisIcon,
   EllipsisIcon,
+  RefreshCwIcon,
   RouteIcon,
 } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
@@ -32,6 +33,7 @@ import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
+import { RemoteHostUpdatePanel } from "./RemoteHostUpdatePanel";
 import {
   ConnectionDiagnosisPanel,
   ConnectionDiagnosisSummary,
@@ -135,6 +137,7 @@ export function SavedBackendListRow({
   const [routesOpen, setRoutesOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
+  const [hostUpdateOpen, setHostUpdateOpen] = useState(false);
   const environmentId = environment.environmentId;
   const unsupported = environment.connection.phase === "unsupported";
   const blocked = unsupported && !hasSavedBearerRoute(environment.entry);
@@ -366,6 +369,13 @@ export function SavedBackendListRow({
               onAddRoute={() => onAddRoute(environment)}
             />
           )}
+          {hostUpdateOpen && (
+            <RemoteHostUpdatePanel
+              environmentId={environmentId}
+              environmentLabel={environment.label}
+              connected={isConnected}
+            />
+          )}
           {permissionsOpen && (
             <div
               id={`remote-permissions-${environmentId}`}
@@ -453,6 +463,12 @@ export function SavedBackendListRow({
             <RouteIcon />
             {routesOpen ? gt("Hide routes") : gt("Routes")}
           </MenuItem>
+          {isConnected ? (
+            <MenuItem onClick={() => setHostUpdateOpen((open) => !open)}>
+              <RefreshCwIcon />
+              {hostUpdateOpen ? gt("Hide host updates") : gt("Host updates")}
+            </MenuItem>
+          ) : null}
           {mcpUrl ? (
             <MenuItem onClick={() => copyMcpUrl(mcpUrl, { url: mcpUrl })}>
               <T>Copy MCP URL</T>

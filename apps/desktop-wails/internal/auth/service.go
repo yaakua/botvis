@@ -50,15 +50,20 @@ func newAuthError(code, msg string) *AuthenticationError {
 // ExternalTokenValidator validates externally issued Bearer tokens (e.g., upstream server OAuth access tokens).
 type ExternalTokenValidator func(ctx context.Context, token string) (*Principal, bool)
 
+// ExternalRequestValidator validates incoming HTTP requests carrying upstream session credentials
+// (e.g., upstream t3_session_* browser cookies).
+type ExternalRequestValidator func(ctx context.Context, r *http.Request) (*Principal, bool)
+
 // Service implements domain.AuthService backed by SQLite pairing_tokens and device_sessions,
 // plus rotating HMAC-SHA256 desktop bootstrap tokens.
 type Service struct {
 	store           *store.Store
 	bootstrapSecret string
 
-	mu                sync.RWMutex
-	nowFn             func() time.Time
-	externalValidator ExternalTokenValidator
+	mu                       sync.RWMutex
+	nowFn                    func() time.Time
+	externalValidator        ExternalTokenValidator
+	externalRequestValidator ExternalRequestValidator
 }
 
 var _ domain.AuthService = (*Service)(nil)
@@ -98,6 +103,13 @@ func (s *Service) SetExternalTokenValidator(fn ExternalTokenValidator) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.externalValidator = fn
+}
+
+// SetExternalRequestValidator registers an optional fallback validator for upstream browser cookie sessions.
+func (s *Service) SetExternalRequestValidator(fn ExternalRequestValidator) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.externalRequestValidator = fn
 }
 
 func (s *Service) now() time.Time {
@@ -638,16 +650,16 @@ type rowScanner interface {
 
 func scanDeviceSession(rs rowScanner, now time.Time) (domain.DeviceSession, error) {
 	var (
-		sess         domain.DeviceSession
-		scopesRaw    string
-		clientLabel  sql.NullString
-		osName       sql.NullString
-		browser      sql.NullString
-		ipAddr       sql.NullString
-		userAgent    sql.NullString
-		thumb        sql.NullString
-		lastConn     sql.NullString
-		revokedAt    sql.NullString
+		sess        domain.DeviceSession
+		scopesRaw   string
+		clientLabel sql.NullString
+		osName      sql.NullString
+		browser     sql.NullString
+		ipAddr      sql.NullString
+		userAgent   sql.NullString
+		thumb       sql.NullString
+		lastConn    sql.NullString
+		revokedAt   sql.NullString
 	)
 	if err := rs.Scan(
 		&sess.ID,

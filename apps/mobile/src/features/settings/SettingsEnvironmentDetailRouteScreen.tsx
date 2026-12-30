@@ -42,6 +42,7 @@ import {
   supportsEnvironmentUpdate,
 } from "./environment-maintenance";
 import { environmentReleaseCheckAtom, releaseCheckValue } from "./environmentUpdateCheck";
+import { RemoteHostUpdateSection } from "./RemoteHostUpdateSection";
 
 export function SettingsEnvironmentDetailRouteScreen({
   route,
@@ -251,95 +252,112 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               </Text>
             ) : null}
             {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
+            {!outdated ? (
+              <RemoteHostUpdateSection
+                environmentId={environmentId}
+                environmentLabel={environment.environmentLabel}
+                connected={connected}
+                allowed={allowed}
+                managedOrganization={managedPolicy?.organization ?? null}
+                updatesDenial={updatesDenial ?? null}
+                supportUrl={supportUrl ?? null}
+                renderLegacyFallback={() =>
+                  config ? (
+                    <SettingsSection title="Botvis">
+                      <View className="gap-1 p-4">
+                        <Text className="text-base text-foreground">
+                          <T>
+                            Version <Var>{version}</Var>
+                          </T>
+                        </Text>
+                        {managedPolicy ? (
+                          <Text className="text-sm text-foreground-muted">
+                            <T>
+                              Managed by <Var>{managedPolicy.organization}</Var>
+                            </T>
+                          </Text>
+                        ) : null}
+                        {updatesDenial ? (
+                          <Text className="text-sm text-foreground-muted">{updatesDenial}</Text>
+                        ) : null}
+                        {running ? (
+                          <Text className="text-sm text-foreground-muted">
+                            {updateState.stage === "resuming"
+                              ? gt("Restarting and reconnecting…")
+                              : gt("Downloading update…")}
+                          </Text>
+                        ) : updateState.status === "failed" ? (
+                          <Text selectable className="text-sm text-danger-foreground">
+                            {serverUpdateFailureText(updateState, messages)}
+                          </Text>
+                        ) : null}
+                        {checkedRelease && !updatesDenial ? (
+                          <Text className="text-sm text-foreground-muted">
+                            {checkedRelease.targetVersion
+                              ? gt("Version {version} is available.", {
+                                  version: checkedRelease.targetVersion,
+                                })
+                              : gt("You are up to date.")}
+                          </Text>
+                        ) : null}
+                        {checkedRelease?.targetVersion &&
+                        !updatesDenial &&
+                        !supportsEnvironmentUpdate(config.environment.capabilities) ? (
+                          <Text className="text-sm text-foreground-muted">
+                            {capabilities?.serverSelfUpdate === "desktop-managed"
+                              ? gt("Update the desktop app on this machine.")
+                              : gt("Update and restart {product} on this machine.", {
+                                  product: "Botvis",
+                                })}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {supportUrl ? (
+                        <SettingsActionRow
+                          icon="questionmark.bubble"
+                          label={gt("Get help from {organization}", {
+                            organization: managedPolicy.organization,
+                          })}
+                          onPress={() => void Linking.openURL(supportUrl).catch(() => undefined)}
+                        />
+                      ) : null}
+                      {updatesDenial ? null : (
+                        <SettingsActionRow
+                          icon="arrow.clockwise"
+                          label={gt("Check for updates")}
+                          disabled={disabled}
+                          loading={pending === "check"}
+                          onPress={() => {
+                            if (disabled) return;
+                            const fromVersion = config.environment.serverVersion;
+                            void run("check", async () => {
+                              const exit = await checkRelease(async () => fromVersion);
+                              // `run` owns the error message, so a failed lookup rethrows to it.
+                              if (Exit.isFailure(exit)) throw Cause.squash(exit.cause);
+                            });
+                          }}
+                        />
+                      )}
+                      {checkedRelease?.targetVersion &&
+                      !updatesDenial &&
+                      supportsEnvironmentUpdate(config.environment.capabilities) ? (
+                        <SettingsActionRow
+                          icon="arrow.up.circle"
+                          label={gt("Update to {version}", {
+                            version: checkedRelease.targetVersion,
+                          })}
+                          disabled={disabled}
+                          loading={pending === "server" || running}
+                          onPress={requestServerUpdate}
+                        />
+                      ) : null}
+                    </SettingsSection>
+                  ) : null
+                }
+              />
+            ) : null}
             {config && !outdated ? (
               <>
-                <SettingsSection title="Botvis">
-                  <View className="gap-1 p-4">
-                    <Text className="text-base text-foreground">
-                      <T>
-                        Version <Var>{version}</Var>
-                      </T>
-                    </Text>
-                    {managedPolicy ? (
-                      <Text className="text-sm text-foreground-muted">
-                        <T>
-                          Managed by <Var>{managedPolicy.organization}</Var>
-                        </T>
-                      </Text>
-                    ) : null}
-                    {updatesDenial ? (
-                      <Text className="text-sm text-foreground-muted">{updatesDenial}</Text>
-                    ) : null}
-                    {running ? (
-                      <Text className="text-sm text-foreground-muted">
-                        {updateState.stage === "resuming"
-                          ? gt("Restarting and reconnecting…")
-                          : gt("Downloading update…")}
-                      </Text>
-                    ) : updateState.status === "failed" ? (
-                      <Text selectable className="text-sm text-danger-foreground">
-                        {serverUpdateFailureText(updateState, messages)}
-                      </Text>
-                    ) : null}
-                    {checkedRelease && !updatesDenial ? (
-                      <Text className="text-sm text-foreground-muted">
-                        {checkedRelease.targetVersion
-                          ? gt("Version {version} is available.", {
-                              version: checkedRelease.targetVersion,
-                            })
-                          : gt("You are up to date.")}
-                      </Text>
-                    ) : null}
-                    {checkedRelease?.targetVersion &&
-                    !updatesDenial &&
-                    !supportsEnvironmentUpdate(config.environment.capabilities) ? (
-                      <Text className="text-sm text-foreground-muted">
-                        {capabilities?.serverSelfUpdate === "desktop-managed"
-                          ? gt("Update the desktop app on this machine.")
-                          : gt("Update and restart {product} on this machine.", {
-                              product: "Botvis",
-                            })}
-                      </Text>
-                    ) : null}
-                  </View>
-                  {supportUrl ? (
-                    <SettingsActionRow
-                      icon="questionmark.bubble"
-                      label={gt("Get help from {organization}", {
-                        organization: managedPolicy.organization,
-                      })}
-                      onPress={() => void Linking.openURL(supportUrl).catch(() => undefined)}
-                    />
-                  ) : null}
-                  {updatesDenial ? null : (
-                    <SettingsActionRow
-                      icon="arrow.clockwise"
-                      label={gt("Check for updates")}
-                      disabled={disabled}
-                      loading={pending === "check"}
-                      onPress={() => {
-                        if (disabled) return;
-                        const fromVersion = config.environment.serverVersion;
-                        void run("check", async () => {
-                          const exit = await checkRelease(async () => fromVersion);
-                          // `run` owns the error message, so a failed lookup rethrows to it.
-                          if (Exit.isFailure(exit)) throw Cause.squash(exit.cause);
-                        });
-                      }}
-                    />
-                  )}
-                  {checkedRelease?.targetVersion &&
-                  !updatesDenial &&
-                  supportsEnvironmentUpdate(config.environment.capabilities) ? (
-                    <SettingsActionRow
-                      icon="arrow.up.circle"
-                      label={gt("Update to {version}", { version: checkedRelease.targetVersion })}
-                      disabled={disabled}
-                      loading={pending === "server" || running}
-                      onPress={requestServerUpdate}
-                    />
-                  ) : null}
-                </SettingsSection>
                 <SettingsSection title={gt("Providers")}>
                   <SettingsActionRow
                     icon="arrow.clockwise"

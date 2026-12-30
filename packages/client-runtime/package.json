@@ -79,6 +79,10 @@
       "types": "./src/handoff.ts",
       "default": "./src/handoff.ts"
     },
+    "./host-update": {
+      "types": "./src/hostUpdate.ts",
+      "default": "./src/hostUpdate.ts"
+    },
     "./device/stream": {
       "types": "./src/device/stream.ts",
       "default": "./src/device/stream.ts"
