@@ -33,6 +33,7 @@ export interface BotRowStatusCounts {
   readonly waiting?: number | undefined;
   readonly approvals?: number | undefined;
   readonly needsAction?: number | undefined;
+  readonly unread?: number | undefined;
 }
 
 export interface BotRowStatus {
@@ -449,8 +450,13 @@ export function mergeBotsWithLiveThreads(
     }
 
     const agg = getOrCreate(botId);
-    const running = !attention && isThreadStatusRunning(runtimeStatus);
-    const waiting = !attention && !running && isThreadStatusWaiting(runtimeStatus);
+    const running =
+      !attention && isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true;
+    const waiting =
+      !attention &&
+      !running &&
+      (isThreadStatusWaiting(runtimeStatus) ||
+        (isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait === true));
 
     if (running) {
       agg.runningCount += 1;
@@ -544,7 +550,9 @@ export function mergeBotsWithLiveThreads(
     const live = aggregates.get(bot.id);
     if (!live) return bot;
 
-    const nextRunning = Math.max(bot.running ?? 0, live.runningCount);
+    // Live host thread shells are authoritative for active running sessions so a
+    // stale REST roster snapshot never pins a Bot in "Running" once its threads settle.
+    const nextRunning = live.runningCount;
     const nextWaiting = Math.max(bot.waiting ?? 0, live.waitingCount);
     const nextApprovals = Math.max(bot.approvals ?? 0, live.attentionCount);
     const liveHasNewerMessage = isLaterIso(live.bestLatestMessageAt, bot.lastMessageAt);
@@ -570,11 +578,12 @@ export function mergeBotsWithLiveThreads(
     const nextLastRunStatus = liveHasNewerCompletion
       ? (live.bestCompletedStatus ?? bot.lastRunStatus)
       : bot.lastRunStatus;
+    const serverRunningCleared = (bot.running ?? 0) > 0 && nextRunning === 0;
     const nextHasUnreadCompletion =
-      nextRunning > 0 || nextWaiting > 0
+      nextRunning > 0 || nextWaiting > 0 || (bot.pendingConfirmations ?? 0) > 0
         ? false
-        : liveHasNewerCompletion
-          ? isLaterIso(nextLastCompletedAt, bot.lastReadAt)
+        : liveHasNewerCompletion || serverRunningCleared
+          ? nextLastCompletedAt !== null && isLaterIso(nextLastCompletedAt, bot.lastReadAt)
           : bot.hasUnreadCompletion;
 
     if (
@@ -768,8 +777,8 @@ export function isBotCompletionUnread(
 }
 
 /**
- * Resolves the highest-priority status for a bot row matching PC's precedence:
- * `running` > `waiting` > `attention` > `unread` > `idle`.
+ * Resolves the highest-priority status for a bot row matching PC's `resolveBotSidebarStatus`
+ * and Session Center precedence: `attention` > `running` > `waiting` > `unread` > `idle`.
  */
 export function resolveBotRowStatus(
   bot: Pick<
@@ -786,6 +795,18 @@ export function resolveBotRowStatus(
   counts?: BotRowStatusCounts | null,
   isUnread?: boolean,
 ): BotRowStatus {
+  const approvals = Math.max(bot.approvals, counts?.approvals ?? 0);
+  const needsAction = Math.max(bot.needsAction, counts?.needsAction ?? 0);
+  const pendingConfirmations = bot.pendingConfirmations ?? 0;
+  const attention = approvals + needsAction + pendingConfirmations;
+  if (attention > 0) {
+    return {
+      kind: "attention",
+      count: attention,
+      characterState: "attention",
+    };
+  }
+
   const running = Math.max(bot.running, counts?.running ?? 0);
   if (running > 0) {
     return {
@@ -804,23 +825,18 @@ export function resolveBotRowStatus(
     };
   }
 
-  const approvals = Math.max(bot.approvals, counts?.approvals ?? 0);
-  const needsAction = Math.max(bot.needsAction, counts?.needsAction ?? 0);
-  const pendingConfirmations = bot.pendingConfirmations ?? 0;
-  const attention = approvals + needsAction + pendingConfirmations;
-  if (attention > 0) {
-    return {
-      kind: "attention",
-      count: attention,
-      characterState: "attention",
-    };
-  }
-
-  const unread = isUnread ?? isBotCompletionUnread(bot);
+  const explicitUnreadCount =
+    counts?.unread !== undefined ? Math.max(0, Math.floor(counts.unread)) : null;
+  const unread =
+    isUnread !== undefined
+      ? isUnread
+      : explicitUnreadCount !== null
+        ? explicitUnreadCount > 0
+        : isBotCompletionUnread(bot);
   if (unread) {
     return {
       kind: "unread",
-      count: 1,
+      count: Math.max(1, explicitUnreadCount ?? 1),
       characterState: "idle",
     };
   }

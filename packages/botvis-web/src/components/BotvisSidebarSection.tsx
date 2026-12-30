@@ -8,10 +8,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
+import { collectUnreadConversationCountByBotId } from "@t3tools/client-runtime/state/session-center";
 import { useGT } from "gt-react";
 import {
   CheckIcon,
@@ -126,7 +128,10 @@ import {
 } from "../context/BotvisContext.tsx";
 import { localizeBuiltInBotRoleLabel, useBotvisLocale, useBotvisText } from "../i18n.ts";
 import { conversationIdForHostThread } from "../scheduledTasksAdapter.ts";
-import { getSilentScheduleConversationIds } from "@t3tools/client-runtime/state/task-run-badges";
+import {
+  getSilentScheduleConversationIds,
+  subscribeSilentScheduleTargets,
+} from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
 import { SessionCenterCompactButton, SessionCenterMenu } from "./SessionCenterMenu.tsx";
 import { handlePrimaryBotSwitched } from "./sessionCenterStore.ts";
@@ -257,6 +262,31 @@ function BotvisBotsSidebarSection() {
   const { bots, conversations, threads } = useLiveBotRoster();
   const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const silentConversationIds = useSyncExternalStore(
+    subscribeSilentScheduleTargets,
+    getSilentScheduleConversationIds,
+    getSilentScheduleConversationIds,
+  );
+  const unreadCountByBotId = useMemo(
+    () =>
+      collectUnreadConversationCountByBotId({
+        bots,
+        conversations,
+        threads,
+        extractConversationId: conversationIdForHostThread,
+        localThreadVisitedAtByKey: threadLastVisitedAtById,
+        localBotReadState,
+        silentConversationIds,
+      }),
+    [
+      bots,
+      conversations,
+      localBotReadState,
+      silentConversationIds,
+      threadLastVisitedAtById,
+      threads,
+    ],
+  );
   const gt = useGT();
   const t = useBotvisText();
   const locale = useBotvisLocale();
@@ -433,7 +463,9 @@ function BotvisBotsSidebarSection() {
     },
   ) => {
     if (!bot) return;
-    const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
+    const isUnread =
+      (unreadCountByBotId.get(bot.id) ?? 0) > 0 ||
+      isBotCompletionUnread(bot, localBotReadState[bot.id]);
     const hasUnreadOverride = localBotReadState[bot.id]?.mode === "unread";
     if (!isUnread && !hasUnreadOverride) return;
     const readAt = resolveMarkReadTimestamp(bot.lastCompletedAt);
@@ -572,8 +604,9 @@ function BotvisBotsSidebarSection() {
 
     const isDefaultBot = bot.id === DEFAULT_BOT_ID;
     const isPinned = isDefaultBot || pinnedIds.includes(bot.id);
-    const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-    const status = resolveBotSidebarStatus(bot, t, { isUnread });
+    const unreadCount = unreadCountByBotId.get(bot.id) ?? 0;
+    const isUnread = unreadCount > 0;
+    const status = resolveBotSidebarStatus(bot, t, { isUnread, unreadCount });
     const canMarkUnread =
       !isUnread &&
       status.kind !== "attention" &&
@@ -963,8 +996,9 @@ function BotvisBotsSidebarSection() {
   if (compact) {
     const renderCompactBotTile = (bot: BotRosterItem, hero = false) => {
       const active = isOnBotWorkspace && selectedBotId === bot.id;
-      const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-      const status = resolveBotSidebarStatus(bot, t, { isUnread });
+      const unreadCount = unreadCountByBotId.get(bot.id) ?? 0;
+      const isUnread = unreadCount > 0;
+      const status = resolveBotSidebarStatus(bot, t, { isUnread, unreadCount });
       const tooltipLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
       return (
         <SidebarCompactTooltip key={bot.id} label={tooltipLabel}>
@@ -1123,8 +1157,9 @@ function BotvisBotsSidebarSection() {
     const isPinned = options?.isPinned === true;
     const isDefaultBot = bot.id === DEFAULT_BOT_ID;
     const active = isOnBotWorkspace && selectedBotId === bot.id;
-    const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-    const status = resolveBotSidebarStatus(bot, t, { isUnread });
+    const unreadCount = unreadCountByBotId.get(bot.id) ?? 0;
+    const isUnread = unreadCount > 0;
+    const status = resolveBotSidebarStatus(bot, t, { isUnread, unreadCount });
     const preview =
       status.kind === "running"
         ? (formatSidebarPreviewText(bot.lastMessagePreview) ??
@@ -1370,8 +1405,9 @@ function BotvisBotsSidebarSection() {
   ) => {
     const { isPinned, groupId, showPinBadge = false } = options;
     const active = isOnBotWorkspace && selectedBotId === bot.id;
-    const isUnread = isBotCompletionUnread(bot, localBotReadState[bot.id]);
-    const status = resolveBotSidebarStatus(bot, t, { isUnread });
+    const unreadCount = unreadCountByBotId.get(bot.id) ?? 0;
+    const isUnread = unreadCount > 0;
+    const status = resolveBotSidebarStatus(bot, t, { isUnread, unreadCount });
     const isDefaultBot = bot.id === DEFAULT_BOT_ID;
     const accessibleLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
     const dragKind = isPinned ? "pinned-bot" : "bot";
@@ -1514,7 +1550,7 @@ function BotvisBotsSidebarSection() {
             ) : status.kind === "unread" ? (
               <span
                 aria-label={status.fullLabel ?? undefined}
-                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-sky-500 ring-2 ring-sidebar"
+                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-sidebar"
               />
             ) : null}
           </div>
@@ -1564,8 +1600,8 @@ function BotvisBotsSidebarSection() {
               <span className="truncate">{status.compactLabel}</span>
             </span>
           ) : status.kind === "unread" ? (
-            <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-sky-600 dark:text-sky-400">
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+            <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] leading-tight font-medium text-emerald-600 dark:text-emerald-400">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
               <span className="truncate">{status.compactLabel}</span>
             </span>
           ) : null}
@@ -1605,7 +1641,7 @@ function BotvisBotsSidebarSection() {
       !hasAttention &&
       !hasRunning &&
       !hasWaiting &&
-      subtreeBots.some((b) => isBotCompletionUnread(b, localBotReadState[b.id]));
+      subtreeBots.some((b) => (unreadCountByBotId.get(b.id) ?? 0) > 0);
 
     const isDraggingGroup = dragPayload?.kind === "group" && dragPayload.groupId === group.id;
     const isBotDropTarget =
@@ -1741,9 +1777,12 @@ function BotvisBotsSidebarSection() {
                 haloClassName="bg-sky-500/45"
               />
             ) : group.collapsed && hasWaiting ? (
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
+              />
             ) : group.collapsed && hasUnread ? (
-              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
             ) : null}
             <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-65">
               {totalCount}

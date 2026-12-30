@@ -103,7 +103,7 @@ export function resolveBotSidebarStatus(
     | "hasUnreadCompletion"
   >,
   t: BotvisTextTranslator,
-  options?: { readonly isUnread?: boolean },
+  options?: { readonly isUnread?: boolean; readonly unreadCount?: number },
 ): BotSidebarStatusSummary {
   const pendingConfirmations = bot.pendingConfirmations ?? 0;
   const attention = bot.approvals + bot.needsAction + pendingConfirmations;
@@ -219,13 +219,21 @@ export function resolveBotSidebarStatus(
     };
   }
 
-  const isUnread = options?.isUnread ?? bot.hasUnreadCompletion === true;
+  const explicitUnreadCount =
+    options?.unreadCount !== undefined ? Math.max(0, Math.floor(options.unreadCount)) : null;
+  const isUnread =
+    options?.isUnread ??
+    (explicitUnreadCount !== null ? explicitUnreadCount > 0 : bot.hasUnreadCompletion === true);
   if (isUnread) {
+    const count = Math.max(1, explicitUnreadCount ?? 1);
     return {
       kind: "unread",
-      count: 1,
-      compactLabel: t("Unread", "未读"),
-      fullLabel: t("New completed reply", "有新的已完成结果"),
+      count,
+      compactLabel: count > 1 ? t(`${count} unread`, `${count} 未读`) : t("Unread", "未读"),
+      fullLabel:
+        count > 1
+          ? t(`${count} conversations with new replies`, `${count} 个会话有新的已完成结果`)
+          : t("New completed reply", "有新的已完成结果"),
     };
   }
 

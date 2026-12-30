@@ -155,7 +155,7 @@ describe("resolveMarkReadTimestamp", () => {
 });
 
 describe("resolveBotRowStatus", () => {
-  it("follows running > waiting > attention > unread > idle precedence", () => {
+  it("follows attention > running > waiting > unread > idle precedence matching PC", () => {
     const busyBot = makeBot({
       running: 1,
       waiting: 2,
@@ -164,17 +164,25 @@ describe("resolveBotRowStatus", () => {
       hasUnreadCompletion: true,
     });
     expect(resolveBotRowStatus(busyBot, { running: 2 }, true)).toEqual({
+      kind: "attention",
+      count: 3,
+      characterState: "attention",
+    });
+
+    expect(
+      resolveBotRowStatus(
+        makeBot({ running: 1, waiting: 2, hasUnreadCompletion: true }),
+        { running: 2 },
+        true,
+      ),
+    ).toEqual({
       kind: "running",
       count: 2,
       characterState: "working",
     });
 
     expect(
-      resolveBotRowStatus(
-        makeBot({ waiting: 1, approvals: 1, needsAction: 1, hasUnreadCompletion: true }),
-        { waiting: 3 },
-        true,
-      ),
+      resolveBotRowStatus(makeBot({ waiting: 1, hasUnreadCompletion: true }), { waiting: 3 }, true),
     ).toEqual({
       kind: "waiting",
       count: 3,
@@ -182,20 +190,10 @@ describe("resolveBotRowStatus", () => {
     });
 
     expect(
-      resolveBotRowStatus(
-        makeBot({ approvals: 1, needsAction: 2, hasUnreadCompletion: true }),
-        undefined,
-        true,
-      ),
+      resolveBotRowStatus(makeBot({ hasUnreadCompletion: true }), { unread: 2 }, true),
     ).toEqual({
-      kind: "attention",
-      count: 3,
-      characterState: "attention",
-    });
-
-    expect(resolveBotRowStatus(makeBot({ hasUnreadCompletion: true }), undefined, true)).toEqual({
       kind: "unread",
-      count: 1,
+      count: 2,
       characterState: "idle",
     });
 
@@ -498,6 +496,67 @@ describe("live Bot preview resolution", () => {
 
     expect(merged[0]?.running).toBe(0);
     expect(merged[0]?.lastMessagePreview).toBe("已完成根因排查，准备提交修复。");
+  });
+
+  it("clears stale server running count when live threads settle and maps blockedOnThreadWait to waiting", () => {
+    const bots = [
+      makeBot({
+        id: "bot-finished",
+        name: "Finished Bot",
+        running: 1,
+        lastCompletedAt: "2026-12-08T01:00:00.000Z",
+        lastReadAt: "2026-12-08T01:05:00.000Z",
+        hasUnreadCompletion: false,
+      }),
+      makeBot({
+        id: "bot-blocked",
+        name: "Blocked Bot",
+        running: 1,
+        waiting: 0,
+      }),
+    ];
+    const conversations = [
+      { id: "conv-fin", botId: "bot-finished", title: "Done" },
+      { id: "conv-blk", botId: "bot-blocked", title: "Waiting" },
+    ];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-fin",
+        title: "Done",
+        updatedAt: "2026-12-08T02:00:00.000Z",
+        latestRun: {
+          status: "completed",
+          completedAt: "2026-12-08T02:00:00.000Z",
+        } as EnvironmentThreadShell["latestRun"],
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-blk",
+        title: "Waiting",
+        updatedAt: "2026-12-08T02:00:00.000Z",
+        blockedOnThreadWait: true,
+        runtime: {
+          status: "running",
+          activeRunId: "run-blk" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+          activityStartedAt: "2026-12-08T01:55:00.000Z",
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-08T02:00:00.000Z",
+        },
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({
+      bots,
+      conversations,
+      threads,
+      environmentId: "env-1" as EnvironmentId,
+    });
+
+    expect(merged[0]?.running).toBe(0);
+    expect(merged[0]?.hasUnreadCompletion).toBe(true);
+    expect(merged[1]?.running).toBe(0);
+    expect(merged[1]?.waiting).toBe(1);
   });
 
   it("shows running status label instead of bot description when running with no preview text", () => {

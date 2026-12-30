@@ -1972,6 +1972,237 @@ export function isSessionCenterBotConversationUnread(input: {
   return isLatestBotConversation && input.botCompletionUnread;
 }
 
+export interface BotUnreadCountThreadLike {
+  readonly environmentId: string;
+  readonly id: string;
+  readonly archivedAt: string | null;
+  readonly deletedAt: string | null;
+  readonly updatedAt?: string | null | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+  readonly hasPendingApprovals?: boolean | undefined;
+  readonly hasPendingUserInput?: boolean | undefined;
+  readonly pendingSubagentRequest?: unknown;
+  readonly blockedOnThreadWait?: boolean | undefined;
+  readonly lineage?:
+    | {
+        readonly relationshipToParent?: string | null | undefined;
+        readonly sideChat?: boolean | undefined;
+      }
+    | null
+    | undefined;
+  readonly runtime?:
+    | {
+        readonly status?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  readonly latestRun?:
+    | {
+        readonly completedAt?: string | null | undefined;
+        readonly status?: string | null | undefined;
+      }
+    | null
+    | undefined;
+}
+
+export interface BotUnreadCountBotLike {
+  readonly id: string;
+  readonly enabled?: boolean | undefined;
+  readonly running: number;
+  readonly waiting: number;
+  readonly pendingConfirmations?: number | undefined;
+  readonly lastCompletedAt?: string | null | undefined;
+  readonly lastReadAt?: string | null | undefined;
+  readonly hasUnreadCompletion?: boolean | undefined;
+}
+
+export interface BotUnreadCountConversationLike {
+  readonly id: string;
+  readonly botId?: string | null | undefined;
+  readonly archivedAt?: string | null | undefined;
+  readonly silent?: boolean | undefined;
+  readonly lastMessageAt?: string | null | undefined;
+  readonly updatedAt?: string | null | undefined;
+  readonly createdAt?: string | null | undefined;
+}
+
+function isBotUnreadFallbackActive(
+  bot: BotUnreadCountBotLike,
+  localOverride?: SessionCenterBotReadOverride | null,
+): boolean {
+  if (
+    bot.running > 0 ||
+    bot.waiting > 0 ||
+    (bot.pendingConfirmations ?? 0) > 0 ||
+    !bot.lastCompletedAt
+  ) {
+    return false;
+  }
+  const completedMs = parseMs(bot.lastCompletedAt);
+  if (!Number.isFinite(completedMs)) return false;
+  if (localOverride) {
+    if (localOverride.mode === "unread") {
+      if (localOverride.targetCompletedAt === bot.lastCompletedAt) {
+        return true;
+      }
+    } else {
+      const overrideMs = parseMs(localOverride.readAt);
+      const serverReadMs = parseMs(bot.lastReadAt);
+      const effectiveMs = Math.max(
+        Number.isFinite(overrideMs) ? overrideMs : -Infinity,
+        Number.isFinite(serverReadMs) ? serverReadMs : -Infinity,
+      );
+      if (effectiveMs === -Infinity) return true;
+      return completedMs > effectiveMs;
+    }
+  }
+  if (typeof bot.hasUnreadCompletion === "boolean") {
+    return bot.hasUnreadCompletion;
+  }
+  if (!bot.lastReadAt) {
+    return true;
+  }
+  const readMs = parseMs(bot.lastReadAt);
+  return !Number.isFinite(readMs) ? true : completedMs > readMs;
+}
+
+function isHostThreadActiveForUnread(thread: BotUnreadCountThreadLike): boolean {
+  if (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest != null
+  ) {
+    return true;
+  }
+  const status = thread.runtime?.status ?? null;
+  return (
+    status === "preparing" ||
+    status === "starting" ||
+    status === "running" ||
+    status === "queued" ||
+    status === "waiting"
+  );
+}
+
+/**
+ * Counts unread conversations per Bot using Session Center watermark rules, falling back to
+ * Bot-level `hasUnreadCompletion` when host thread shells have not loaded yet.
+ */
+export function collectUnreadConversationCountByBotId<
+  TThread extends BotUnreadCountThreadLike,
+>(input: {
+  readonly bots: ReadonlyArray<BotUnreadCountBotLike>;
+  readonly conversations: ReadonlyArray<BotUnreadCountConversationLike>;
+  readonly threads: ReadonlyArray<TThread>;
+  readonly extractConversationId: (thread: TThread) => string | null;
+  readonly localThreadVisitedAtByKey?: Readonly<Record<string, string>> | undefined;
+  readonly localBotReadState?:
+    | Readonly<Record<string, SessionCenterBotReadOverride | undefined>>
+    | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
+}): ReadonlyMap<string, number> {
+  const {
+    bots,
+    conversations,
+    threads,
+    extractConversationId,
+    localThreadVisitedAtByKey,
+    localBotReadState,
+    silentConversationIds,
+  } = input;
+
+  const unreadCountByBotId = new Map<string, number>();
+  if (bots.length === 0) {
+    return unreadCountByBotId;
+  }
+
+  const bestThreadByConvId = new Map<string, TThread>();
+  for (const thread of threads) {
+    if (
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.lineage?.relationshipToParent === "subagent" ||
+      thread.lineage?.sideChat === true
+    ) {
+      continue;
+    }
+    const convId = extractConversationId(thread);
+    if (!convId) continue;
+    const prev = bestThreadByConvId.get(convId);
+    if (!prev || (parseMs(thread.updatedAt) || 0) > (parseMs(prev.updatedAt) || 0)) {
+      bestThreadByConvId.set(convId, thread);
+    }
+  }
+
+  const latestBotConvIdByBotId = buildLatestBotConversationIdMap(conversations, {
+    silentConversationIds,
+  });
+  const convsByBotId = new Map<string, BotUnreadCountConversationLike[]>();
+  for (const conv of conversations) {
+    if (!conv.botId || conv.archivedAt) continue;
+    if (conv.id.startsWith("conv_sched_")) continue;
+    if (conv.silent === true || silentConversationIds?.has(conv.id)) continue;
+    const list = convsByBotId.get(conv.botId);
+    if (list) list.push(conv);
+    else convsByBotId.set(conv.botId, [conv]);
+  }
+
+  for (const bot of bots) {
+    if (bot.enabled === false) continue;
+    const localOverride = localBotReadState?.[bot.id] ?? null;
+    const botCompletionUnread = isBotUnreadFallbackActive(bot, localOverride);
+    const botConvs = convsByBotId.get(bot.id) ?? [];
+    const latestConvId = latestBotConvIdByBotId.get(bot.id) ?? null;
+
+    let unreadCount = 0;
+    let hasLatestConvThreadWithCompletion = false;
+
+    for (const conv of botConvs) {
+      const thread = bestThreadByConvId.get(conv.id);
+      if (!thread) continue;
+      if (isHostThreadActiveForUnread(thread)) continue;
+      const completedAt = thread.latestRun?.completedAt ?? null;
+      const isLatest = latestConvId === conv.id;
+      if (isLatest && completedAt) {
+        hasLatestConvThreadWithCompletion = true;
+      }
+      const threadKey = `${thread.environmentId}:${thread.id}`;
+      const localVisitedAt = localThreadVisitedAtByKey?.[threadKey] ?? null;
+      if (
+        isSessionCenterBotConversationUnread({
+          completedAt,
+          completedStatus: thread.latestRun?.status ?? null,
+          threadLastVisitedAt: thread.lastVisitedAt ?? null,
+          localThreadVisitedAt: localVisitedAt,
+          botLastReadAt: bot.lastReadAt ?? null,
+          botLocalReadOverride: localOverride,
+          botCompletionUnread,
+          isLatestBotConversation: isLatest,
+        })
+      ) {
+        unreadCount += 1;
+      }
+    }
+
+    const explicitManualUnread =
+      localOverride?.mode === "unread" &&
+      Boolean(bot.lastCompletedAt) &&
+      localOverride.targetCompletedAt === bot.lastCompletedAt;
+    if (
+      unreadCount === 0 &&
+      (explicitManualUnread || (!hasLatestConvThreadWithCompletion && botCompletionUnread))
+    ) {
+      unreadCount = 1;
+    }
+
+    if (unreadCount > 0) {
+      unreadCountByBotId.set(bot.id, unreadCount);
+    }
+  }
+
+  return unreadCountByBotId;
+}
+
 export interface SessionCenterMarkReadPlan {
   readonly itemIds: ReadonlyArray<string>;
   readonly readAt: string;

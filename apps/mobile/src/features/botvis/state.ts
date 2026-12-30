@@ -411,6 +411,19 @@ export function markBotvisMobileBotReadOptimistic(
   return readAt;
 }
 
+export function markBotvisMobileBotUnreadOptimistic(
+  environmentId: EnvironmentId,
+  botId: string,
+  targetCompletedAt: string,
+): void {
+  const current = localReadStateByEnv.get(environmentId) ?? EMPTY_LOCAL_READ_STATE;
+  localReadStateByEnv.set(environmentId, {
+    ...current,
+    [botId]: { mode: "unread", targetCompletedAt },
+  });
+  notifyLocalReadListeners();
+}
+
 export function useBotvisMobileLocalReadState(
   environmentId: EnvironmentId | null,
 ): Readonly<Record<string, BotLocalReadOverride>> {

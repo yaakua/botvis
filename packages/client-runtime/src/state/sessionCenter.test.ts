@@ -8,6 +8,7 @@ import {
   buildSessionCenterMarkReadPlan,
   buildSessionCenterOpenItemReadPlan,
   capSessionCenterBucketItems,
+  collectUnreadConversationCountByBotId,
   compressBreadcrumbPath,
   computeSessionCenterCounts,
   computeSessionCenterTabCounts,
@@ -1034,6 +1035,85 @@ describe("sessionCenter", () => {
         isLatestBotConversation: true,
       }),
     ).toBe(false);
+  });
+
+  it("aggregates unread conversation counts per Bot including isolated sibling conversations and cold-cache fallbacks", () => {
+    const extractConversationId = (thread: { readonly id: string }) =>
+      thread.id.startsWith("botvis:conv:") ? thread.id.slice("botvis:conv:".length) : null;
+
+    const counts = collectUnreadConversationCountByBotId({
+      bots: [
+        {
+          id: "bot-sibling",
+          enabled: true,
+          running: 0,
+          waiting: 0,
+          lastCompletedAt: "2026-12-27T10:06:00.000Z",
+          lastReadAt: "2026-12-27T10:07:00.000Z",
+          hasUnreadCompletion: false,
+        },
+        {
+          id: "bot-cold",
+          enabled: true,
+          running: 0,
+          waiting: 0,
+          lastCompletedAt: "2026-12-27T10:06:00.000Z",
+          lastReadAt: "2026-12-27T10:00:00.000Z",
+          hasUnreadCompletion: true,
+        },
+        {
+          id: "bot-locally-read",
+          enabled: true,
+          running: 0,
+          waiting: 0,
+          lastCompletedAt: "2026-12-27T10:06:00.000Z",
+          lastReadAt: "2026-12-27T10:00:00.000Z",
+          hasUnreadCompletion: true,
+        },
+      ],
+      conversations: [
+        { id: "c-older-unread", botId: "bot-sibling", updatedAt: "2026-12-27T10:05:00.000Z" },
+        { id: "c-latest-read", botId: "bot-sibling", updatedAt: "2026-12-27T10:07:00.000Z" },
+        { id: "c-local-read", botId: "bot-locally-read", updatedAt: "2026-12-27T10:06:00.000Z" },
+      ],
+      threads: [
+        {
+          environmentId: "env-1",
+          id: "botvis:conv:c-older-unread",
+          archivedAt: null,
+          deletedAt: null,
+          updatedAt: "2026-12-27T10:05:00.000Z",
+          lastVisitedAt: "2026-12-27T10:00:00.000Z",
+          latestRun: { status: "completed", completedAt: "2026-12-27T10:05:00.000Z" },
+        },
+        {
+          environmentId: "env-1",
+          id: "botvis:conv:c-latest-read",
+          archivedAt: null,
+          deletedAt: null,
+          updatedAt: "2026-12-27T10:07:00.000Z",
+          lastVisitedAt: "2026-12-27T10:07:00.000Z",
+          latestRun: { status: "completed", completedAt: "2026-12-27T10:06:00.000Z" },
+        },
+        {
+          environmentId: "env-1",
+          id: "botvis:conv:c-local-read",
+          archivedAt: null,
+          deletedAt: null,
+          updatedAt: "2026-12-27T10:06:00.000Z",
+          lastVisitedAt: "2026-12-27T10:00:00.000Z",
+          latestRun: { status: "completed", completedAt: "2026-12-27T10:06:00.000Z" },
+        },
+      ],
+      extractConversationId,
+      localThreadVisitedAtByKey: {
+        "env-1:botvis:conv:c-local-read": "2026-12-27T10:08:00.000Z",
+      },
+    });
+
+    expect(counts.get("bot-sibling")).toBe(1);
+    expect(counts.get("bot-cold")).toBe(1);
+    expect(counts.has("bot-locally-read")).toBe(false);
   });
 
   it("builds a unified mark-read plan covering standalone inbox tasks, bot chats, project threads, and schedule runs", () => {
