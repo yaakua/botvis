@@ -196,6 +196,20 @@ export interface MobileBotPackUpdatePlan {
   readonly autoMergedSectionsCount: number;
   readonly conflicts: ReadonlyArray<MobileBotPackMergeConflict>;
   readonly structuralChanges: MobileBotPackStructuralChangeSummary;
+  readonly targetManifest?:
+    | {
+        readonly dataModels?: ReadonlyArray<unknown> | undefined;
+      }
+    | undefined;
+}
+
+export interface MobileCloudBotStorePullResult {
+  readonly action: "installed" | "updated";
+  readonly installedVersion: string;
+  readonly bot: {
+    readonly id: string;
+    readonly name: string;
+  };
 }
 
 export interface MobileBotPackUpdateApplyResult {

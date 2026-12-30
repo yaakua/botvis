@@ -212,6 +212,8 @@ export interface PublishReleaseArtifactsResult {
 
 export interface RetryPendingArtifactsResult {
   readonly ok: boolean;
+  readonly skipped?: boolean | undefined;
+  readonly reason?: string | undefined;
   readonly workspace: DeveloperAppWorkspaceStatus;
   readonly sourceSha256?: string | undefined;
   readonly releaseSha256?: string | undefined;
@@ -1782,7 +1784,19 @@ export class AppSourceWorkspaceService {
       const version = manifest.version || "1.0.0";
       const dir = this.getWorkspaceDir(safeSlug);
       const frozen = this.frozenDir(safeSlug);
-      if (NodeFS.existsSync(frozen) || this.readMetadata(dir, safeSlug).pendingArtifactVersion) {
+      const existingMeta = this.readMetadata(dir, safeSlug);
+      const staleUnsupportedArtifactLock =
+        Boolean(existingMeta.pendingArtifactVersion) &&
+        typeof existingMeta.lastArtifactError === "string" &&
+        /\(HTTP (?:404|405|501)\)/u.test(existingMeta.lastArtifactError);
+      if (staleUnsupportedArtifactLock) {
+        this.writeMetadata(dir, {
+          ...existingMeta,
+          pendingArtifactVersion: null,
+          updatedAt: this.cp.nowDate().toISOString(),
+        });
+        NodeFS.rmSync(frozen, { recursive: true, force: true });
+      } else if (NodeFS.existsSync(frozen) || existingMeta.pendingArtifactVersion) {
         throw new ValidationError(
           "Finish the pending artifact upload before publishing another version",
         );
@@ -1874,7 +1888,9 @@ export class AppSourceWorkspaceService {
           ...result,
           artifactUpload: {
             ok: uploaded.ok,
-            pendingRetry: !uploaded.ok,
+            ...(uploaded.skipped ? { skipped: true } : {}),
+            ...(uploaded.reason ? { reason: uploaded.reason } : {}),
+            pendingRetry: !uploaded.ok && !uploaded.skipped,
             error: uploaded.error,
             sourceSha256: info.sourceSha256,
             releaseSha256: info.releaseSha256,
@@ -2001,6 +2017,32 @@ export class AppSourceWorkspaceService {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const status =
+        typeof (err as { readonly status?: unknown } | null)?.status === "number"
+          ? ((err as { readonly status: number }).status as number)
+          : null;
+      const endpointUnsupported =
+        status === 404 ||
+        status === 405 ||
+        status === 501 ||
+        /\(HTTP (?:404|405|501)\)/u.test(message);
+      if (endpointUnsupported) {
+        this.writeMetadata(workspaceDir, {
+          ...meta,
+          baseVersion: version,
+          pendingArtifactVersion: null,
+          lastArtifactError: message,
+          updatedAt: this.cp.nowDate().toISOString(),
+        });
+        NodeFS.rmSync(frozen, { recursive: true, force: true });
+        return {
+          ok: false,
+          skipped: true,
+          reason: "artifact_endpoint_unavailable",
+          workspace: await this.buildWorkspaceStatus(safeSlug),
+          error: message,
+        };
+      }
       this.writeMetadata(workspaceDir, {
         ...meta,
         pendingArtifactVersion: version,

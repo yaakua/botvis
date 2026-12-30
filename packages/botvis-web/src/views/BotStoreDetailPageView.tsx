@@ -4,6 +4,7 @@ import {
   AlertTriangleIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
+  ArrowUpCircleIcon,
   BookOpenIcon,
   BoxesIcon,
   CheckCircle2Icon,
@@ -175,6 +176,12 @@ export interface BotStoreDetailPageViewProps {
   readonly template: BotTemplate;
   readonly cloudListing?: CloudBotStoreListing | null | undefined;
   readonly existingBotByName: ReadonlyMap<string, string>;
+  readonly installedBotId?: string | null | undefined;
+  readonly installedVersion?: string | null | undefined;
+  readonly hasUpdate?: boolean | undefined;
+  readonly updating?: boolean | undefined;
+  readonly updateNotice?: string | null | undefined;
+  readonly updateError?: string | null | undefined;
   readonly accountState: BotvisAccountState | null;
   readonly accountLoaded?: boolean | undefined;
   readonly capabilityConfigs: BotvisCapabilityConfigMap | null;
@@ -183,6 +190,7 @@ export interface BotStoreDetailPageViewProps {
   readonly onAutoInstallHandled?: (() => void) | undefined;
   readonly onBack: () => void;
   readonly onDeploy: (tpl: BotTemplate, options: BotStoreDeployOptions) => Promise<void>;
+  readonly onUpdate?: (() => Promise<void> | void) | undefined;
   readonly onOpenBot: (botId: string) => void;
   readonly onOpenGatewaySettings: () => void;
 }
@@ -191,6 +199,12 @@ export function BotStoreDetailPageView({
   template,
   cloudListing = null,
   existingBotByName,
+  installedBotId = null,
+  installedVersion = null,
+  hasUpdate = false,
+  updating = false,
+  updateNotice = null,
+  updateError = null,
   accountState,
   accountLoaded = true,
   capabilityConfigs,
@@ -199,6 +213,7 @@ export function BotStoreDetailPageView({
   onAutoInstallHandled,
   onBack,
   onDeploy,
+  onUpdate,
   onOpenBot,
   onOpenGatewaySettings,
 }: BotStoreDetailPageViewProps) {
@@ -489,9 +504,9 @@ export function BotStoreDetailPageView({
     : existingBotByName.has(title.trim().toLowerCase())
       ? 1
       : 0;
-  const singleInstalledBotId = !isCluster
-    ? (existingBotByName.get(title.trim().toLowerCase()) ?? null)
-    : null;
+  const singleInstalledBotId =
+    installedBotId ??
+    (!isCluster ? (existingBotByName.get(title.trim().toLowerCase()) ?? null) : null);
 
   const capabilityRows =
     effectiveTemplate.capabilityDetails && effectiveTemplate.capabilityDetails.length > 0
@@ -734,6 +749,18 @@ export function BotStoreDetailPageView({
         </div>
       ) : null}
 
+      {updateNotice ? (
+        <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          {updateNotice}
+        </div>
+      ) : null}
+
+      {updateError ? (
+        <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
+          {updateError}
+        </div>
+      ) : null}
+
       {models?.length ? (
         <DataModelPicker key={JSON.stringify(models)} models={models} onChange={setDataApproval} />
       ) : null}
@@ -791,15 +818,25 @@ export function BotStoreDetailPageView({
                     {t("Protected", "闭源受保护")}
                   </Badge>
                 ) : null}
-                {installedCount > 0 ? (
+                {hasUpdate ? (
+                  <Badge variant="warning" size="sm" data-bot-store-detail-update-badge="">
+                    <ArrowUpCircleIcon className="mr-1 size-3" />
+                    {t(
+                      `Update v${effectiveTemplate.version} Ready`,
+                      `可更新 v${effectiveTemplate.version}`,
+                    )}
+                  </Badge>
+                ) : installedCount > 0 || singleInstalledBotId ? (
                   <Badge variant="success" size="sm">
                     <CheckCircle2Icon className="mr-1 size-3" />
-                    {isCluster
+                    {isCluster && installedCount > 0
                       ? t(
                           `${installedCount}/${clusterMembers.length} Installed`,
                           `已安装 ${installedCount}/${clusterMembers.length}`,
                         )
-                      : t("Installed", "已安装")}
+                      : installedVersion
+                        ? t(`Installed v${installedVersion}`, `已安装 v${installedVersion}`)
+                        : t("Installed", "已安装")}
                   </Badge>
                 ) : null}
               </div>
@@ -818,81 +855,133 @@ export function BotStoreDetailPageView({
 
             {/* Primary Action Row */}
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {singleInstalledBotId ? (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    onBack();
-                    onOpenBot(singleInstalledBotId);
-                  }}
-                >
-                  <span>{t("Open App", "打开应用")}</span>
-                </Button>
-              ) : null}
-              {!requiresLoginToInstall && hasConnectorGaps && !connectorGapsAcknowledged ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  data-bot-store-review-gaps-btn=""
-                  onClick={() => setActiveTab("capabilities")}
-                >
-                  <AlertTriangleIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
-                  <span>
-                    {t(
-                      `Review ${slotReadiness.gapCount} Capability Gap(s)`,
-                      `先确认 ${slotReadiness.gapCount} 项能力缺口`,
-                    )}
-                  </span>
-                </Button>
-              ) : null}
-              {requiresLoginToInstall ? (
-                <Button
-                  size="sm"
-                  variant={singleInstalledBotId ? "outline" : "default"}
-                  data-bot-store-login-to-install=""
-                  onClick={() => openBotvisWelcomeOnboarding()}
-                >
-                  <LogInIcon className="size-4" />
-                  <span>
-                    {isCluster
-                      ? t("Sign in to Get Suite", "登录后获取套件")
-                      : singleInstalledBotId
-                        ? t("Sign in to Install Copy", "登录后再装一份")
-                        : t("Sign in to Get", "登录后获取")}
-                  </span>
-                </Button>
+              {hasUpdate && onUpdate ? (
+                <>
+                  {requiresLoginToInstall ? (
+                    <Button
+                      size="sm"
+                      data-bot-store-login-to-update=""
+                      onClick={() => openBotvisWelcomeOnboarding()}
+                    >
+                      <LogInIcon className="size-4" />
+                      <span>
+                        {t(
+                          `Sign in to Update v${effectiveTemplate.version}`,
+                          `登录后更新至 v${effectiveTemplate.version}`,
+                        )}
+                      </span>
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      data-bot-store-detail-update-btn=""
+                      disabled={updating || installingId !== null}
+                      onClick={() => void onUpdate()}
+                    >
+                      <ArrowUpCircleIcon className="size-4" />
+                      <span>
+                        {updating
+                          ? t("Updating...", "更新中...")
+                          : t(
+                              `Update to v${effectiveTemplate.version}`,
+                              `更新至 v${effectiveTemplate.version}`,
+                            )}
+                      </span>
+                    </Button>
+                  )}
+                  {singleInstalledBotId ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        onBack();
+                        onOpenBot(singleInstalledBotId);
+                      }}
+                    >
+                      <span>{t("Open App", "打开应用")}</span>
+                    </Button>
+                  ) : null}
+                </>
               ) : (
-                <Button
-                  size="sm"
-                  variant={singleInstalledBotId ? "outline" : "default"}
-                  data-bot-store-confirm-install=""
-                  disabled={installDisabled}
-                  onClick={() =>
-                    void onDeploy(template, {
-                      ...dataApproval,
-                      acceptPermissions: permissionsAccepted,
-                      allowIncompatibleOs: Boolean(
-                        preflight && !preflight.osCompatible && allowIncompatibleOs,
-                      ),
-                      enableAppTelemetry,
-                      attemptId: createInstallAttemptId(),
-                      slotBindings: Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
-                    })
-                  }
-                >
-                  <PlusIcon className="size-4" />
-                  <span>
-                    {installingId === template.id
-                      ? t("Installing...", "获取中...")
-                      : hasConnectorGaps && connectorGapsAcknowledged
-                        ? t("Get Anyway", "知晓缺口并获取")
-                        : isCluster
-                          ? t("Get Suite", "获取套件")
+                <>
+                  {singleInstalledBotId ? (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        onBack();
+                        onOpenBot(singleInstalledBotId);
+                      }}
+                    >
+                      <span>{t("Open App", "打开应用")}</span>
+                    </Button>
+                  ) : null}
+                  {!requiresLoginToInstall && hasConnectorGaps && !connectorGapsAcknowledged ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      data-bot-store-review-gaps-btn=""
+                      onClick={() => setActiveTab("capabilities")}
+                    >
+                      <AlertTriangleIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {t(
+                          `Review ${slotReadiness.gapCount} Capability Gap(s)`,
+                          `先确认 ${slotReadiness.gapCount} 项能力缺口`,
+                        )}
+                      </span>
+                    </Button>
+                  ) : null}
+                  {requiresLoginToInstall ? (
+                    <Button
+                      size="sm"
+                      variant={singleInstalledBotId ? "outline" : "default"}
+                      data-bot-store-login-to-install=""
+                      onClick={() => openBotvisWelcomeOnboarding()}
+                    >
+                      <LogInIcon className="size-4" />
+                      <span>
+                        {isCluster
+                          ? t("Sign in to Get Suite", "登录后获取套件")
                           : singleInstalledBotId
-                            ? t("Install Copy", "再装一份")
-                            : t("Get", "获取")}
-                  </span>
-                </Button>
+                            ? t("Sign in to Install Copy", "登录后再装一份")
+                            : t("Sign in to Get", "登录后获取")}
+                      </span>
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant={singleInstalledBotId ? "outline" : "default"}
+                      data-bot-store-confirm-install=""
+                      disabled={installDisabled}
+                      onClick={() =>
+                        void onDeploy(template, {
+                          ...dataApproval,
+                          acceptPermissions: permissionsAccepted,
+                          allowIncompatibleOs: Boolean(
+                            preflight && !preflight.osCompatible && allowIncompatibleOs,
+                          ),
+                          enableAppTelemetry,
+                          attemptId: createInstallAttemptId(),
+                          slotBindings:
+                            Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
+                        })
+                      }
+                    >
+                      <PlusIcon className="size-4" />
+                      <span>
+                        {installingId === template.id
+                          ? t("Installing...", "获取中...")
+                          : hasConnectorGaps && connectorGapsAcknowledged
+                            ? t("Get Anyway", "知晓缺口并获取")
+                            : isCluster
+                              ? t("Get Suite", "获取套件")
+                              : singleInstalledBotId
+                                ? t("Install Copy", "再装一份")
+                                : t("Get", "获取")}
+                      </span>
+                    </Button>
+                  )}
+                </>
               )}
               <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-muted-foreground">
                 {effectiveTemplate.version ? (

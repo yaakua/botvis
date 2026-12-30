@@ -45,6 +45,7 @@ export interface BotStoreDetailSheetProps {
   readonly installedBotId: string | null;
   readonly hasUpdate: boolean;
   readonly installing: boolean;
+  readonly updating?: boolean | undefined;
   readonly onClose: () => void;
   readonly onInstall: (
     item: StoreCatalogItem,
@@ -94,6 +95,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
     installedBotId,
     hasUpdate,
     installing,
+    updating = false,
     onClose,
     onInstall,
     onRefreshAccountStatus,
@@ -1366,10 +1368,15 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                     <Button
                       fullWidth
                       tone="primary"
-                      label={t(
-                        `Update to v${effectiveItem.version}`,
-                        `更新至 v${effectiveItem.version}`,
-                      )}
+                      loading={updating}
+                      label={
+                        updating
+                          ? t("Updating...", "正在更新...")
+                          : t(
+                              `Update to v${effectiveItem.version}`,
+                              `更新至 v${effectiveItem.version}`,
+                            )
+                      }
                       icon="arrow.up.circle"
                       onPress={() => {
                         onClose();

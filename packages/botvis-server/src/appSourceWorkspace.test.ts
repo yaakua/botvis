@@ -913,4 +913,101 @@ describe("AppSourceWorkspaceService", () => {
     ]);
     expect(parseZipBuffer(goodZip).size).toBe(1);
   });
+
+  it("skips pending artifact lock on HTTP 404 so subsequent version updates are not blocked", async () => {
+    const dataDir = createTempDir("botvis-ws-404-");
+    const cloud = createMockArtifactCloud("admin");
+    const mockFetch404: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url);
+      if (
+        parsed.pathname.includes("/artifacts") &&
+        (init?.method ?? "GET").toUpperCase() === "POST"
+      ) {
+        return new Response(JSON.stringify({ error: "Not Found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        /^\/v1\/bot-store\/bots\/[^/]+$/u.test(parsed.pathname) &&
+        (init?.method ?? "GET").toUpperCase() === "PUT"
+      ) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const slug = decodeURIComponent(parsed.pathname.split("/").pop()!);
+        const existing = [...cloud.listings.values()].find((l) => l.slug === slug);
+        const version = String(body.version ?? "1.0.1");
+        const listingId = String(existing?.id ?? `listing_${slug}`);
+        const updated: Record<string, unknown> = {
+          ...(existing ?? { slug }),
+          id: listingId,
+          latestVersion: version,
+          status: "published",
+          reviewStatus: "approved",
+          updatedAt: FIXED_NOW,
+        };
+        cloud.listings.set(listingId, updated);
+        return new Response(
+          JSON.stringify({
+            listing: updated,
+            version: { id: `ver_${slug}_${version}`, listingId, version, reviewStatus: "approved" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return cloud.mockFetch(input, init);
+    };
+
+    const cp = createTestControlPlane({ dataDir, fetchImpl: mockFetch404 });
+    await cp.gateway.connectPersonalApiKey("bv_admin_key");
+    const bot = cp.createBot({
+      name: "ClipCraft",
+      instructions: "Render videos cleanly.",
+      description: "Video studio",
+    });
+
+    const draft1 = prepareStorePackDraft(cp, {
+      mode: "publish",
+      botIds: [bot.id],
+      slug: "clipcraft-404",
+      version: "1.0.0",
+      recommendedModelHint: "claude-sonnet-4-6",
+      i18n: { zh: { name: "影匠", description: "视频制作" } },
+    });
+    const res1 = await submitStorePack(cp, { draftId: draft1.draftId, mode: "publish" });
+    expect(res1.ok).toBe(true);
+    expect(res1.artifactUpload?.ok).toBe(false);
+    expect(res1.artifactUpload?.skipped).toBe(true);
+    expect(res1.artifactUpload?.pendingRetry).toBe(false);
+
+    const svc = new AppSourceWorkspaceService(cp);
+    const ws1 = await svc.getWorkspace("clipcraft-404");
+    expect(ws1.pendingArtifactVersion).toBeNull();
+
+    // Even if a legacy workspace already had a 404 pendingArtifactVersion lock, next publish clears it and succeeds
+    const wsDir = svc.getWorkspaceDir("clipcraft-404");
+    const metaPath = NodePath.join(wsDir, "botvis-app-workspace.json");
+    const legacyMeta = JSON.parse(NodeFS.readFileSync(metaPath, "utf8")) as Record<string, unknown>;
+    legacyMeta.pendingArtifactVersion = "1.0.0";
+    legacyMeta.lastArtifactError = "Failed to upload source artifact for v1.0.0 (HTTP 404)";
+    NodeFS.writeFileSync(metaPath, JSON.stringify(legacyMeta, null, 2));
+
+    const draft2 = prepareStorePackDraft(cp, {
+      mode: "update",
+      cloudSlug: "clipcraft-404",
+      botIds: [bot.id],
+      version: "1.0.1",
+      recommendedModelHint: "claude-sonnet-4-6",
+      i18n: { zh: { name: "影匠", description: "视频制作升级" } },
+    });
+    const res2 = await submitStorePack(cp, {
+      draftId: draft2.draftId,
+      mode: "update",
+      cloudSlug: "clipcraft-404",
+    });
+    expect(res2.ok).toBe(true);
+    expect(res2.version.version).toBe("1.0.1");
+    expect(res2.artifactUpload?.skipped).toBe(true);
+    expect(res2.artifactUpload?.pendingRetry).toBe(false);
+  });
 });

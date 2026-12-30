@@ -12,20 +12,27 @@ import type {
 } from "@botvis/contracts";
 
 import {
+  canDirectApplyBotPackUpdate,
   describeStoreSlotBindingSummary,
+  findMatchingInstalledStorePack,
   isBotStoreAuthRequiredError,
   isStoreOfficialGatewaySlotKey,
   pickDefaultStoreSlotCandidate,
   requiresBotvisAccountLoginForStoreInstall,
+  resolveStoreItemInstallState,
+  type StoreItemInstallState,
   type StoreSlotBindingDisplaySummary,
 } from "@t3tools/client-runtime/bot-store";
 
 import { getMcpDomainLabel } from "./botvisConnectors.logic.ts";
 
 export {
+  canDirectApplyBotPackUpdate,
   describeStoreSlotBindingSummary,
   isBotStoreAuthRequiredError,
   requiresBotvisAccountLoginForStoreInstall,
+  resolveStoreItemInstallState,
+  type StoreItemInstallState,
   type StoreSlotBindingDisplaySummary,
 };
 
@@ -109,19 +116,13 @@ export function findMatchingInstalledPack(
   installedPacks: ReadonlyArray<BotPackLockRecord>,
 ): BotPackLockRecord | null {
   if (tpl.source !== "cloud") return null;
-  const slug = tpl.storeSlug?.trim();
-  const listingId = tpl.storeListingId?.trim();
-  if (!slug && !listingId) return null;
-
-  return (
-    installedPacks.find(
-      (pack) =>
-        !pack.detached &&
-        pack.installChannel !== "dev_local" &&
-        !pack.packInstanceId.trim().startsWith("dev:") &&
-        ((Boolean(slug) && pack.slug === slug) ||
-          (Boolean(listingId) && pack.listingId === listingId)),
-    ) ?? null
+  return findMatchingInstalledStorePack(
+    {
+      source: "cloud",
+      storeSlug: tpl.storeSlug ?? "",
+      storeListingId: tpl.storeListingId ?? "",
+    },
+    installedPacks,
   );
 }
 

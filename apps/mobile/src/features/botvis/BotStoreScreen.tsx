@@ -1,16 +1,16 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   BOT_STORE_CAPABILITY_META,
-  storeUpdateAvailable,
+  canDirectApplyBotPackUpdate,
   syncStoreUpdates,
   filterStoreCatalogItems,
-  findMatchingInstalledStorePack,
   formatCardHighlightText,
   formatStoreLocalesLabel,
   isBotStoreAuthRequiredError,
   matchesStoreLocale,
   normalizeCloudListingToStoreItem,
   requiresBotvisAccountLoginForStoreInstall,
+  resolveStoreItemInstallState,
   resolveStorePublisherType,
   type StoreCatalogItem,
   type StoreCategoryFilter,
@@ -399,7 +399,10 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
     setPackBusyId(null);
   };
 
-  const handleOpenUpdatePlan = async (pack: MobileBotPackLockRecord) => {
+  const handleOpenUpdatePlan = async (
+    pack: MobileBotPackLockRecord,
+    options?: { readonly directApplyIfClean?: boolean | undefined },
+  ) => {
     if (!environmentId) return;
     if (
       requiresBotvisAccountLoginForStoreInstall({
@@ -416,14 +419,109 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
       );
       return;
     }
+    const directApplyIfClean = Boolean(options?.directApplyIfClean);
     setPackBusyId(pack.packInstanceId);
     setError(null);
+    setNotice(null);
+    let plan: MobileBotPackUpdatePlan | null = null;
     try {
-      const plan = await botvisMobileApi.planBotPackUpdate(environmentId, pack.packInstanceId, {
+      plan = await botvisMobileApi.planBotPackUpdate(environmentId, pack.packInstanceId, {
         cloudSlug: pack.slug,
       });
-      setConfirmStructural(!plan.structuralChanges.requiresExplicitConfirm);
-      setUpdateModal({ pack, plan });
+    } catch (err) {
+      if (isBotStoreAuthRequiredError(err)) {
+        setAccountConnected(false);
+        setError(
+          t(
+            "Please sign in to your Botvis account on your connected host before updating apps from the store.",
+            "请先在已连接主机上登录 Botvis 账号后再下载更新应用商店中的应用。",
+          ),
+        );
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+      setPackBusyId(null);
+      return;
+    }
+
+    if (directApplyIfClean && canDirectApplyBotPackUpdate(plan)) {
+      try {
+        const res = await botvisMobileApi.applyBotPackUpdate(environmentId, pack.packInstanceId, {
+          cloudSlug: pack.slug,
+          confirmStructuralChanges: true,
+          resolutions: [],
+        });
+        bumpBotvisMobileRefresh();
+        await loadStore({ silent: true });
+        setNotice(
+          t(
+            `Updated "${pack.name}" to v${res.pack.version}.`,
+            `已将「${pack.name}」更新至 v${res.pack.version}。`,
+          ),
+        );
+      } catch (err) {
+        if (isBotStoreAuthRequiredError(err)) {
+          setAccountConnected(false);
+          setError(
+            t(
+              "Please sign in to your Botvis account on your connected host before updating apps from the store.",
+              "请先在已连接主机上登录 Botvis 账号后再下载更新应用商店中的应用。",
+            ),
+          );
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      }
+      setPackBusyId(null);
+      return;
+    }
+
+    setConfirmStructural(!plan.structuralChanges.requiresExplicitConfirm);
+    setUpdateModal({ pack, plan });
+    setPackBusyId(null);
+  };
+
+  const handleDirectUpdateItem = async (
+    item: StoreCatalogItem,
+    installState: ReturnType<typeof resolveCardInstallState>,
+  ) => {
+    if (!environmentId || !installState.updateTarget) return;
+    if (installState.updateTarget.kind === "pack") {
+      await handleOpenUpdatePlan(installState.updateTarget.pack, { directApplyIfClean: true });
+      return;
+    }
+    if (
+      requiresBotvisAccountLoginForStoreInstall({
+        source: item.source,
+        storeSlug: item.storeSlug,
+        accountConnected,
+      })
+    ) {
+      setError(
+        t(
+          "Please sign in to your Botvis account on your connected host before updating apps from the store.",
+          "请先在已连接主机上登录 Botvis 账号后再下载更新应用商店中的应用。",
+        ),
+      );
+      return;
+    }
+    setInstallingId(item.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const pulled = await botvisMobileApi.pullCloudBotStoreListing(
+        environmentId,
+        installState.updateTarget.slug,
+        { updateExistingBotId: installState.updateTarget.botId },
+      );
+      bumpBotvisMobileRefresh();
+      await loadStore({ silent: true });
+      setNotice(
+        t(
+          `Updated "${item.name}" to v${pulled.installedVersion}.`,
+          `已将「${item.name}」更新至 v${pulled.installedVersion}。`,
+        ),
+      );
     } catch (err) {
       if (isBotStoreAuthRequiredError(err)) {
         setAccountConnected(false);
@@ -437,7 +535,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         setError(err instanceof Error ? err.message : String(err));
       }
     }
-    setPackBusyId(null);
+    setInstallingId(null);
   };
 
   const handleApplyUpdate = async () => {
@@ -457,6 +555,9 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
       );
       return;
     }
+    const acceptedDataModels = confirmStructural
+      ? updateModal.plan.targetManifest?.dataModels
+      : undefined;
     setPackBusyId(updateModal.pack.packInstanceId);
     setError(null);
     try {
@@ -466,6 +567,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         {
           cloudSlug: updateModal.pack.slug,
           confirmStructuralChanges: confirmStructural,
+          acceptedDataModels,
           resolutions: updateModal.plan.conflicts.map((conflict) => ({
             conflictId: conflict.id,
             resolution: "merge_both",
@@ -555,20 +657,24 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
   };
 
   const resolveCardInstallState = (item: StoreCatalogItem) => {
-    const matchingPack = findMatchingInstalledStorePack(item, installedPacks);
-    const installedCloudLink = item.storeSlug ? installedLinkBySlug.get(item.storeSlug) : undefined;
-    const installedVersion = matchingPack?.version ?? installedCloudLink?.version ?? null;
-    const hasUpdate = storeUpdateAvailable(installedVersion, item.version);
+    const installedCloudLink = item.storeSlug
+      ? (installedLinkBySlug.get(item.storeSlug) ?? null)
+      : null;
+    const installState = resolveStoreItemInstallState({
+      item,
+      installedPacks,
+      installedCloudLink,
+    });
     const installedBotId =
       item.kind !== "cluster"
-        ? (Object.values(matchingPack?.memberMap ?? {})[0]?.botId ??
-          installedCloudLink?.botId ??
+        ? (Object.values(installState.matchingPack?.memberMap ?? {})[0]?.botId ??
+          installState.installedCloudLink?.botId ??
           existingBotByName.get(item.name.trim().toLowerCase()) ??
           null)
-        : (Object.values(matchingPack?.memberMap ?? {})[0]?.botId ??
-          installedCloudLink?.botId ??
+        : (Object.values(installState.matchingPack?.memberMap ?? {})[0]?.botId ??
+          installState.installedCloudLink?.botId ??
           null);
-    return { matchingPack, installedBotId, hasUpdate };
+    return { ...installState, installedBotId };
   };
 
   const selectedInstallState = selectedItem ? resolveCardInstallState(selectedItem) : null;
@@ -980,7 +1086,8 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
               <View className="gap-3.5">
                 {filtered.map((item) => {
                   const publisherType = resolveStorePublisherType(item);
-                  const { matchingPack, installedBotId, hasUpdate } = resolveCardInstallState(item);
+                  const installState = resolveCardInstallState(item);
+                  const { matchingPack, installedBotId, hasUpdate, updateTarget } = installState;
                   const isCluster = item.kind === "cluster";
                   const clusterMembers = item.clusterMembers ?? [];
                   const posterUrl =
@@ -1085,12 +1192,12 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                             onPress={(e) => {
                               e.stopPropagation();
                               void Haptics.selectionAsync();
-                              if (installedBotId && !hasUpdate) {
-                                void openInstalledBotChat(installedBotId);
+                              if (hasUpdate && updateTarget) {
+                                void handleDirectUpdateItem(item, installState);
                                 return;
                               }
-                              if (hasUpdate && matchingPack) {
-                                void handleOpenUpdatePlan(matchingPack);
+                              if (installedBotId) {
+                                void openInstalledBotChat(installedBotId);
                                 return;
                               }
                               setSelectedItemId(item.id);
@@ -1111,7 +1218,9 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                               )}
                             >
                               {isBusy
-                                ? t("...", "处理中")
+                                ? hasUpdate
+                                  ? t("Updating...", "更新中")
+                                  : t("...", "处理中")
                                 : hasUpdate
                                   ? t("Update", "更新")
                                   : installedBotId
@@ -1240,6 +1349,13 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         installedBotId={selectedInstallState?.installedBotId ?? null}
         hasUpdate={selectedInstallState?.hasUpdate ?? false}
         installing={selectedItem !== null && installingId === selectedItem.id}
+        updating={Boolean(
+          selectedItem &&
+          selectedInstallState?.hasUpdate &&
+          (installingId === selectedItem.id ||
+            (selectedInstallState.matchingPack !== null &&
+              packBusyId === selectedInstallState.matchingPack.packInstanceId)),
+        )}
         onClose={() => setSelectedItemId(null)}
         onInstall={handleInstallItem}
         onRefreshAccountStatus={refreshAccountStatus}
@@ -1247,8 +1363,8 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         onOpenConnectors={() => (navigation as any).navigate("Connectors")}
         onOpenDataHub={() => (navigation as any).navigate("DataHub")}
         onTriggerUpdate={
-          selectedInstallState?.matchingPack
-            ? () => void handleOpenUpdatePlan(selectedInstallState.matchingPack!)
+          selectedItem && selectedInstallState?.hasUpdate && selectedInstallState.updateTarget
+            ? () => void handleDirectUpdateItem(selectedItem, selectedInstallState)
             : undefined
         }
         onReportInstallError={(listingId) => {

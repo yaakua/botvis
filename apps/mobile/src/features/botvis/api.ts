@@ -70,6 +70,7 @@ import type {
   MobileBotPackUpdatePlan,
   MobileCloudBotStoreListing,
   MobileCloudBotStoreListResult,
+  MobileCloudBotStorePullResult,
   MobileCloudBotStoreVersion,
 } from "./botStore.types";
 import type {
@@ -1823,6 +1824,18 @@ export const botvisMobileApi = {
     };
   },
 
+  async pullCloudBotStoreListing(
+    environmentId: EnvironmentId,
+    slugOrId: string,
+    opts?: { readonly updateExistingBotId?: string | undefined },
+  ): Promise<MobileCloudBotStorePullResult> {
+    return await requestEnvironmentJson<MobileCloudBotStorePullResult>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/bot-store/listings/${encodeURIComponent(slugOrId)}/pull`,
+      method: "POST",
+      body: opts?.updateExistingBotId ? { updateExistingBotId: opts.updateExistingBotId } : {},
+    });
+  },
+
   async listInstalledBotPacks(
     environmentId: EnvironmentId,
   ): Promise<ReadonlyArray<MobileBotPackLockRecord>> {
@@ -1886,6 +1899,7 @@ export const botvisMobileApi = {
     input?: {
       readonly cloudSlug?: string | undefined;
       readonly confirmStructuralChanges?: boolean | undefined;
+      readonly acceptedDataModels?: ReadonlyArray<unknown> | undefined;
       readonly resolutions?:
         | ReadonlyArray<{
             readonly conflictId: string;

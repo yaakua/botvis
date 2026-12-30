@@ -4483,16 +4483,52 @@ export class BotvisGatewayService {
     try {
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter((item): item is LocalBotStoreLink =>
-        Boolean(
-          item &&
-          typeof item === "object" &&
-          typeof (item as LocalBotStoreLink).botId === "string" &&
-          typeof (item as LocalBotStoreLink).slug === "string",
-        ),
-      );
+      return parsed.filter((item): item is LocalBotStoreLink => {
+        if (
+          !item ||
+          typeof item !== "object" ||
+          typeof (item as LocalBotStoreLink).botId !== "string" ||
+          typeof (item as LocalBotStoreLink).slug !== "string"
+        ) {
+          return false;
+        }
+        const link = item as LocalBotStoreLink;
+        if (link.role === "installed") {
+          const bot = this.cp.store.getBot(link.botId);
+          if (!bot) return false;
+          if (bot.appInstallChannel === "dev_local" || bot.packInstanceId?.startsWith("dev:")) {
+            return false;
+          }
+        }
+        return true;
+      });
     } catch {
       return [];
+    }
+  }
+
+  removeInstalledBotStoreLinksForBotIds(botIds: ReadonlyArray<string>): void {
+    const targets = new Set(botIds.filter((id) => Boolean(id.trim())));
+    if (targets.size === 0) return;
+    const raw = this.cp.store.getMeta(META_BOT_STORE_LINKS_KEY);
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return;
+      const next = parsed.filter((item) => {
+        if (!item || typeof item !== "object") return false;
+        const link = item as Partial<LocalBotStoreLink>;
+        return !(
+          link.role === "installed" &&
+          typeof link.botId === "string" &&
+          targets.has(link.botId)
+        );
+      });
+      if (next.length !== parsed.length) {
+        this.cp.store.setMeta(META_BOT_STORE_LINKS_KEY, JSON.stringify(next));
+      }
+    } catch {
+      // ignore malformed metadata
     }
   }
 
@@ -5343,6 +5379,9 @@ export class BotvisGatewayService {
       });
       const primaryId =
         opts?.updateExistingBotId ?? Object.values(updated.pack.memberMap)[0]?.botId;
+      if (manifest.embeddedSystems?.length && primaryId) {
+        await installEmbeddedSystemsForPack(this.cp, manifest, updated.pack.memberMap, primaryId);
+      }
       bot = (primaryId ? this.cp.store.getBot(primaryId) : null) ?? updated.updatedBots[0]!;
       action = "updated";
     } else if (existingTargetBot && existingTargetPack && !existingTargetPack.detached) {
@@ -5354,6 +5393,14 @@ export class BotvisGatewayService {
           confirmStructuralChanges: true,
         },
       );
+      if (manifest.embeddedSystems?.length) {
+        await installEmbeddedSystemsForPack(
+          this.cp,
+          manifest,
+          updated.pack.memberMap,
+          existingTargetBot.id,
+        );
+      }
       bot = this.cp.store.getBot(existingTargetBot.id) ?? updated.updatedBots[0]!;
       action = "updated";
     } else if (existingTargetBot && existingTargetPack?.detached) {
@@ -5372,7 +5419,15 @@ export class BotvisGatewayService {
         publisherType: effectivePublisherType,
         licenseType: effectiveLicenseType,
       });
-      bot = adopted.bot;
+      if (manifest.embeddedSystems?.length) {
+        await installEmbeddedSystemsForPack(
+          this.cp,
+          manifest,
+          adopted.pack.memberMap,
+          adopted.bot.id,
+        );
+      }
+      bot = this.cp.store.getBot(adopted.bot.id) ?? adopted.bot;
       action = "updated";
     } else {
       const installed = installBotPack(this.cp, manifest, {

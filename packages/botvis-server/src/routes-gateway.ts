@@ -1247,8 +1247,16 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           confirmStructuralChanges: body.confirmStructuralChanges,
           acceptedDataModels: body.acceptedDataModels,
         });
+        const primaryBotId = Object.values(result.pack.memberMap)[0]?.botId;
+        if (targetManifest.embeddedSystems?.length && primaryBotId) {
+          await installEmbeddedSystemsForPack(
+            ctx.cp,
+            targetManifest,
+            result.pack.memberMap,
+            primaryBotId,
+          );
+        }
         if (result.pack.source === "cloud" && result.pack.listingId) {
-          const primaryBotId = Object.values(result.pack.memberMap)[0]?.botId;
           if (primaryBotId) {
             ctx.cp.gateway.recordInstalledCloudStoreLink({
               botId: primaryBotId,

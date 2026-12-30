@@ -183,6 +183,43 @@ export interface StoreInstalledPackLike {
   readonly listingId: string | null;
   readonly version: string;
   readonly detached: boolean;
+  readonly installChannel?: string | undefined;
+}
+
+export interface StoreInstalledLinkLike {
+  readonly botId: string;
+  readonly role: string;
+  readonly slug: string;
+  readonly version: string;
+}
+
+export interface StoreUpdatePlanCheckLike {
+  readonly detached?: boolean | undefined;
+  readonly conflicts: ReadonlyArray<unknown>;
+  readonly structuralChanges: {
+    readonly requiresExplicitConfirm: boolean;
+  };
+  readonly targetManifest?:
+    | {
+        readonly dataModels?: ReadonlyArray<unknown> | undefined;
+      }
+    | undefined;
+}
+
+export type StoreUpdateTarget<TPack extends StoreInstalledPackLike = StoreInstalledPackLike> =
+  | { readonly kind: "pack"; readonly pack: TPack }
+  | { readonly kind: "legacy_link"; readonly slug: string; readonly botId: string };
+
+export interface StoreItemInstallState<
+  TPack extends StoreInstalledPackLike = StoreInstalledPackLike,
+  TLink extends StoreInstalledLinkLike = StoreInstalledLinkLike,
+> {
+  readonly matchingPack: TPack | null;
+  readonly installedCloudLink: TLink | null;
+  readonly installedVersion: string | null;
+  readonly isDetached: boolean;
+  readonly hasUpdate: boolean;
+  readonly updateTarget: StoreUpdateTarget<TPack> | null;
 }
 
 export interface CloudListingSkillSummary {
@@ -947,23 +984,117 @@ export function pickRecommendedStoreApps(
     .slice(0, limit);
 }
 
+function isDevLocalStorePack(
+  pack: Pick<StoreInstalledPackLike, "packInstanceId" | "installChannel">,
+): boolean {
+  return pack.installChannel === "dev_local" || pack.packInstanceId.trim().startsWith("dev:");
+}
+
+function matchesStorePackIdentity(
+  item: Pick<StoreCatalogItem, "source" | "storeSlug" | "storeListingId">,
+  pack: Pick<StoreInstalledPackLike, "slug" | "listingId">,
+): boolean {
+  const slug = item.storeSlug?.trim();
+  const listingId = item.storeListingId?.trim();
+  if (!slug && !listingId) return false;
+  return (
+    (Boolean(slug) && pack.slug === slug) || (Boolean(listingId) && pack.listingId === listingId)
+  );
+}
+
 export function findMatchingInstalledStorePack<T extends StoreInstalledPackLike>(
   item: Pick<StoreCatalogItem, "source" | "storeSlug" | "storeListingId">,
   installedPacks: ReadonlyArray<T>,
 ): T | null {
   if (item.source !== "cloud") return null;
-  const slug = item.storeSlug?.trim();
-  const listingId = item.storeListingId?.trim();
-  if (!slug && !listingId) return null;
-
   return (
     installedPacks.find(
       (pack) =>
-        !pack.detached &&
-        ((Boolean(slug) && pack.slug === slug) ||
-          (Boolean(listingId) && pack.listingId === listingId)),
+        !pack.detached && !isDevLocalStorePack(pack) && matchesStorePackIdentity(item, pack),
     ) ?? null
   );
+}
+
+function hasDetachedInstalledStorePack<T extends StoreInstalledPackLike>(
+  item: Pick<StoreCatalogItem, "source" | "storeSlug" | "storeListingId">,
+  installedPacks: ReadonlyArray<T>,
+): boolean {
+  if (item.source !== "cloud") return false;
+  return installedPacks.some(
+    (pack) => pack.detached && !isDevLocalStorePack(pack) && matchesStorePackIdentity(item, pack),
+  );
+}
+
+/**
+ * Resolves unified installation and update state for a store item across PC and mobile.
+ * - Ignores `dev_local` sideloaded packs so production store state stays isolated.
+ * - Suppresses update prompts when a matching pack is explicitly detached from upstream.
+ * - Supports both Pack v2 (`pack`) and legacy installed bots (`legacy_link`) as direct update targets.
+ */
+export function resolveStoreItemInstallState<
+  TPack extends StoreInstalledPackLike,
+  TLink extends StoreInstalledLinkLike,
+>(params: {
+  readonly item: Pick<StoreCatalogItem, "source" | "storeSlug" | "storeListingId" | "version">;
+  readonly installedPacks: ReadonlyArray<TPack>;
+  readonly installedCloudLink?: TLink | null | undefined;
+}): StoreItemInstallState<TPack, TLink> {
+  const { item, installedPacks } = params;
+  const matchingPack = findMatchingInstalledStorePack(item, installedPacks);
+  const isDetached = !matchingPack && hasDetachedInstalledStorePack(item, installedPacks);
+  const installedCloudLink =
+    item.source === "cloud" && params.installedCloudLink?.role === "installed"
+      ? params.installedCloudLink
+      : null;
+
+  const installedVersion =
+    matchingPack?.version ?? (isDetached ? null : (installedCloudLink?.version ?? null));
+  const hasUpdate =
+    item.source === "cloud" && !isDetached && storeUpdateAvailable(installedVersion, item.version);
+
+  let updateTarget: StoreUpdateTarget<TPack> | null = null;
+  if (hasUpdate) {
+    if (matchingPack) {
+      updateTarget = { kind: "pack", pack: matchingPack };
+    } else if (installedCloudLink && item.storeSlug?.trim()) {
+      updateTarget = {
+        kind: "legacy_link",
+        slug: item.storeSlug.trim(),
+        botId: installedCloudLink.botId,
+      };
+    }
+  }
+
+  return {
+    matchingPack,
+    installedCloudLink,
+    installedVersion,
+    isDetached,
+    hasUpdate,
+    updateTarget,
+  };
+}
+
+/**
+ * Returns true when a planned Bot Pack update has no merge conflicts, no structural/permission
+ * changes requiring explicit user approval, and no Data Hub model changes — meaning it can be
+ * applied directly on a single Update click (with automatic rollback snapshot).
+ */
+export function canDirectApplyBotPackUpdate(
+  plan: StoreUpdatePlanCheckLike,
+  currentDataModels?: ReadonlyArray<unknown> | undefined,
+): boolean {
+  if (plan.detached) return false;
+  if (plan.conflicts.length > 0) return false;
+  if (plan.structuralChanges.requiresExplicitConfirm) return false;
+  if (
+    currentDataModels !== undefined &&
+    plan.targetManifest?.dataModels !== undefined &&
+    JSON.stringify(currentDataModels) !== JSON.stringify(plan.targetManifest.dataModels)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function formatCardHighlightText(highlight: string): string {
@@ -1756,10 +1887,7 @@ type StoreUpdateCatalog = {
   readonly remoteError: string | null;
 };
 
-export function storeUpdateAvailable(
-  installed: string | null | undefined,
-  latest: string | undefined,
-) {
+function storeUpdateAvailable(installed: string | null | undefined, latest: string | undefined) {
   if (!installed || !latest || installed === latest) return false;
   if (parseSemver(installed) && parseSemver(latest))
     return compareSemverVersions(latest, installed) > 0;
@@ -1778,10 +1906,9 @@ export function countStoreUpdates(
   const updates = new Set<string>();
   for (const item of catalog.items) {
     if (item.status !== "published") continue;
-    const pack = findMatchingInstalledStorePack(
-      { source: "cloud", storeSlug: item.slug, storeListingId: item.id },
-      packs,
-    );
+    const identity = { source: "cloud" as const, storeSlug: item.slug, storeListingId: item.id };
+    const pack = findMatchingInstalledStorePack(identity, packs);
+    if (!pack && hasDetachedInstalledStorePack(identity, packs)) continue;
     if (storeUpdateAvailable(pack?.version ?? installed.get(item.slug), item.latestVersion))
       updates.add(item.id);
   }

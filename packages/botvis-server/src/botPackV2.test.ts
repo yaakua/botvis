@@ -665,6 +665,34 @@ describe("B3 · Security Guardrails, Smoke Test, Circuit Breaker & Reference-Cou
     expect(feishuDisp?.action).toBe("remove_exclusive");
     expect(feishuDisp?.totalRefCount).toBe(1);
 
+    cp.gateway.recordInstalledCloudStoreLink({
+      botId: packA.primaryBotId,
+      listingId: "lst_pack_a",
+      slug: packA.pack.slug,
+      version: packA.pack.version,
+    });
+    cp.gateway.upsertLocalBotStoreLink({
+      botId: "bot_nonexistent_ghost",
+      role: "installed",
+      listingId: "lst_ghost",
+      slug: "ghost-pack",
+      version: "0.9.0",
+      syncedAt: "2026-01-01T00:00:00.000Z",
+    });
+    cp.gateway.upsertLocalBotStoreLink({
+      botId: "bot_published_author",
+      role: "published",
+      listingId: "lst_pub",
+      slug: "published-pack",
+      version: "1.0.0",
+      syncedAt: "2026-01-01T00:00:00.000Z",
+    });
+    // Orphan installed links for non-existent bots are filtered out; active installed & published links remain.
+    expect(cp.gateway.getLocalBotStoreLinks().map((l) => `${l.role}:${l.slug}`)).toEqual([
+      `installed:${packA.pack.slug}`,
+      "published:published-pack",
+    ]);
+
     // Execute clean uninstall with backup for data & memories
     const uninstalled = uninstallBotPack(cp, packA.pack.packInstanceId, {
       dataDisposition: "backup",
@@ -680,6 +708,10 @@ describe("B3 · Security Guardrails, Smoke Test, Circuit Breaker & Reference-Cou
       true,
     );
     expect(getInstalledBotPack(cp, packA.pack.packInstanceId)).toBeNull();
+    // Uninstalling removes the installed store link without touching published links.
+    expect(cp.gateway.getLocalBotStoreLinks().map((l) => `${l.role}:${l.slug}`)).toEqual([
+      "published:published-pack",
+    ]);
   });
 });
 

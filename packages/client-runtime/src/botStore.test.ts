@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildDefaultStoreSlotBindings,
+  canDirectApplyBotPackUpdate,
   countStoreUpdates,
   refreshStoreUpdates,
   syncStoreUpdates,
@@ -17,6 +18,7 @@ import {
   pickDefaultStoreSlotCandidate,
   pickRecommendedStoreApps,
   requiresBotvisAccountLoginForStoreInstall,
+  resolveStoreItemInstallState,
   resolveStorePublisherType,
   resolveStoreTemplateCategory,
   type CloudStoreListingLike,
@@ -125,6 +127,21 @@ describe("botStore shared catalog logic", () => {
 
     const matched = findMatchingInstalledStorePack(item, [
       {
+        packInstanceId: "dev:video-studio",
+        slug: "video-studio",
+        listingId: "botlst_1",
+        version: "0.0.0-dev",
+        detached: false,
+      },
+      {
+        packInstanceId: "p-dev-channel",
+        slug: "video-studio",
+        listingId: "botlst_1",
+        version: "0.0.1",
+        detached: false,
+        installChannel: "dev_local",
+      },
+      {
         packInstanceId: "p-detached",
         slug: "video-studio",
         listingId: "botlst_1",
@@ -153,12 +170,89 @@ describe("botStore shared catalog logic", () => {
     expect(countStoreUpdates(catalog, [matched!])).toBe(1);
     expect(countStoreUpdates(catalog, [{ ...matched!, version: "1.10.0" }])).toBe(0);
     expect(countStoreUpdates(catalog, [{ ...matched!, version: "1.2.0" }])).toBe(0);
+    expect(countStoreUpdates(catalog, [{ ...matched!, detached: true }])).toBe(0);
     expect(
       countStoreUpdates({ ...catalog, localLinks: [] }, [{ ...matched!, detached: true }]),
     ).toBe(0);
     expect(
       countStoreUpdates({ ...catalog, items: [makeListing({ status: "pending_review" })] }, []),
     ).toBe(0);
+
+    // Unified install & direct-update state resolution for PC and mobile
+    const legacyLink = {
+      botId: "bot_legacy_1",
+      role: "installed",
+      slug: "video-studio",
+      version: "1.0.0",
+    };
+    const packUpdateState = resolveStoreItemInstallState({
+      item,
+      installedPacks: [matched!],
+      installedCloudLink: legacyLink,
+    });
+    expect(packUpdateState.hasUpdate).toBe(true);
+    expect(packUpdateState.installedVersion).toBe("1.1.0");
+    expect(packUpdateState.updateTarget).toEqual({ kind: "pack", pack: matched! });
+
+    const legacyUpdateState = resolveStoreItemInstallState({
+      item,
+      installedPacks: [],
+      installedCloudLink: legacyLink,
+    });
+    expect(legacyUpdateState.hasUpdate).toBe(true);
+    expect(legacyUpdateState.installedVersion).toBe("1.0.0");
+    expect(legacyUpdateState.updateTarget).toEqual({
+      kind: "legacy_link",
+      slug: "video-studio",
+      botId: "bot_legacy_1",
+    });
+
+    const detachedState = resolveStoreItemInstallState({
+      item,
+      installedPacks: [{ ...matched!, detached: true }],
+      installedCloudLink: legacyLink,
+    });
+    expect(detachedState.isDetached).toBe(true);
+    expect(detachedState.hasUpdate).toBe(false);
+    expect(detachedState.updateTarget).toBeNull();
+
+    // Direct-apply gating for Bot Pack update plans
+    expect(
+      canDirectApplyBotPackUpdate(
+        {
+          detached: false,
+          conflicts: [],
+          structuralChanges: { requiresExplicitConfirm: false },
+          targetManifest: { dataModels: [{ id: "m1" }] },
+        },
+        [{ id: "m1" }],
+      ),
+    ).toBe(true);
+    expect(
+      canDirectApplyBotPackUpdate({
+        detached: false,
+        conflicts: [{ id: "c1" }],
+        structuralChanges: { requiresExplicitConfirm: false },
+      }),
+    ).toBe(false);
+    expect(
+      canDirectApplyBotPackUpdate({
+        detached: false,
+        conflicts: [],
+        structuralChanges: { requiresExplicitConfirm: true },
+      }),
+    ).toBe(false);
+    expect(
+      canDirectApplyBotPackUpdate(
+        {
+          detached: false,
+          conflicts: [],
+          structuralChanges: { requiresExplicitConfirm: false },
+          targetManifest: { dataModels: [{ id: "m2" }] },
+        },
+        [{ id: "m1" }],
+      ),
+    ).toBe(false);
 
     const meta = extractCloudListingDetailMeta(
       makeListing({

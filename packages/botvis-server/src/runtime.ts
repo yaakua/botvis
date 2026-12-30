@@ -1293,6 +1293,7 @@ export class BotvisControlPlane {
       this.store.deleteBot(botId);
     });
     if (this.assetHub.isEnabled()) this.assetHub.requireDataHub().revokeBot(botId);
+    this.gateway.removeInstalledBotStoreLinksForBotIds([botId]);
     this.assetMirror.removeBot(botId);
     this.publishDomainEvent("bot", botId, "bot.deleted", { botId });
     return { ok: true, deletedId: botId };

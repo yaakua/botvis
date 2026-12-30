@@ -3792,6 +3792,7 @@ export function uninstallBotPack(
   }
 
   removeInstalledBotPackLockIndex(cp, packInstanceId);
+  cp.gateway.removeInstalledBotStoreLinksForBotIds(plan.botIds);
   cp.publishDomainEvent("pack", packInstanceId, "pack.uninstalled", {
     packInstanceId,
     deletedBotIds,

@@ -54,7 +54,7 @@ import { canAccessDeveloperCenter } from "@t3tools/client-runtime/developer-cent
 import { AppTelemetryPrivacyCard } from "../components/AppTelemetryPrivacyCard.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
-import { storeUpdateAvailable, syncStoreUpdates } from "@t3tools/client-runtime/bot-store";
+import { syncStoreUpdates } from "@t3tools/client-runtime/bot-store";
 import {
   bumpBotvisEventVersion,
   openBotvisAppDiagnosticModal,
@@ -82,10 +82,10 @@ import { BotStoreDetailPageView } from "./BotStoreDetailPageView.tsx";
 import {
   type BotStoreDeployOptions,
   buildBotPackInstallPayload,
-  findMatchingInstalledPack,
+  canDirectApplyBotPackUpdate,
   isBotStoreAuthRequiredError,
   requiresBotvisAccountLoginForStoreInstall,
-  resolveBotStoreCardAction,
+  resolveStoreItemInstallState,
 } from "./botStoreInstall.logic.ts";
 import {
   type StoreCategoryFilter,
@@ -382,7 +382,10 @@ function BotvisBotStoreContent({
     }
   };
 
-  const handleOpenUpdateMerge = async (pack: BotPackLockRecord) => {
+  const handleOpenUpdateMerge = async (
+    pack: BotPackLockRecord,
+    options?: { readonly directApplyIfClean?: boolean | undefined },
+  ) => {
     if (
       requiresBotvisAccountLoginForStoreInstall({
         source: pack.source,
@@ -401,8 +404,29 @@ function BotvisBotStoreContent({
     }
     setPackBusyId(pack.packInstanceId);
     setError(null);
+    setNotice(null);
     try {
       const plan = await api.planBotPackUpdate(pack.packInstanceId, { cloudSlug: pack.slug });
+      if (options?.directApplyIfClean && canDirectApplyBotPackUpdate(plan, pack.dataModels)) {
+        const isProtectedPack =
+          plan.protectionMode === "store_protected" || pack.protectionMode === "store_protected";
+        const applied = await api.applyBotPackUpdate(pack.packInstanceId, {
+          ...(isProtectedPack
+            ? { cloudSlug: pack.slug, targetManifest: plan.targetManifest }
+            : { targetManifest: plan.targetManifest }),
+          resolutions: [],
+          confirmStructuralChanges: true,
+        });
+        bumpBotvisEventVersion();
+        await loadTemplates();
+        setNotice(
+          t(
+            `Updated "${pack.name}" to v${applied.pack.version} (rollback snapshot saved).`,
+            `已将「${pack.name}」更新至 v${applied.pack.version}（已自动备份回滚快照）。`,
+          ),
+        );
+        return;
+      }
       setActiveUpdateModal({ pack, plan });
     } catch (err) {
       if (isBotStoreAuthRequiredError(err)) {
@@ -419,6 +443,67 @@ function BotvisBotStoreContent({
       }
     } finally {
       setPackBusyId(null);
+    }
+  };
+
+  const handleDirectUpdateTemplate = async (
+    tpl: BotTemplate,
+    installState: ReturnType<
+      typeof resolveStoreItemInstallState<BotPackLockRecord, LocalBotStoreLink>
+    >,
+  ) => {
+    const target = installState.updateTarget;
+    if (!target) return;
+    if (target.kind === "pack") {
+      await handleOpenUpdateMerge(target.pack, { directApplyIfClean: true });
+      return;
+    }
+    if (
+      requiresBotvisAccountLoginForStoreInstall({
+        source: tpl.source,
+        storeSlug: tpl.storeSlug,
+        accountConnected: accountState?.connected === true,
+      })
+    ) {
+      setError(
+        t(
+          "Please sign in to your Botvis account before updating apps from the store.",
+          "请先登录 Botvis 账号后再下载更新应用商店中的应用。",
+        ),
+      );
+      openBotvisWelcomeOnboarding();
+      return;
+    }
+    setInstallingId(tpl.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const pulled = await api.pullCloudBotStoreListing(target.slug, {
+        updateExistingBotId: target.botId,
+      });
+      bumpBotvisEventVersion();
+      await loadTemplates();
+      setNotice(
+        t(
+          `Updated "${tpl.name}" to v${pulled.installedVersion}.`,
+          `已将「${tpl.name}」更新至 v${pulled.installedVersion}。`,
+        ),
+      );
+    } catch (err) {
+      if (isBotStoreAuthRequiredError(err)) {
+        setError(
+          t(
+            "Please sign in to your Botvis account before updating apps from the store.",
+            "请先登录 Botvis 账号后再下载更新应用商店中的应用。",
+          ),
+        );
+        openBotvisWelcomeOnboarding();
+        void loadTemplates();
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setInstallingId(null);
     }
   };
 
@@ -799,7 +884,70 @@ function BotvisBotStoreContent({
     }
   };
 
+  const resolveTemplateInstallViewState = (tpl: BotTemplate) => {
+    const isCloud = tpl.source === "cloud";
+    const isCluster = tpl.kind === "cluster";
+    const installedCloudLink =
+      isCloud && tpl.storeSlug ? (installedLinkBySlug.get(tpl.storeSlug) ?? null) : null;
+    const installState = resolveStoreItemInstallState({
+      item: {
+        source: isCloud ? "cloud" : "builtin",
+        storeSlug: tpl.storeSlug ?? "",
+        storeListingId: tpl.storeListingId ?? "",
+        version: tpl.version ?? "",
+      },
+      installedPacks,
+      installedCloudLink,
+    });
+    const installedBotId =
+      Object.values(installState.matchingPack?.memberMap ?? {})[0]?.botId ??
+      installState.installedCloudLink?.botId ??
+      (!isCluster ? (existingBotByName.get(tpl.name.trim().toLowerCase()) ?? null) : null);
+    return {
+      ...installState,
+      installedBotId,
+    };
+  };
+
   const clusterCount = allTemplates.filter((tpl) => tpl.kind === "cluster").length;
+
+  const updateMergeModalNode = activeUpdateModal ? (
+    <BotPackUpdateMergeModal
+      pack={activeUpdateModal.pack}
+      plan={activeUpdateModal.plan}
+      onClose={() => setActiveUpdateModal(null)}
+      onApplied={async () => {
+        bumpBotvisEventVersion();
+        await loadTemplates();
+        setNotice(
+          t(
+            `Updated "${activeUpdateModal.pack.name}" with 3-way semantic merge & rollback snapshot.`,
+            `已完成「${activeUpdateModal.pack.name}」的三路语义合并升级，并自动生成一键回滚快照。`,
+          ),
+        );
+      }}
+      onRolledBack={async () => {
+        bumpBotvisEventVersion();
+        await loadTemplates();
+        setNotice(
+          t(
+            `Rolled back "${activeUpdateModal.pack.name}" successfully.`,
+            `已一键回滚「${activeUpdateModal.pack.name}」。`,
+          ),
+        );
+      }}
+      onDetached={async () => {
+        bumpBotvisEventVersion();
+        await loadTemplates();
+        setNotice(
+          t(
+            `Detached "${activeUpdateModal.pack.name}" from upstream.`,
+            `已将「${activeUpdateModal.pack.name}」脱离上游转为纯本地维护。`,
+          ),
+        );
+      }}
+    />
+  ) : null;
 
   if (pendingFile?.manifest.dataModels?.length) {
     return (
@@ -826,35 +974,54 @@ function BotvisBotStoreContent({
     );
   }
   if (selectedTemplate) {
+    const selectedState = resolveTemplateInstallViewState(selectedTemplate);
+    const isSelectedUpdating =
+      installingId === selectedTemplate.id ||
+      (selectedState.matchingPack !== null &&
+        packBusyId === selectedState.matchingPack.packInstanceId);
     return (
-      <BotStoreDetailPageView
-        key={selectedTemplate.id}
-        template={selectedTemplate}
-        cloudListing={
-          selectedTemplate.storeSlug
-            ? (cloudListings.find((item) => item.slug === selectedTemplate.storeSlug) ?? null)
-            : null
-        }
-        existingBotByName={existingBotByName}
-        accountState={accountState}
-        accountLoaded={accountLoaded}
-        capabilityConfigs={capabilityConfigs}
-        installingId={installingId}
-        autoInstallRequested={
-          Boolean(selectedTemplate.storeSlug) &&
-          pendingAutoInstallSlug === selectedTemplate.storeSlug
-        }
-        onAutoInstallHandled={() => setPendingAutoInstallSlug(null)}
-        onBack={() => {
-          setPendingAutoInstallSlug(null);
-          onBack();
-        }}
-        onDeploy={handleDeployTemplate}
-        onOpenBot={handleOpenBot}
-        onOpenGatewaySettings={() => {
-          void navigate({ to: "/connectors" as never });
-        }}
-      />
+      <>
+        <BotStoreDetailPageView
+          key={selectedTemplate.id}
+          template={selectedTemplate}
+          cloudListing={
+            selectedTemplate.storeSlug
+              ? (cloudListings.find((item) => item.slug === selectedTemplate.storeSlug) ?? null)
+              : null
+          }
+          existingBotByName={existingBotByName}
+          installedBotId={selectedState.installedBotId}
+          installedVersion={selectedState.installedVersion}
+          hasUpdate={selectedState.hasUpdate}
+          updating={isSelectedUpdating}
+          updateNotice={notice}
+          updateError={error}
+          accountState={accountState}
+          accountLoaded={accountLoaded}
+          capabilityConfigs={capabilityConfigs}
+          installingId={installingId}
+          autoInstallRequested={
+            Boolean(selectedTemplate.storeSlug) &&
+            pendingAutoInstallSlug === selectedTemplate.storeSlug
+          }
+          onAutoInstallHandled={() => setPendingAutoInstallSlug(null)}
+          onBack={() => {
+            setPendingAutoInstallSlug(null);
+            onBack();
+          }}
+          onDeploy={handleDeployTemplate}
+          onUpdate={
+            selectedState.hasUpdate && selectedState.updateTarget
+              ? () => handleDirectUpdateTemplate(selectedTemplate, selectedState)
+              : undefined
+          }
+          onOpenBot={handleOpenBot}
+          onOpenGatewaySettings={() => {
+            void navigate({ to: "/connectors" as never });
+          }}
+        />
+        {updateMergeModalNode}
+      </>
     );
   }
 
@@ -1400,22 +1567,15 @@ function BotvisBotStoreContent({
             const cloudListing = isCloud
               ? cloudListings.find((item) => item.slug === tpl.storeSlug)
               : undefined;
-            const matchingActivePack = findMatchingInstalledPack(tpl, installedPacks);
-            const installedCloudLink =
-              isCloud && tpl.storeSlug ? installedLinkBySlug.get(tpl.storeSlug) : undefined;
-            const installedVersion =
-              matchingActivePack?.version ?? installedCloudLink?.version ?? null;
-            const hasCloudUpdate = isCloud && storeUpdateAvailable(installedVersion, tpl.version);
+            const installState = resolveTemplateInstallViewState(tpl);
+            const matchingActivePack = installState.matchingPack;
+            const hasCloudUpdate = installState.hasUpdate;
             const clusterMembers = tpl.clusterMembers ?? [];
-            const installedBotId = !isCluster
-              ? (Object.values(matchingActivePack?.memberMap ?? {})[0]?.botId ??
-                installedCloudLink?.botId ??
-                existingBotByName.get(title.trim().toLowerCase()) ??
-                null)
-              : null;
+            const installedBotId = installState.installedBotId;
             const depCount = tpl.dependencies?.length ?? 0;
             const isPackUpdating =
-              matchingActivePack !== null && packBusyId === matchingActivePack.packInstanceId;
+              (matchingActivePack !== null && packBusyId === matchingActivePack.packInstanceId) ||
+              (hasCloudUpdate && installingId === tpl.id);
             const posterUrl =
               tpl.demoVideo?.posterUrl && !failedPosterIds.has(tpl.id)
                 ? tpl.demoVideo.posterUrl
@@ -1587,25 +1747,24 @@ function BotvisBotStoreContent({
                         className="mt-0.5 shrink-0"
                         disabled={installingId !== null || isPackUpdating}
                         onClick={() => {
-                          if (installedBotId && !hasCloudUpdate) {
+                          if (hasCloudUpdate && installState.updateTarget) {
+                            void handleDirectUpdateTemplate(tpl, installState);
+                            return;
+                          }
+                          if (installedBotId) {
                             selectBotvisBot(installedBotId);
                             setBotvisWorkspaceMode("bot");
                             setBotvisDraftConversation(installedBotId, false);
                             void navigate({ to: "/" as never });
                             return;
                           }
-                          const action = resolveBotStoreCardAction(tpl, installedPacks);
-                          if (action.kind === "open_update_merge") {
-                            void handleOpenUpdateMerge(action.pack);
-                            return;
-                          }
                           openTemplate(tpl.id);
                         }}
                       >
-                        {installingId === tpl.id
-                          ? t("Installing...", "获取中...")
-                          : isPackUpdating
-                            ? t("Checking...", "检测中...")
+                        {isPackUpdating
+                          ? t("Updating...", "更新中...")
+                          : installingId === tpl.id
+                            ? t("Installing...", "获取中...")
                             : hasCloudUpdate
                               ? t("Update", "更新")
                               : installedBotId
@@ -2246,43 +2405,7 @@ function BotvisBotStoreContent({
         />
       ) : null}
 
-      {activeUpdateModal ? (
-        <BotPackUpdateMergeModal
-          pack={activeUpdateModal.pack}
-          plan={activeUpdateModal.plan}
-          onClose={() => setActiveUpdateModal(null)}
-          onApplied={async () => {
-            bumpBotvisEventVersion();
-            await loadTemplates();
-            setNotice(
-              t(
-                `Updated "${activeUpdateModal.pack.name}" with 3-way semantic merge & rollback snapshot.`,
-                `已完成「${activeUpdateModal.pack.name}」的三路语义合并升级，并自动生成一键回滚快照。`,
-              ),
-            );
-          }}
-          onRolledBack={async () => {
-            bumpBotvisEventVersion();
-            await loadTemplates();
-            setNotice(
-              t(
-                `Rolled back "${activeUpdateModal.pack.name}" successfully.`,
-                `已一键回滚「${activeUpdateModal.pack.name}」。`,
-              ),
-            );
-          }}
-          onDetached={async () => {
-            bumpBotvisEventVersion();
-            await loadTemplates();
-            setNotice(
-              t(
-                `Detached "${activeUpdateModal.pack.name}" from upstream.`,
-                `已将「${activeUpdateModal.pack.name}」脱离上游转为纯本地维护。`,
-              ),
-            );
-          }}
-        />
-      ) : null}
+      {updateMergeModalNode}
 
       {activeSmokeModal ? (
         <BotPackSmokeTestModal
