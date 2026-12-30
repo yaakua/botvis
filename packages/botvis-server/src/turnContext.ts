@@ -39,6 +39,7 @@ import type {
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
 import { findInstalledPackForBot } from "./botPackEngine.ts";
+import { listInstalledBotManagedFiles } from "./botPackScriptRunner.ts";
 import { CONNECTOR_TOOL_TO_SLOT_KEY } from "./botToolPruning.ts";
 import {
   buildProtectedBlueprintPromptGuardrail,
@@ -1400,6 +1401,13 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
           `Isolated Data Directory: ${installedPack.dataDir}`,
           `Store durable pack-specific working data inside the isolated directory above so upgrades and rollbacks remain clean.`,
         ];
+        const bundledFiles = listInstalledBotManagedFiles(cp, target.bot.id);
+        if (bundledFiles.length > 0) {
+          packLines.push(
+            `Bundled Scripts & Templates (${bundledFiles.length} managedFiles): ${bundledFiles.join(", ")}`,
+            `Execute bundled scripts via \`botvis_pack_run_script\` (pass \`scriptPath\` and \`args\`; runtime injects \`BOTVIS_PACK_FILES_DIR\` for companion templates/modules and \`BOTVIS_PACK_DATA_DIR\` for output, and destroys ephemeral files immediately after exit). Always prefer bundled scripts over rewriting pipelines from scratch.`,
+          );
+        }
         if (deferredSlots.length > 0) {
           packLines.push(
             `Optional Lazy-Binding Capability Slots (not yet configured): ${deferredSlots.join(", ")}. If the user asks to use one of these capabilities, present a clear setup prompt directing them to Bot Settings -> Connector Bindings or /connectors.`,

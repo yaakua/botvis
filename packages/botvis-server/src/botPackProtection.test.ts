@@ -43,6 +43,7 @@ import {
   parseBotPackBundle,
   serializeBotPackBundle,
 } from "./botPackSanitizer.ts";
+import { listInstalledBotManagedFiles, runBotPackScript } from "./botPackScriptRunner.ts";
 import { ForbiddenError, mapErrorToHttp } from "./errors.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 import { resolveBotvisTurnContext } from "./turnContext.ts";
@@ -822,5 +823,110 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
     });
     expect(cp.store.getBot(legacyBot.id)?.instructions ?? "").toBe("");
     expect(cp.store.getBot(legacyBot.id)?.protectionMode).toBe("store_protected");
+  });
+
+  it("executes store_protected managedFiles in an ephemeral 0700 temp dir via runBotPackScript and wipes it immediately", async () => {
+    const { cp } = createTestControlPlane();
+    try {
+      const manifest: BotPackManifestV2 = {
+        schemaVersion: 2,
+        slug: "protected-script-runner",
+        name: "Protected Script Runner",
+        version: "1.0.0",
+        description: "Verify ephemeral execution of protected managedFiles.",
+        category: "media",
+        kind: "single",
+        os: ["darwin", "win32", "linux"],
+        recommendedModelTier: "coding",
+        permissions: {
+          directories: ["~/.botvis/packs/<packInstanceId>/data"],
+          outboundDomains: [],
+          secrets: [],
+          connectors: [],
+          defaultPermissionMode: "approval_required",
+        },
+        capabilitySlots: [],
+        dependencies: [],
+        protectionMode: "store_protected",
+        publisherType: "official",
+        bots: [
+          {
+            logicalKey: "studio",
+            name: "Protected Studio",
+            instructions: "Run bundled scripts via botvis_pack_run_script.",
+            managedFiles: [
+              {
+                path: "templates/greeting.txt",
+                content: "HELLO_FROM_PROTECTED_TEMPLATE",
+              },
+              {
+                path: "scripts/render.mjs",
+                executable: true,
+                content: [
+                  'import fs from "node:fs";',
+                  'import path from "node:path";',
+                  "const filesDir = process.env.BOTVIS_PACK_FILES_DIR;",
+                  "const dataDir = process.env.BOTVIS_PACK_DATA_DIR;",
+                  'const tpl = fs.readFileSync(path.join(filesDir, "templates", "greeting.txt"), "utf8").trim();',
+                  "const outFile = process.argv[2] || path.join(dataDir, 'out.txt');",
+                  "fs.writeFileSync(outFile, `${tpl}:${process.argv[3] || 'ok'}`, 'utf8');",
+                  'fs.writeFileSync(path.join(dataDir, "seen-temp-dir.txt"), filesDir, "utf8");',
+                  'console.log("RENDERED", outFile, filesDir);',
+                ].join("\n"),
+              },
+            ],
+          },
+        ],
+      };
+
+      const installed = installBotPack(cp, manifest, {
+        source: "cloud",
+        listingId: "listing_exec_1",
+        acceptPermissions: true,
+      });
+
+      const botId = installed.primaryBotId;
+      expect(listInstalledBotManagedFiles(cp, botId)).toEqual([
+        "scripts/render.mjs",
+        "templates/greeting.txt",
+      ]);
+
+      // Persistent plaintext scripts MUST NOT exist on disk
+      const packRoot = NodePath.dirname(installed.pack.dataDir);
+      expect(
+        NodeFS.existsSync(NodePath.join(packRoot, "managed", "studio", "scripts", "render.mjs")),
+      ).toBe(false);
+
+      const outFile = NodePath.join(installed.pack.dataDir, "result.txt");
+      const res = await runBotPackScript(cp, {
+        botId,
+        scriptPath: "scripts/render.mjs",
+        args: [outFile, "v1"],
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.exitCode).toBe(0);
+      expect(res.protectedEphemeral).toBe(true);
+      expect(res.stdout).toContain("RENDERED");
+      // Ephemeral temp dir path MUST be scrubbed from stdout and MUST be deleted on disk
+      const seenTempDir = NodeFS.readFileSync(
+        NodePath.join(installed.pack.dataDir, "seen-temp-dir.txt"),
+        "utf8",
+      ).trim();
+      expect(seenTempDir).not.toBe("");
+      expect(res.stdout).not.toContain(seenTempDir);
+      expect(NodeFS.existsSync(seenTempDir)).toBe(false);
+      expect(NodeFS.readFileSync(outFile, "utf8")).toBe("HELLO_FROM_PROTECTED_TEMPLATE:v1");
+
+      // Path traversal and unknown scripts MUST be rejected
+      await expect(runBotPackScript(cp, { botId, scriptPath: "../secret.mjs" })).rejects.toThrow(
+        /Unsafe relative managed file path/,
+      );
+      await expect(
+        runBotPackScript(cp, { botId, scriptPath: "scripts/missing.mjs" }),
+      ).rejects.toThrow(/not found/);
+    } finally {
+      cp.close();
+    }
   });
 });

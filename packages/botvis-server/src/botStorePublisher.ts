@@ -5,6 +5,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import type {
+  BotPackBundlePathSpec,
+  BotPackManagedFileSpec,
   BotPackManifestV2,
   BotPackSanitizeFinding,
   BotPackSanitizePreviewInput,
@@ -12,12 +14,20 @@ import type {
   BotStoreI18n,
   BotTemplateDemoChapter,
   BotTemplateDemoVideo,
+  BotTemplateDependency,
   CloudBotStoreListing,
   DataModel,
   LocalBotStoreLink,
 } from "@botvis/contracts";
 import { getSecretExpirationInfo } from "@botvis/execution";
-import { buildSanitizedBotPack } from "./botPackSanitizer.ts";
+import {
+  analyzeBotPortability,
+  buildSanitizedBotPack,
+  MAX_MANAGED_FILE_BYTES,
+  MAX_PACK_MANAGED_FILES_COUNT,
+  MAX_PACK_MANAGED_FILES_TOTAL_BYTES,
+  normalizeManagedRelativePath,
+} from "./botPackSanitizer.ts";
 import {
   assertBotsExportable,
   assertManifestExportable,
@@ -336,6 +346,15 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
       content: sk.content,
       scripts: [],
     })),
+    ...(member.managedFiles && member.managedFiles.length > 0
+      ? {
+          managedFiles: member.managedFiles.map((mf) => ({
+            path: mf.path,
+            content: mf.content,
+            ...(mf.executable ? { executable: true } : {}),
+          })),
+        }
+      : {}),
     schedules: (member.schedules ?? []).map((sc) => ({
       id: sc.logicalKey,
       name: sc.name,
@@ -444,6 +463,9 @@ export function toCloudStoreManifestPayload(manifest: BotPackManifestV2): Record
     recommendedModelTier: manifest.recommendedModelTier,
     recommendedModelHint: manifest.recommendedModelHint,
     capabilitySlots,
+    ...(manifest.dependencies && manifest.dependencies.length > 0
+      ? { dependencies: manifest.dependencies }
+      : {}),
     ...(manifest.dataModels && manifest.dataModels.length > 0
       ? { dataModels: manifest.dataModels }
       : {}),
@@ -506,6 +528,8 @@ export function auditBotPackForStore(manifest: BotPackManifestV2): StorePackAudi
   }
 
   const surfaces: Array<{ location: string; text: string }> = [];
+  let totalManagedFileCount = 0;
+  let totalManagedFileBytes = 0;
   for (const bot of manifest.bots) {
     const prefix = `bots.${bot.logicalKey}`;
     if (bot.instructions)
@@ -517,12 +541,56 @@ export function auditBotPackForStore(manifest: BotPackManifestV2): StorePackAudi
     for (const sk of bot.skills ?? []) {
       surfaces.push({ location: `${prefix}.skills.${sk.name}`, text: sk.content });
     }
+    for (const mf of bot.managedFiles ?? []) {
+      totalManagedFileCount += 1;
+      try {
+        normalizeManagedRelativePath(mf.path);
+      } catch (err) {
+        errors.push(
+          `${prefix}.managedFiles["${mf.path}"]: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const bytes = Buffer.byteLength(mf.content, "utf8");
+      totalManagedFileBytes += bytes;
+      if (bytes > MAX_MANAGED_FILE_BYTES) {
+        errors.push(
+          `${prefix}.managedFiles["${mf.path}"] (${bytes} bytes) exceeds ${MAX_MANAGED_FILE_BYTES} bytes limit.`,
+        );
+      }
+      surfaces.push({ location: `${prefix}.managedFiles.${mf.path}`, text: mf.content });
+    }
     for (const sc of bot.schedules ?? []) {
       surfaces.push({ location: `${prefix}.schedules.${sc.name}`, text: sc.promptTemplate });
     }
     for (const qc of bot.quickCommands ?? []) {
       surfaces.push({ location: `${prefix}.quickCommands.${qc.name}`, text: qc.command });
     }
+  }
+  if (totalManagedFileCount > MAX_PACK_MANAGED_FILES_COUNT) {
+    errors.push(
+      `Pack bundles ${totalManagedFileCount} managedFiles (max ${MAX_PACK_MANAGED_FILES_COUNT}).`,
+    );
+  }
+  if (totalManagedFileBytes > MAX_PACK_MANAGED_FILES_TOTAL_BYTES) {
+    errors.push(
+      `Pack managedFiles total size (${totalManagedFileBytes} bytes) exceeds ${MAX_PACK_MANAGED_FILES_TOTAL_BYTES} bytes limit.`,
+    );
+  }
+
+  const portability = analyzeBotPortability([], manifest);
+  if (portability.danglingLocalRefs.length > 0) {
+    for (const ref of portability.danglingLocalRefs.slice(0, 10)) {
+      findings.push({
+        code: "DANGLING_LOCAL_DEPENDENCY",
+        severity: "medium",
+        location: "pack.portability",
+        message: `Unbundled local script/template reference "${ref}" detected. Bundle it into managedFiles (via bundlePaths/managedFiles) or replace with a degradable capability.`,
+        snippet: ref.slice(0, 120),
+      });
+    }
+    warnings.push(
+      `Detected ${portability.danglingLocalRefs.length} unbundled local script/template reference(s). Bundle executable scripts and templates into managedFiles so installed users get the exact same output.`,
+    );
   }
 
   const declaredDomains = new Set(
@@ -636,6 +704,18 @@ export function buildStorePublishGuideMarkdown(): string {
     "   - If an `imgto-link` MCP server is connected in this session (e.g. `upload_image`), you may also upload cover/screenshot images directly via `imgto-link` and pass the returned `https://` URL into `demoVideo.posterUrl`.",
     "For every publish or update, confirm the default model with the publisher. Pass its exact slug from botvis_store_status.botvisModels as recommendedModelHint to botvis_store_prepare_pack.",
     "4. **Store Protection & Privacy**: Protected store-installed AI Apps (`protectionMode: store_protected`) cannot be re-published. Always run `botvis_store_prepare_pack` so personal paths, secrets, emails, and private project names are sanitized and security-audited before submission.",
+    "",
+    "## Portability & Self-Contained Packaging Standard (自包含与无缝迁移规范 · 必须遵守)",
+    "A user who installs your AI App from the store on a brand-new machine MUST be able to reproduce the same core workflow and output quality as your local Bot, without accessing your private local folders.",
+    "1. **3-Tier Dependency Classification (三层依赖分级)**:",
+    "   - **Tier 1 · Bundled Scripts & Templates (`managedFiles` / `bundlePaths`)**: Anything solvable by scripts, HTML/SVG/CSS templates, or configs (renderers, cover generators, SFX generators, subtitle aligners, QA verifiers) MUST be bundled into `managedFiles` via `botvis_store_prepare_pack({ bundlePaths, managedFiles })` (<=256 KB per file, <=2 MB total, text/script assets only, zero secrets or large binaries). Never ship a markdown-only shell that tells the Bot to call an unbundled script on the author's machine.",
+    "   - **Tier 2 · Common Runtime Tools (`dependencies`)**: Local CLIs/runtimes such as `ffmpeg`, `python3`, `node`, `playwright` MUST be declared in `dependencies` with cross-platform (macOS + Windows) check/install guidance. Bundled scripts MUST auto-detect OS fonts/tools instead of hardcoding macOS-only paths.",
+    "   - **Tier 3 · External APIs & Paid Services (`capabilitySlots` / `secrets`)**: Services that require the user's own API key or account (e.g. Google Flow, paid TTS/image/video APIs, external MCPs) MUST be declared as optional or required capability slots with an explicit graceful fallback (e.g. free local/edge voice + bundled SFX instead of silent output, or clear explanation of which optional template is unavailable).",
+    "2. **Runtime Execution (`botvis_pack_run_script`)**:",
+    "   - Protected store packs (`store_protected`) keep `managedFiles` encrypted inside `protected.bvpack` and execute them via `botvis_pack_run_script` (ephemeral `0700` temp directory injected as `BOTVIS_PACK_FILES_DIR`, destroyed immediately after exit). Reference bundled scripts in instructions/skills via `botvis_pack_run_script` and relative `scriptPath` (e.g. `scripts/render_cover.py`).",
+    "3. **Zero Dangling Local Paths & Clean-Room Verification**:",
+    "   - Review `portability.bundleableLocalRefs` from `botvis_store_inspect_bot` and ensure `audit.findings` has zero `DANGLING_LOCAL_DEPENDENCY` items before submitting.",
+    "   - Before publishing major workflow changes, verify the core output end-to-end in an isolated clean-room environment with no access to the author's local directories.",
     "",
     "## Workflow A · First-Time Publish (首次上架)",
     "1. Call `botvis_store_status` to verify account login, role (`admin` = instant Official publish; `developer` = admin review; `user` = must apply at `applyUrl` first), and list exportable local AI Apps.",
@@ -1115,6 +1195,16 @@ export async function inspectBotsForStorePublish(
     }
   }
 
+  const rawPortabilityTexts = bots.flatMap((bot) => [
+    bot.instructions ?? "",
+    ...cp.store.governance
+      .listBotSkills(bot.id)
+      .filter((s) => s.enabled)
+      .map((s) => s.content),
+    ...cp.store.schedules.listSchedules(bot.id).map((s) => s.promptTemplate),
+  ]);
+  const portability = analyzeBotPortability(rawPortabilityTexts, sanitized.manifest);
+
   return {
     kind: bots.length > 1 ? "cluster" : "single",
     botIds: resolvedBotIds,
@@ -1123,6 +1213,7 @@ export async function inspectBotsForStorePublish(
     detectedCapabilities: sanitized.detectedCapabilities,
     detectedSecrets: sanitized.detectedSecrets,
     sanitizeFindingCount: sanitized.findings.length,
+    portability,
     bots: botDetails,
     updateDiff,
     cloudListingError,
@@ -1150,6 +1241,12 @@ export interface PrepareStorePackInput {
   readonly includeQuickCommands?: boolean | undefined;
   readonly includeManagedSystems?: boolean | undefined;
   readonly dataModels?: DataModel[] | undefined;
+  readonly dependencies?: ReadonlyArray<BotTemplateDependency> | undefined;
+  readonly managedFiles?: ReadonlyArray<BotPackManagedFileSpec> | undefined;
+  readonly managedFilesByBotId?:
+    | Readonly<Record<string, ReadonlyArray<BotPackManagedFileSpec>>>
+    | undefined;
+  readonly bundlePaths?: ReadonlyArray<BotPackBundlePathSpec> | undefined;
 }
 
 export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStorePackInput) {
@@ -1206,6 +1303,10 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     includeQuickCommands: input.includeQuickCommands,
     includeManagedSystems: input.includeManagedSystems,
     dataModels: input.dataModels,
+    dependencies: input.dependencies,
+    managedFiles: input.managedFiles,
+    managedFilesByBotId: input.managedFilesByBotId,
+    bundlePaths: input.bundlePaths,
   };
 
   const sanitized = buildSanitizedBotPack(cp, sanitizeInput);
@@ -1226,6 +1327,7 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
   };
 
   const audit = auditBotPackForStore(manifest);
+  const portability = analyzeBotPortability([], manifest);
   const draftId = `store_draft_${NodeCrypto.randomBytes(8).toString("hex")}`;
   preparedStoreDrafts.set(draftId, {
     draftId,
@@ -1254,12 +1356,15 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     sanitizeFindingsCount: sanitized.findings.length,
     sanitizeFindings: sanitized.findings.slice(0, 30),
     audit,
+    portability,
     summary: {
       supportedLocales: normalizeDeclaredLocales(manifest.supportedLocales, manifest.i18n),
       zhName: manifest.i18n?.zh?.name ?? "",
       enName: manifest.i18n?.en?.name ?? "",
       memberCount: manifest.bots.length,
       skillCount: manifest.bots.reduce((sum, b) => sum + (b.skills?.length ?? 0), 0),
+      managedFileCount: portability.bundledFileCount,
+      managedFileBytes: portability.bundledTotalBytes,
       scheduleCount: manifest.bots.reduce((sum, b) => sum + (b.schedules?.length ?? 0), 0),
       quickCommandCount: manifest.bots.reduce((sum, b) => sum + (b.quickCommands?.length ?? 0), 0),
       dataModelCount: manifest.dataModels?.length ?? 0,

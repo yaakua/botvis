@@ -919,4 +919,102 @@ describe("botStorePublisher", () => {
       cp.close();
     }
   });
+
+  it("bundles local scripts/templates into managedFiles, roundtrips via cloud payload, and flags dangling local refs", async () => {
+    const dataDir = createTempDir("botvis-store-bundle-");
+    const kitDir = createTempDir("botvis-local-kit-");
+    const scriptsDir = NodePath.join(kitDir, "scripts");
+    const templatesDir = NodePath.join(kitDir, "templates");
+    NodeFS.mkdirSync(scriptsDir, { recursive: true });
+    NodeFS.mkdirSync(templatesDir, { recursive: true });
+    const renderScriptAbs = NodePath.join(scriptsDir, "render_cover.py");
+    NodeFS.writeFileSync(
+      renderScriptAbs,
+      'import os\nprint("render ok", os.environ.get("BOTVIS_PACK_FILES_DIR", ""))\n',
+      "utf8",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(templatesDir, "stage.css"),
+      ":root { --accent: #34d399; }\n",
+      "utf8",
+    );
+
+    const mockCloud = createMockCloudStore("admin");
+    const cp = new BotvisControlPlane({ dataDir, gatewayFetch: mockCloud.mockFetch });
+    try {
+      await connectAccount(cp);
+      const bot = cp.store.saveBot({
+        id: "bot_portable_video",
+        name: "影匠便携版",
+        customRoleLabel: "视频工作室",
+        avatar: "video",
+        description: "自包含便携视频制作测试。",
+        instructions: `Run python3 ${renderScriptAbs} and also check /Users/alice/private/unbundled_tool.py with ffmpeg.`,
+        role: "worker",
+        enabled: true,
+      });
+
+      const inspected = await inspectBotsForStorePublish(cp, { botIds: [bot.id] });
+      expect(inspected.portability.bundleableLocalRefs.length).toBeGreaterThanOrEqual(1);
+      expect(inspected.portability.detectedRuntimeDependencies).toContain("ffmpeg");
+      expect(inspected.portability.detectedRuntimeDependencies).toContain("python3");
+
+      const prepared = prepareStorePackDraft(cp, {
+        mode: "publish",
+        botIds: [bot.id],
+        slug: "clipcraft-portable-test",
+        version: "1.0.0",
+        category: "media",
+        supportedLocales: ["zh"],
+        bundlePaths: [{ sourcePath: kitDir, targetPath: "kit" }],
+        dependencies: [
+          {
+            id: "ffmpeg",
+            name: "FFmpeg",
+            kind: "cli",
+            checkCommand: "ffmpeg -version",
+            installHint: "brew install ffmpeg",
+            required: true,
+          },
+        ],
+        i18n: {
+          zh: {
+            name: "影匠便携版",
+            customRoleLabel: "视频工作室",
+            description: "自包含便携视频制作测试。",
+            highlights: ["随包内置脚本与模板"],
+          },
+        },
+      });
+
+      expect(prepared.summary.managedFileCount).toBe(2);
+      expect(prepared.summary.managedFileBytes).toBeGreaterThan(0);
+      // Unbundled /Users/alice/private/unbundled_tool.py should be flagged as DANGLING_LOCAL_DEPENDENCY
+      expect(prepared.audit.findings.some((f) => f.code === "DANGLING_LOCAL_DEPENDENCY")).toBe(
+        true,
+      );
+
+      // Submit to mock cloud store and verify managedFiles + dependencies survive cloud payload roundtrip
+      const submitted = await submitStorePack(cp, { draftId: prepared.draftId });
+      expect(submitted.ok).toBe(true);
+      const savedListing = mockCloud.listings.get("clipcraft-portable-test")!;
+      const restored = cloudListingToManifestV2(savedListing);
+      expect(restored.bots[0]?.managedFiles?.map((f) => f.path)).toEqual([
+        "kit/scripts/render_cover.py",
+        "kit/templates/stage.css",
+      ]);
+      expect(restored.bots[0]?.instructions).toContain(
+        "{{PACK_FILES_DIR}}/kit/scripts/render_cover.py",
+      );
+      expect(restored.dependencies).toHaveLength(1);
+      expect(restored.dependencies[0]?.id).toBe("ffmpeg");
+
+      // Publish guide includes portability standard and botvis_pack_run_script
+      const guide = buildStorePublishGuideMarkdown();
+      expect(guide).toContain("Portability & Self-Contained Packaging Standard");
+      expect(guide).toContain("botvis_pack_run_script");
+    } finally {
+      cp.close();
+    }
+  });
 });

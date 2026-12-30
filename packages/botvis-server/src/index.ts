@@ -24,6 +24,7 @@ export * from "./botPackProtection.ts";
 export * from "./botPackSanitizer.ts";
 export * from "./botStorePublisher.ts";
 export * from "./botPackEngine.ts";
+export * from "./botPackScriptRunner.ts";
 export * from "./botToolPruning.ts";
 export * from "./feishuSync.ts";
 export * from "./codexAudioGen.ts";

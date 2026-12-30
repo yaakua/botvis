@@ -541,6 +541,21 @@ export interface BotPackSanitizeFinding {
   readonly reason: string;
 }
 
+export interface BotPackBundlePathSpec {
+  readonly sourcePath: string;
+  readonly targetPath?: string | undefined;
+  readonly botId?: string | undefined;
+  readonly executable?: boolean | undefined;
+}
+
+export interface BotPackPortabilityReport {
+  readonly bundleableLocalRefs: ReadonlyArray<string>;
+  readonly detectedRuntimeDependencies: ReadonlyArray<string>;
+  readonly bundledFileCount: number;
+  readonly bundledTotalBytes: number;
+  readonly danglingLocalRefs: ReadonlyArray<string>;
+}
+
 export interface BotPackSanitizePreviewInput {
   readonly botIds: ReadonlyArray<string>;
   readonly slug?: string | undefined;
@@ -564,6 +579,11 @@ export interface BotPackSanitizePreviewInput {
   readonly includeSkills?: boolean | undefined;
   readonly includeManagedSystems?: boolean | undefined;
   readonly dataModels?: DataModel[] | undefined;
+  readonly managedFiles?: ReadonlyArray<BotPackManagedFileSpec> | undefined;
+  readonly managedFilesByBotId?:
+    | Readonly<Record<string, ReadonlyArray<BotPackManagedFileSpec>>>
+    | undefined;
+  readonly bundlePaths?: ReadonlyArray<BotPackBundlePathSpec> | undefined;
 }
 
 export interface BotPackSanitizePreviewResult {

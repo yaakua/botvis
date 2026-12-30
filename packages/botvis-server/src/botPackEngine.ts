@@ -20,6 +20,7 @@ import {
   type BotPackInstallResult,
   type BotPackLockRecord,
   type BotPackManagedFilePlanItem,
+  type BotPackManagedFileSpec,
   type BotPackManifestV2,
   type BotPackMemberLockEntry,
   type BotPackMemberSpec,
@@ -440,6 +441,28 @@ function normalizeCloudPermissions(raw: unknown): BotPackManifestV2["permissions
   };
 }
 
+function normalizeCloudManagedFiles(raw: unknown): BotPackManagedFileSpec[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: BotPackManagedFileSpec[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const rawPath = typeof rec.path === "string" ? rec.path.trim() : "";
+    const content = typeof rec.content === "string" ? rec.content : null;
+    if (!rawPath || content === null) continue;
+    const rel = safeRelativeFilePath(rawPath);
+    if (!rel || seen.has(rel)) continue;
+    seen.add(rel);
+    out.push({
+      path: rel,
+      content,
+      ...(rec.executable === true ? { executable: true } : {}),
+    });
+  }
+  return out;
+}
+
 function normalizeCloudSkills(raw: unknown): BotPackSkillSpec[] {
   if (!Array.isArray(raw)) return [];
   const out: BotPackSkillSpec[] = [];
@@ -743,6 +766,9 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
             .map((k) => slotKeyToCapability.get(k) ?? k)
             .filter((x, i, arr) => arr.indexOf(x) === i);
       const memberSkills = [...normalizeCloudSkills(m.skills), ...(idx === 0 ? topSkills : [])];
+      const memberManagedFiles = normalizeCloudManagedFiles(
+        m.managedFiles ?? sourceMember?.managedFiles,
+      );
       const memberMemories = [
         ...normalizeCloudSeedMemories(m.seedMemories ?? m.knowledgeSeeds),
         ...(idx === 0 ? topMemories : []),
@@ -788,6 +814,7 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
             sourceMember?.starterPrompts,
         ),
         skills: memberSkills,
+        ...(memberManagedFiles.length > 0 ? { managedFiles: memberManagedFiles } : {}),
         seedMemories: memberMemories,
         schedules: memberSchedules,
         quickCommands: memberQuickCommands,
@@ -878,7 +905,11 @@ export function cloudListingToManifestV2(listing: CloudBotStoreListing): BotPack
             : undefined,
       permissions: normalizeCloudPermissions(rawV2Record.permissions),
       capabilitySlots,
-      dependencies: Array.isArray(rawV2.dependencies) ? rawV2.dependencies : [],
+      dependencies: Array.isArray(rawV2.dependencies)
+        ? rawV2.dependencies
+        : Array.isArray(payload.dependencies)
+          ? (payload.dependencies as BotPackManifestV2["dependencies"])
+          : [],
       bots: normalizedBots,
       dataModels: resolvedDataModels,
       ...(resolvedEmbeddedSystems && resolvedEmbeddedSystems.length > 0

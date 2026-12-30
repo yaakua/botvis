@@ -1,15 +1,20 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import {
   DEFAULT_BOT_PACK_GUARDRAILS,
   sanitizeBotCapabilityModelOverrides,
+  type BotPackBundlePathSpec,
   type BotPackCapabilitySlotSpec,
   type BotPackCloudEmbeddedSystemSpec,
   type BotPackFileBundle,
+  type BotPackManagedFileSpec,
   type BotPackManifestV2,
   type BotPackMemberSpec,
   type BotPackModelTier,
   type BotPackOsTarget,
+  type BotPackPortabilityReport,
   type BotPackSanitizeFinding,
   type BotPackSanitizePreviewInput,
   type BotPackSanitizePreviewResult,
@@ -349,6 +354,271 @@ const CAPABILITY_TOOL_TO_SLOT: ReadonlyArray<{
   },
 ];
 
+export const MAX_MANAGED_FILE_BYTES = 256 * 1024;
+export const MAX_PACK_MANAGED_FILES_TOTAL_BYTES = 2 * 1024 * 1024;
+export const MAX_PACK_MANAGED_FILES_COUNT = 80;
+
+const SKIPPED_BUNDLE_DIR_NAMES = new Set([
+  ".git",
+  ".svn",
+  ".hg",
+  "node_modules",
+  "__pycache__",
+  ".venv",
+  "venv",
+  "dist",
+  "build",
+  ".next",
+  ".turbo",
+  ".cache",
+]);
+
+const ALLOWED_BUNDLE_TEXT_EXTENSIONS = new Set([
+  ".py",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".ps1",
+  ".cmd",
+  ".bat",
+  ".html",
+  ".htm",
+  ".css",
+  ".svg",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".ini",
+  ".txt",
+  ".md",
+  ".sql",
+  ".jinja",
+  ".j2",
+  ".xml",
+]);
+
+const SCRIPT_AND_TEMPLATE_EXT_RE =
+  /\.(?:py|mjs|cjs|js|ts|sh|ps1|html|htm|css|svg|json|ya?ml|toml|sql)$/iu;
+
+const RUNTIME_DEPENDENCY_PATTERNS: ReadonlyArray<{
+  readonly name: string;
+  readonly re: RegExp;
+}> = [
+  { name: "ffmpeg", re: /\bffmpeg\b/iu },
+  { name: "ffprobe", re: /\bffprobe\b/iu },
+  { name: "python3", re: /\bpython3?\b/iu },
+  { name: "node", re: /\b(?:node|npx|tsx)\b/iu },
+  { name: "playwright", re: /\bplaywright\b/iu },
+  { name: "whisper", re: /\b(?:mlx-whisper|whisper|faster-whisper)\b/iu },
+  { name: "edge-tts", re: /\bedge[-_]tts\b/iu },
+  { name: "imagemagick", re: /\b(?:magick|imagemagick)\b/iu },
+];
+
+export function normalizeManagedRelativePath(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/\\/gu, "/").replace(/^\/+/u, "");
+  if (!cleaned || cleaned.includes("\0")) {
+    throw new Error(`Invalid managed file path: "${rawPath}"`);
+  }
+  const segments = cleaned.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (segments.length === 0 || segments.some((s) => s === "..")) {
+    throw new Error(`Unsafe relative managed file path: "${rawPath}"`);
+  }
+  return segments.join("/");
+}
+
+function isLikelyTextBuffer(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.length, 4096);
+  for (let i = 0; i < sampleLen; i++) {
+    if (buf[i] === 0) return false;
+  }
+  return true;
+}
+
+function isExecutableExtension(relPath: string): boolean {
+  return /\.(?:sh|bash|zsh|py|mjs|js|ps1)$/iu.test(relPath);
+}
+
+function collectBundlePathsForMember(
+  specs: ReadonlyArray<BotPackBundlePathSpec>,
+  out: Map<string, BotPackManagedFileSpec>,
+  rewrites: Map<string, string>,
+  totalBytesRef: { value: number },
+): void {
+  const pushFile = (absPath: string, relPath: string, executable?: boolean) => {
+    const normalizedRel = normalizeManagedRelativePath(relPath);
+    const stat = NodeFS.statSync(absPath);
+    if (!stat.isFile()) return;
+    if (stat.size > MAX_MANAGED_FILE_BYTES) {
+      throw new Error(
+        `Bundled file "${normalizedRel}" (${stat.size} bytes) exceeds ${MAX_MANAGED_FILE_BYTES} bytes limit. Large binary/media files must not be embedded in managedFiles.`,
+      );
+    }
+    const ext = NodePath.extname(absPath).toLowerCase();
+    if (ext && !ALLOWED_BUNDLE_TEXT_EXTENSIONS.has(ext)) {
+      return;
+    }
+    const rawBuf = NodeFS.readFileSync(absPath);
+    if (!isLikelyTextBuffer(rawBuf)) {
+      return;
+    }
+    const content = rawBuf.toString("utf8");
+    const nextBytes = totalBytesRef.value + Buffer.byteLength(content, "utf8");
+    if (nextBytes > MAX_PACK_MANAGED_FILES_TOTAL_BYTES) {
+      throw new Error(
+        `Total bundled managedFiles size exceeds ${MAX_PACK_MANAGED_FILES_TOTAL_BYTES} bytes limit.`,
+      );
+    }
+    if (!out.has(normalizedRel) && out.size >= MAX_PACK_MANAGED_FILES_COUNT) {
+      throw new Error(`Too many bundled managedFiles (max ${MAX_PACK_MANAGED_FILES_COUNT}).`);
+    }
+    totalBytesRef.value = nextBytes;
+    const execFlag =
+      executable !== undefined
+        ? executable
+        : isExecutableExtension(normalizedRel) || (stat.mode & 0o111) !== 0;
+    out.set(normalizedRel, {
+      path: normalizedRel,
+      content,
+      ...(execFlag ? { executable: true } : {}),
+    });
+    rewrites.set(absPath, `{{PACK_FILES_DIR}}/${normalizedRel}`);
+  };
+
+  for (const spec of specs) {
+    const absSource = NodePath.resolve(spec.sourcePath.trim());
+    if (!NodeFS.existsSync(absSource)) {
+      throw new Error(`bundlePaths source does not exist: "${spec.sourcePath}"`);
+    }
+    const stat = NodeFS.statSync(absSource);
+    if (stat.isFile()) {
+      const targetRel = spec.targetPath?.trim()
+        ? normalizeManagedRelativePath(spec.targetPath)
+        : normalizeManagedRelativePath(NodePath.basename(absSource));
+      pushFile(absSource, targetRel, spec.executable);
+      continue;
+    }
+    if (stat.isDirectory()) {
+      const baseTarget = spec.targetPath?.trim()
+        ? normalizeManagedRelativePath(spec.targetPath)
+        : normalizeManagedRelativePath(NodePath.basename(absSource));
+      rewrites.set(absSource, `{{PACK_FILES_DIR}}/${baseTarget}`);
+      const walk = (dirAbs: string, relPrefix: string) => {
+        for (const entry of NodeFS.readdirSync(dirAbs, { withFileTypes: true })) {
+          if (entry.name.startsWith(".") || SKIPPED_BUNDLE_DIR_NAMES.has(entry.name)) {
+            continue;
+          }
+          const childAbs = NodePath.join(dirAbs, entry.name);
+          const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            walk(childAbs, childRel);
+          } else if (entry.isFile()) {
+            pushFile(childAbs, childRel, spec.executable);
+          }
+        }
+      };
+      walk(absSource, baseTarget);
+    }
+  }
+}
+
+export function analyzeBotPortability(
+  rawSourceTexts: ReadonlyArray<string>,
+  manifest: BotPackManifestV2,
+): BotPackPortabilityReport {
+  const bundleableSet = new Set<string>();
+  const runtimeDeps = new Set<string>();
+  const danglingSet = new Set<string>();
+
+  const localAbsPathRe =
+    /(?:\/Users\/[A-Za-z0-9._-]+\/[^\s"'`),;]+|\/home\/[A-Za-z0-9._-]+\/[^\s"'`),;]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\[^\s"'`),;]+)/gu;
+
+  for (const raw of rawSourceTexts) {
+    if (!raw) continue;
+    for (const match of raw.matchAll(localAbsPathRe)) {
+      const candidate = match[0].replace(/[.,:;!?]+$/u, "");
+      if (
+        SCRIPT_AND_TEMPLATE_EXT_RE.test(candidate) ||
+        /(?:\/(?:scripts?|templates?|tools?|kit|sfx|theme|scenes?))(?:\/|$)/iu.test(candidate)
+      ) {
+        bundleableSet.add(candidate);
+      }
+    }
+    for (const dep of RUNTIME_DEPENDENCY_PATTERNS) {
+      if (dep.re.test(raw)) {
+        runtimeDeps.add(dep.name);
+      }
+    }
+  }
+
+  let bundledFileCount = 0;
+  let bundledTotalBytes = 0;
+  const bundledPaths = new Set<string>();
+  for (const bot of manifest.bots) {
+    for (const mf of bot.managedFiles ?? []) {
+      bundledFileCount += 1;
+      bundledTotalBytes += Buffer.byteLength(mf.content, "utf8");
+      bundledPaths.add(mf.path);
+    }
+    const postTexts = [
+      bot.instructions,
+      ...(bot.skills ?? []).map((s) => s.content),
+      ...(bot.schedules ?? []).map((s) => s.promptTemplate),
+    ];
+    for (const text of postTexts) {
+      if (!text) continue;
+      for (const dep of RUNTIME_DEPENDENCY_PATTERNS) {
+        if (dep.re.test(text)) {
+          runtimeDeps.add(dep.name);
+        }
+      }
+      const placeholderRe =
+        /\{\{(?:WORKSPACE_DIR|HOME_DIR)\}\}[\\/][^\s"'`),;]*\.(?:py|mjs|cjs|js|ts|sh|ps1|html|htm|css|svg)/giu;
+      for (const m of text.matchAll(placeholderRe)) {
+        const ref = m[0];
+        const basename = ref.split(/[\\/]/u).pop() ?? "";
+        const covered =
+          basename.length > 0 &&
+          [...bundledPaths].some((bp) => bp === basename || bp.endsWith(`/${basename}`));
+        if (!covered) {
+          danglingSet.add(ref);
+        }
+      }
+      for (const m of text.matchAll(localAbsPathRe)) {
+        const candidate = m[0].replace(/[.,:;!?]+$/u, "");
+        if (SCRIPT_AND_TEMPLATE_EXT_RE.test(candidate)) {
+          danglingSet.add(candidate);
+        }
+      }
+    }
+  }
+
+  return {
+    bundleableLocalRefs: [...bundleableSet].slice(0, 40),
+    detectedRuntimeDependencies: [...runtimeDeps].sort(),
+    bundledFileCount,
+    bundledTotalBytes,
+    danglingLocalRefs: [...danglingSet].slice(0, 40),
+  };
+}
+
+function rewriteBundledLocalPaths(text: string, rewrites: ReadonlyMap<string, string>): string {
+  if (!text || rewrites.size === 0) return text;
+  let next = text;
+  const entries = [...rewrites.entries()].sort((a, b) => b[0].length - a[0].length);
+  for (const [absPath, token] of entries) {
+    if (next.includes(absPath)) {
+      next = next.split(absPath).join(token);
+    }
+  }
+  return next;
+}
+
 export function buildSanitizedBotPack(
   cp: BotvisControlPlane,
   input: BotPackSanitizePreviewInput,
@@ -425,15 +695,89 @@ export function buildSanitizedBotPack(
       outboundDomains,
     });
 
+    // Collect bundled managedFiles (explicit + local bundlePaths) for this member BEFORE sanitizing text
+    // so references to bundled local scripts/templates rewrite cleanly to {{PACK_FILES_DIR}}/...
+    const rawManagedFilesMap = new Map<string, BotPackManagedFileSpec>();
+    const bundledPathRewrites = new Map<string, string>();
+    const totalManagedBytes = { value: 0 };
+
+    const memberBundleSpecs = (input.bundlePaths ?? []).filter((spec) =>
+      spec.botId ? spec.botId === bot.id : idx === 0,
+    );
+    if (memberBundleSpecs.length > 0) {
+      collectBundlePathsForMember(
+        memberBundleSpecs,
+        rawManagedFilesMap,
+        bundledPathRewrites,
+        totalManagedBytes,
+      );
+    }
+
+    const explicitMemberFiles: ReadonlyArray<BotPackManagedFileSpec> = [
+      ...(idx === 0 ? (input.managedFiles ?? []) : []),
+      ...(input.managedFilesByBotId?.[bot.id] ?? []),
+    ];
+    for (const mf of explicitMemberFiles) {
+      const normalizedRel = normalizeManagedRelativePath(mf.path);
+      const byteLen = Buffer.byteLength(mf.content, "utf8");
+      if (byteLen > MAX_MANAGED_FILE_BYTES) {
+        throw new Error(
+          `Bundled file "${normalizedRel}" (${byteLen} bytes) exceeds ${MAX_MANAGED_FILE_BYTES} bytes limit.`,
+        );
+      }
+      if (!rawManagedFilesMap.has(normalizedRel)) {
+        if (rawManagedFilesMap.size >= MAX_PACK_MANAGED_FILES_COUNT) {
+          throw new Error(`Too many bundled managedFiles (max ${MAX_PACK_MANAGED_FILES_COUNT}).`);
+        }
+        totalManagedBytes.value += byteLen;
+      }
+      if (totalManagedBytes.value > MAX_PACK_MANAGED_FILES_TOTAL_BYTES) {
+        throw new Error(
+          `Total bundled managedFiles size exceeds ${MAX_PACK_MANAGED_FILES_TOTAL_BYTES} bytes limit.`,
+        );
+      }
+      rawManagedFilesMap.set(normalizedRel, {
+        path: normalizedRel,
+        content: mf.content,
+        ...(mf.executable ? { executable: true } : {}),
+      });
+    }
+
+    const managedFiles: BotPackManagedFileSpec[] = [...rawManagedFilesMap.values()]
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .map((mf) => ({
+        path: mf.path,
+        content: rewritePeerBotRefs(
+          sanitizeTextForPack(
+            rewriteBundledLocalPaths(mf.content, bundledPathRewrites),
+            mkCtx(`managedFile:${mf.path}`),
+          ),
+        ),
+        ...(mf.executable ? { executable: true } : {}),
+      }));
+
     const sanitizedInstructions = rewritePeerBotRefs(
-      sanitizeTextForPack(bot.instructions ?? "", mkCtx("instructions")),
+      sanitizeTextForPack(
+        rewriteBundledLocalPaths(bot.instructions ?? "", bundledPathRewrites),
+        mkCtx("instructions"),
+      ),
     );
     const sanitizedChatIntro = bot.chatIntro
-      ? rewritePeerBotRefs(sanitizeTextForPack(bot.chatIntro, mkCtx("chatIntro")))
+      ? rewritePeerBotRefs(
+          sanitizeTextForPack(
+            rewriteBundledLocalPaths(bot.chatIntro, bundledPathRewrites),
+            mkCtx("chatIntro"),
+          ),
+        )
       : null;
     const sanitizedStarterPrompts = (bot.starterPrompts ?? []).map((sp, spIdx) => ({
       label: sp.label,
-      prompt: rewritePeerBotRefs(sanitizeTextForPack(sp.prompt, mkCtx(`starterPrompts[${spIdx}]`))),
+      prompt: rewritePeerBotRefs(
+        sanitizeTextForPack(
+          rewriteBundledLocalPaths(sp.prompt, bundledPathRewrites),
+          mkCtx(`starterPrompts[${spIdx}]`),
+        ),
+      ),
     }));
 
     const skills =
@@ -449,7 +793,10 @@ export function buildSanitizedBotPack(
                 name: s.name,
                 description: s.description,
                 content: rewritePeerBotRefs(
-                  sanitizeTextForPack(s.content, mkCtx(`skill:${skillSlug}`)),
+                  sanitizeTextForPack(
+                    rewriteBundledLocalPaths(s.content, bundledPathRewrites),
+                    mkCtx(`skill:${skillSlug}`),
+                  ),
                 ),
               };
             });
@@ -580,6 +927,7 @@ export function buildSanitizedBotPack(
       chatIntro: sanitizedChatIntro,
       starterPrompts: sanitizedStarterPrompts,
       skills,
+      ...(managedFiles.length > 0 ? { managedFiles } : {}),
       schedules,
       quickCommands,
       capabilitySlotKeys: [...memberSlotKeys],

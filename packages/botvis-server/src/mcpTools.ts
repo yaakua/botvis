@@ -23,11 +23,14 @@ import {
   type AssetHubReviewDecision,
   type AssetHubScope,
   type BotChoiceSelectionMode,
+  type BotPackBundlePathSpec,
+  type BotPackManagedFileSpec,
   type BotProfile,
   type BotProjectActionProposal,
   type BotStoreI18n,
   type BotTemplateDemoChapter,
   type BotTemplateDemoVideo,
+  type BotTemplateDependency,
   type BotvisBotRole,
   type BotvisCapabilityInvokeResponse,
   type BotvisCapabilityModelSource,
@@ -123,6 +126,7 @@ import {
 } from "./chatBridge.ts";
 import { BotvisControlPlaneService, type BotvisControlPlane } from "./runtime.ts";
 import { findInstalledPackForBot } from "./botPackEngine.ts";
+import { runBotPackScript, type BotPackScriptRuntime } from "./botPackScriptRunner.ts";
 import { resolveProactiveSuggestion } from "./proactiveAssistant.ts";
 import {
   assertBotFileAccessAllowed,
@@ -5632,6 +5636,59 @@ const BotvisPackInstallTool = Tool.dynamic("botvis_pack_install", {
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BOT_PACK_RUN_SCRIPT_SCHEMA: JsonSchema.JsonSchema = {
+  type: "object",
+  properties: {
+    scriptPath: {
+      type: "string",
+      description:
+        "Relative path of a bundled script inside this Bot Pack's managedFiles (e.g. 'scripts/render_cover.py').",
+    },
+    runtime: {
+      type: "string",
+      enum: ["python3", "python", "node", "sh", "bash", "pwsh", "powershell"],
+      description:
+        "Optional explicit script interpreter; inferred from file extension when omitted.",
+    },
+    args: {
+      type: "array",
+      items: { type: "string" },
+      description: "CLI arguments passed to the script (no shell interpolation).",
+    },
+    cwd: {
+      type: "string",
+      description:
+        "Optional working directory for script execution (defaults to the Bot Pack isolated data directory).",
+    },
+    env: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Optional extra string environment variables passed to the script.",
+    },
+    timeoutSec: {
+      type: "number",
+      description: "Optional execution timeout in seconds (1–600, default 180).",
+    },
+    botId: {
+      type: "string",
+      description: "Optional Bot ID override (defaults to the active caller Bot).",
+    },
+  },
+  required: ["scriptPath"],
+  additionalProperties: false,
+};
+
+const BotvisPackRunScriptTool = Tool.dynamic("botvis_pack_run_script", {
+  description:
+    "Execute a bundled script from an installed Bot Pack's managedFiles. For store_protected packs, decrypts bundled scripts and templates into an ephemeral 0700 temp directory injected as BOTVIS_PACK_FILES_DIR and destroys it immediately after exit.",
+  parameters: BOT_PACK_RUN_SCRIPT_SCHEMA,
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const STORE_PUBLISH_GUIDE_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   properties: {},
@@ -5811,6 +5868,61 @@ const STORE_PREPARE_PACK_SCHEMA: JsonSchema.JsonSchema = {
     includeQuickCommands: {
       type: "boolean",
       description: "Include Bot quick commands (default true).",
+    },
+    managedFiles: {
+      type: "array",
+      description:
+        "Optional inline bundled scripts/templates (managedFiles) shipped with the primary Bot (<=256 KB/file, <=2 MB total).",
+      items: {
+        type: "object",
+        properties: {
+          path: {
+            type: "string",
+            description: "Relative POSIX path, e.g. 'scripts/render_cover.py'.",
+          },
+          content: { type: "string", description: "UTF-8 script or template text content." },
+          executable: { type: "boolean" },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+    },
+    bundlePaths: {
+      type: "array",
+      description:
+        "Optional local script/template files or directories to auto-collect, sanitize, and bundle into managedFiles so installed users reproduce the exact same workflow.",
+      items: {
+        type: "object",
+        properties: {
+          sourcePath: { type: "string", description: "Absolute local file or directory path." },
+          targetPath: {
+            type: "string",
+            description: "Optional relative destination path inside managedFiles.",
+          },
+          botId: { type: "string", description: "Optional member botId for cluster packs." },
+          executable: { type: "boolean" },
+        },
+        required: ["sourcePath"],
+        additionalProperties: false,
+      },
+    },
+    dependencies: {
+      type: "array",
+      description:
+        "Optional local runtime CLI/tool dependencies (e.g. ffmpeg, python3, node, playwright) checked on install.",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          name: { type: "string" },
+          kind: { type: "string", enum: ["cli", "runtime", "package", "mcp"] },
+          checkCommand: { type: "string" },
+          installHint: { type: "string" },
+          required: { type: "boolean" },
+        },
+        required: ["id", "name", "kind", "checkCommand", "installHint"],
+        additionalProperties: false,
+      },
     },
   },
   required: ["mode", "botIds", "version", "i18n", "recommendedModelHint"],
@@ -6066,6 +6178,7 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisAppExportStandaloneTool,
   BotvisPackExportTool,
   BotvisPackInstallTool,
+  BotvisPackRunScriptTool,
   BotvisStorePublishGuideTool,
   BotvisStoreStatusTool,
   BotvisStoreInspectBotTool,
@@ -9119,6 +9232,85 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           );
         }),
       ),
+      botvis_pack_run_script: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.gen(function* () {
+          const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+            string,
+            unknown
+          >;
+          const scriptPath = typeof raw.scriptPath === "string" ? raw.scriptPath.trim() : "";
+          if (!scriptPath) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [{ type: "text", text: "Field 'scriptPath' is required." }],
+            });
+          }
+          const invocation = yield* McpInvocationContext;
+          const caller = yield* resolveCallerContext(cp, invocation.threadId);
+          const requestedBotId = typeof raw.botId === "string" ? raw.botId.trim() : "";
+          if (caller.botId && requestedBotId && requestedBotId !== caller.botId) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: "A Bot may only run bundled scripts belonging to its own installed Bot Pack.",
+                },
+              ],
+            });
+          }
+          const botId = caller.botId || requestedBotId;
+          if (!botId) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: "Unable to determine active Bot ID. Call this tool from an installed Bot chat or pass 'botId'.",
+                },
+              ],
+            });
+          }
+          const envMap: Record<string, string> = {};
+          if (raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)) {
+            for (const [k, v] of Object.entries(raw.env as Record<string, unknown>)) {
+              if (typeof v === "string") envMap[k] = v;
+            }
+          }
+          return yield* Effect.tryPromise({
+            try: () =>
+              runBotPackScript(cp, {
+                botId,
+                scriptPath,
+                runtime:
+                  typeof raw.runtime === "string"
+                    ? (raw.runtime.trim() as BotPackScriptRuntime)
+                    : undefined,
+                args: Array.isArray(raw.args) ? raw.args.map((a) => String(a)) : undefined,
+                cwd: typeof raw.cwd === "string" ? raw.cwd : undefined,
+                env: envMap,
+                timeoutSec: typeof raw.timeoutSec === "number" ? raw.timeoutSec : undefined,
+              }),
+            catch: (err) => ({
+              _tag: "BotvisPackRunScriptError" as const,
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          }).pipe(
+            Effect.match({
+              onSuccess: (result) =>
+                new McpSchema.CallToolResult({
+                  isError: !result.ok,
+                  content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+                }),
+              onFailure: (err) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: err.message }],
+                }),
+            }),
+          );
+        }),
+      ),
       botvis_store_publish_guide: McpToolAccess.reads(() =>
         Effect.sync(
           () =>
@@ -9253,6 +9445,15 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               includeSkills: raw.includeSkills !== false,
               includeSchedules: raw.includeSchedules !== false,
               includeQuickCommands: raw.includeQuickCommands !== false,
+              managedFiles: Array.isArray(raw.managedFiles)
+                ? (raw.managedFiles as BotPackManagedFileSpec[])
+                : undefined,
+              bundlePaths: Array.isArray(raw.bundlePaths)
+                ? (raw.bundlePaths as BotPackBundlePathSpec[])
+                : undefined,
+              dependencies: Array.isArray(raw.dependencies)
+                ? (raw.dependencies as BotTemplateDependency[])
+                : undefined,
             }),
           );
           if (!tried.ok) {
