@@ -2273,4 +2273,139 @@ describe("Botvis Non-Blocking Onboarding, In-App Billing Proxy & FEFO Wallet Syn
       cp.close();
     }
   });
+
+  it("extracts and auto-registers nested async task media URLs (e.g. apimart data.data.result.images[0].url[0])", async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/me/profile")) {
+        return new Response(
+          JSON.stringify({
+            user: { id: "u_nested", email: "nested@botvis.dev", name: "Nested Tester" },
+            wallet: { balanceCredits: 200 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/me/wallet") || url.endsWith("/api/v1/account/wallet")) {
+        return new Response(
+          JSON.stringify({
+            wallet: {
+              balanceCredits: 200,
+              frozenCredits: 0,
+              lifetimeRecharged: 200,
+              lifetimeSpent: 0,
+              dailyLimitCredits: 50000,
+              spentTodayCredits: 0,
+              updatedAt: "2026-12-31T02:00:00Z",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/invoke")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { capability?: string };
+        if (body.capability === "video.generate") {
+          return new Response(
+            JSON.stringify({
+              requestId: "bvreq_apimart_nested_vid_1",
+              capability: "video.generate",
+              model: "seedance-2.0",
+              channelCode: "apimart#2",
+              chargedCredits: 25,
+              remainingCredits: 163,
+              data: {
+                code: 200,
+                data: {
+                  id: "task_nested_vid_1",
+                  status: "completed",
+                  result: {
+                    videos: [{ url: ["https://upload.apimart.ai/f/video/demo.mp4"] }],
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            requestId: "bvreq_apimart_nested_1",
+            capability: "image.generate",
+            model: "nano-banana-2-ext",
+            channelCode: "apimart#2",
+            chargedCredits: 12,
+            remainingCredits: 188,
+            data: {
+              code: 200,
+              data: {
+                id: "task_nested_img_1",
+                status: "completed",
+                result: {
+                  images: [
+                    {
+                      url: [
+                        "https://upload.apimart.ai/f/image/thermos-clean-1.jpg",
+                        "https://upload.apimart.ai/f/image/thermos-clean-2.jpg",
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("https://upload.apimart.ai/f/image/")) {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      if (url.startsWith("https://upload.apimart.ai/f/video/")) {
+        return new Response(new Uint8Array([0x00, 0x00, 0x00, 0x18]), {
+          status: 200,
+          headers: { "Content-Type": "video/mp4" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const cp = createTempControlPlane({ gatewayFetch: mockFetch });
+    try {
+      await cp.gateway.connectPersonalApiKey("bvk_live_nested_token");
+      const res = await cp.gateway.invokeCapability({
+        capability: "image.generate",
+        botId: "bot-default",
+        conversationId: "conv-nested",
+        params: { prompt: "白底棚拍保温杯主图" },
+      });
+
+      expect(res.registeredAssets).toHaveLength(2);
+      expect(res.registeredAssets[0]!.sourceUrl).toBe(
+        "https://upload.apimart.ai/f/image/thermos-clean-1.jpg",
+      );
+      expect(res.registeredAssets[0]!.localPath).toBeTruthy();
+      expect(res.registeredAssets[0]!.mimeType).toBe("image/jpeg");
+      expect(res.registeredAssets[1]!.sourceUrl).toBe(
+        "https://upload.apimart.ai/f/image/thermos-clean-2.jpg",
+      );
+      expect(res.registeredAssets[1]!.localPath).toBeTruthy();
+
+      const vidRes = await cp.gateway.invokeCapability({
+        capability: "video.generate",
+        botId: "bot-default",
+        conversationId: "conv-nested",
+        params: { prompt: "保温杯 360 度旋转展示" },
+      });
+      expect(vidRes.registeredAssets).toHaveLength(1);
+      expect(vidRes.registeredAssets[0]!.kind).toBe("video");
+      expect(vidRes.registeredAssets[0]!.sourceUrl).toBe(
+        "https://upload.apimart.ai/f/video/demo.mp4",
+      );
+      expect(vidRes.registeredAssets[0]!.localPath).toBeTruthy();
+    } finally {
+      cp.close();
+    }
+  });
 });

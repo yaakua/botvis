@@ -1028,10 +1028,87 @@ function extractMediaOutputsFromPayload(
   data: Record<string, unknown>,
 ): ExtractedMediaOutput[] {
   const results: ExtractedMediaOutput[] = [];
+  const seenUrls = new Set<string>();
   const promptPreview =
     typeof params.prompt === "string" && params.prompt.trim()
       ? params.prompt.trim().slice(0, 48)
       : null;
+
+  const asRecord = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+
+  const extractStringList = (value: unknown): string[] => {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      return trimmed ? [trimmed] : [];
+    }
+    if (Array.isArray(value)) {
+      const out: string[] = [];
+      for (const entry of value) {
+        if (typeof entry === "string") {
+          const trimmed = entry.trim();
+          if (trimmed) out.push(trimmed);
+        }
+      }
+      return out;
+    }
+    return [];
+  };
+
+  const extractUrlsFromItem = (
+    item: Record<string, unknown>,
+    keys: readonly string[],
+  ): string[] => {
+    const localSeen = new Set<string>();
+    const urls: string[] = [];
+    for (const key of keys) {
+      for (const candidate of extractStringList(item[key])) {
+        if (!localSeen.has(candidate)) {
+          localSeen.add(candidate);
+          urls.push(candidate);
+        }
+      }
+    }
+    return urls;
+  };
+
+  const collectMediaContainers = (root: Record<string, unknown>): Record<string, unknown>[] => {
+    const containers: Record<string, unknown>[] = [root];
+    const nestedData = asRecord(root.data);
+    const rootResult = asRecord(root.result);
+    const rootOutput = asRecord(root.output);
+    if (nestedData) {
+      containers.push(nestedData);
+      const dataResult = asRecord(nestedData.result);
+      const dataOutput = asRecord(nestedData.output);
+      if (dataResult) containers.push(dataResult);
+      if (dataOutput) containers.push(dataOutput);
+    }
+    if (rootResult) {
+      containers.push(rootResult);
+      const resultData = asRecord(rootResult.data);
+      if (resultData) containers.push(resultData);
+    }
+    if (rootOutput) containers.push(rootOutput);
+    return containers;
+  };
+
+  const findMediaList = (
+    root: Record<string, unknown>,
+    keys: readonly string[],
+  ): unknown[] | null => {
+    for (const container of collectMediaContainers(root)) {
+      for (const key of keys) {
+        const candidate = container[key];
+        if (Array.isArray(candidate) && candidate.length > 0) {
+          return candidate;
+        }
+      }
+    }
+    return null;
+  };
 
   const pushUrlOrBase64 = (
     item: Record<string, unknown>,
@@ -1039,16 +1116,13 @@ function extractMediaOutputsFromPayload(
     defaultMime: string,
     labelSuffix: string,
   ) => {
-    const url =
-      typeof item.url === "string" && item.url.trim()
-        ? item.url.trim()
-        : typeof item.image_url === "string" && item.image_url.trim()
-          ? item.image_url.trim()
-          : typeof item.video_url === "string" && item.video_url.trim()
-            ? item.video_url.trim()
-            : typeof item.audio_url === "string" && item.audio_url.trim()
-              ? item.audio_url.trim()
-              : undefined;
+    const urlKeys =
+      kind === "video"
+        ? ["video_url", "url", "urls", "download_url"]
+        : kind === "audio"
+          ? ["audio_url", "url", "urls", "download_url"]
+          : ["url", "urls", "image_url", "image_urls", "video_url", "audio_url"];
+    const urls = extractUrlsFromItem(item, urlKeys);
     const b64 =
       typeof item.b64_json === "string" && item.b64_json.trim()
         ? item.b64_json.trim()
@@ -1057,12 +1131,27 @@ function extractMediaOutputsFromPayload(
           : typeof item.base64 === "string" && item.base64.trim()
             ? item.base64.trim()
             : undefined;
-    if (!url && !b64) return;
+    if (urls.length === 0 && !b64) return;
+    if (urls.length > 0) {
+      urls.forEach((url, urlIdx) => {
+        if (seenUrls.has(url)) return;
+        seenUrls.add(url);
+        const multiUrlSuffix =
+          urls.length > 1 ? `${labelSuffix}${labelSuffix ? "-" : " #"}${urlIdx + 1}` : labelSuffix;
+        results.push({
+          kind,
+          title: promptPreview ? `${promptPreview}${multiUrlSuffix}` : `${model}${multiUrlSuffix}`,
+          mimeType: typeof item.mimeType === "string" ? item.mimeType : defaultMime,
+          sourceUrl: url,
+          metadata: { capability, model, ...item, url, b64_json: undefined, base64: undefined },
+        });
+      });
+      return;
+    }
     results.push({
       kind,
       title: promptPreview ? `${promptPreview}${labelSuffix}` : `${model}${labelSuffix}`,
       mimeType: typeof item.mimeType === "string" ? item.mimeType : defaultMime,
-      sourceUrl: url,
       base64Data: b64,
       metadata: { capability, model, ...item, b64_json: undefined, base64: undefined },
     });
@@ -1073,11 +1162,7 @@ function extractMediaOutputsFromPayload(
     capability === "ecommerce.white_background" ||
     capability === "ecommerce.pose_change"
   ) {
-    const list = Array.isArray(data.data)
-      ? data.data
-      : Array.isArray(data.images)
-        ? data.images
-        : null;
+    const list = findMediaList(data, ["data", "images", "items", "outputs"]);
     if (list && list.length > 0) {
       list.forEach((raw, idx) => {
         if (typeof raw === "string" && raw.trim()) {
@@ -1097,17 +1182,15 @@ function extractMediaOutputsFromPayload(
         }
       });
     } else {
-      pushUrlOrBase64(data, "image", "image/png", "");
+      for (const container of collectMediaContainers(data)) {
+        pushUrlOrBase64(container, "image", "image/png", "");
+      }
     }
     return results;
   }
 
   if (capability === "video.generate") {
-    const list = Array.isArray(data.videos)
-      ? data.videos
-      : Array.isArray(data.data)
-        ? data.data
-        : null;
+    const list = findMediaList(data, ["videos", "data", "items", "outputs"]);
     if (list && list.length > 0) {
       list.forEach((raw, idx) => {
         if (typeof raw === "string" && raw.trim()) {
@@ -1127,7 +1210,9 @@ function extractMediaOutputsFromPayload(
         }
       });
     } else {
-      pushUrlOrBase64(data, "video", "video/mp4", "");
+      for (const container of collectMediaContainers(data)) {
+        pushUrlOrBase64(container, "video", "video/mp4", "");
+      }
     }
     return results;
   }
@@ -4158,6 +4243,7 @@ export class BotvisGatewayService {
       let relativePath: string | null = null;
       let byteSize = 0;
       let sha256: string | null = null;
+      let resolvedMimeType = out.mimeType;
 
       if (out.base64Data) {
         const cleaned = out.base64Data.replace(/^data:[^;]+;base64,/, "");
@@ -4165,7 +4251,7 @@ export class BotvisGatewayService {
         const saved = this.cp.store.assets.saveManagedFile(assetsDir, {
           assetId,
           kind: out.kind,
-          mimeType: out.mimeType,
+          mimeType: resolvedMimeType,
           data: buf,
           lifecycle: "staging",
         });
@@ -4178,7 +4264,7 @@ export class BotvisGatewayService {
         const saved = this.cp.store.assets.saveManagedFile(assetsDir, {
           assetId,
           kind: out.kind,
-          mimeType: out.mimeType,
+          mimeType: resolvedMimeType,
           data: buf,
           lifecycle: "staging",
         });
@@ -4193,10 +4279,14 @@ export class BotvisGatewayService {
           if (mediaRes.ok) {
             const arr = await mediaRes.arrayBuffer();
             if (arr.byteLength > 0 && arr.byteLength <= 50 * 1024 * 1024) {
+              const headerMime = mediaRes.headers.get("content-type")?.split(";")[0]?.trim();
+              if (headerMime) {
+                resolvedMimeType = headerMime;
+              }
               const saved = this.cp.store.assets.saveManagedFile(assetsDir, {
                 assetId,
                 kind: out.kind,
-                mimeType: mediaRes.headers.get("content-type") || out.mimeType,
+                mimeType: resolvedMimeType,
                 data: Buffer.from(arr),
                 lifecycle: "staging",
               });
@@ -4218,7 +4308,7 @@ export class BotvisGatewayService {
         status: "draft",
         lifecycle: "staging",
         expiresAt: computeStagingExpiresAt(this.cp),
-        mimeType: out.mimeType,
+        mimeType: resolvedMimeType,
         botId: request.botId ?? null,
         conversationId: request.conversationId ?? null,
         messageId: request.messageId ?? null,
