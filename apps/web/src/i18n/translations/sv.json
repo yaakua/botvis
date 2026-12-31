@@ -14827,5 +14827,10 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "41da2149a32e8a38": "Konversationen är öppen i {app}",
+  "e4bf4854c87a109f": "Konversationen är öppen i en annan app",
+  "a76979f9a110815b": "Endast en app åt gången kan skicka meddelanden till den här konversationen. Du kan ta över och fortsätta här i Botvis med full historik, eller stänga {app} och försöka igen.",
+  "c3f829ee3662a795": "Endast en app åt gången kan skicka meddelanden till den här konversationen. Du kan ta över och fortsätta här i Botvis med full historik, eller stänga den andra appen och försöka igen.",
+  "4e4bd2d60fcf49dd": "Ta över i Botvis"
 }

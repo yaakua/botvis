@@ -129,6 +129,13 @@ describe("providerFailureActions", () => {
     ]);
   });
 
+  it("leads a thread-in-use failure with taking over in Botvis and keeps retry second", () => {
+    expect(providerFailureActions(failure({ code: "thread_in_use", retryable: true }))).toEqual([
+      "takeover_thread",
+      "retry",
+    ]);
+  });
+
   it("sends sign-in and setup failures to Settings", () => {
     expect(
       providerFailureActions(failure({ class: "permission_error", code: "authentication_failed" })),

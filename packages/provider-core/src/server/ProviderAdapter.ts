@@ -274,6 +274,7 @@ export class ProviderAdapterThreadInUseError extends Schema.TaggedError<Provider
     driver: ProviderDriverKind,
     providerThreadId: ProviderThreadId,
     detail: Schema.String,
+    holderName: Schema.optional(Schema.String),
     cause: Schema.Defect(),
   },
 ) {

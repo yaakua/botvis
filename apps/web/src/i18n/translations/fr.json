@@ -14819,5 +14819,10 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "41da2149a32e8a38": "Conversation ouverte dans {app}",
+  "e4bf4854c87a109f": "Conversation ouverte dans une autre application",
+  "a76979f9a110815b": "Une seule application peut envoyer des messages à cette conversation à la fois. Vous pouvez reprendre ici dans Botvis avec tout votre historique, ou fermer {app} et réessayer.",
+  "c3f829ee3662a795": "Une seule application peut envoyer des messages à cette conversation à la fois. Vous pouvez reprendre ici dans Botvis avec tout votre historique, ou fermer l'autre application et réessayer.",
+  "4e4bd2d60fcf49dd": "Reprendre dans Botvis"
 }

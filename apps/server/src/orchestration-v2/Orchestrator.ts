@@ -8848,6 +8848,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
+        ...(command.takeoverNativeThread ? { takeoverNativeThread: true } : {}),
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,

@@ -544,7 +544,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const sendStandaloneCommand = async (
     text: string,
     action: string,
-    resent?: Pick<ChatMessage, "attachments" | "context">,
+    resent?: Pick<ChatMessage, "attachments" | "context"> & {
+      readonly takeoverNativeThread?: boolean;
+    },
   ) => {
     if (!activeThread || !clientSettingsHydrated || sendInFlightRef.current) return;
     const attachments = resent?.attachments ?? [];
@@ -597,6 +599,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
               modelSelection: context.selectedModelSelection,
               runtimeMode,
               interactionMode: DEFAULT_INTERACTION_MODE,
+              ...(resent?.takeoverNativeThread ? { takeoverNativeThread: true } : {}),
               createdAt,
             },
           });

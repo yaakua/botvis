@@ -5786,7 +5786,8 @@ describe("CodexAdapterV2 post-settle continuation", () => {
 
       assert.equal(error._tag, "ProviderAdapterThreadInUseError");
       assert.nestedPropertyVal(error, "providerThreadId", harness.providerThread.id);
-      assert.include(error.message, "open in another Codex client");
+      assert.include(error.message, "currently open in another app");
+      assert.include(error.message, "take over and continue here in Botvis");
       assert.nestedPropertyVal(
         error,
         "cause.errorMessage",
