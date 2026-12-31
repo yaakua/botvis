@@ -175,7 +175,9 @@ function startWithMissingWorktree(
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
         Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
         IdAllocator.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+          allocate: () => Effect.succeed(1),
+        }),
         Layer.succeed(FileSystem.FileSystem, {
           exists: () => Effect.succeed(false),
           realPath: (target: string) =>
@@ -459,6 +461,8 @@ it.each([
 function makeLocalCommandHarness(input: {
   readonly text: string;
   readonly manualContinuation?: boolean;
+  readonly takeoverNativeThread?: boolean;
+  readonly fallbackNativeThreadId?: string;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
   readonly nativeGoals?: boolean;
@@ -528,6 +532,7 @@ function makeLocalCommandHarness(input: {
   const messageId = MessageId.make("message-native-account-command");
   const run: OrchestrationV2ThreadProjection["runs"][number] = {
     ...(input.manualContinuation ? { manualContinuationOfRunId: RunId.make("stopped-run") } : {}),
+    ...(input.takeoverNativeThread ? { takeoverNativeThread: true } : {}),
     id: runId,
     threadId,
     ordinal: 2,
@@ -1108,7 +1113,20 @@ function makeLocalCommandHarness(input: {
       ),
     ),
   );
-  const fallbackEnsureThread = vi.fn(() => Effect.succeed(providerThread));
+  const fallbackEnsureThread = vi.fn(() =>
+    Effect.succeed(
+      input.fallbackNativeThreadId === undefined
+        ? providerThread
+        : {
+            ...providerThread,
+            nativeThreadRef: {
+              driver: providerThread.driver,
+              nativeId: input.fallbackNativeThreadId,
+              strength: "strong" as const,
+            },
+          },
+    ),
+  );
   const providerSession = {
     id: providerSessionId,
     driver: providerThread.driver,
@@ -1135,6 +1153,7 @@ function makeLocalCommandHarness(input: {
     updatedAt: now,
     lastError: null,
   };
+  const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.void);
   const resumeFallbackSession = {
     driver: providerThread.driver,
     providerSession,
@@ -1148,8 +1167,8 @@ function makeLocalCommandHarness(input: {
           }),
       ),
     ensureThread: fallbackEnsureThread,
+    startTurn,
   };
-  const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.void);
   const sideChatThread = {
     ...providerThread,
     nativeThreadRef: {
@@ -1284,7 +1303,7 @@ function makeLocalCommandHarness(input: {
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
   >((handoff) =>
-    input.sideChat?.nativeForkFrom === undefined
+    input.sideChat?.nativeForkFrom === undefined && input.takeoverNativeThread !== true
       ? Effect.die("history read must fail first")
       : Effect.succeed({
           ...handoff,
@@ -1349,7 +1368,9 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+          allocate: () => Effect.succeed(1),
+        }),
         layerWorktreeLocation(input.worktreesDir),
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -1373,7 +1394,7 @@ function makeLocalCommandHarness(input: {
           getRuntimeRecoveryProjection,
           getRun,
           getTurnStartHistory: () =>
-            input.sideChat !== undefined
+            input.sideChat !== undefined || input.takeoverNativeThread === true
               ? Effect.succeed([])
               : Effect.fail(
                   new ProjectionStore.ProjectionStoreReadError({
@@ -3407,11 +3428,47 @@ effectIt.effect("fails the run instead of replacing a native thread another clie
     expect(projection.turnItems).toMatchObject([
       {
         type: "error",
-        title: "Codex stopped with an error",
-        failure: { class: "provider_error", message: detail },
+        title: "Conversation open in another app",
+        failure: {
+          class: "provider_error",
+          code: "thread_in_use",
+          retryable: true,
+          message: detail,
+        },
       },
     ]);
   }),
+);
+
+effectIt.effect(
+  "takes over a native thread held by another client in a fresh session when explicitly requested",
+  () =>
+    Effect.gen(function* () {
+      const detail = "This conversation is currently open in ChatGPT.";
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        takeoverNativeThread: true,
+        fallbackNativeThreadId: "native-takeover-thread",
+        resumeFailure: new ProviderAdapter.ProviderAdapterThreadInUseError({
+          driver: ProviderDriverKind.make("codex"),
+          providerThreadId: ProviderThreadId.make("new-provider-thread"),
+          detail,
+          holderName: "ChatGPT",
+          cause: new Error("thread native-resume-thread already has an active writer"),
+        }),
+      });
+
+      yield* harness.start;
+
+      expect(harness.fallbackEnsureThread).toHaveBeenCalledTimes(1);
+      expect(harness.startRootRun).toHaveBeenCalledTimes(1);
+      const projection = harness.projection();
+      expect(projection.runs.at(-1)).toMatchObject({ status: "running" });
+      expect(projection.providerThreads.at(-1)?.nativeThreadRef?.nativeId).not.toBe(
+        "native-resume-thread",
+      );
+      expect(projection.contextHandoffs.length).toBeGreaterThan(0);
+    }),
 );
 
 effectIt.effect("does not mistake a failed state read for a superseded run", () =>

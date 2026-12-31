@@ -3364,7 +3364,10 @@ export default function ChatView(props: ChatViewProps) {
           }
         : null,
   });
-  const retryFailedProviderRun = (runId: RunId | null) => {
+  const retryFailedProviderRun = (
+    runId: RunId | null,
+    options?: { readonly takeoverNativeThread?: boolean },
+  ) => {
     const failedMessage =
       runId === null
         ? undefined
@@ -3381,10 +3384,13 @@ export default function ChatView(props: ChatViewProps) {
     // Sends the stored message itself, so the draft in the composer stays put.
     void sendStandaloneCommand(
       failedMessage.text.trim().length > 0 ? failedMessage.text : ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-      "send the message again",
+      options?.takeoverNativeThread
+        ? "take over and continue this conversation"
+        : "send the message again",
       {
         attachments: failedMessage.attachments,
         ...(failedMessage.context ? { context: failedMessage.context } : {}),
+        ...(options?.takeoverNativeThread ? { takeoverNativeThread: true } : {}),
       },
     );
   };
@@ -3399,6 +3405,10 @@ export default function ChatView(props: ChatViewProps) {
           ? { onRetryAfterTopup: () => retryFailedProviderRunStable(runId) }
           : {}),
       });
+      return;
+    }
+    if (action === "takeover_thread") {
+      retryFailedProviderRun(runId, { takeoverNativeThread: true });
       return;
     }
     if (action === "switch_model") {

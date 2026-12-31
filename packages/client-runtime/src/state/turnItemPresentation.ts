@@ -59,6 +59,7 @@ const SETTINGS_FAILURE_CODES = new Set([
 /** `open_bot_settings` opens the settings of the bot whose chat this is. */
 export type ProviderFailureAction =
   | "top_up_credits"
+  | "takeover_thread"
   | "retry"
   | "switch_model"
   | "open_settings"
@@ -100,6 +101,7 @@ export function providerFailureActions(
       : ["top_up_credits", "switch_model", "retry"];
   }
   if (failure.class === "usage_limit") return ["switch_model", "retry"];
+  if (failure.code === "thread_in_use") return ["takeover_thread", "retry"];
   if (failure.code === "bot_project_changed") return ["open_bot_settings"];
   if (
     failure.class === "permission_error" ||

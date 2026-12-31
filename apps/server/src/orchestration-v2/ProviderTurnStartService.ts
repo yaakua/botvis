@@ -1132,7 +1132,10 @@ export const layer: Layer.Layer<
       ) {
         const loaded = yield* Effect.result(load);
         if (loaded._tag === "Success") return loaded.success;
-        if (input.willRetry === true) return yield* loaded.failure;
+        // Another client holding the native thread lock will not clear within outbox retry backoff.
+        if (input.willRetry === true && loaded.failure._tag !== "ProviderAdapterThreadInUseError") {
+          return yield* loaded.failure;
+        }
         yield* settleStartFailure({
           signal: "provider-thread-load-failure",
           error: loaded.failure,
@@ -1817,10 +1820,12 @@ export const layer: Layer.Layer<
         resumedRetryHandoff = undefined;
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
         // Another client is still writing to the native thread. A fresh
-        // session here would silently split the conversation from it.
+        // session here would silently split the conversation from it, unless
+        // the user explicitly asked Botvis to take over in a new session.
         if (
           resumed._tag === "Failure" &&
-          resumed.failure._tag === "ProviderAdapterThreadInUseError"
+          resumed.failure._tag === "ProviderAdapterThreadInUseError" &&
+          run.takeoverNativeThread !== true
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }
@@ -1835,7 +1840,9 @@ export const layer: Layer.Layer<
               ? "native_session_lacks_kept_turns"
               : resumed._tag === "Success"
                 ? "handoff_budget_exhausted"
-                : "resume_failed",
+                : resumed.failure._tag === "ProviderAdapterThreadInUseError"
+                  ? "thread_in_use_takeover"
+                  : "resume_failed",
           errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
         });
         const replacement = yield* loadFromProvider(

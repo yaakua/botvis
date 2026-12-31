@@ -2,6 +2,10 @@ import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
+import {
+  detectCodexThreadLockHolder,
+  formatCodexThreadInUseMessage,
+} from "../../provider/CodexThreadLockHolder.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
@@ -451,9 +455,6 @@ function toProtocolError(
     ...(payload === undefined ? {} : { payload }),
   });
 }
-
-const CODEX_THREAD_IN_USE_MESSAGE =
-  "This conversation is open in another Codex client, such as the Codex app, the Codex CLI, or an IDE extension. Codex lets one client write to a conversation at a time. Quit that client, then send your message again.";
 
 const isCodexAppServerRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
 
@@ -2117,9 +2118,25 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     ),
   } satisfies CodexSettings;
 
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostPath = yield* Path.Path;
+  const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   return yield* makeCodexAdapterV2({
     instanceId,
     settings,
+    sharedHomePath: homeLayout.sharedHomePath,
+    detectThreadLockHolder:
+      spawner._tag === "Some"
+        ? (nativeThreadId) =>
+            detectCodexThreadLockHolder({
+              spawner: spawner.value,
+              path: hostPath,
+              sharedHomePath: homeLayout.sharedHomePath,
+              nativeThreadId,
+              platform: hostPlatform,
+              currentPid: process.pid,
+            })
+        : undefined,
     environment: yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
     clientFactory,
     digest,
@@ -2135,6 +2152,10 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
 export interface CodexAdapterV2Options {
   readonly instanceId: ProviderInstanceId;
   readonly settings: CodexSettings;
+  readonly sharedHomePath?: string;
+  readonly detectThreadLockHolder?:
+    | ((nativeThreadId: string) => Effect.Effect<string | undefined>)
+    | undefined;
   readonly environment: NodeJS.ProcessEnv;
   readonly clientFactory: CodexAppServerClientFactoryShape;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
@@ -8478,20 +8499,45 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError((cause) =>
-                  isCodexActiveWriterError(cause)
-                    ? new ProviderAdapter.ProviderAdapterThreadInUseError({
-                        driver: CODEX_PROVIDER,
-                        providerThreadId: threadInput.providerThread.id,
-                        detail: CODEX_THREAD_IN_USE_MESSAGE,
-                        cause,
-                      })
-                    : new ProviderAdapter.ProviderAdapterResumeThreadError({
-                        driver: CODEX_PROVIDER,
-                        providerSessionId: input.providerSessionId,
-                        providerThreadId: threadInput.providerThread.id,
-                        cause,
-                      }),
+                Effect.catch(
+                  (
+                    cause,
+                  ): Effect.Effect<
+                    never,
+                    | ProviderAdapter.ProviderAdapterThreadInUseError
+                    | ProviderAdapter.ProviderAdapterResumeThreadError
+                  > => {
+                    if (!isCodexActiveWriterError(cause)) {
+                      return Effect.fail(
+                        new ProviderAdapter.ProviderAdapterResumeThreadError({
+                          driver: CODEX_PROVIDER,
+                          providerSessionId: input.providerSessionId,
+                          providerThreadId: threadInput.providerThread.id,
+                          cause,
+                        }),
+                      );
+                    }
+                    const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
+                    const lookupHolder =
+                      nativeThreadId === undefined || nativeThreadId === null
+                        ? Effect.undefined
+                        : adapterOptions.detectThreadLockHolder !== undefined
+                          ? adapterOptions.detectThreadLockHolder(nativeThreadId)
+                          : Effect.undefined;
+                    return lookupHolder.pipe(
+                      Effect.flatMap((holderName) =>
+                        Effect.fail(
+                          new ProviderAdapter.ProviderAdapterThreadInUseError({
+                            driver: CODEX_PROVIDER,
+                            providerThreadId: threadInput.providerThread.id,
+                            detail: formatCodexThreadInUseMessage(holderName),
+                            ...(holderName === undefined ? {} : { holderName }),
+                            cause,
+                          }),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
           ),

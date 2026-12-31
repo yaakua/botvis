@@ -456,7 +456,16 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       );
     }
     const isVerificationRequired = failureItem.failure.code === "VALIDATION_REQUIRED";
-    const warning = failureItem.failure.class === "usage_limit" || isVerificationRequired;
+    const isThreadInUse = failureItem.failure.code === "thread_in_use";
+    const threadInUseHolder = isThreadInUse
+      ? /^This conversation is currently open in ([^.(]+)\./u
+          .exec(failureItem.failure.message)?.[1]
+          ?.trim()
+      : undefined;
+    const namedThreadInUseHolder =
+      threadInUseHolder && !/^another\b/i.test(threadInUseHolder) ? threadInUseHolder : undefined;
+    const warning =
+      failureItem.failure.class === "usage_limit" || isVerificationRequired || isThreadInUse;
     const resetAt = failureItem.failure.resetAt;
     // The reset time is the viewer's local time; naming the zone keeps it
     // unambiguous. Both read the zone now, since the device's can change.
@@ -464,10 +473,23 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     const resetTime = resetAt
       ? `${formatUpcomingTimestamp(resetAt, timestampFormat, undefined, timeZone, m)} (${timeZone})`
       : null;
-    const label =
-      warning && resetTime
+    const label = isThreadInUse
+      ? namedThreadInUseHolder
+        ? gt("Conversation open in {app}", { app: namedThreadInUseHolder })
+        : gt("Conversation open in another app")
+      : warning && resetTime
         ? gt("{label}. Resets at {resetTime}", { label: workEntry.label, resetTime })
         : workEntry.label;
+    const failureMessage = isThreadInUse
+      ? namedThreadInUseHolder
+        ? gt(
+            "Only one app can send messages to this conversation at a time. You can take over and continue here in Botvis with your full history, or close {app} and retry.",
+            { app: namedThreadInUseHolder },
+          )
+        : gt(
+            "Only one app can send messages to this conversation at a time. You can take over and continue here in Botvis with your full history, or close the other app and retry.",
+          )
+      : failureItem.failure.message;
     const retryRunId =
       failureItem.runId !== null &&
       retryableWorkspacePreparationRunIds.has(failureItem.runId) &&
@@ -477,7 +499,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     const actions =
       retryRunId === null && ctx.onProviderFailureAction !== null
         ? providerFailureActions(failureItem.failure).filter(
-            (action) => action !== "retry" || failureItem.runId === ctx.retryableFailedRunId,
+            (action) =>
+              (action !== "retry" && action !== "takeover_thread") ||
+              failureItem.runId === ctx.retryableFailedRunId,
           )
         : [];
     const actionUrl = failureItem.failure.actionUrl;
@@ -507,9 +531,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         }
       >
         <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-          {failureItem.failure.message}
+          {failureMessage}
         </p>
-        {failureItem.failure.detail || failureItem.failure.code ? (
+        {failureItem.failure.detail || (!isThreadInUse && failureItem.failure.code) ? (
           <div className="ms-7 pb-1">
             <ErrorDetails
               detail={[
@@ -551,12 +575,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                 onClick={() => ctx.onProviderFailureAction?.(action, failureItem.runId)}
               >
                 {action === "retry" ? <RotateCcwIcon aria-hidden /> : null}
-                {action === "switch_model"
-                  ? gt("Switch provider or model")
-                  : action === "open_settings" || action === "open_bot_settings"
-                    ? gt("Open settings")
-                    : // Retry sends now; the label already says when the limit resets.
-                      gt("Retry")}
+                {action === "takeover_thread"
+                  ? gt("Take over in Botvis")
+                  : action === "switch_model"
+                    ? gt("Switch provider or model")
+                    : action === "open_settings" || action === "open_bot_settings"
+                      ? gt("Open settings")
+                      : // Retry sends now; the label already says when the limit resets.
+                        gt("Retry")}
               </Button>
             ))}
           </div>

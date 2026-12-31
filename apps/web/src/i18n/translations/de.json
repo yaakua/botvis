@@ -14819,5 +14819,10 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "41da2149a32e8a38": "Unterhaltung in {app} geöffnet",
+  "e4bf4854c87a109f": "Unterhaltung in einer anderen App geöffnet",
+  "a76979f9a110815b": "Es kann immer nur eine App gleichzeitig Nachrichten an diese Unterhaltung senden. Du kannst sie hier in Botvis mit vollständigem Verlauf übernehmen oder {app} schließen und es erneut versuchen.",
+  "c3f829ee3662a795": "Es kann immer nur eine App gleichzeitig Nachrichten an diese Unterhaltung senden. Du kannst sie hier in Botvis mit vollständigem Verlauf übernehmen oder die andere App schließen und es erneut versuchen.",
+  "4e4bd2d60fcf49dd": "In Botvis übernehmen"
 }

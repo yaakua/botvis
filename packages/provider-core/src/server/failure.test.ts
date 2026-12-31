@@ -285,7 +285,14 @@ it("explains a native thread another client is writing to", () => {
     runId: RunId.make("run:in-use"),
     cause: inUse,
   });
-  assert.equal(makeProviderFailure({ cause: Cause.fail(cause) }).message, inUse.message);
+  const failure = makeProviderFailure({ cause: Cause.fail(cause) });
+  assert.equal(failure.message, inUse.message);
+  assert.equal(failure.code, "thread_in_use");
+  assert.equal(failure.retryable, true);
+  assert.equal(
+    providerFailureTitle(failure, ProviderDriverKind.make("codex")),
+    "Conversation open in another app",
+  );
 });
 
 it("does not expose defect text nested inside a known error category", () => {

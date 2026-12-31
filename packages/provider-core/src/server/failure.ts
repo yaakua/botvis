@@ -58,6 +58,7 @@ const ProviderFailureCode = {
   workspaceMissing: "workspace_missing",
   instanceMissing: "provider_instance_missing",
   modelUnavailable: "model_unavailable",
+  threadInUse: "thread_in_use",
 } as const;
 
 const AGENT = "The agent";
@@ -253,6 +254,14 @@ function describeCause(cause: unknown, provider: string): DescribedCause | undef
             detail: undefined,
             known: true,
           };
+        case "ProviderAdapterThreadInUseError":
+          return {
+            message: stringField(cause, "message") ?? "",
+            code: ProviderFailureCode.threadInUse,
+            retryable: true,
+            detail: undefined,
+            known: true,
+          };
         case "ClaudeBackgroundWorkBlocksQueryReplacementError":
         case "ClaudeAppendSystemPromptFileError":
         case "ClaudeAppendSystemPromptMissingValueError":
@@ -263,7 +272,6 @@ function describeCause(cause: unknown, provider: string): DescribedCause | undef
         case "ClaudeConversationNotFoundError":
         case "CodexGoalObjectiveTooLongError":
         case "ProviderSetupError":
-        case "ProviderAdapterThreadInUseError":
         case "ProviderCompactionUnsupportedError":
         case "ProviderResumeUnsupportedError":
           return {
@@ -837,6 +845,8 @@ export function providerFailureTitle(
       return "Agent no longer available";
     case ProviderFailureCode.modelUnavailable:
       return `${provider} model unavailable`;
+    case ProviderFailureCode.threadInUse:
+      return "Conversation open in another app";
     case "VALIDATION_REQUIRED":
       return `${provider} account verification required`;
     case ORCHESTRATION_V2_BOTVIS_INSUFFICIENT_BALANCE_FAILURE_CODE:

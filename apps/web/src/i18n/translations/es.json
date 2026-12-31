@@ -14815,5 +14815,10 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "41da2149a32e8a38": "Conversación abierta en {app}",
+  "e4bf4854c87a109f": "Conversación abierta en otra aplicación",
+  "a76979f9a110815b": "Solo una aplicación puede enviar mensajes a esta conversación a la vez. Puedes continuar aquí en Botvis con todo tu historial, o cerrar {app} y volver a intentarlo.",
+  "c3f829ee3662a795": "Solo una aplicación puede enviar mensajes a esta conversación a la vez. Puedes continuar aquí en Botvis con todo tu historial, o cerrar la otra aplicación y volver a intentarlo.",
+  "4e4bd2d60fcf49dd": "Continuar en Botvis"
 }
