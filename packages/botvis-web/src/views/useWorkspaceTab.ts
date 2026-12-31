@@ -2,7 +2,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 interface WorkspaceTabs {
-  assets: "tables" | "staging" | "assets" | "packages" | "projects" | "settings";
+  assets: "tables" | "staging" | "assets" | "packages" | "distribution" | "projects" | "settings";
   inbox: "decision" | "all";
   ontology: "graph" | "registry";
   registry: "global" | "project" | "ontology";

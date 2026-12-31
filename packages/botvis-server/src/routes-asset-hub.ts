@@ -11,9 +11,14 @@ import {
   type AssetHubProjectType,
   type AssetHubReviewDecision,
   type AssetHubScope,
+  type DistributionAuthScope,
+  type DistributionMode,
+  type DistributionPlatform,
+  type DistributionPlatformFlags,
   type UpdateLocalAssetHubSettingsInput,
 } from "@botvis/contracts";
 import { inferMimeType } from "@botvis/execution";
+import { YouTubeOfficialPublisher } from "./youtubePublisher.ts";
 import type { HttpRouteContribution } from "../../../apps/server/src/extensionApi.ts";
 import { NotFoundError, ValidationError } from "./errors.ts";
 import { assertBotFileAccessAllowed } from "./botPackProtection.ts";
@@ -494,6 +499,339 @@ export const BOTVIS_ASSET_HUB_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         request,
         mimeType,
       });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.flags.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.assetHubDistFlags,
+    ({ cp }) => {
+      const store = cp.assetHub.requireStore();
+      return jsonResponse({ flags: store.distribution.getFlags() });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.flags.patch",
+    "PATCH",
+    BOTVIS_HTTP_ROUTES.assetHubDistFlags,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const body = ctx.readBody<{
+        flags?: Partial<Record<DistributionPlatform, Partial<DistributionPlatformFlags>>>;
+      }>();
+      const flags = store.distribution.updateFlags(body.flags ?? {});
+      return jsonResponse({ flags });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.executors.list",
+    "GET",
+    BOTVIS_HTTP_ROUTES.assetHubDistExecutors,
+    ({ cp }) => {
+      const store = cp.assetHub.requireStore();
+      return jsonResponse({ executors: store.distribution.listExecutors() });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.executors.revoke",
+    "DELETE",
+    BOTVIS_HTTP_ROUTES.assetHubDistExecutors,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const executorId = ctx.query.get("executorId") || "";
+      if (!executorId) throw new ValidationError("executorId is required");
+      return jsonResponse({ ok: store.distribution.revokeExecutor(executorId) });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.pairing-code",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetHubDistPairingCode,
+    ({ cp }) => {
+      const store = cp.assetHub.requireStore();
+      return jsonResponse(store.distribution.createPairingCode(), 201);
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.plans.list",
+    "GET",
+    BOTVIS_HTTP_ROUTES.assetHubDistPlans,
+    ({ cp, query }) => {
+      const store = cp.assetHub.requireStore();
+      const projectId = query.get("projectId") || undefined;
+      return jsonResponse({
+        plans: store.distribution.listPlans({ project_id: projectId }),
+        summary: projectId ? store.distribution.getDashboardSummary(projectId) : null,
+      });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.plans.save",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetHubDistPlans,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const body = ctx.readBody<Parameters<typeof store.distribution.savePlan>[0]>();
+      const plan = store.distribution.savePlan(body);
+      return jsonResponse({ plan }, 201);
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.plans.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.assetHubDistPlanById,
+    ({ cp, params }) => {
+      const store = cp.assetHub.requireStore();
+      const planId = requireParam(params, "planId");
+      const plan = store.distribution.getPlan(planId);
+      if (!plan) throw new NotFoundError(`Distribution plan "${planId}" not found`);
+      return jsonResponse({
+        plan,
+        events: store.distribution.listEvents({ plan_id: planId, limit: 100 }),
+      });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.preflight",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetHubDistPreflight,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const body = ctx.readBody<{
+        project_id?: string;
+        source_hub?: string;
+        targets?: Array<{
+          package_id: string;
+          platform: string;
+          account_id?: string | null;
+          mode?: DistributionMode;
+          scheduled_at_utc?: string | null;
+          timezone?: string;
+        }>;
+      }>();
+      if (!body.project_id) throw new ValidationError("project_id is required");
+      const result = store.distribution.preflight({
+        project_id: body.project_id,
+        source_hub: body.source_hub,
+        server_listening: ctx.cp.assetHub.getPublishingStatus().serverListening,
+        targets: body.targets ?? [],
+      });
+      return jsonResponse({ preflight: result });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.authorize",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetHubDistAuthorize,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const body = ctx.readBody<{
+        plan_id?: string | null;
+        target_ids?: string[];
+        scope?: DistributionAuthScope;
+        granted_by?: string;
+        interaction_proof?: string;
+        expires_in_sec?: number;
+      }>();
+      const authorization = store.distribution.issueAuthorization({
+        plan_id: body.plan_id ?? null,
+        target_ids: body.target_ids ?? [],
+        scope: body.scope ?? "upload",
+        granted_by: body.granted_by ?? "web-user",
+        interaction_proof: body.interaction_proof ?? "",
+        expires_in_sec: body.expires_in_sec,
+      });
+      return jsonResponse({ authorization }, 201);
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.control",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetHubDistControl,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const body = ctx.readBody<Parameters<typeof store.distribution.control>[0]>();
+      return jsonResponse(store.distribution.control(body));
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.accounts.list",
+    "GET",
+    BOTVIS_HTTP_ROUTES.assetHubDistAccounts,
+    ({ cp, query }) => {
+      const store = cp.assetHub.requireStore();
+      return jsonResponse({
+        accounts: store.distribution.listAccounts({
+          project_id: query.get("projectId") || undefined,
+          platform: query.get("platform") || undefined,
+        }),
+      });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.accounts.upsert",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetHubDistAccounts,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const body = ctx.readBody<Parameters<typeof store.distribution.upsertAccount>[0]>();
+      const account = store.distribution.upsertAccount(body);
+      return jsonResponse({ account }, 201);
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.accounts.delete",
+    "DELETE",
+    BOTVIS_HTTP_ROUTES.assetHubDistAccounts,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const id = ctx.query.get("id") || "";
+      if (!id) throw new ValidationError("id is required");
+      return jsonResponse({ ok: store.distribution.unbindAccount(id) });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.analytics.get",
+    "GET",
+    BOTVIS_HTTP_ROUTES.assetHubDistAnalytics,
+    ({ cp, query }) => {
+      const store = cp.assetHub.requireStore();
+      const projectId = query.get("projectId") || "";
+      if (!projectId) throw new ValidationError("projectId is required");
+      const platform = query.get("platform") || undefined;
+      const accountId = query.get("accountId") || undefined;
+      const windowType = query.get("windowType") as "daily_delta" | "cumulative" | null;
+      const metricScope = query.get("metricScope") as "work" | "account" | null;
+      const periodDays = Number(query.get("periodDays") || 7);
+      return jsonResponse({
+        grants: store.distribution.listAnalyticsGrants(projectId),
+        snapshots: store.distribution.queryMetrics({
+          project_id: projectId,
+          platform,
+          account_id: accountId,
+          window_type: windowType ?? undefined,
+          metric_scope: metricScope ?? undefined,
+        }),
+        digest: store.distribution.generateOperationsDigest(projectId, periodDays),
+      });
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.analytics.post",
+    "POST",
+    BOTVIS_HTTP_ROUTES.assetHubDistAnalytics,
+    (ctx) => {
+      const store = ctx.cp.assetHub.requireStore();
+      const body = ctx.readBody<{
+        action?: "grant" | "revoke" | "record_snapshot";
+        grant_id?: string;
+        project_id?: string;
+        platform?: string;
+        account_id?: string | null;
+        external_post_id?: string;
+        post_url?: string | null;
+        title?: string | null;
+        metric_scope?: "work" | "account";
+        metric_date?: string;
+        window_type?: "daily_delta" | "cumulative";
+        views?: number | null;
+        likes?: number | null;
+        comments?: number | null;
+        shares?: number | null;
+        followers?: number | null;
+        source?: string;
+        collection_failed?: boolean;
+        error_message?: string | null;
+      }>();
+      if (body.action === "grant") {
+        if (!body.project_id || !body.platform) {
+          throw new ValidationError("project_id and platform are required");
+        }
+        return jsonResponse(
+          {
+            grant: store.distribution.grantAnalytics({
+              project_id: body.project_id,
+              platform: body.platform,
+              account_id: body.account_id ?? null,
+              granted_by: "web-user",
+            }),
+          },
+          201,
+        );
+      }
+      if (body.action === "revoke") {
+        if (!body.grant_id) throw new ValidationError("grant_id is required");
+        return jsonResponse({ ok: store.distribution.revokeAnalyticsGrant(body.grant_id) });
+      }
+      if (body.action === "record_snapshot") {
+        if (!body.project_id || !body.platform || !body.external_post_id || !body.metric_date) {
+          throw new ValidationError(
+            "project_id, platform, external_post_id, and metric_date are required",
+          );
+        }
+        const snapshot = store.distribution.recordMetricSnapshot({
+          project_id: body.project_id,
+          platform: body.platform,
+          account_id: body.account_id ?? null,
+          external_post_id: body.external_post_id,
+          post_url: body.post_url ?? null,
+          title: body.title ?? null,
+          metric_scope: body.metric_scope,
+          metric_date: body.metric_date,
+          window_type: body.window_type,
+          views: body.views,
+          likes: body.likes,
+          comments: body.comments,
+          shares: body.shares,
+          followers: body.followers,
+          source: body.source,
+          collection_failed: body.collection_failed,
+          error_message: body.error_message,
+        });
+        return jsonResponse({ snapshot }, 201);
+      }
+      throw new ValidationError("Unsupported analytics action");
+    },
+  ),
+
+  defineBotvisRoute(
+    "asset-hub.dist.youtube-status",
+    "GET",
+    BOTVIS_HTTP_ROUTES.assetHubDistYoutubeStatus,
+    ({ cp }) => {
+      const store = cp.assetHub.requireStore();
+      const publisher = new YouTubeOfficialPublisher({
+        secretReader: {
+          getSecretValue: (key) => {
+            try {
+              return cp.vault.resolveSecretForRuntime({
+                secretRef: key,
+                actor: "youtube_readiness_check",
+                approved: true,
+              }).value;
+            } catch {
+              return null;
+            }
+          },
+        },
+      });
+      return jsonResponse({ youtube: publisher.checkReadiness(store) });
     },
   ),
 ];

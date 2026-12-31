@@ -274,6 +274,17 @@ export const BOTVIS_HTTP_ROUTES = {
   assetHubPublishRecords: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/publish-records`,
   assetHubPublishRecordById: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/publish-records/:recordId`,
   assetHubMedia: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/media/*`,
+  assetHubDistFlags: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/flags`,
+  assetHubDistExecutors: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/executors`,
+  assetHubDistPairingCode: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/pairing-code`,
+  assetHubDistPlans: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/plans`,
+  assetHubDistPlanById: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/plans/:planId`,
+  assetHubDistPreflight: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/preflight`,
+  assetHubDistAuthorize: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/authorize`,
+  assetHubDistControl: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/control`,
+  assetHubDistAccounts: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/accounts`,
+  assetHubDistAnalytics: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/analytics`,
+  assetHubDistYoutubeStatus: `${BOTVIS_HTTP_BASE_PATH}/asset-hub/distribution/youtube-status`,
 
   // Botvis Account, Official Capability Gateway & BYOK
   accountState: `${BOTVIS_HTTP_BASE_PATH}/account/state`,

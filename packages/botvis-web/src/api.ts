@@ -18,6 +18,15 @@ import {
   AssetHubPublishRecord,
   AssetHubReviewDecision,
   AssetHubScope,
+  DistributionAccountBinding,
+  DistributionAnalyticsGrant,
+  DistributionDashboardSummary,
+  DistributionFlagsMap,
+  DistributionMetricSnapshot,
+  DistributionOperationsDigest,
+  DistributionPlan,
+  DistributionPlatform,
+  DistributionPlatformFlags,
   AssembledBotContext,
   AuditRecord,
   BackupBundle,
@@ -4156,6 +4165,68 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         fillRoute(BOTVIS_HTTP_ROUTES.assetHubPublishRecordById, { recordId }),
         { method: "DELETE" },
       );
+    },
+
+    async getDistSummary(projectId?: string): Promise<{
+      plans: DistributionPlan[];
+      summary: DistributionDashboardSummary | null;
+    }> {
+      const qs = toQueryString({ projectId });
+      return request(`${BOTVIS_HTTP_ROUTES.assetHubDistPlans}${qs}`);
+    },
+
+    async updateDistFlags(
+      flags: Partial<Record<DistributionPlatform, Partial<DistributionPlatformFlags>>>,
+    ): Promise<{ flags: DistributionFlagsMap }> {
+      return request(BOTVIS_HTTP_ROUTES.assetHubDistFlags, {
+        method: "PATCH",
+        body: { flags },
+      });
+    },
+
+    async createDistPairingCode(): Promise<{ pairing_code: string; expires_at: string }> {
+      return request(BOTVIS_HTTP_ROUTES.assetHubDistPairingCode, { method: "POST" });
+    },
+
+    async controlDistTarget(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+      return request(BOTVIS_HTTP_ROUTES.assetHubDistControl, { method: "POST", body });
+    },
+
+    async getDistAccounts(projectId?: string): Promise<{ accounts: DistributionAccountBinding[] }> {
+      const qs = toQueryString({ projectId });
+      return request(`${BOTVIS_HTTP_ROUTES.assetHubDistAccounts}${qs}`);
+    },
+
+    async getDistAnalytics(params: {
+      projectId: string;
+      platform?: string;
+      windowType?: "daily_delta" | "cumulative";
+      metricScope?: "work" | "account";
+      periodDays?: number;
+    }): Promise<{
+      grants: DistributionAnalyticsGrant[];
+      snapshots: DistributionMetricSnapshot[];
+      digest: DistributionOperationsDigest;
+    }> {
+      const qs = toQueryString(params);
+      return request(`${BOTVIS_HTTP_ROUTES.assetHubDistAnalytics}${qs}`);
+    },
+
+    async mutateDistAnalytics(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+      return request(BOTVIS_HTTP_ROUTES.assetHubDistAnalytics, { method: "POST", body });
+    },
+
+    async getDistYoutubeStatus(): Promise<{
+      youtube: {
+        oauth_configured: boolean;
+        missing_secret_keys: string[];
+        audit_status: string;
+        auto_submit_flag: boolean;
+        ready_for_auto_submit: boolean;
+        reason: string;
+      };
+    }> {
+      return request(BOTVIS_HTTP_ROUTES.assetHubDistYoutubeStatus);
     },
 
     async listFeedback(options?: { readonly sync?: boolean }): Promise<BotvisFeedbackListResult> {

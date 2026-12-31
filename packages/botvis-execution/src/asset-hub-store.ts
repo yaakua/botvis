@@ -21,6 +21,7 @@ import type {
   LocalAssetHubStorageStats,
 } from "@botvis/contracts";
 import { statDiskSpaceForPath } from "./asset-hub-storage.ts";
+import { DistributionStore } from "./distribution-store.ts";
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS ah_meta (
@@ -571,6 +572,7 @@ export interface CreatePublishRecordInput {
   readonly status?: "published" | "failed" | "captcha_blocked" | undefined;
   readonly error_message?: string | null | undefined;
   readonly published_at?: string | undefined;
+  readonly idempotency_key?: string | null | undefined;
 }
 
 export interface ListAssetsFilter {
@@ -599,6 +601,7 @@ export class LocalAssetHubStore {
   readonly dbPath: string;
   readonly mediaDir: string;
   readonly db: NodeSqlite.DatabaseSync;
+  readonly distribution: DistributionStore;
   private readonly signingSecret: string;
 
   constructor(storageDir: string) {
@@ -627,6 +630,7 @@ export class LocalAssetHubStore {
 
     this.signingSecret = this.ensureSigningSecret();
     this.seedPlatforms();
+    this.distribution = new DistributionStore(this);
   }
 
   close(): void {
@@ -1530,17 +1534,41 @@ export class LocalAssetHubStore {
     const pkg = this.getPackage(input.package_id);
     if (!pkg) throw new Error(`Content package "${input.package_id}" not found`);
     const platform = (input.platform?.trim() || pkg.platform).toLowerCase();
+    const idempotencyKey = input.idempotency_key?.trim() || null;
+    if (idempotencyKey) {
+      const existingByKey = this.db
+        .prepare("SELECT id FROM ah_publish_records WHERE idempotency_key = ? LIMIT 1")
+        .get(idempotencyKey) as { id?: string } | undefined;
+      if (existingByKey?.id) {
+        const found = this.loadPackagePublishRecords(pkg.id).find((r) => r.id === existingByKey.id);
+        if (found) return found;
+      }
+    }
+    const extPostId = input.external_post_id?.trim() || null;
+    const status = input.status ?? "published";
+    if (extPostId && status === "published") {
+      const existingByPost = this.db
+        .prepare(
+          "SELECT id FROM ah_publish_records WHERE package_id = ? AND LOWER(platform) = ? AND external_post_id = ? AND status = 'published' LIMIT 1",
+        )
+        .get(pkg.id, platform, extPostId) as { id?: string } | undefined;
+      if (existingByPost?.id) {
+        const found = this.loadPackagePublishRecords(pkg.id).find(
+          (r) => r.id === existingByPost.id,
+        );
+        if (found) return found;
+      }
+    }
     const recordId = makeId("pub");
     const now = new Date().toISOString();
     const publishedAt = input.published_at?.trim() || now;
-    const status = input.status ?? "published";
 
     this.db
       .prepare(
         `INSERT INTO ah_publish_records (
           id, package_id, account_id, account_handle, account_display_name,
-          platform, external_post_id, post_url, status, error_message, published_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          platform, external_post_id, post_url, status, error_message, published_at, created_at, idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         recordId,
@@ -1549,12 +1577,13 @@ export class LocalAssetHubStore {
         input.account_handle ?? null,
         input.account_display_name ?? null,
         platform,
-        input.external_post_id ?? null,
+        extPostId,
         input.post_url ?? null,
         status,
         input.error_message ?? null,
         publishedAt,
         now,
+        idempotencyKey,
       );
 
     const mergedTargets = Array.from(

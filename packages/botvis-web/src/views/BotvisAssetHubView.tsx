@@ -800,6 +800,9 @@ const BusinessTables = lazy(async () => ({
 const BusinessTools = lazy(async () => ({
   default: (await import("./DataHubTools.tsx")).DataHubTools,
 }));
+const DistributionDashboardPanel = lazy(async () => ({
+  default: (await import("./DistributionDashboardPanel.tsx")).DistributionDashboardPanel,
+}));
 
 function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
   const api = useBotvisApi();
@@ -1513,6 +1516,7 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                   ["staging", ClockIcon, t("Pending Archive", "待归档"), stagingCount],
                   ["assets", ImageIcon, t("Saved Assets", "正式资产"), assets.length],
                   ["packages", PackageIcon, t("Content Packages", "内容包"), packages.length],
+                  ["distribution", SendIcon, t("Distribution", "多平台分发与复盘"), null],
                   ["projects", LayersIcon, t("Projects", "项目"), projects.length],
                   ["settings", HardDriveIcon, t("Storage & Settings", "存储与设置"), null],
                 ] as const
@@ -2807,6 +2811,19 @@ function BotvisAssetHubContent({ embedded }: { readonly embedded: boolean }) {
                 </div>
               )}
             </div>
+          ) : null}
+
+          {/* Tab: Distribution & Operations Analytics */}
+          {activeTab === "distribution" ? (
+            <Suspense
+              fallback={
+                <div className="p-6 text-center text-xs text-muted-foreground">
+                  {t("Loading distribution panel...", "正在加载多平台分发面板…")}
+                </div>
+              }
+            >
+              <DistributionDashboardPanel projects={projects} selectedProjectId={filterProjectId} />
+            </Suspense>
           ) : null}
 
           {/* Tab: Projects */}

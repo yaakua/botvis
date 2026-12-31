@@ -7,19 +7,22 @@ import { ValidationError, ForbiddenError } from "./errors.ts";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
-import type {
-  AssetHubAssetCategory,
-  AssetHubAssetStatus,
-  AssetHubMediaType,
-  AssetHubPackageAssetRole,
-  AssetHubPackageStatus,
-  AssetHubProjectType,
-  AssetHubReviewDecision,
-  AssetHubScope,
-  LocalAssetHubSettings,
-  LocalAssetHubStatus,
-  UpdateLocalAssetHubSettingsInput,
+import {
+  DISTRIBUTION_PROTOCOL_VERSION,
+  DISTRIBUTION_VIDEO_PLATFORMS,
+  type AssetHubAssetCategory,
+  type AssetHubAssetStatus,
+  type AssetHubMediaType,
+  type AssetHubPackageAssetRole,
+  type AssetHubPackageStatus,
+  type AssetHubProjectType,
+  type AssetHubReviewDecision,
+  type AssetHubScope,
+  type LocalAssetHubSettings,
+  type LocalAssetHubStatus,
+  type UpdateLocalAssetHubSettingsInput,
 } from "@botvis/contracts";
+import { handleDistributionExecutorHttp } from "./distributionHttp.ts";
 import {
   DEFAULT_ASSET_HUB_PORT,
   LocalAssetHubStore,
@@ -53,7 +56,7 @@ function setCorsHeaders(req: NodeHttp.IncomingMessage, res: NodeHttp.ServerRespo
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Accept, Authorization, Content-Type, X-Requested-With",
+    "Accept, Authorization, Content-Type, X-Requested-With, X-Botvis-Pairing-Code, X-Botvis-Lease-Token",
   );
   res.setHeader("Access-Control-Max-Age", "86400");
 }
@@ -548,8 +551,27 @@ export class LocalAssetHubManager {
           service: "botvis-local-asset-hub",
           version: "1.0.0",
           storage_dir: resolved.effectiveStorageDir,
+          distribution_protocol: DISTRIBUTION_PROTOCOL_VERSION,
+          distribution_capabilities: [...DISTRIBUTION_VIDEO_PLATFORMS],
         });
         return;
+      }
+
+      // Independent auth path for paired multi-platform distribution executors (NEVER inherits loopback no-auth!)
+      if (pathname.startsWith("/api/distribution/executors/")) {
+        const store = this.ensureStoreOpen();
+        const handled = await handleDistributionExecutorHttp({
+          req,
+          res,
+          pathname,
+          method,
+          store,
+          hubApiToken: this.settings.apiToken,
+          readJsonBody,
+          writeJson,
+          onMutated: this.onMutated,
+        });
+        if (handled) return;
       }
 
       if (method === "GET" && (pathname === "/" || pathname === "/login")) {

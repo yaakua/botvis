@@ -4498,6 +4498,225 @@ const BotvisAssetHubRecordPublishTool = Tool.dynamic("botvis_asset_hub_record_pu
   .addDependency(McpInvocationContext)
   .addDependency(BotvisControlPlaneService);
 
+const BotvisDistPreflightTool = Tool.dynamic("botvis_dist_preflight", {
+  description:
+    "Read-only preflight check for multi-platform video distribution (checks local hub, paired browser executor, protocol compatibility, external queue isolation, asset readability/digest, platform limits, and duplicates).",
+  parameters: {
+    type: "object",
+    properties: {
+      project_id: { type: "string" },
+      source_hub: { type: "string" },
+      targets: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            package_id: { type: "string" },
+            platform: { type: "string" },
+            account_id: { type: "string" },
+            mode: { type: "string", enum: ["draft_fill", "auto_submit"] },
+            scheduled_at_utc: { type: "string" },
+            timezone: { type: "string" },
+          },
+          required: ["package_id", "platform"],
+        },
+      },
+    },
+    required: ["project_id", "targets"],
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisDistSavePlanTool = Tool.dynamic("botvis_dist_save_plan", {
+  description:
+    "Save or update a local multi-platform distribution plan (idempotent by request_key, isolates from external review queues, computes snapshot digests, invalidates stale auths on edit).",
+  parameters: {
+    type: "object",
+    properties: {
+      plan_id: { type: "string" },
+      project_id: { type: "string" },
+      request_key: { type: "string" },
+      title: { type: "string" },
+      caller_app: { type: "string" },
+      source_hub: { type: "string" },
+      targets: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            target_id: { type: "string" },
+            request_key: { type: "string" },
+            package_id: { type: "string" },
+            platform: { type: "string" },
+            account_id: { type: "string" },
+            account_handle: { type: "string" },
+            cover_asset_id: { type: "string" },
+            visibility: { type: "string" },
+            ai_disclosure: { type: "boolean" },
+            mode: { type: "string", enum: ["draft_fill", "auto_submit"] },
+            scheduled_at_utc: { type: "string" },
+            timezone: { type: "string" },
+            user_intent_schedule: { type: "string" },
+            selected: { type: "boolean" },
+          },
+          required: ["package_id", "platform"],
+        },
+      },
+    },
+    required: ["project_id", "targets"],
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisDistAuthorizeTool = Tool.dynamic("botvis_dist_authorize", {
+  description:
+    "Issue a scoped authorization (upload, submit, or analytics_read) for selected distribution targets after explicit user confirmation. Enforces snapshot digest, expiry, and platform feature flags.",
+  parameters: {
+    type: "object",
+    properties: {
+      plan_id: { type: "string" },
+      target_ids: { type: "array", items: { type: "string" } },
+      scope: { type: "string", enum: ["upload", "submit", "analytics_read"] },
+      granted_by: { type: "string" },
+      interaction_proof: { type: "string" },
+      expires_in_sec: { type: "number" },
+    },
+    required: ["target_ids", "scope", "interaction_proof"],
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisDistControlTool = Tool.dynamic("botvis_dist_control", {
+  description:
+    "Query plans/events or control multi-platform distribution targets (get_plan, list_plans, pause_target, pause_plan, resume_target, retry_target, revoke_authorization, cancel_plan, reconcile_unknown, backfill_receipt, reschedule, confirm_immediate).",
+  parameters: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "get_plan",
+          "list_plans",
+          "pause_target",
+          "pause_plan",
+          "resume_target",
+          "retry_target",
+          "revoke_authorization",
+          "cancel_plan",
+          "reconcile_unknown",
+          "backfill_receipt",
+          "reschedule",
+          "confirm_immediate",
+          "create_pairing_code",
+          "get_flags",
+        ],
+      },
+      project_id: { type: "string" },
+      plan_id: { type: "string" },
+      target_id: { type: "string" },
+      auth_id: { type: "string" },
+      outcome: { type: "string", enum: ["confirmed_not_uploaded", "confirmed_exists"] },
+      post_url: { type: "string" },
+      post_id: { type: "string" },
+      evidence_source: { type: "string" },
+      scheduled_at_utc: { type: "string" },
+      timezone: { type: "string" },
+      reason: { type: "string" },
+    },
+    required: ["action"],
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisDistAccountsTool = Tool.dynamic("botvis_dist_accounts", {
+  description:
+    "Manage platform account bindings for multi-platform distribution (list, upsert, unbind).",
+  parameters: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["list", "upsert", "unbind"] },
+      id: { type: "string" },
+      project_id: { type: "string" },
+      platform: { type: "string" },
+      account_id: { type: "string" },
+      account_handle: { type: "string" },
+      account_display_name: { type: "string" },
+      browser_profile: { type: "string" },
+      account_type: { type: "string" },
+      is_default: { type: "boolean" },
+    },
+    required: ["action"],
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
+const BotvisDistAnalyticsTool = Tool.dynamic("botvis_dist_analytics", {
+  description:
+    "Manage V1.3 analytics grants, idempotent daily metric snapshots (preserving null vs 0 and stale flags), dashboard queries, and grounded operations digests (never auto-creates publish tasks).",
+  parameters: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: ["grant", "revoke", "record_snapshot", "query", "digest"],
+      },
+      grant_id: { type: "string" },
+      project_id: { type: "string" },
+      platform: { type: "string" },
+      account_id: { type: "string" },
+      external_post_id: { type: "string" },
+      post_url: { type: "string" },
+      title: { type: "string" },
+      metric_scope: { type: "string", enum: ["work", "account"] },
+      metric_date: { type: "string" },
+      window_type: { type: "string", enum: ["daily_delta", "cumulative"] },
+      views: { type: ["number", "null"] },
+      likes: { type: ["number", "null"] },
+      comments: { type: ["number", "null"] },
+      shares: { type: ["number", "null"] },
+      followers: { type: ["number", "null"] },
+      source: { type: "string" },
+      collection_failed: { type: "boolean" },
+      error_message: { type: "string" },
+      period_days: { type: "number" },
+      since_date: { type: "string" },
+      limit: { type: "number" },
+    },
+    required: ["action"],
+  },
+  success: McpSchema.CallToolResult,
+  failure: OrchestratorMcpFailure,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(McpSchema.EnabledWhen, assetHubToolsEnabledWhen)
+  .addDependency(McpInvocationContext)
+  .addDependency(BotvisControlPlaneService);
+
 const GENERATE_IMAGE_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   properties: {
@@ -6179,6 +6398,12 @@ export const BotvisMcpToolkit = Toolkit.make(
   BotvisAssetHubSavePackageTool,
   BotvisAssetHubListPackagesTool,
   BotvisAssetHubRecordPublishTool,
+  BotvisDistPreflightTool,
+  BotvisDistSavePlanTool,
+  BotvisDistAuthorizeTool,
+  BotvisDistControlTool,
+  BotvisDistAccountsTool,
+  BotvisDistAnalyticsTool,
   BotvisListCapabilityModelsTool,
   BotvisGenerateImageTool,
   BotvisGenerateVideoTool,
@@ -7939,6 +8164,297 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               status: (raw.status as "published" | "failed" | "captcha_blocked") || "published",
             });
             return { publish_record: record, package: store.getPackage(packageId) };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_dist_preflight: McpToolAccess.reads((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            return store.distribution.preflight({
+              project_id: String(raw.project_id ?? ""),
+              source_hub: typeof raw.source_hub === "string" ? raw.source_hub : undefined,
+              server_listening: cp.assetHub.getPublishingStatus().serverListening,
+              targets: Array.isArray(raw.targets)
+                ? (raw.targets as Parameters<typeof store.distribution.preflight>[0]["targets"])
+                : [],
+            });
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_dist_save_plan: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            return {
+              plan: store.distribution.savePlan({
+                plan_id: typeof raw.plan_id === "string" ? raw.plan_id : undefined,
+                project_id: String(raw.project_id ?? ""),
+                request_key: typeof raw.request_key === "string" ? raw.request_key : undefined,
+                title: typeof raw.title === "string" ? raw.title : undefined,
+                caller_app: typeof raw.caller_app === "string" ? raw.caller_app : "agent",
+                source_hub: typeof raw.source_hub === "string" ? raw.source_hub : undefined,
+                targets: Array.isArray(raw.targets)
+                  ? (raw.targets as Parameters<typeof store.distribution.savePlan>[0]["targets"])
+                  : [],
+              }),
+            };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_dist_authorize: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            return {
+              authorization: store.distribution.issueAuthorization({
+                plan_id: typeof raw.plan_id === "string" ? raw.plan_id : null,
+                target_ids: Array.isArray(raw.target_ids) ? raw.target_ids.map(String) : [],
+                scope: String(raw.scope ?? "upload") as "upload" | "submit" | "analytics_read",
+                granted_by: typeof raw.granted_by === "string" ? raw.granted_by : "user",
+                interaction_proof: String(raw.interaction_proof ?? ""),
+                expires_in_sec:
+                  typeof raw.expires_in_sec === "number" ? raw.expires_in_sec : undefined,
+              }),
+            };
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_dist_control: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const action = String(raw.action ?? "");
+            if (action === "get_plan") {
+              const plan = store.distribution.getPlan(String(raw.plan_id ?? ""));
+              if (!plan) throw new Error("Distribution plan not found");
+              return {
+                plan,
+                events: store.distribution.listEvents({ plan_id: plan.id, limit: 50 }),
+              };
+            }
+            if (action === "list_plans") {
+              return {
+                plans: store.distribution.listPlans({
+                  project_id: typeof raw.project_id === "string" ? raw.project_id : undefined,
+                }),
+              };
+            }
+            if (action === "create_pairing_code") {
+              return store.distribution.createPairingCode();
+            }
+            if (action === "get_flags") {
+              return { flags: store.distribution.getFlags() };
+            }
+            return store.distribution.control({
+              action: action as Parameters<typeof store.distribution.control>[0]["action"],
+              plan_id: typeof raw.plan_id === "string" ? raw.plan_id : undefined,
+              target_id: typeof raw.target_id === "string" ? raw.target_id : undefined,
+              auth_id: typeof raw.auth_id === "string" ? raw.auth_id : undefined,
+              outcome: raw.outcome as "confirmed_not_uploaded" | "confirmed_exists" | undefined,
+              post_url: typeof raw.post_url === "string" ? raw.post_url : null,
+              post_id: typeof raw.post_id === "string" ? raw.post_id : null,
+              evidence_source:
+                typeof raw.evidence_source === "string" ? raw.evidence_source : undefined,
+              scheduled_at_utc:
+                typeof raw.scheduled_at_utc === "string" ? raw.scheduled_at_utc : undefined,
+              timezone: typeof raw.timezone === "string" ? raw.timezone : undefined,
+              reason: typeof raw.reason === "string" ? raw.reason : undefined,
+            });
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_dist_accounts: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const action = String(raw.action ?? "list");
+            if (action === "list") {
+              return {
+                accounts: store.distribution.listAccounts({
+                  project_id: typeof raw.project_id === "string" ? raw.project_id : undefined,
+                  platform: typeof raw.platform === "string" ? raw.platform : undefined,
+                }),
+              };
+            }
+            if (action === "upsert") {
+              return {
+                account: store.distribution.upsertAccount({
+                  project_id: String(raw.project_id ?? ""),
+                  platform: String(raw.platform ?? ""),
+                  account_id: String(raw.account_id ?? ""),
+                  account_handle:
+                    typeof raw.account_handle === "string" ? raw.account_handle : null,
+                  account_display_name:
+                    typeof raw.account_display_name === "string" ? raw.account_display_name : null,
+                  browser_profile:
+                    typeof raw.browser_profile === "string" ? raw.browser_profile : null,
+                  account_type: typeof raw.account_type === "string" ? raw.account_type : null,
+                  is_default: typeof raw.is_default === "boolean" ? raw.is_default : undefined,
+                }),
+              };
+            }
+            if (action === "unbind") {
+              return { ok: store.distribution.unbindAccount(String(raw.id ?? "")) };
+            }
+            throw new Error(`Unsupported accounts action: ${action}`);
+          });
+          return new McpSchema.CallToolResult({
+            isError: !tried.ok,
+            content: [
+              {
+                type: "text",
+                text: tried.ok ? JSON.stringify(tried.value, null, 2) : tried.error.message,
+              },
+            ],
+          });
+        }),
+      ),
+      botvis_dist_analytics: McpToolAccess.writes((rawArgs: unknown) =>
+        Effect.sync(() => {
+          const tried = trySyncValue(() => {
+            const store = cp.assetHub.requireStore();
+            const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
+              string,
+              unknown
+            >;
+            const action = String(raw.action ?? "query");
+            if (action === "grant") {
+              return {
+                grant: store.distribution.grantAnalytics({
+                  project_id: String(raw.project_id ?? ""),
+                  platform: String(raw.platform ?? ""),
+                  account_id: typeof raw.account_id === "string" ? raw.account_id : null,
+                  granted_by: "user",
+                }),
+              };
+            }
+            if (action === "revoke") {
+              return { ok: store.distribution.revokeAnalyticsGrant(String(raw.grant_id ?? "")) };
+            }
+            if (action === "record_snapshot") {
+              return {
+                snapshot: store.distribution.recordMetricSnapshot({
+                  project_id: String(raw.project_id ?? ""),
+                  platform: String(raw.platform ?? ""),
+                  account_id: typeof raw.account_id === "string" ? raw.account_id : null,
+                  external_post_id: String(raw.external_post_id ?? ""),
+                  post_url: typeof raw.post_url === "string" ? raw.post_url : null,
+                  title: typeof raw.title === "string" ? raw.title : null,
+                  metric_scope: raw.metric_scope === "account" ? "account" : "work",
+                  metric_date: String(raw.metric_date ?? ""),
+                  window_type: raw.window_type === "daily_delta" ? "daily_delta" : "cumulative",
+                  views:
+                    typeof raw.views === "number" || raw.views === null ? raw.views : undefined,
+                  likes:
+                    typeof raw.likes === "number" || raw.likes === null ? raw.likes : undefined,
+                  comments:
+                    typeof raw.comments === "number" || raw.comments === null
+                      ? raw.comments
+                      : undefined,
+                  shares:
+                    typeof raw.shares === "number" || raw.shares === null ? raw.shares : undefined,
+                  followers:
+                    typeof raw.followers === "number" || raw.followers === null
+                      ? raw.followers
+                      : undefined,
+                  source: typeof raw.source === "string" ? raw.source : undefined,
+                  collection_failed: Boolean(raw.collection_failed),
+                  error_message:
+                    typeof raw.error_message === "string" ? raw.error_message : undefined,
+                }),
+              };
+            }
+            if (action === "query") {
+              return {
+                grants: store.distribution.listAnalyticsGrants(
+                  typeof raw.project_id === "string" ? raw.project_id : undefined,
+                ),
+                snapshots: store.distribution.queryMetrics({
+                  project_id: String(raw.project_id ?? ""),
+                  platform: typeof raw.platform === "string" ? raw.platform : undefined,
+                  account_id: typeof raw.account_id === "string" ? raw.account_id : undefined,
+                  window_type: raw.window_type as "daily_delta" | "cumulative" | undefined,
+                  metric_scope: raw.metric_scope as "work" | "account" | undefined,
+                  since_date: typeof raw.since_date === "string" ? raw.since_date : undefined,
+                  limit: typeof raw.limit === "number" ? raw.limit : undefined,
+                }),
+              };
+            }
+            if (action === "digest") {
+              return {
+                digest: store.distribution.generateOperationsDigest(
+                  String(raw.project_id ?? ""),
+                  typeof raw.period_days === "number" ? raw.period_days : 7,
+                ),
+              };
+            }
+            throw new Error(`Unsupported analytics action: ${action}`);
           });
           return new McpSchema.CallToolResult({
             isError: !tried.ok,

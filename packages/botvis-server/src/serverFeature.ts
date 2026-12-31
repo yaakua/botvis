@@ -117,7 +117,7 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
     yield* registerToolSearchFilter((toolName) =>
       Effect.sync(() => {
         if (toolName === "botvis_recall_memory") return semanticMemoryEnabled();
-        if (toolName.startsWith("botvis_asset_hub_")) {
+        if (toolName.startsWith("botvis_asset_hub_") || toolName.startsWith("botvis_dist_")) {
           return cp.assetHub.isEnabled();
         }
         if (toolName.startsWith("botvis_chatgpt_dot_")) {
