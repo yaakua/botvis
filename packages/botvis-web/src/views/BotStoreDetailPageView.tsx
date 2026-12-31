@@ -941,7 +941,6 @@ export function BotStoreDetailPageView({
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            onBack?.();
                             onOpenBot?.(singleInstalledBotId);
                           }}
                         >
@@ -955,7 +954,6 @@ export function BotStoreDetailPageView({
                         <Button
                           size="sm"
                           onClick={() => {
-                            onBack?.();
                             onOpenBot?.(singleInstalledBotId);
                           }}
                         >

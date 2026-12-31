@@ -11,7 +11,8 @@ import type { ManagedSystem } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { useBotvisApi } from "../context/BotvisContext.tsx";
+import { readLocalApi } from "~/localApi";
+import { useBotvisApi, useBotvisBaseUrl } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { createClientBridgeResponse, validateClientBridgeMessage } from "./botvisBridge.logic.ts";
 import {
@@ -37,6 +38,7 @@ export function EmbeddedAppView({
 }: EmbeddedAppViewProps) {
   const t = useBotvisText();
   const api = useBotvisApi();
+  const botvisBaseUrl = useBotvisBaseUrl();
   const isZh = t("en", "zh") === "zh";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -44,7 +46,11 @@ export function EmbeddedAppView({
   const [startError, setStartError] = useState<string | null>(null);
   const [lastBridgeNotice, setLastBridgeNotice] = useState<string | null>(null);
 
-  const iframeSrc = `${system.proxyBasePath}/${reloadNonce > 0 ? `?r=${reloadNonce}` : ""}`;
+  const normalizedBase = botvisBaseUrl.replace(/\/+$/, "");
+  const resolvedProxyUrl = normalizedBase
+    ? `${normalizedBase}${system.proxyBasePath}/`
+    : `${system.proxyBasePath}/`;
+  const iframeSrc = `${resolvedProxyUrl}${reloadNonce > 0 ? `?r=${reloadNonce}` : ""}`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to same-origin window postMessage events from the mounted iframe (send-to-ai + controlled botvisBridge)
   useEffect(() => {
@@ -263,7 +269,22 @@ export function EmbeddedAppView({
             size="icon-xs"
             variant="ghost"
             title={t("Open in browser tab", "在新标签页打开")}
-            onClick={() => window.open(`${system.proxyBasePath}/`, "_blank", "noopener,noreferrer")}
+            onClick={() => {
+              const targetUrl = /^https?:\/\//i.test(resolvedProxyUrl)
+                ? resolvedProxyUrl
+                : new URL(resolvedProxyUrl, window.location.origin).toString();
+              void readLocalApi()
+                ?.shell.openExternal(targetUrl)
+                .then((opened) => {
+                  if (!opened) window.open(targetUrl, "_blank", "noopener,noreferrer");
+                })
+                .catch(() => {
+                  window.open(targetUrl, "_blank", "noopener,noreferrer");
+                });
+              if (!readLocalApi()?.shell.openExternal) {
+                window.open(targetUrl, "_blank", "noopener,noreferrer");
+              }
+            }}
           >
             <ExternalLinkIcon className="size-3.5" />
           </Button>

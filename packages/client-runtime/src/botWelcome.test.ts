@@ -93,6 +93,34 @@ describe("botWelcome", () => {
     expect(state.introText).toBeNull();
     expect(state.starterPrompts).toEqual([{ label: "功能一", prompt: "执行功能一" }]);
     expect(state.shouldAutoEnsureChatProfile).toBe(false);
+
+    // When a Store app with a managed system explicitly opts into welcome:form, keep its guided intro
+    const guidedStoreState = resolveBotEmptyWelcomeState({
+      bot: {
+        id: "bot-pinhuo",
+        packInstanceId: "pack-2",
+        tags: ["welcome:form"],
+        chatIntro: "你好，我是拼货台。\n选一项，点「继续」，我会一步步带你做。\n今天想先做什么？",
+        starterPrompts: [{ label: "找货选品", prompt: "带我找货选品" }],
+      },
+      botSystems: [
+        {
+          id: "sys-2",
+          slug: "pinhuo-desk",
+          name: "多多铺",
+          status: "running",
+          embeddable: true,
+        },
+      ],
+    });
+    expect(guidedStoreState.mode).toBe("store_app_launcher");
+    expect(guidedStoreState.showIntroText).toBe(true);
+    const welcomeForm = buildBotWelcomeForm(["welcome:form"], guidedStoreState);
+    expect(welcomeForm?.card.title).toBe("今天想先做什么？");
+    expect(welcomeForm?.messages).toEqual([
+      "你好，我是拼货台。",
+      "选一项，点「继续」，我会一步步带你做。",
+    ]);
   });
 
   it("shows associated app launcher when a Store AI App's system is not yet running", () => {

@@ -254,11 +254,17 @@ export function resolveBotEmptyWelcomeState<
           hasLegacyBoilerplate,
         };
       }
+      const savedIntro =
+        sanitizeBotChatIntro(bot.chatIntro) ?? sanitizeBotChatIntro(input.overrideChatIntro);
+      const hasWelcomeForm =
+        Boolean(bot.tags?.includes("welcome:form")) &&
+        Boolean(savedIntro) &&
+        starterPrompts.length > 0;
       return {
         mode: "store_app_launcher",
         originKind,
-        showIntroText: false,
-        introText: null,
+        showIntroText: hasWelcomeForm,
+        introText: hasWelcomeForm ? savedIntro : null,
         starterPrompts,
         hasAssociatedApp: true,
         embeddedKind: null,
