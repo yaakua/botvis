@@ -185,7 +185,17 @@ export interface BotStarterPrompt {
 
 export type BotAppInstallChannel = "store_prod" | "dev_local";
 
+export interface BotStoreAppRef extends Pick<
+  LocalBotStoreLink,
+  "role" | "listingId" | "slug" | "version"
+> {
+  readonly title?: string | undefined;
+  readonly memberKey?: string | undefined;
+  readonly detached?: boolean | undefined;
+}
+
 export interface BotProfile {
+  readonly storeApp?: BotStoreAppRef | undefined;
   id: string;
   name: string;
   enabled: boolean;

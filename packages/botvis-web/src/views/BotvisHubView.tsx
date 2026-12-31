@@ -112,6 +112,7 @@ const BotTasksTab = lazy(() =>
     default: module.BotTasksTab,
   })),
 );
+import { StoreAppAvatar } from "../components/StoreAppAvatar.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "../components/BotvisBrandMark.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
@@ -1208,6 +1209,17 @@ function BotvisHubViewContent() {
         </>
       ) : (
         <>
+          {activeBot.storeApp ? (
+            <StoreAppAvatar
+              app={activeBot.storeApp}
+              name={activeBot.name}
+              avatar={activeBot.avatar}
+              botId={activeBot.id}
+              state={resolveBotCharacterState(activeBot)}
+              size={28}
+              decorative
+            />
+          ) : null}
           <BotConversationTabBar
             conversations={activeBotConversations}
             hiddenConversations={hiddenBotConversations}

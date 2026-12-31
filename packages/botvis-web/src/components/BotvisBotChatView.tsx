@@ -109,6 +109,7 @@ import {
 import { RunStreamResumeStrip, useRunStreamResume } from "./useRunStreamResume.tsx";
 import { BotComposerToolsMenu } from "./BotComposerToolsMenu.tsx";
 import { BOT_CONNECTORS_SURFACE_ID, dismissScheduleAlertKeys } from "./BotTaskStatusBar.logic.ts";
+import { StoreAppAvatar } from "./StoreAppAvatar.tsx";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
 import { buildViewedConversationReadPlan } from "./BotvisTasksSidebarSection.logic.ts";
@@ -946,7 +947,9 @@ export function BotvisBotChatView({
       return (send, busy) => (
         <div className="mx-auto my-auto w-full max-w-lg px-4 py-4">
           <div className="mb-2 flex items-center gap-2">
-            <BotvisBotAvatar
+            <StoreAppAvatar
+              app={activeBot.storeApp}
+              name={activeBot.name}
               avatar={activeBot.avatar}
               botId={activeBot.id}
               state={activeBotCharacterState}
@@ -989,7 +992,9 @@ export function BotvisBotChatView({
           className={`flex flex-col items-center justify-center gap-3.5 ${guided ? "pt-4 pb-2" : "flex-1 py-8"}`}
         >
           <div className="botvis-workspace-emblem">
-            <BotvisBotAvatar
+            <StoreAppAvatar
+              app={activeBot.storeApp}
+              name={activeBot.name}
               avatar={activeBot.avatar}
               botId={activeBot.id}
               state={activeBotCharacterState}
@@ -1164,6 +1169,7 @@ export function BotvisBotChatView({
     );
   }, [
     activeBot.avatar,
+    activeBot.storeApp,
     activeBot.devBuildVersion,
     activeBot.id,
     activeBot.name,

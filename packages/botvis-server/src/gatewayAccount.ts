@@ -2454,6 +2454,60 @@ export class BotvisGatewayService {
     return attempt;
   }
 
+  /**
+   * Proxies an authenticated Botvis Gateway MCP call (e.g. `/mcp/pdd`) on behalf of a verified
+   * local Managed System using the signed-in user's live Botvis gateway credentials (auto-refreshing
+   * OAuth tokens on 401) without exposing raw user credentials to child processes.
+   */
+  async proxyAuthenticatedMcp(input: {
+    readonly subpath: string;
+    readonly body: string;
+    readonly accept?: string | undefined;
+  }): Promise<{
+    readonly status: number;
+    readonly contentType: string;
+    readonly body: string;
+  }> {
+    const allowedSubpaths = new Set(["/mcp/pdd"]);
+    const normalized = input.subpath.startsWith("/") ? input.subpath : `/${input.subpath}`;
+    if (!allowedSubpaths.has(normalized)) {
+      throw new BotvisGatewayError(
+        "GATEWAY_MCP_PATH_FORBIDDEN",
+        `不允许代理的网关 MCP 路径：${normalized}`,
+        403,
+      );
+    }
+
+    const gatewayUrl = this.getGatewayUrl().replace(/\/+$/, "");
+    const stored = this.readStoredSession();
+    let token = await this.resolveGatewayBearerToken(false);
+
+    const run = async (bearer: string) => {
+      const response = await this.fetchImpl(`${gatewayUrl}${normalized}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+          Accept: input.accept || "application/json, text/event-stream",
+        },
+        body: input.body,
+      });
+      const text = await response.text();
+      return {
+        status: response.status,
+        contentType: response.headers.get("content-type") || "application/json; charset=utf-8",
+        body: text,
+      };
+    };
+
+    let attempt = await run(token);
+    if (attempt.status === 401 && stored.authType === "desktop_oauth") {
+      token = await this.resolveGatewayBearerToken(true);
+      attempt = await run(token);
+    }
+    return attempt;
+  }
+
   async provisionCliCredentials(options?: {
     readonly forceRotate?: boolean | undefined;
     readonly deviceName?: string | undefined;

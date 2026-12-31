@@ -1,3 +1,4 @@
+import { normalizeStoreAppRef } from "@t3tools/client-runtime/bot-store";
 import type { ChatAttachment } from "@t3tools/contracts";
 import {
   sanitizeBotCapabilityModelOverrides,
@@ -993,6 +994,7 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     description: typeof raw.description === "string" ? raw.description : undefined,
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
     localOverride: typeof raw.localOverride === "string" ? raw.localOverride : undefined,
+    storeApp: normalizeStoreAppRef(raw.storeApp),
     packInstanceId: typeof raw.packInstanceId === "string" ? raw.packInstanceId : null,
     packLogicalKey: typeof raw.packLogicalKey === "string" ? raw.packLogicalKey : null,
     packUpstreamRemoved: Boolean(raw.packUpstreamRemoved),

@@ -1,3 +1,4 @@
+import { normalizeStoreAppRef } from "@t3tools/client-runtime/bot-store";
 import { pendingProactiveChatItems } from "@t3tools/shared/botvisProactive";
 import type {
   RepairMessageResult,
@@ -301,6 +302,7 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     avatar: typeof raw.avatar === "string" ? raw.avatar : null,
     description: typeof raw.description === "string" ? raw.description : undefined,
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
+    storeApp: normalizeStoreAppRef(raw.storeApp),
     packInstanceId:
       typeof raw.packInstanceId === "string" && raw.packInstanceId.trim()
         ? raw.packInstanceId.trim()

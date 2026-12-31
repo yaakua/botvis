@@ -193,10 +193,12 @@ export function AppBar(props: AppBarProps) {
             !(props.guardBack && props.onBack),
           ...(props.guardBack || props.replaceBack ? { gestureEnabled: false } : undefined),
           title: props.title,
-          ...(props.replaceBack && props.titleContent
+          ...((props.replaceBack || props.useNativeTitleContent) && props.titleContent
             ? { headerTitle: () => props.titleContent }
             : {}),
-          unstable_headerSubtitle: props.subtitle || undefined,
+          unstable_headerSubtitle: props.useNativeTitleContent
+            ? undefined
+            : props.subtitle || undefined,
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }
             : undefined),

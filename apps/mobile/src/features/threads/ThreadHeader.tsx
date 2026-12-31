@@ -1,5 +1,5 @@
 import { OpenPhoneSessions } from "../botvis/phoneSessionDrawer.context";
-import { memo, use } from "react";
+import { memo, use, type ReactNode } from "react";
 import { useGT, useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";
 
@@ -97,6 +97,7 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
   readonly hasThreadCwd: boolean;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly appAvatar?: ReactNode;
   readonly botMode?: boolean | undefined;
   readonly onCreateNewBotConversation?: (() => void) | undefined;
   readonly creatingNewBotConversation?: boolean | undefined;
@@ -166,20 +167,25 @@ export const ThreadHeader = memo(function ThreadHeader(props: {
   return (
     <AppBar
       title={props.title}
+      useNativeTitleContent={Boolean(props.appAvatar)}
+      optionsVersion={props.appAvatar ? [props.appAvatar, iosSubtitle] : undefined}
       titleContent={
-        <Pressable
-          disabled={!history}
-          onPress={history}
-          accessibilityRole="button"
-          className="min-h-11 justify-center"
-        >
-          <ThreadHeaderTitleContent
-            title={props.title}
-            subtitle={props.subtitle}
-            environmentLabel={effectiveEnvironmentLabel}
-            connectionState={props.connectionState}
-          />
-        </Pressable>
+        <View className="min-w-0 flex-row items-center gap-1">
+          {props.appAvatar}
+          <Pressable
+            disabled={!history}
+            onPress={history}
+            accessibilityRole="button"
+            className="min-h-11 min-w-0 flex-1 justify-center"
+          >
+            <ThreadHeaderTitleContent
+              title={props.title}
+              subtitle={props.subtitle}
+              environmentLabel={effectiveEnvironmentLabel}
+              connectionState={props.connectionState}
+            />
+          </Pressable>
+        </View>
       }
       subtitle={iosSubtitle}
       onBackToList={openSessions ? undefined : goBack}

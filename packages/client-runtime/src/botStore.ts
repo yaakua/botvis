@@ -1879,6 +1879,93 @@ export function describeStoreSlotBindingSummary(
   };
 }
 
+export interface StoreAppRef {
+  readonly role: "published" | "installed";
+  readonly listingId: string;
+  readonly slug: string;
+  readonly version: string;
+  readonly title?: string | undefined;
+  readonly memberKey?: string | undefined;
+  readonly detached?: boolean | undefined;
+}
+
+export function normalizeStoreAppRef(raw: unknown): StoreAppRef | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  if (
+    (value.role !== "installed" && value.role !== "published") ||
+    typeof value.listingId !== "string" ||
+    typeof value.slug !== "string" ||
+    typeof value.version !== "string" ||
+    !(value.listingId || value.slug)
+  )
+    return undefined;
+  return {
+    role: value.role,
+    listingId: value.listingId,
+    slug: value.slug,
+    version: value.version,
+    title: typeof value.title === "string" ? value.title : undefined,
+    memberKey: typeof value.memberKey === "string" ? value.memberKey : undefined,
+    detached: value.detached === true,
+  };
+}
+
+export function filterStoreAppVersions<
+  T extends {
+    readonly name: string;
+    readonly storeApp?: StoreAppRef | undefined;
+    readonly enabled?: boolean;
+    readonly running?: number;
+    readonly waiting?: number;
+    readonly needsAction?: number;
+    readonly approvals?: number;
+  },
+>(bots: readonly T[]): T[] {
+  const latest = new Map<string, string>();
+  const keys = bots.map((bot) => {
+    const app = bot.storeApp;
+    if (!app?.listingId || app.detached || bot.enabled === false || !parseSemver(app.version))
+      return null;
+    // Legacy publisher links have no logical member key. Never group unrelated same-name Bots.
+    const key = JSON.stringify([app.role, app.listingId, app.memberKey ?? null, bot.name]);
+    const previous = latest.get(key);
+    if (!previous || compareSemverVersions(app.version, previous) > 0) latest.set(key, app.version);
+    return key;
+  });
+  return bots.filter((bot, i) => {
+    const key = keys[i];
+    return (
+      !key ||
+      bot.running ||
+      bot.waiting ||
+      bot.needsAction ||
+      bot.approvals ||
+      compareSemverVersions(bot.storeApp!.version, latest.get(key)!) === 0
+    );
+  });
+}
+
+export function isStoreAppListing(
+  app: StoreAppRef,
+  listing: Pick<CloudStoreListingLike, "id" | "slug" | "status">,
+) {
+  return (
+    listing.status === "published" &&
+    (app.listingId ? listing.id === app.listingId : Boolean(app.slug) && listing.slug === app.slug)
+  );
+}
+
+export function resolveStoreAppUpdate(
+  app: StoreAppRef,
+  listing: Pick<CloudStoreListingLike, "id" | "slug" | "latestVersion" | "status"> | null,
+) {
+  if (app.detached) return "detached";
+  if (!listing || !isStoreAppListing(app, listing) || !app.version || !listing.latestVersion)
+    return "unknown";
+  return storeUpdateAvailable(app.version, listing.latestVersion) ? "available" : "current";
+}
+
 type StoreUpdateCatalog = {
   readonly items: ReadonlyArray<
     Pick<CloudStoreListingLike, "id" | "slug" | "latestVersion" | "status">
@@ -1960,4 +2047,38 @@ export async function refreshStoreUpdates(
   } catch {
     if (storeBadges.get(id) === pending) pending.checkedAt = 0;
   }
+}
+
+export type StoreAppListing = Pick<
+  CloudStoreListingLike,
+  "id" | "name" | "slug" | "latestVersion" | "status"
+>;
+
+export function formatStoreVersion(value: string) {
+  return value.startsWith("v") ? value : `v${value}`;
+}
+
+export function storeAppSummary(
+  app: StoreAppRef,
+  name: string,
+  listing: StoreAppListing | null | undefined,
+  gt: (text: string) => string,
+) {
+  const state = resolveStoreAppUpdate(app, listing ?? null);
+
+  return {
+    title: (listing && isStoreAppListing(app, listing) && listing.name.trim()) || app.title || name,
+    versionLabel: app.role === "published" ? gt("Published version") : gt("Installed version"),
+    version: app.version ? formatStoreVersion(app.version) : gt("Unavailable"),
+    status:
+      state === "detached"
+        ? gt("Updates disabled")
+        : listing === undefined
+          ? gt("Checking for updates…")
+          : state === "available" && listing
+            ? `${gt("Update available")} · ${formatStoreVersion(listing.latestVersion)}`
+            : state === "current"
+              ? gt("Up to date")
+              : gt("Could not check for updates"),
+  };
 }

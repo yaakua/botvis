@@ -1,3 +1,4 @@
+import { filterStoreAppVersions } from "@t3tools/client-runtime/bot-store";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -1438,7 +1439,9 @@ export function BotsTabScreen(
       else convsByBot.set(conv.botId, [conv]);
     }
 
-    const enabledBots = liveBotState.mergedBots.filter((bot) => bot.enabled !== false);
+    const enabledBots = filterStoreAppVersions(
+      liveBotState.mergedBots.filter((bot) => bot.enabled !== false),
+    );
     const enriched = enabledBots.map((bot): EnrichedBotEntry => {
       const conversations = convsByBot.get(bot.id) ?? [];
       const latestConversation = conversations[0] ?? null;

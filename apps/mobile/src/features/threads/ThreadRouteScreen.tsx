@@ -33,6 +33,7 @@ import {
 import * as Haptics from "expo-haptics";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { formatStoreVersion } from "@t3tools/client-runtime/bot-store";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
@@ -142,7 +143,7 @@ import {
 import { ThreadHeader } from "./ThreadHeader";
 import { buildThreadHeaderActions } from "./threadHeader.logic";
 import { botvisMobileApi } from "../botvis/api";
-import { BotvisMobileBotAvatar } from "../botvis/BotvisMobileBotAvatar";
+import { StoreAppAvatar } from "../botvis/StoreAppAvatar";
 import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { resolveActiveBotForThread } from "../botvis/botConversations.logic";
 import {
@@ -1914,6 +1915,13 @@ function ThreadRouteContent(
     selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
     connectionStatusLabel !== null ? connectionStatusLabel : threadSyncLabel,
   );
+  const conversationTitle = isBotThread ? activeBotConversation?.title?.trim() : undefined;
+  const chatSubtitle =
+    isBotThread &&
+    activeBot?.storeApp?.version &&
+    (!conversationTitle || conversationTitle === activeBot.name)
+      ? formatStoreVersion(activeBot.storeApp.version)
+      : conversationTitle || headerSubtitle;
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
       title={selectedThread?.title ?? gt("Thread")}
@@ -1947,10 +1955,7 @@ function ThreadRouteContent(
                 title={
                   isBotThread ? (activeBot?.name ?? selectedThread.title) : selectedThread.title
                 }
-                subtitle={
-                  threadStatusLabel ??
-                  (isBotThread ? (activeBotConversation?.title ?? headerSubtitle) : headerSubtitle)
-                }
+                subtitle={threadStatusLabel ?? chatSubtitle}
                 environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
                 connectionState={routeConnectionState}
                 gitControls={threadGitControlProps}
@@ -1959,6 +1964,19 @@ function ThreadRouteContent(
                 onOpenFilesInspector={handleOpenFilesInspector}
                 onReturnToThread={props.onReturnToThread}
                 botMode={isBotThread}
+                appAvatar={
+                  isBotThread && activeBot?.storeApp ? (
+                    <StoreAppAvatar
+                      key={activeBot.id}
+                      app={activeBot.storeApp}
+                      name={activeBot.name}
+                      environmentId={environmentId}
+                      botId={activeBot.id}
+                      avatar={activeBot.avatar}
+                      size={32}
+                    />
+                  ) : null
+                }
                 onCreateNewBotConversation={
                   isBotThread && activeBot
                     ? () => {
@@ -2103,7 +2121,11 @@ function ThreadRouteContent(
             welcome && activeBot ? (
               <View className="w-full gap-2 px-3 py-4">
                 <View className="flex-row items-center gap-2">
-                  <BotvisMobileBotAvatar
+                  <StoreAppAvatar
+                    key={activeBot.id}
+                    name={activeBot.name}
+                    environmentId={environmentId}
+                    app={activeBot.storeApp}
                     botId={activeBot.id}
                     avatar={activeBot.avatar}
                     size={32}
@@ -2135,7 +2157,11 @@ function ThreadRouteContent(
               </View>
             ) : isBotThread && activeBot ? (
               <View className="items-center px-3 py-4">
-                <BotvisMobileBotAvatar
+                <StoreAppAvatar
+                  key={activeBot.id}
+                  name={activeBot.name}
+                  environmentId={environmentId}
+                  app={activeBot.storeApp}
                   botId={activeBot.id}
                   avatar={activeBot.avatar}
                   size={68}

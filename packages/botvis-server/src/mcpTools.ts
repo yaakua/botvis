@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { dataToolSpecs } from "./dataHubTools.ts";
+import { resolveImageEditSourcesForTool } from "./imageEditInput.ts";
 import { DATA_READ_ACTIONS } from "@botvis/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -4500,7 +4501,28 @@ const BotvisAssetHubRecordPublishTool = Tool.dynamic("botvis_asset_hub_record_pu
 const GENERATE_IMAGE_SCHEMA: JsonSchema.JsonSchema = {
   type: "object",
   properties: {
-    prompt: { type: "string", description: "Detailed image generation prompt." },
+    prompt: { type: "string", description: "Detailed image generation or editing prompt." },
+    imageUrl: {
+      type: "string",
+      description:
+        "Optional source/reference image HTTP(S) URL or data:image/...;base64 URL for image editing. Publicly reachable URLs (e.g. img.pddpic.com) are forwarded directly; hotlink-protected URLs are automatically downloaded and encoded as data URLs.",
+    },
+    imageUrls: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "Optional list of source/reference image URLs for multi-image editing or fusion.",
+    },
+    referenceImagePath: {
+      type: "string",
+      description:
+        "Optional local file path to a source/reference image (JPEG/PNG/WebP/GIF, <=15 MiB) for image editing; automatically read and encoded.",
+    },
+    referenceImagePaths: {
+      type: "array",
+      items: { type: "string" },
+      description: "Optional list of local file paths for multi-image editing.",
+    },
     model: {
       type: "string",
       description: "Optional model code; defaults to user/gateway default.",
@@ -8081,26 +8103,40 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
           const lazyGuide = buildLazyBindingGuidanceIfNeeded(cp, caller.botId, "image.generate");
           if (lazyGuide) return lazyGuide;
           return yield* Effect.tryPromise({
-            try: () =>
-              cp.gateway
-                .invokeCapability({
-                  capability: "image.generate",
-                  model: typeof raw.model === "string" ? raw.model : undefined,
-                  resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
-                  idempotencyKey:
-                    typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
-                  botId: caller.botId,
-                  conversationId: caller.conversationId,
-                  parentAssetId:
-                    typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
-                  params: {
-                    prompt,
-                    ...(typeof raw.n === "number" ? { n: raw.n } : {}),
-                    ...(typeof raw.style === "string" ? { style: raw.style } : {}),
-                    ...(typeof raw.quality === "string" ? { quality: raw.quality } : {}),
-                  },
-                })
-                .then(formatCapabilityInvokeToolResult),
+            try: async () => {
+              const resolvedSources = await resolveImageEditSourcesForTool(raw);
+              const imageParams: Record<string, unknown> =
+                resolvedSources.sources.length > 0
+                  ? {
+                      image: resolvedSources.sources[0],
+                      images: resolvedSources.sources,
+                      image_url: resolvedSources.sources[0],
+                      image_urls: resolvedSources.sources,
+                    }
+                  : {};
+              const result = await cp.gateway.invokeCapability({
+                capability: "image.generate",
+                model: typeof raw.model === "string" ? raw.model : undefined,
+                resolution: typeof raw.resolution === "string" ? raw.resolution : undefined,
+                idempotencyKey:
+                  typeof raw.idempotencyKey === "string" ? raw.idempotencyKey : undefined,
+                botId: caller.botId,
+                conversationId: caller.conversationId,
+                parentAssetId:
+                  typeof raw.parentAssetId === "string" ? raw.parentAssetId : undefined,
+                params: {
+                  prompt,
+                  ...imageParams,
+                  ...(typeof raw.n === "number" ? { n: raw.n } : {}),
+                  ...(typeof raw.style === "string" ? { style: raw.style } : {}),
+                  ...(typeof raw.quality === "string" ? { quality: raw.quality } : {}),
+                },
+              });
+              const formatted = formatCapabilityInvokeToolResult(result);
+              return resolvedSources.strategies.length > 0
+                ? { ...formatted, imageInputResolution: resolvedSources.strategies }
+                : formatted;
+            },
             catch: (err) => ({
               _tag: "BotvisCapabilityToolError" as const,
               message: err instanceof Error ? err.message : String(err),

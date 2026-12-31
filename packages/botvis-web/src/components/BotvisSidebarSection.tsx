@@ -1,3 +1,4 @@
+import { filterStoreAppVersions } from "@t3tools/client-runtime/bot-store";
 import {
   type DragEvent as ReactDragEvent,
   lazy,
@@ -955,7 +956,7 @@ function BotvisBotsSidebarSection() {
     const pinnedSet = new Set(normalizedPinned);
     const pinned: BotRosterItem[] = [];
     const rest: BotRosterItem[] = [];
-    for (const bot of bots) {
+    for (const bot of filterStoreAppVersions(bots)) {
       if (pinnedSet.has(bot.id)) {
         pinned.push(bot);
       } else {

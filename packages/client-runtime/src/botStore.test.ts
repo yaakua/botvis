@@ -3,6 +3,9 @@ import {
   buildDefaultStoreSlotBindings,
   canDirectApplyBotPackUpdate,
   countStoreUpdates,
+  filterStoreAppVersions,
+  resolveStoreAppUpdate,
+  isStoreAppListing,
   refreshStoreUpdates,
   syncStoreUpdates,
   getStoreUpdateCount,
@@ -585,4 +588,40 @@ it("keeps completed store updates ahead of a stale foreground check", async () =
   expect(getStoreUpdateCount("other-host")).toBe(0);
   syncStoreUpdates(id, { ...catalog, localLinks: [] }, []);
   expect(getStoreUpdateCount(id)).toBe(0);
+});
+
+describe("store apps in chat", () => {
+  const app = { listingId: "studio", slug: "studio", version: "1.0.9", role: "published" as const };
+  const old = { id: "old", name: "Studio", storeApp: app };
+  const current = { ...old, id: "new", storeApp: { ...app, version: "1.0.10" } };
+
+  it("shows the latest linked release while retaining independent bots, other roles and members", () => {
+    const others = [
+      { id: "local", name: "Studio" },
+      { ...old, id: "download", storeApp: { ...app, role: "installed" as const } },
+      { ...old, id: "member", storeApp: { ...app, memberKey: "editor" } },
+      { ...old, id: "other", storeApp: { ...app, listingId: "other" } },
+      { ...old, id: "detached", storeApp: { ...app, detached: true } },
+    ];
+    expect(filterStoreAppVersions([current, old, ...others])).toEqual([current, ...others]);
+    expect(filterStoreAppVersions([old, current])).toEqual([current]);
+    expect(filterStoreAppVersions([old, { ...current, enabled: false }])).toContain(old);
+    expect(filterStoreAppVersions([{ ...old, running: 1 }, current])).toHaveLength(2);
+  });
+
+  it("checks the published listing and never reports a failed check as current", () => {
+    const listing = makeListing({ id: "studio", latestVersion: "1.0.10", status: "published" });
+    expect(isStoreAppListing({ ...app, version: "" }, listing)).toBe(true);
+    expect(isStoreAppListing({ ...app, listingId: "", slug: listing.slug }, listing)).toBe(true);
+    expect(isStoreAppListing({ ...app, slug: listing.slug }, { ...listing, id: "other" })).toBe(
+      false,
+    );
+    expect(isStoreAppListing(app, { ...listing, status: "archived" })).toBe(false);
+    expect(resolveStoreAppUpdate(app, listing)).toBe("available");
+    expect(resolveStoreAppUpdate(current.storeApp, listing)).toBe("current");
+    expect(resolveStoreAppUpdate(app, null)).toBe("unknown");
+    expect(resolveStoreAppUpdate(app, { ...listing, id: "other" })).toBe("unknown");
+    expect(resolveStoreAppUpdate(app, { ...listing, status: "draft" })).toBe("unknown");
+    expect(resolveStoreAppUpdate({ ...app, detached: true }, listing)).toBe("detached");
+  });
 });

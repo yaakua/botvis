@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeUtil from "node:util";
 import { applyDataModels } from "./dataHubModels.ts";
-import { ValidationError } from "./errors.ts";
+import { ConflictError, ValidationError } from "./errors.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -1519,6 +1519,25 @@ export function installBotPack(
 
   const nowIso = new Date().toISOString();
   const effectiveSource = options.source ?? "builtin";
+  if (effectiveSource === "cloud") {
+    const existing = listInstalledBotPacks(cp).find(
+      (pack) =>
+        pack.source === "cloud" &&
+        !pack.detached &&
+        pack.installChannel !== "dev_local" &&
+        (options.listingId && pack.listingId
+          ? pack.listingId === options.listingId
+          : pack.slug === manifest.slug) &&
+        Object.values(pack.memberMap).some(
+          (member) => !member.upstreamRemoved && cp.store.getBot(member.botId),
+        ),
+    );
+    if (existing) {
+      throw new ConflictError(
+        `"${existing.name}" is already installed. Open the app in the store to check for updates.`,
+      );
+    }
+  }
   const effectiveProtectionMode: BotPackProtectionMode =
     options.protectionMode ??
     manifest.protectionMode ??

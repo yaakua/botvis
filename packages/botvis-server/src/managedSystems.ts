@@ -321,6 +321,31 @@ export class ManagedSystemService {
     return NodePath.join(this.runtimeStateDir, `${normalizeAppSlug(slug)}.log`);
   }
 
+  private resolveGatewayProxyUrl(): string {
+    const botvisRoot = NodePath.dirname(this.appsBaseDir);
+    try {
+      const runtimeFile = NodePath.join(botvisRoot, "userdata", "server-runtime.json");
+      if (NodeFS.existsSync(runtimeFile)) {
+        const parsed = JSON.parse(NodeFS.readFileSync(runtimeFile, "utf8")) as {
+          origin?: unknown;
+          port?: unknown;
+        };
+        if (
+          typeof parsed.origin === "string" &&
+          /^http:\/\/127\.0\.0\.1:\d+$/u.test(parsed.origin.trim())
+        ) {
+          return `${parsed.origin.trim()}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+        }
+        if (typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0) {
+          return `http://127.0.0.1:${parsed.port}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+        }
+      }
+    } catch {
+      // Fall back to configured serverPort.
+    }
+    return `http://127.0.0.1:${this.serverPort}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+  }
+
   private writeRuntimePidState(state: ManagedSystemRuntimeProcessState): void {
     const filePath = this.pidStatePath(state.slug);
     const tmpPath = `${filePath}.tmp.${process.pid}`;
@@ -702,6 +727,7 @@ export class ManagedSystemService {
     NodeFS.mkdirSync(dataDirPath, { recursive: true });
 
     const dataHubEnv = this.getDataHubEnv?.() ?? null;
+    const gatewayProxyUrl = this.resolveGatewayProxyUrl();
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PORT: String(port),
@@ -716,6 +742,7 @@ export class ManagedSystemService {
       BOTVIS_APP_DATA_DIR: dataDirPath,
       BOTVIS_BOT_ID: existing.botId,
       BOTVIS_DATA_DIR: NodePath.dirname(this.appsBaseDir),
+      ...(gatewayProxyUrl ? { BOTVIS_GATEWAY_PROXY_URL: gatewayProxyUrl } : {}),
       ...(dataHubEnv
         ? {
             BOTVIS_DATA_HUB_URL: dataHubEnv.url,
@@ -1148,6 +1175,7 @@ export class ManagedSystemService {
     NodeFS.mkdirSync(dataDirPath, { recursive: true });
 
     const dataHubEnv = this.getDataHubEnv?.() ?? null;
+    const gatewayProxyUrl = this.resolveGatewayProxyUrl();
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PORT: String(tempPort),
@@ -1162,6 +1190,7 @@ export class ManagedSystemService {
       BOTVIS_APP_DATA_DIR: dataDirPath,
       BOTVIS_BOT_ID: row.botId,
       BOTVIS_DATA_DIR: NodePath.dirname(this.appsBaseDir),
+      ...(gatewayProxyUrl ? { BOTVIS_GATEWAY_PROXY_URL: gatewayProxyUrl } : {}),
       ...(dataHubEnv
         ? {
             BOTVIS_DATA_HUB_URL: dataHubEnv.url,
@@ -1460,6 +1489,7 @@ export class ManagedSystemService {
     const dataDirPath = NodePath.join(row.rootDir, ".data");
     NodeFS.mkdirSync(dataDirPath, { recursive: true });
     const dataHubEnv = this.getDataHubEnv?.() ?? null;
+    const gatewayProxyUrl = this.resolveGatewayProxyUrl();
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PORT: String(port),
@@ -1474,6 +1504,7 @@ export class ManagedSystemService {
       BOTVIS_APP_DATA_DIR: dataDirPath,
       BOTVIS_BOT_ID: row.botId,
       BOTVIS_DATA_DIR: NodePath.dirname(this.appsBaseDir),
+      ...(gatewayProxyUrl ? { BOTVIS_GATEWAY_PROXY_URL: gatewayProxyUrl } : {}),
       ...(dataHubEnv
         ? {
             BOTVIS_DATA_HUB_URL: dataHubEnv.url,

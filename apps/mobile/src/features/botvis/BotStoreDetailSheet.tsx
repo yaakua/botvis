@@ -12,6 +12,7 @@ import {
   resolveStoreProtectionMode,
   resolveStorePublisherType,
   type StoreCatalogItem,
+  type storeAppSummary,
 } from "@t3tools/client-runtime/bot-store";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
@@ -36,7 +37,7 @@ import type {
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 
-export interface BotStoreDetailSheetProps {
+interface StoreDetailProps {
   readonly visible: boolean;
   readonly environmentId: EnvironmentId | null;
   readonly item: StoreCatalogItem | null;
@@ -85,13 +86,25 @@ function formatShortDate(iso?: string | null): string {
   return trimmed.length >= 10 ? trimmed.slice(0, 10) : trimmed;
 }
 
+export type BotStoreDetailSheetProps =
+  | (StoreDetailProps & { readonly chatDetails?: never })
+  | (Pick<StoreDetailProps, "visible" | "environmentId" | "cloudListing" | "onClose"> &
+      Partial<StoreDetailProps> & {
+        readonly chatDetails: {
+          readonly summary: ReturnType<typeof storeAppSummary>;
+          readonly versions: readonly MobileCloudBotStoreVersion[];
+          readonly fallback: React.ReactNode;
+        };
+      });
+
 export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
   const {
+    chatDetails,
     visible,
     environmentId,
     item,
     cloudListing,
-    accountConnected,
+    accountConnected = false,
     installedBotId,
     hasUpdate,
     installing,
@@ -112,7 +125,8 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
   const [activeTab, setActiveTab] = useState<DetailTabId>("overview");
   const [posterFailed, setPosterFailed] = useState(false);
   const [detailListing, setDetailListing] = useState<MobileCloudBotStoreListing | null>(null);
-  const [versions, setVersions] = useState<ReadonlyArray<MobileCloudBotStoreVersion>>([]);
+  const [loadedVersions, setVersions] = useState<ReadonlyArray<MobileCloudBotStoreVersion>>([]);
+  const versions = chatDetails?.versions ?? loadedVersions;
   const [preflight, setPreflight] = useState<MobileBotPackPreflightReport | null>(null);
   const [checkingPreflight, setCheckingPreflight] = useState(false);
   const [preflightError, setPreflightError] = useState<string | null>(null);
@@ -170,7 +184,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches full detail and live preflight when sheet opens for an app
   useEffect(() => {
-    if (!visible || !environmentId || !item) return;
+    if (chatDetails || !visible || !environmentId || !item) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled) return;
@@ -194,15 +208,18 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [cloudListing, environmentId, item, loadDetailAndPreflight, visible]);
+  }, [chatDetails, cloudListing, environmentId, item, loadDetailAndPreflight, visible]);
 
+  const readOnly = Boolean(chatDetails);
   const effectiveItem = useMemo(() => {
+    if (readOnly)
+      return cloudListing ? normalizeCloudListingToStoreItem(cloudListing, uiLocale) : null;
     if (!item) return null;
     if (detailListing) {
       return normalizeCloudListingToStoreItem(detailListing, uiLocale);
     }
     return item;
-  }, [detailListing, item, uiLocale]);
+  }, [readOnly, cloudListing, detailListing, item, uiLocale]);
 
   const detailMeta = useMemo(
     () => extractCloudListingDetailMeta(detailListing ?? cloudListing),
@@ -302,7 +319,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
   ]);
 
   const handleConfirmInstall = async () => {
-    if (!effectiveItem || !canInstallNow) return;
+    if (!onInstall || !effectiveItem || !canInstallNow) return;
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setInstallError(null);
     setInstallErrorIsAuth(false);
@@ -320,6 +337,11 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
     }
   };
 
+  const description = effectiveItem ? (
+    <Text textRole="footnote" className="leading-relaxed text-foreground">
+      {effectiveItem.overview || effectiveItem.description}
+    </Text>
+  ) : null;
   const publisherType = effectiveItem ? resolveStorePublisherType(effectiveItem) : "official";
   const isProtected = effectiveItem
     ? resolveStoreProtectionMode(effectiveItem) === "store_protected"
@@ -354,11 +376,12 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                   numberOfLines={1}
                   className="font-t3-bold text-foreground"
                 >
-                  {effectiveItem?.name ?? t("App Details", "应用详情")}
+                  {(chatDetails ? null : effectiveItem?.name) ?? t("App Details", "应用详情")}
                 </Text>
                 {effectiveItem ? (
                   <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
-                    v{effectiveItem.version} · {effectiveItem.authorName} · {localesLabel}
+                    {chatDetails ? null : `v${effectiveItem.version} · `}
+                    {effectiveItem.authorName} · {localesLabel}
                   </Text>
                 ) : null}
               </View>
@@ -373,7 +396,9 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
               </Pressable>
             </View>
 
-            {!effectiveItem ? null : (
+            {!effectiveItem ? (
+              (chatDetails?.fallback ?? null)
+            ) : (
               <>
                 <ScrollView
                   className="flex-1"
@@ -455,11 +480,13 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                                 : t("Certified Dev", "认证开发者")}
                             </Text>
                           </View>
-                          <View className="rounded-md bg-subtle px-2 py-0.5">
-                            <Text textRole="micro" className="tabular-nums text-foreground-muted">
-                              v{effectiveItem.version}
-                            </Text>
-                          </View>
+                          {!chatDetails ? (
+                            <View className="rounded-md bg-subtle px-2 py-0.5">
+                              <Text textRole="micro" className="tabular-nums text-foreground-muted">
+                                v{effectiveItem.version}
+                              </Text>
+                            </View>
+                          ) : null}
                           <View className="rounded-md bg-subtle px-2 py-0.5">
                             <Text textRole="micro" className="tabular-nums text-foreground-muted">
                               {t(
@@ -474,10 +501,33 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                       </View>
                     </View>
 
-                    {/* Description */}
-                    <Text textRole="footnote" className="leading-relaxed text-foreground">
-                      {effectiveItem.overview || effectiveItem.description}
-                    </Text>
+                    {chatDetails ? (
+                      <View className="flex-row flex-wrap items-center justify-between gap-2 border-y border-border-subtle py-3">
+                        <Text textRole="footnote" className="tabular-nums text-foreground">
+                          {chatDetails.summary.versionLabel} {chatDetails.summary.version}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          hitSlop={8}
+                          onPress={() => setActiveTab("security")}
+                          className="flex-row items-center gap-1 active:opacity-70"
+                        >
+                          <Text
+                            textRole="footnote"
+                            className="font-t3-medium tabular-nums text-primary-text"
+                          >
+                            {chatDetails.summary.status}
+                          </Text>
+                          <SymbolView
+                            name="chevron.right"
+                            size={12}
+                            tintColorClassName="accent-icon"
+                          />
+                        </Pressable>
+                      </View>
+                    ) : null}
+
+                    {!chatDetails ? description : null}
 
                     {/* Segmented Section Tabs */}
                     <View className="flex-row rounded-xl bg-subtle p-1">
@@ -539,6 +589,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                     {/* TAB 1: Overview */}
                     {activeTab === "overview" ? (
                       <View className="gap-3.5">
+                        {chatDetails ? description : null}
                         {/* Highlights */}
                         {highlights.length > 0 ? (
                           <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5">
@@ -628,127 +679,132 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                         ) : null}
 
                         {/* Live Host Preflight Summary */}
-                        <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
-                          <View className="flex-row items-center justify-between">
-                            <Text textRole="caption" className="font-t3-semibold text-foreground">
-                              {t("Host Preflight Check", "本机安装前预检")}
-                            </Text>
-                            {checkingPreflight ? (
-                              <AppActivityIndicator />
-                            ) : preflight ? (
-                              <View
-                                className={cn(
-                                  "rounded-full px-2 py-0.5",
-                                  preflight.canInstall ? "bg-emerald-500/15" : "bg-amber-500/15",
-                                )}
-                              >
-                                <Text
-                                  textRole="micro"
+                        {!chatDetails ? (
+                          <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
+                            <View className="flex-row items-center justify-between">
+                              <Text textRole="caption" className="font-t3-semibold text-foreground">
+                                {t("Host Preflight Check", "本机安装前预检")}
+                              </Text>
+                              {checkingPreflight ? (
+                                <AppActivityIndicator />
+                              ) : preflight ? (
+                                <View
                                   className={cn(
-                                    "font-t3-semibold",
-                                    preflight.canInstall
-                                      ? "text-adaptive-emerald-700-300"
-                                      : "text-adaptive-amber-700-300",
+                                    "rounded-full px-2 py-0.5",
+                                    preflight.canInstall ? "bg-emerald-500/15" : "bg-amber-500/15",
                                   )}
                                 >
-                                  {preflight.canInstall
-                                    ? t("Ready", "可安装")
-                                    : t("Needs Attention", "需注意")}
-                                </Text>
-                              </View>
-                            ) : null}
-                          </View>
-
-                          {preflightError ? (
-                            <Text textRole="caption" className="text-adaptive-amber-700-300">
-                              {t(
-                                `Preflight unavailable: ${preflightError}`,
-                                `预检暂不可用：${preflightError}`,
-                              )}
-                            </Text>
-                          ) : preflight ? (
-                            <View className="gap-1.5">
-                              <Text textRole="caption" className="text-foreground-muted">
-                                {t("Host OS: ", "主机系统：")}
-                                {OS_LABELS[preflight.currentOs] ?? preflight.currentOs} ·{" "}
-                                {t("Recommended: ", "推荐模型档位：")}
-                                {TIER_LABELS[preflight.recommendedModelTier]
-                                  ? t(
-                                      TIER_LABELS[preflight.recommendedModelTier]!.en,
-                                      TIER_LABELS[preflight.recommendedModelTier]!.zh,
-                                    )
-                                  : preflight.recommendedModelTier}
-                              </Text>
-                              {!preflight.osCompatible ? (
-                                <View className="gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5">
-                                  <Text textRole="caption" className="text-adaptive-amber-700-300">
-                                    {preflight.osWarning ||
-                                      t(
-                                        "This app targets a different host OS.",
-                                        "当前主机操作系统不在该应用官方支持列表中。",
-                                      )}
+                                  <Text
+                                    textRole="micro"
+                                    className={cn(
+                                      "font-t3-semibold",
+                                      preflight.canInstall
+                                        ? "text-adaptive-emerald-700-300"
+                                        : "text-adaptive-amber-700-300",
+                                    )}
+                                  >
+                                    {preflight.canInstall
+                                      ? t("Ready", "可安装")
+                                      : t("Needs Attention", "需注意")}
                                   </Text>
-                                  <View className="flex-row items-center justify-between gap-2">
-                                    <Text textRole="caption" className="flex-1 text-foreground">
-                                      {t("Install anyway on this host", "仍强制安装到当前主机")}
-                                    </Text>
-                                    <Switch
-                                      value={allowIncompatibleOs}
-                                      onValueChange={setAllowIncompatibleOs}
-                                    />
-                                  </View>
                                 </View>
                               ) : null}
-                              {preflight.modelTierWarning ? (
-                                <Text textRole="caption" className="text-adaptive-amber-700-300">
-                                  {preflight.modelTierWarning}
+                            </View>
+
+                            {preflightError ? (
+                              <Text textRole="caption" className="text-adaptive-amber-700-300">
+                                {t(
+                                  `Preflight unavailable: ${preflightError}`,
+                                  `预检暂不可用：${preflightError}`,
+                                )}
+                              </Text>
+                            ) : preflight ? (
+                              <View className="gap-1.5">
+                                <Text textRole="caption" className="text-foreground-muted">
+                                  {t("Host OS: ", "主机系统：")}
+                                  {OS_LABELS[preflight.currentOs] ?? preflight.currentOs} ·{" "}
+                                  {t("Recommended: ", "推荐模型档位：")}
+                                  {TIER_LABELS[preflight.recommendedModelTier]
+                                    ? t(
+                                        TIER_LABELS[preflight.recommendedModelTier]!.en,
+                                        TIER_LABELS[preflight.recommendedModelTier]!.zh,
+                                      )
+                                    : preflight.recommendedModelTier}
                                 </Text>
-                              ) : null}
-                            </View>
-                          ) : (
-                            <Text textRole="caption" className="text-foreground-muted">
-                              {t("Checking host environment...", "正在检测主机运行环境...")}
-                            </Text>
-                          )}
+                                {!preflight.osCompatible ? (
+                                  <View className="gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5">
+                                    <Text
+                                      textRole="caption"
+                                      className="text-adaptive-amber-700-300"
+                                    >
+                                      {preflight.osWarning ||
+                                        t(
+                                          "This app targets a different host OS.",
+                                          "当前主机操作系统不在该应用官方支持列表中。",
+                                        )}
+                                    </Text>
+                                    <View className="flex-row items-center justify-between gap-2">
+                                      <Text textRole="caption" className="flex-1 text-foreground">
+                                        {t("Install anyway on this host", "仍强制安装到当前主机")}
+                                      </Text>
+                                      <Switch
+                                        value={allowIncompatibleOs}
+                                        onValueChange={setAllowIncompatibleOs}
+                                      />
+                                    </View>
+                                  </View>
+                                ) : null}
+                                {preflight.modelTierWarning ? (
+                                  <Text textRole="caption" className="text-adaptive-amber-700-300">
+                                    {preflight.modelTierWarning}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            ) : (
+                              <Text textRole="caption" className="text-foreground-muted">
+                                {t("Checking host environment...", "正在检测主机运行环境...")}
+                              </Text>
+                            )}
 
-                          {/* Permissions Acknowledgment */}
-                          <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle pt-2.5">
-                            <View className="min-w-0 flex-1">
-                              <Text textRole="caption" className="font-t3-medium text-foreground">
-                                {t("Confirm installation permissions", "确认安装权限")}
-                              </Text>
-                              <Text textRole="micro" className="text-foreground-muted">
-                                {t(
-                                  "Verified official apps use your system default, which may allow full access. Other apps require approval. Read-only restrictions stay in place. Schedules and webhooks start paused.",
-                                  "经验证的官方应用沿用系统默认权限，可能获得完全访问权限。其他应用需审批。只读限制仍生效。定时任务和 Webhook 默认暂停。",
-                                )}
-                              </Text>
+                            {/* Permissions Acknowledgment */}
+                            <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle pt-2.5">
+                              <View className="min-w-0 flex-1">
+                                <Text textRole="caption" className="font-t3-medium text-foreground">
+                                  {t("Confirm installation permissions", "确认安装权限")}
+                                </Text>
+                                <Text textRole="micro" className="text-foreground-muted">
+                                  {t(
+                                    "Verified official apps use your system default, which may allow full access. Other apps require approval. Read-only restrictions stay in place. Schedules and webhooks start paused.",
+                                    "经验证的官方应用沿用系统默认权限，可能获得完全访问权限。其他应用需审批。只读限制仍生效。定时任务和 Webhook 默认暂停。",
+                                  )}
+                                </Text>
+                              </View>
+                              <Switch
+                                value={permissionsAccepted}
+                                onValueChange={setPermissionsAccepted}
+                              />
                             </View>
-                            <Switch
-                              value={permissionsAccepted}
-                              onValueChange={setPermissionsAccepted}
-                            />
-                          </View>
 
-                          {/* Optional Anonymous Telemetry */}
-                          <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle pt-2.5">
-                            <View className="min-w-0 flex-1">
-                              <Text textRole="caption" className="font-t3-medium text-foreground">
-                                {t("Anonymous Reliability Metrics", "匿名稳定性统计（可选）")}
-                              </Text>
-                              <Text textRole="micro" className="text-foreground-muted">
-                                {t(
-                                  "Helps developers improve install & runtime reliability.",
-                                  "仅上报匿名安装与运行成功率，不含任何对话内容。",
-                                )}
-                              </Text>
+                            {/* Optional Anonymous Telemetry */}
+                            <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle pt-2.5">
+                              <View className="min-w-0 flex-1">
+                                <Text textRole="caption" className="font-t3-medium text-foreground">
+                                  {t("Anonymous Reliability Metrics", "匿名稳定性统计（可选）")}
+                                </Text>
+                                <Text textRole="micro" className="text-foreground-muted">
+                                  {t(
+                                    "Helps developers improve install & runtime reliability.",
+                                    "仅上报匿名安装与运行成功率，不含任何对话内容。",
+                                  )}
+                                </Text>
+                              </View>
+                              <Switch
+                                value={enableAppTelemetry}
+                                onValueChange={setEnableAppTelemetry}
+                              />
                             </View>
-                            <Switch
-                              value={enableAppTelemetry}
-                              onValueChange={setEnableAppTelemetry}
-                            />
                           </View>
-                        </View>
+                        ) : null}
                       </View>
                     ) : null}
 
@@ -1092,6 +1148,25 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                                 </View>
                               );
                             })
+                          ) : chatDetails && effectiveItem.capabilityDetails?.length ? (
+                            effectiveItem.capabilityDetails.map((capability) => (
+                              <View
+                                key={capability.slotKey}
+                                className="gap-1 border-t border-border-subtle pt-2.5"
+                              >
+                                <Text
+                                  textRole="footnote"
+                                  className="font-t3-medium text-foreground"
+                                >
+                                  {capability.label}
+                                </Text>
+                                {capability.description ? (
+                                  <Text textRole="caption" className="text-foreground-muted">
+                                    {capability.description}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            ))
                           ) : (effectiveItem.linkedCapabilities?.length ?? 0) > 0 ? (
                             <View className="flex-row flex-wrap gap-1.5">
                               {(effectiveItem.linkedCapabilities ?? []).map((cap) => {
@@ -1324,83 +1399,85 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                 </ScrollView>
 
                 {/* Sticky Bottom CTA Bar */}
-                <View className="gap-2.5 border-t border-border-subtle bg-screen px-4 py-3">
-                  {installedBotId && !hasUpdate ? (
-                    <Button
-                      fullWidth
-                      tone="primary"
-                      label={t("Open App", "打开应用")}
-                      icon="bubble.left"
-                      onPress={() => {
-                        onClose();
-                        onOpenInstalledBot(installedBotId);
-                      }}
-                    />
-                  ) : requiresLoginToInstall ? (
-                    <>
-                      <View className="gap-1 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2.5">
-                        <Text textRole="caption" className="font-t3-semibold text-foreground">
-                          {t("Botvis Account Sign-In Required", "下载安装需先登录 Botvis 账号")}
-                        </Text>
-                        <Text textRole="micro" className="leading-relaxed text-foreground-muted">
-                          {accountCheckHint ??
-                            t(
-                              "Sign in on your connected desktop/web host (Settings → Account), then tap below to refresh.",
-                              "请先在已连接的桌面端或网页端（设置 → 账号）登录 Botvis 账号，完成后点击下方按钮刷新。",
-                            )}
-                        </Text>
-                      </View>
+                {!chatDetails ? (
+                  <View className="gap-2.5 border-t border-border-subtle bg-screen px-4 py-3">
+                    {installedBotId && !hasUpdate ? (
                       <Button
                         fullWidth
                         tone="primary"
-                        loading={checkingAccount}
-                        disabled={!onRefreshAccountStatus}
-                        label={
-                          checkingAccount
-                            ? t("Checking Sign-In Status...", "正在检测登录状态...")
-                            : t("I've Signed In · Refresh Status", "已完成登录 · 刷新状态")
-                        }
-                        icon="arrow.clockwise"
-                        onPress={() => void handleRefreshAccount()}
+                        label={t("Open App", "打开应用")}
+                        icon="bubble.left"
+                        onPress={() => {
+                          onClose();
+                          onOpenInstalledBot?.(installedBotId);
+                        }}
                       />
-                    </>
-                  ) : hasUpdate && onTriggerUpdate ? (
-                    <Button
-                      fullWidth
-                      tone="primary"
-                      loading={updating}
-                      label={
-                        updating
-                          ? t("Updating...", "正在更新...")
-                          : t(
-                              `Update to v${effectiveItem.version}`,
-                              `更新至 v${effectiveItem.version}`,
-                            )
-                      }
-                      icon="arrow.up.circle"
-                      onPress={() => {
-                        onClose();
-                        onTriggerUpdate();
-                      }}
-                    />
-                  ) : (
-                    <Button
-                      fullWidth
-                      tone="primary"
-                      loading={installing}
-                      disabled={!canInstallNow}
-                      label={
-                        installing
-                          ? t("Installing...", "正在安装...")
-                          : checkingPreflight
-                            ? t("Checking Host...", "预检主机中...")
-                            : t("Get & Install", "一键获取并安装")
-                      }
-                      icon="tray.and.arrow.down"
-                      onPress={() => void handleConfirmInstall()}
-                    />
-                  )}
-                </View>
+                    ) : requiresLoginToInstall ? (
+                      <>
+                        <View className="gap-1 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2.5">
+                          <Text textRole="caption" className="font-t3-semibold text-foreground">
+                            {t("Botvis Account Sign-In Required", "下载安装需先登录 Botvis 账号")}
+                          </Text>
+                          <Text textRole="micro" className="leading-relaxed text-foreground-muted">
+                            {accountCheckHint ??
+                              t(
+                                "Sign in on your connected desktop/web host (Settings → Account), then tap below to refresh.",
+                                "请先在已连接的桌面端或网页端（设置 → 账号）登录 Botvis 账号，完成后点击下方按钮刷新。",
+                              )}
+                          </Text>
+                        </View>
+                        <Button
+                          fullWidth
+                          tone="primary"
+                          loading={checkingAccount}
+                          disabled={!onRefreshAccountStatus}
+                          label={
+                            checkingAccount
+                              ? t("Checking Sign-In Status...", "正在检测登录状态...")
+                              : t("I've Signed In · Refresh Status", "已完成登录 · 刷新状态")
+                          }
+                          icon="arrow.clockwise"
+                          onPress={() => void handleRefreshAccount()}
+                        />
+                      </>
+                    ) : hasUpdate && onTriggerUpdate ? (
+                      <Button
+                        fullWidth
+                        tone="primary"
+                        loading={updating}
+                        label={
+                          updating
+                            ? t("Updating...", "正在更新...")
+                            : t(
+                                `Update to v${effectiveItem.version}`,
+                                `更新至 v${effectiveItem.version}`,
+                              )
+                        }
+                        icon="arrow.up.circle"
+                        onPress={() => {
+                          onClose();
+                          onTriggerUpdate();
+                        }}
+                      />
+                    ) : (
+                      <Button
+                        fullWidth
+                        tone="primary"
+                        loading={installing}
+                        disabled={!canInstallNow}
+                        label={
+                          installing
+                            ? t("Installing...", "正在安装...")
+                            : checkingPreflight
+                              ? t("Checking Host...", "预检主机中...")
+                              : t("Get & Install", "一键获取并安装")
+                        }
+                        icon="tray.and.arrow.down"
+                        onPress={() => void handleConfirmInstall()}
+                      />
+                    )}
+                  </View>
+                ) : null}
               </>
             )}
           </SafeAreaView>

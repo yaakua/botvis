@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { storeAppSummary } from "@t3tools/client-runtime/bot-store";
 import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangleIcon,
@@ -172,7 +173,7 @@ function formatIsoDateShort(iso?: string | null): string {
   return trimmed.length >= 10 ? trimmed.slice(0, 10) : trimmed;
 }
 
-export interface BotStoreDetailPageViewProps {
+interface StoreDetailProps {
   readonly template: BotTemplate;
   readonly cloudListing?: CloudBotStoreListing | null | undefined;
   readonly existingBotByName: ReadonlyMap<string, string>;
@@ -195,20 +196,31 @@ export interface BotStoreDetailPageViewProps {
   readonly onOpenGatewaySettings: () => void;
 }
 
+export type BotStoreDetailPageViewProps =
+  | (StoreDetailProps & { readonly chatDetails?: never })
+  | (Pick<StoreDetailProps, "template" | "cloudListing"> &
+      Partial<StoreDetailProps> & {
+        readonly chatDetails: {
+          readonly summary: ReturnType<typeof storeAppSummary>;
+          readonly versions: readonly CloudBotStoreVersion[];
+        };
+      });
+
 export function BotStoreDetailPageView({
+  chatDetails,
   template,
   cloudListing = null,
-  existingBotByName,
+  existingBotByName = new Map<string, string>(),
   installedBotId = null,
   installedVersion = null,
   hasUpdate = false,
   updating = false,
   updateNotice = null,
   updateError = null,
-  accountState,
+  accountState = null,
   accountLoaded = true,
-  capabilityConfigs,
-  installingId,
+  capabilityConfigs = null,
+  installingId = null,
   autoInstallRequested = false,
   onAutoInstallHandled,
   onBack,
@@ -226,11 +238,13 @@ export function BotStoreDetailPageView({
   const [activeChapterIdx, setActiveChapterIdx] = useState(0);
   const [posterFailed, setPosterFailed] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const tabsRef = useRef<HTMLElement>(null);
   const demoVideoRef = useRef<HTMLVideoElement | null>(null);
   const [depCheck, setDepCheck] = useState<BotTemplateDependencyCheckResult | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets external scroll container DOM to top on mount
   useEffect(() => {
+    if (chatDetails) return;
     const el = rootRef.current;
     if (!el) return;
     let parent: HTMLElement | null = el.parentElement;
@@ -241,12 +255,15 @@ export function BotStoreDetailPageView({
       parent = parent.parentElement;
     }
     el.scrollIntoView({ block: "start" });
-  }, []);
+  }, [chatDetails]);
   const [preflight, setPreflight] = useState<BotPackPreflightReport | null>(null);
   const [detailListing, setDetailListing] = useState<CloudBotStoreListing | null>(cloudListing);
-  const [versions, setVersions] = useState<CloudBotStoreVersion[]>([]);
+  const [versions, setVersions] = useState<readonly CloudBotStoreVersion[]>(
+    chatDetails?.versions ?? [],
+  );
   const [loadingVersions, setLoadingVersions] = useState(
     Boolean(
+      !chatDetails &&
       template.source === "cloud" &&
       template.storeSlug &&
       typeof api.getCloudBotStoreListing === "function",
@@ -261,7 +278,7 @@ export function BotStoreDetailPageView({
     {},
   );
   const [editingSlotKey, setEditingSlotKey] = useState<string | null>(null);
-  const [checkingDeps, setCheckingDeps] = useState(true);
+  const [checkingDeps, setCheckingDeps] = useState(!chatDetails);
   const [installingDepId, setInstallingDepId] = useState<string | null>(null);
   const [installingAllDeps, setInstallingAllDeps] = useState(false);
   const [depInstallLogs, setDepInstallLogs] = useState<
@@ -270,8 +287,11 @@ export function BotStoreDetailPageView({
 
   const installLocale: "zh" | "en" = locale === "zh" ? "zh" : "en";
   const effectiveTemplate = useMemo(
-    () => (detailListing ? cloudListingToBotTemplate(detailListing, installLocale) : template),
-    [detailListing, installLocale, template],
+    () =>
+      !chatDetails && detailListing
+        ? cloudListingToBotTemplate(detailListing, installLocale)
+        : template,
+    [chatDetails, detailListing, installLocale, template],
   );
   const detailMeta = useMemo(
     () => extractCloudListingDetailMeta(detailListing ?? cloudListing),
@@ -325,6 +345,7 @@ export function BotStoreDetailPageView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live preflight diagnostics and version history when viewing a store pack
   useEffect(() => {
+    if (chatDetails) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -377,7 +398,7 @@ export function BotStoreDetailPageView({
     return () => {
       cancelled = true;
     };
-  }, [api, installLocale, template.id, template.source, template.storeSlug]);
+  }, [api, chatDetails, installLocale, template.id, template.source, template.storeSlug]);
 
   const accountConnected = accountState?.connected === true;
   const prevAccountConnectedRef = useRef(accountConnected);
@@ -639,7 +660,7 @@ export function BotStoreDetailPageView({
   // 2) Once logged in and preflight passes without requiring extra manual approvals, start install.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- executes external deep-link auto-install handoff after account & preflight hydrate
   useEffect(() => {
-    if (!autoInstallRequested || !accountLoaded) return;
+    if (chatDetails || !onDeploy || !autoInstallRequested || !accountLoaded) return;
     if (requiresLoginToInstall) {
       if (!autoInstallAuthPromptedRef.current) {
         autoInstallAuthPromptedRef.current = true;
@@ -670,6 +691,7 @@ export function BotStoreDetailPageView({
     accountLoaded,
     allowIncompatibleOs,
     autoInstallRequested,
+    chatDetails,
     checkingDeps,
     dataApproval,
     enableAppTelemetry,
@@ -691,85 +713,92 @@ export function BotStoreDetailPageView({
       data-bot-store-detail-page=""
       className="mx-auto flex w-full max-w-[1320px] flex-col gap-5 p-4 sm:p-6"
     >
-      {/* Top Breadcrumb & Secondary Tools Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 text-xs">
-          <Button size="xs" variant="outline" data-bot-store-back-btn="" onClick={onBack}>
-            <ArrowLeftIcon className="size-3.5" />
-            <span>{t("Back to AI App Store", "返回 AI 应用商店")}</span>
-          </Button>
-          <span className="text-muted-foreground">/</span>
-          <span className="font-mono text-muted-foreground">
-            {effectiveTemplate.storeSlug ?? effectiveTemplate.id}
-          </span>
-        </div>
+      {!chatDetails ? (
+        <>
+          {/* Top Breadcrumb & Secondary Tools Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs">
+              <Button size="xs" variant="outline" data-bot-store-back-btn="" onClick={onBack}>
+                <ArrowLeftIcon className="size-3.5" />
+                <span>{t("Back to AI App Store", "返回 AI 应用商店")}</span>
+              </Button>
+              <span className="text-muted-foreground">/</span>
+              <span className="font-mono text-muted-foreground">
+                {effectiveTemplate.storeSlug ?? effectiveTemplate.id}
+              </span>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={checkingDeps || installingAllDeps}
-            onClick={() => void runDependencyCheck()}
-          >
-            <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
-            <span>{t("Check Environment", "检测本机环境")}</span>
-          </Button>
-          <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
-            <Settings2Icon className="size-3" />
-            <span>{t("Connectors", "连接器设置")}</span>
-          </Button>
-        </div>
-      </div>
-
-      {detailListing?.isOwner === true ? (
-        <div
-          data-bot-store-owner-banner=""
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-foreground"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <Code2Icon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>
-              {t(
-                "You are the developer of this app · Go to Developer Center to manage source code, launch a verification sandbox, or publish a new version.",
-                "你是该应用的开发者 · 前往开发者中心管理源码、启动验证环境或发布新版",
-              )}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={checkingDeps || installingAllDeps}
+                onClick={() => void runDependencyCheck()}
+              >
+                <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
+                <span>{t("Check Environment", "检测本机环境")}</span>
+              </Button>
+              <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
+                <Settings2Icon className="size-3" />
+                <span>{t("Connectors", "连接器设置")}</span>
+              </Button>
+            </div>
           </div>
-          <Button
-            size="xs"
-            variant="outline"
-            className="shrink-0 border-amber-500/40 bg-background/80"
-            onClick={() => {
-              void navigate({ to: "/$", params: { _splat: "developer-center" } });
-            }}
-          >
-            <span>{t("Open Developer Center", "前往开发者中心")}</span>
-            <ArrowRightIcon className="size-3.5" />
-          </Button>
-        </div>
-      ) : null}
 
-      {updateNotice ? (
-        <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-          {updateNotice}
-        </div>
-      ) : null}
+          {detailListing?.isOwner === true ? (
+            <div
+              data-bot-store-owner-banner=""
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-foreground"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Code2Icon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  {t(
+                    "You are the developer of this app · Go to Developer Center to manage source code, launch a verification sandbox, or publish a new version.",
+                    "你是该应用的开发者 · 前往开发者中心管理源码、启动验证环境或发布新版",
+                  )}
+                </span>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                className="shrink-0 border-amber-500/40 bg-background/80"
+                onClick={() => {
+                  void navigate({ to: "/$", params: { _splat: "developer-center" } });
+                }}
+              >
+                <span>{t("Open Developer Center", "前往开发者中心")}</span>
+                <ArrowRightIcon className="size-3.5" />
+              </Button>
+            </div>
+          ) : null}
 
-      {updateError ? (
-        <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
-          {updateError}
-        </div>
-      ) : null}
+          {updateNotice ? (
+            <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+              {updateNotice}
+            </div>
+          ) : null}
 
-      {models?.length ? (
-        <DataModelPicker key={JSON.stringify(models)} models={models} onChange={setDataApproval} />
-      ) : null}
+          {updateError ? (
+            <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive-foreground">
+              {updateError}
+            </div>
+          ) : null}
 
+          {models?.length ? (
+            <DataModelPicker
+              key={JSON.stringify(models)}
+              models={models}
+              onChange={setDataApproval}
+            />
+          ) : null}
+        </>
+      ) : null}
       {/* Apple App Store–Style Hero Card */}
       <section className="space-y-5 workspace-card p-5 sm:p-6">
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start">
           {/* Large App Store Squircle Icon */}
-          <div className="shrink-0">
+          <div className="w-fit shrink-0">
             {isCluster && clusterMembers.length > 0 ? (
               <div className="flex -space-x-2.5 pt-1">
                 {clusterMembers.slice(0, 3).map((member) => (
@@ -853,165 +882,185 @@ export function BotStoreDetailPageView({
               </p>
             </div>
 
-            {/* Primary Action Row */}
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              {hasUpdate && onUpdate ? (
-                <>
-                  {requiresLoginToInstall ? (
-                    <Button
-                      size="sm"
-                      data-bot-store-login-to-update=""
-                      onClick={() => openBotvisWelcomeOnboarding()}
-                    >
-                      <LogInIcon className="size-4" />
-                      <span>
-                        {t(
-                          `Sign in to Update v${effectiveTemplate.version}`,
-                          `登录后更新至 v${effectiveTemplate.version}`,
-                        )}
-                      </span>
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      data-bot-store-detail-update-btn=""
-                      disabled={updating || installingId !== null}
-                      onClick={() => void onUpdate()}
-                    >
-                      <ArrowUpCircleIcon className="size-4" />
-                      <span>
-                        {updating
-                          ? t("Updating...", "更新中...")
-                          : t(
-                              `Update to v${effectiveTemplate.version}`,
-                              `更新至 v${effectiveTemplate.version}`,
-                            )}
-                      </span>
-                    </Button>
-                  )}
-                  {singleInstalledBotId ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        onBack();
-                        onOpenBot(singleInstalledBotId);
-                      }}
-                    >
-                      <span>{t("Open App", "打开应用")}</span>
-                    </Button>
-                  ) : null}
-                </>
-              ) : (
-                <>
-                  {singleInstalledBotId ? (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        onBack();
-                        onOpenBot(singleInstalledBotId);
-                      }}
-                    >
-                      <span>{t("Open App", "打开应用")}</span>
-                    </Button>
-                  ) : null}
-                  {!requiresLoginToInstall && hasConnectorGaps && !connectorGapsAcknowledged ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      data-bot-store-review-gaps-btn=""
-                      onClick={() => setActiveTab("capabilities")}
-                    >
-                      <AlertTriangleIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
-                      <span>
-                        {t(
-                          `Review ${slotReadiness.gapCount} Capability Gap(s)`,
-                          `先确认 ${slotReadiness.gapCount} 项能力缺口`,
-                        )}
-                      </span>
-                    </Button>
-                  ) : null}
-                  {requiresLoginToInstall ? (
-                    <Button
-                      size="sm"
-                      variant={singleInstalledBotId ? "outline" : "default"}
-                      data-bot-store-login-to-install=""
-                      onClick={() => openBotvisWelcomeOnboarding()}
-                    >
-                      <LogInIcon className="size-4" />
-                      <span>
-                        {isCluster
-                          ? t("Sign in to Get Suite", "登录后获取套件")
-                          : singleInstalledBotId
-                            ? t("Sign in to Install Copy", "登录后再装一份")
-                            : t("Sign in to Get", "登录后获取")}
-                      </span>
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant={singleInstalledBotId ? "outline" : "default"}
-                      data-bot-store-confirm-install=""
-                      disabled={installDisabled}
-                      onClick={() =>
-                        void onDeploy(template, {
-                          ...dataApproval,
-                          acceptPermissions: permissionsAccepted,
-                          allowIncompatibleOs: Boolean(
-                            preflight && !preflight.osCompatible && allowIncompatibleOs,
-                          ),
-                          enableAppTelemetry,
-                          attemptId: createInstallAttemptId(),
-                          slotBindings:
-                            Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
-                        })
-                      }
-                    >
-                      <PlusIcon className="size-4" />
-                      <span>
-                        {installingId === template.id
-                          ? t("Installing...", "获取中...")
-                          : hasConnectorGaps && connectorGapsAcknowledged
-                            ? t("Get Anyway", "知晓缺口并获取")
-                            : isCluster
-                              ? t("Get Suite", "获取套件")
-                              : singleInstalledBotId
-                                ? t("Install Copy", "再装一份")
-                                : t("Get", "获取")}
-                      </span>
-                    </Button>
-                  )}
-                </>
-              )}
-              <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-muted-foreground">
-                {effectiveTemplate.version ? (
-                  <Badge variant="outline" size="sm">
-                    v{effectiveTemplate.version}
-                  </Badge>
-                ) : null}
-                <Badge variant="outline" size="sm">
-                  <GlobeIcon className="mr-1 size-3" />
-                  {localesLabel}
-                </Badge>
-                <Badge variant="outline" size="sm">
-                  {t("100% Local Data", "数据 100% 本地")}
-                </Badge>
-              </div>
-            </div>
-            {requiresLoginToInstall ? (
-              <div
-                data-bot-store-login-required-notice=""
-                className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2 text-xs text-foreground"
-              >
-                <LockIcon className="size-3.5 shrink-0 text-primary" />
+            {chatDetails ? (
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-sm tabular-nums">
                 <span>
-                  {t(
-                    "Sign in to your Botvis account to download and install apps from the store.",
-                    "下载安装应用商店中的应用需先登录 Botvis 账号，登录后即可一键获取。",
-                  )}
+                  {chatDetails.summary.versionLabel} {chatDetails.summary.version}
                 </span>
+                <button
+                  type="button"
+                  className="inline-flex cursor-pointer items-center gap-1 text-primary hover:underline"
+                  onClick={() => {
+                    setActiveTab("versions");
+                    tabsRef.current?.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  {chatDetails.summary.status} <ArrowRightIcon className="size-3.5" />
+                </button>
               </div>
-            ) : null}
+            ) : (
+              <>
+                {/* Primary Action Row */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {hasUpdate && onUpdate ? (
+                    <>
+                      {requiresLoginToInstall ? (
+                        <Button
+                          size="sm"
+                          data-bot-store-login-to-update=""
+                          onClick={() => openBotvisWelcomeOnboarding()}
+                        >
+                          <LogInIcon className="size-4" />
+                          <span>
+                            {t(
+                              `Sign in to Update v${effectiveTemplate.version}`,
+                              `登录后更新至 v${effectiveTemplate.version}`,
+                            )}
+                          </span>
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          data-bot-store-detail-update-btn=""
+                          disabled={updating || installingId !== null}
+                          onClick={() => void onUpdate()}
+                        >
+                          <ArrowUpCircleIcon className="size-4" />
+                          <span>
+                            {updating
+                              ? t("Updating...", "更新中...")
+                              : t(
+                                  `Update to v${effectiveTemplate.version}`,
+                                  `更新至 v${effectiveTemplate.version}`,
+                                )}
+                          </span>
+                        </Button>
+                      )}
+                      {singleInstalledBotId ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            onBack?.();
+                            onOpenBot?.(singleInstalledBotId);
+                          }}
+                        >
+                          <span>{t("Open App", "打开应用")}</span>
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : (
+                    <>
+                      {singleInstalledBotId ? (
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            onBack?.();
+                            onOpenBot?.(singleInstalledBotId);
+                          }}
+                        >
+                          <span>{t("Open App", "打开应用")}</span>
+                        </Button>
+                      ) : null}
+                      {!requiresLoginToInstall && hasConnectorGaps && !connectorGapsAcknowledged ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          data-bot-store-review-gaps-btn=""
+                          onClick={() => setActiveTab("capabilities")}
+                        >
+                          <AlertTriangleIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
+                          <span>
+                            {t(
+                              `Review ${slotReadiness.gapCount} Capability Gap(s)`,
+                              `先确认 ${slotReadiness.gapCount} 项能力缺口`,
+                            )}
+                          </span>
+                        </Button>
+                      ) : null}
+                      {requiresLoginToInstall ? (
+                        <Button
+                          size="sm"
+                          variant={singleInstalledBotId ? "outline" : "default"}
+                          data-bot-store-login-to-install=""
+                          onClick={() => openBotvisWelcomeOnboarding()}
+                        >
+                          <LogInIcon className="size-4" />
+                          <span>
+                            {isCluster
+                              ? t("Sign in to Get Suite", "登录后获取套件")
+                              : singleInstalledBotId
+                                ? t("Sign in to Install Copy", "登录后再装一份")
+                                : t("Sign in to Get", "登录后获取")}
+                          </span>
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant={singleInstalledBotId ? "outline" : "default"}
+                          data-bot-store-confirm-install=""
+                          disabled={installDisabled}
+                          onClick={() =>
+                            void onDeploy?.(template, {
+                              ...dataApproval,
+                              acceptPermissions: permissionsAccepted,
+                              allowIncompatibleOs: Boolean(
+                                preflight && !preflight.osCompatible && allowIncompatibleOs,
+                              ),
+                              enableAppTelemetry,
+                              attemptId: createInstallAttemptId(),
+                              slotBindings:
+                                Object.keys(slotBindings).length > 0 ? slotBindings : undefined,
+                            })
+                          }
+                        >
+                          <PlusIcon className="size-4" />
+                          <span>
+                            {installingId === template.id
+                              ? t("Installing...", "获取中...")
+                              : hasConnectorGaps && connectorGapsAcknowledged
+                                ? t("Get Anyway", "知晓缺口并获取")
+                                : isCluster
+                                  ? t("Get Suite", "获取套件")
+                                  : singleInstalledBotId
+                                    ? t("Install Copy", "再装一份")
+                                    : t("Get", "获取")}
+                          </span>
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-muted-foreground">
+                    {effectiveTemplate.version ? (
+                      <Badge variant="outline" size="sm">
+                        v{effectiveTemplate.version}
+                      </Badge>
+                    ) : null}
+                    <Badge variant="outline" size="sm">
+                      <GlobeIcon className="mr-1 size-3" />
+                      {localesLabel}
+                    </Badge>
+                    <Badge variant="outline" size="sm">
+                      {t("100% Local Data", "数据 100% 本地")}
+                    </Badge>
+                  </div>
+                </div>
+                {requiresLoginToInstall ? (
+                  <div
+                    data-bot-store-login-required-notice=""
+                    className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/[0.06] px-3 py-2 text-xs text-foreground"
+                  >
+                    <LockIcon className="size-3.5 shrink-0 text-primary" />
+                    <span>
+                      {t(
+                        "Sign in to your Botvis account to download and install apps from the store.",
+                        "下载安装应用商店中的应用需先登录 Botvis 账号，登录后即可一键获取。",
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+              </>
+            )}
           </div>
         </div>
 
@@ -1174,6 +1223,7 @@ export function BotStoreDetailPageView({
 
       {/* Fixed / Sticky Horizontal Tab Switcher */}
       <nav
+        ref={tabsRef}
         aria-label={t("AI App detail sections", "AI 应用详情分页")}
         data-bot-store-detail-tabs=""
         className="sticky top-0 z-20 flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-card/95 p-1.5 shadow-xs backdrop-blur-md"
@@ -1709,7 +1759,11 @@ export function BotStoreDetailPageView({
       {activeTab === "capabilities" ? (
         <div className="space-y-5" data-detail-panel="capabilities">
           {/* Connector & Capability Readiness Summary Cards */}
-          <section data-bot-store-readiness-summary="" className="grid gap-3 sm:grid-cols-3">
+          <section
+            hidden={Boolean(chatDetails)}
+            data-bot-store-readiness-summary=""
+            className="grid gap-3 sm:grid-cols-3"
+          >
             <div className="workspace-card p-4">
               <div className="text-[11px] text-muted-foreground">
                 {t("Total Capabilities / Connectors", "所需能力与连接器总数")}
@@ -1775,7 +1829,11 @@ export function BotStoreDetailPageView({
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
                   <CpuIcon className="size-4 text-primary" />
-                  <span>{t("Linked Capabilities & Slot Bindings", "关联能力明细与绑定调整")}</span>
+                  <span>
+                    {chatDetails
+                      ? t("Capabilities", "所需能力")
+                      : t("Linked Capabilities & Slot Bindings", "关联能力明细与绑定调整")}
+                  </span>
                   <Badge variant="secondary" size="sm">
                     {mergedCapabilityRows.length}
                   </Badge>
@@ -1783,13 +1841,13 @@ export function BotStoreDetailPageView({
                     <Badge variant="warning" size="sm">
                       {t(`${slotReadiness.gapCount} Gap(s)`, `缺口 ${slotReadiness.gapCount} 项`)}
                     </Badge>
-                  ) : mergedCapabilityRows.length > 0 ? (
+                  ) : !chatDetails && mergedCapabilityRows.length > 0 ? (
                     <Badge variant="success" size="sm">
                       {t("All Ready", "全部已满足")}
                     </Badge>
                   ) : null}
                 </div>
-                {mergedCapabilityRows.length > 0 ? (
+                {!chatDetails && mergedCapabilityRows.length > 0 ? (
                   <p className="text-xs text-muted-foreground">
                     {t(
                       "Capability slots declared by this Bot Pack. Defaults use your local setup or official connector; click Change on any row to switch before installing.",
@@ -1798,10 +1856,12 @@ export function BotStoreDetailPageView({
                   </p>
                 ) : null}
               </div>
-              <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
-                <Settings2Icon className="size-3" />
-                <span>{t("Configure Connectors", "前往连接器设置")}</span>
-              </Button>
+              {!chatDetails ? (
+                <Button size="xs" variant="outline" onClick={onOpenGatewaySettings}>
+                  <Settings2Icon className="size-3" />
+                  <span>{t("Configure Connectors", "前往连接器设置")}</span>
+                </Button>
+              ) : null}
             </div>
 
             {mergedCapabilityRows.length > 0 ? (
@@ -1816,10 +1876,12 @@ export function BotStoreDetailPageView({
                         {t("Requirement", "必需 / 可选")}
                       </th>
                       <th className="px-4 py-2.5">{t("Usage", "用途说明")}</th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">
+                      <th hidden={Boolean(chatDetails)} className="px-4 py-2.5 whitespace-nowrap">
                         {t("Local Status", "本机状态")}
                       </th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Binding", "绑定方式")}</th>
+                      <th hidden={Boolean(chatDetails)} className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Binding", "绑定方式")}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
@@ -1869,12 +1931,18 @@ export function BotStoreDetailPageView({
                           <td className="min-w-[180px] px-4 py-3 align-top text-xs leading-relaxed text-muted-foreground">
                             {item.description || meta?.descZh || "-"}
                           </td>
-                          <td className="px-4 py-3 align-top whitespace-nowrap">
+                          <td
+                            hidden={Boolean(chatDetails)}
+                            className="px-4 py-3 align-top whitespace-nowrap"
+                          >
                             <Badge variant={status.ready ? "success" : "warning"} size="sm">
                               {status.label}
                             </Badge>
                           </td>
-                          <td className="min-w-[240px] max-w-[340px] px-4 py-3 align-top space-y-1.5">
+                          <td
+                            hidden={Boolean(chatDetails)}
+                            className="min-w-[240px] max-w-[340px] px-4 py-3 align-top space-y-1.5"
+                          >
                             {hasSelectableOptions && slot && summary ? (
                               isEditing ? (
                                 <div className="space-y-1.5">
@@ -2540,182 +2608,186 @@ export function BotStoreDetailPageView({
       {activeTab === "security" ? (
         <div className="space-y-5" data-detail-panel="security">
           {/* Third-Party Local Dependencies */}
-          <section data-bot-store-dependencies="" className="space-y-4 workspace-card p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <WrenchIcon className="size-4 text-primary" />
-                <span className="text-sm font-semibold text-foreground">
-                  {t("Third-Party Local Dependencies", "本机第三方依赖检测与在线安装")}
-                </span>
-                {depCheck ? (
-                  <Badge variant={depCheck.allRequiredSatisfied ? "success" : "warning"} size="sm">
-                    {depCheck.items.length === 0
-                      ? t("No External Deps", "免本地依赖")
-                      : depCheck.allRequiredSatisfied
-                        ? t("Required Satisfied", "必需依赖已满足")
-                        : t("Action Needed", "有必需依赖缺失")}
-                  </Badge>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
-                {missingInstallableDeps.length > 0 ? (
+          {!chatDetails ? (
+            <section data-bot-store-dependencies="" className="space-y-4 workspace-card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <WrenchIcon className="size-4 text-primary" />
+                  <span className="text-sm font-semibold text-foreground">
+                    {t("Third-Party Local Dependencies", "本机第三方依赖检测与在线安装")}
+                  </span>
+                  {depCheck ? (
+                    <Badge
+                      variant={depCheck.allRequiredSatisfied ? "success" : "warning"}
+                      size="sm"
+                    >
+                      {depCheck.items.length === 0
+                        ? t("No External Deps", "免本地依赖")
+                        : depCheck.allRequiredSatisfied
+                          ? t("Required Satisfied", "必需依赖已满足")
+                          : t("Action Needed", "有必需依赖缺失")}
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-2">
+                  {missingInstallableDeps.length > 0 ? (
+                    <Button
+                      size="xs"
+                      disabled={installingAllDeps || installingDepId !== null || checkingDeps}
+                      onClick={() => void handleInstallAllMissing()}
+                    >
+                      <DownloadIcon className="size-3" />
+                      <span>
+                        {installingAllDeps
+                          ? t("Installing...", "正在安装...")
+                          : t(
+                              `Install Missing (${missingInstallableDeps.length})`,
+                              `一键安装缺失依赖 (${missingInstallableDeps.length})`,
+                            )}
+                      </span>
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
-                    disabled={installingAllDeps || installingDepId !== null || checkingDeps}
-                    onClick={() => void handleInstallAllMissing()}
+                    variant="outline"
+                    disabled={checkingDeps || installingAllDeps}
+                    onClick={() => void runDependencyCheck()}
                   >
-                    <DownloadIcon className="size-3" />
-                    <span>
-                      {installingAllDeps
-                        ? t("Installing...", "正在安装...")
-                        : t(
-                            `Install Missing (${missingInstallableDeps.length})`,
-                            `一键安装缺失依赖 (${missingInstallableDeps.length})`,
-                          )}
-                    </span>
+                    <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
+                    <span>{t("Re-check", "重新检测")}</span>
                   </Button>
-                ) : null}
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={checkingDeps || installingAllDeps}
-                  onClick={() => void runDependencyCheck()}
-                >
-                  <RefreshCwIcon className={`size-3 ${checkingDeps ? "animate-spin" : ""}`} />
-                  <span>{t("Re-check", "重新检测")}</span>
-                </Button>
+                </div>
               </div>
-            </div>
 
-            {checkingDeps && !depCheck ? (
-              <div className="py-4 text-center text-xs text-muted-foreground">
-                {t("Checking local runtime dependencies...", "正在检测本机第三方依赖环境...")}
-              </div>
-            ) : (depCheck?.items.length ?? 0) === 0 ? (
-              <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
-                {t(
-                  "This Bot Pack requires no local third-party CLI tools and runs immediately.",
-                  "当前 Bot 包无需额外安装本地第三方命令行工具，启用即可直接运行。",
-                )}
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {(depCheck?.items ?? []).map((item) => {
-                  const isInstallingThis = installingDepId === item.dependencyId;
-                  const installLog = depInstallLogs[item.dependencyId];
-                  const isSatisfied = item.status === "installed";
-                  return (
-                    <div
-                      key={item.dependencyId}
-                      data-dependency-id={item.dependencyId}
-                      className="rounded-xl border border-border/80 bg-background/60 p-4"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-semibold text-foreground">
-                              {item.name}
-                            </span>
-                            <Badge variant={item.required ? "secondary" : "outline"} size="sm">
-                              {item.required ? t("Required", "必需") : t("Optional", "可选")}
-                            </Badge>
-                            {isSatisfied ? (
-                              <Badge variant="success" size="sm">
-                                <CheckCircle2Icon className="mr-1 size-3" />
-                                {item.detectedVersion
-                                  ? `${t("Installed", "已安装")} ${item.detectedVersion}`
-                                  : t("Installed", "已安装")}
-                              </Badge>
-                            ) : (
-                              <Badge variant={item.required ? "error" : "warning"} size="sm">
-                                <AlertTriangleIcon className="mr-1 size-3" />
-                                {t("Missing", "未安装")}
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                            {item.detectedPath ? (
-                              <span className="font-mono">{item.detectedPath}</span>
-                            ) : item.installCommandPreview ? (
-                              <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">
-                                <TerminalIcon className="size-2.5" />
-                                {item.installCommandPreview}
+              {checkingDeps && !depCheck ? (
+                <div className="py-4 text-center text-xs text-muted-foreground">
+                  {t("Checking local runtime dependencies...", "正在检测本机第三方依赖环境...")}
+                </div>
+              ) : (depCheck?.items.length ?? 0) === 0 ? (
+                <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
+                  {t(
+                    "This Bot Pack requires no local third-party CLI tools and runs immediately.",
+                    "当前 Bot 包无需额外安装本地第三方命令行工具，启用即可直接运行。",
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {(depCheck?.items ?? []).map((item) => {
+                    const isInstallingThis = installingDepId === item.dependencyId;
+                    const installLog = depInstallLogs[item.dependencyId];
+                    const isSatisfied = item.status === "installed";
+                    return (
+                      <div
+                        key={item.dependencyId}
+                        data-dependency-id={item.dependencyId}
+                        className="rounded-xl border border-border/80 bg-background/60 p-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-semibold text-foreground">
+                                {item.name}
                               </span>
-                            ) : null}
-                            {item.docsUrl ? (
-                              <a
-                                href={item.docsUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-0.5 text-primary hover:underline"
-                              >
-                                <span>{t("Docs", "文档")}</span>
-                                <ExternalLinkIcon className="size-2.5" />
-                              </a>
-                            ) : null}
+                              <Badge variant={item.required ? "secondary" : "outline"} size="sm">
+                                {item.required ? t("Required", "必需") : t("Optional", "可选")}
+                              </Badge>
+                              {isSatisfied ? (
+                                <Badge variant="success" size="sm">
+                                  <CheckCircle2Icon className="mr-1 size-3" />
+                                  {item.detectedVersion
+                                    ? `${t("Installed", "已安装")} ${item.detectedVersion}`
+                                    : t("Installed", "已安装")}
+                                </Badge>
+                              ) : (
+                                <Badge variant={item.required ? "error" : "warning"} size="sm">
+                                  <AlertTriangleIcon className="mr-1 size-3" />
+                                  {t("Missing", "未安装")}
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                              {item.detectedPath ? (
+                                <span className="font-mono">{item.detectedPath}</span>
+                              ) : item.installCommandPreview ? (
+                                <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+                                  <TerminalIcon className="size-2.5" />
+                                  {item.installCommandPreview}
+                                </span>
+                              ) : null}
+                              {item.docsUrl ? (
+                                <a
+                                  href={item.docsUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                                >
+                                  <span>{t("Docs", "文档")}</span>
+                                  <ExternalLinkIcon className="size-2.5" />
+                                </a>
+                              ) : null}
+                            </div>
                           </div>
+
+                          {!isSatisfied ? (
+                            <div className="shrink-0">
+                              {item.installable ? (
+                                <Button
+                                  size="xs"
+                                  variant={item.required ? "default" : "outline"}
+                                  disabled={isInstallingThis || installingAllDeps}
+                                  onClick={() => void handleInstallSingleDep(item.dependencyId)}
+                                >
+                                  <DownloadIcon className="size-3" />
+                                  <span>
+                                    {isInstallingThis
+                                      ? t("Installing...", "安装中...")
+                                      : t("Install Online", "在线安装")}
+                                  </span>
+                                </Button>
+                              ) : (
+                                <span className="text-[11px] text-muted-foreground">
+                                  {t("Manual install", "需手动安装")}
+                                </span>
+                              )}
+                            </div>
+                          ) : null}
                         </div>
 
-                        {!isSatisfied ? (
-                          <div className="shrink-0">
-                            {item.installable ? (
-                              <Button
-                                size="xs"
-                                variant={item.required ? "default" : "outline"}
-                                disabled={isInstallingThis || installingAllDeps}
-                                onClick={() => void handleInstallSingleDep(item.dependencyId)}
+                        {installLog ? (
+                          <div className="mt-2.5 rounded-md border border-border/70 bg-muted/40 p-2.5">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span
+                                className={
+                                  installLog.ok
+                                    ? "font-medium text-success"
+                                    : "font-medium text-destructive"
+                                }
                               >
-                                <DownloadIcon className="size-3" />
-                                <span>
-                                  {isInstallingThis
-                                    ? t("Installing...", "安装中...")
-                                    : t("Install Online", "在线安装")}
-                                </span>
-                              </Button>
-                            ) : (
-                              <span className="text-[11px] text-muted-foreground">
-                                {t("Manual install", "需手动安装")}
+                                {installLog.ok
+                                  ? t("Installed successfully", "在线安装完成并校验通过")
+                                  : (installLog.error ?? t("Install failed", "安装失败"))}
                               </span>
-                            )}
+                              {installLog.command ? (
+                                <span className="font-mono text-[10px] text-muted-foreground">
+                                  $ {installLog.command}
+                                </span>
+                              ) : null}
+                            </div>
+                            {installLog.logs ? (
+                              <pre className="mt-1.5 max-h-28 overflow-auto rounded bg-background/80 p-2 font-mono text-[10px] whitespace-pre-wrap text-muted-foreground">
+                                {installLog.logs}
+                              </pre>
+                            ) : null}
                           </div>
                         ) : null}
                       </div>
-
-                      {installLog ? (
-                        <div className="mt-2.5 rounded-md border border-border/70 bg-muted/40 p-2.5">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span
-                              className={
-                                installLog.ok
-                                  ? "font-medium text-success"
-                                  : "font-medium text-destructive"
-                              }
-                            >
-                              {installLog.ok
-                                ? t("Installed successfully", "在线安装完成并校验通过")
-                                : (installLog.error ?? t("Install failed", "安装失败"))}
-                            </span>
-                            {installLog.command ? (
-                              <span className="font-mono text-[10px] text-muted-foreground">
-                                $ {installLog.command}
-                              </span>
-                            ) : null}
-                          </div>
-                          {installLog.logs ? (
-                            <pre className="mt-1.5 max-h-28 overflow-auto rounded bg-background/80 p-2 font-mono text-[10px] whitespace-pre-wrap text-muted-foreground">
-                              {installLog.logs}
-                            </pre>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : null}
           {/* Permission Declaration & OS Guardrails */}
           {preflight ? (
             <section data-bot-store-preflight="" className="space-y-4 workspace-card p-5 text-xs">
@@ -2915,8 +2987,8 @@ export function BotStoreDetailPageView({
             </div>
           ) : versions.length > 0 ? (
             <div className="overflow-x-auto rounded-xl border border-border/80 bg-background/60">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
+              <table className="w-full border-collapse text-left text-xs max-md:block">
+                <thead className="max-md:sr-only">
                   <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
                     <th className="px-4 py-3 whitespace-nowrap">{t("Version", "版本号")}</th>
                     <th className="px-4 py-3 whitespace-nowrap">{t("Status", "审核状态")}</th>
@@ -2926,15 +2998,18 @@ export function BotStoreDetailPageView({
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border/60">
-                  {versions.map((ver, idx) => (
-                    <tr key={ver.id} className="hover:bg-muted/25">
+                <tbody className="divide-y divide-border/60 max-md:block">
+                  {versions.map((ver) => (
+                    <tr
+                      key={ver.id}
+                      className="hover:bg-muted/25 max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-2 max-md:p-3 max-md:[&>td]:p-0"
+                    >
                       <td className="px-4 py-3.5 align-top whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono text-xs font-semibold text-primary">
                             v{ver.version}
                           </span>
-                          {idx === 0 ? (
+                          {ver.version === effectiveTemplate.version ? (
                             <Badge variant="default" size="sm">
                               {t("Latest", "最新")}
                             </Badge>
@@ -2962,7 +3037,7 @@ export function BotStoreDetailPageView({
                       <td className="px-4 py-3.5 align-top font-mono text-xs text-muted-foreground whitespace-nowrap">
                         {formatIsoDateShort(ver.createdAt)}
                       </td>
-                      <td className="px-4 py-3.5 align-top text-xs leading-relaxed text-foreground/90 whitespace-pre-line">
+                      <td className="px-4 py-3.5 align-top text-xs leading-relaxed text-foreground/90 whitespace-pre-line wrap-anywhere max-md:w-full">
                         {ver.changelog || t("Initial release", "首次上架发布")}
                       </td>
                     </tr>

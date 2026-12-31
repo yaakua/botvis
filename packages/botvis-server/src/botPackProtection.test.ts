@@ -167,6 +167,13 @@ describe("C1 · Store-Protected AES-256-GCM Local Encryption & Runtime Guardrail
 
         expect(installed.pack.protectionMode).toBe("store_protected");
         expect(installed.pack.publisherType).toBe("developer");
+        expect(() =>
+          installBotPack(cp, manifest, {
+            source: "cloud",
+            listingId: "listing_1",
+            acceptPermissions: true,
+          }),
+        ).toThrow(/already installed/i);
         expect(installed.pack.licenseType).toBe(BOTVIS_STORE_PROPRIETARY_LICENSE);
 
         const packRoot = NodePath.dirname(installed.pack.dataDir);
@@ -353,6 +360,12 @@ describe("C2 · Dual Lock Against Export/Republish & API Plaintext Redaction", (
     const rosterBot = cp.listBotRoster().find((b) => b.id === protectedBotId)!;
     expect(rosterBot.protectionMode).toBe("store_protected");
     expect(rosterBot.instructions).toBe("");
+    expect(rosterBot.storeApp).toMatchObject({
+      listingId: "listing_c2",
+      role: "installed",
+      version: "1.0.0",
+      slug: "pro-ecom-optimizer",
+    });
     expect(JSON.stringify(rosterBot)).not.toContain(secretMarker);
 
     const clientSkills = listBotSkillsForClient(cp, protectedBotId);
@@ -559,6 +572,11 @@ describe("C3 · Three-Tier User Role Sync & Developer Application Status", () =>
     expect(adminState.user?.isAdmin).toBe(true);
 
     const adminPublished = await cp.gateway.publishBotToCloudStore({ botId: localBot.id });
+    expect(cp.listBotRoster().find((item) => item.id === localBot.id)?.storeApp).toMatchObject({
+      role: "published",
+      listingId: adminPublished.listing.id,
+      version: adminPublished.version.version,
+    });
     expect(adminPublished.listing.status).toBe("published");
     expect(adminPublished.listing.publisherType).toBe("official");
     expect(adminPublished.version.reviewStatus).toBe("approved");
@@ -614,6 +632,7 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
     expect(applied.pack.version).toBe("2.0.0");
     expect(applied.pack.protectionMode).toBe("store_protected");
 
+    expect(cp.listBotRoster().find((item) => item.id === botId)?.storeApp?.version).toBe("2.0.0");
     const botAfterUpdate = cp.store.getBot(botId)!;
     expect(botAfterUpdate.instructions ?? "").toBe("");
     expect(botAfterUpdate.localOverride).toBe("Keep all tables compact and use RMB.");
@@ -635,6 +654,7 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
     const rolled = rollbackBotPackUpdate(cp, packId);
     expect(rolled.pack.version).toBe("1.0.0");
     expect(rolled.pack.protectionMode).toBe("store_protected");
+    expect(cp.listBotRoster().find((item) => item.id === botId)?.storeApp?.version).toBe("1.0.0");
     const v1Restored = resolveRuntimeBotBlueprint(cp, cp.store.getBot(botId)!);
     expect(v1Restored.instructions).toContain(v1Secret);
     expect(cp.store.getBot(botId)?.instructions ?? "").toBe("");

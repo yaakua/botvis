@@ -9,6 +9,7 @@ import {
   type RunStreamEvent,
   type RunStreamResumeSnapshot,
 } from "@botvis/contracts";
+import * as NodeCrypto from "node:crypto";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -1015,6 +1016,87 @@ export const BOTVIS_OS_PLATFORM_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       return jsonResponse(installed, 201);
     },
   ),
+
+  // Authenticated local gateway proxy for Managed Systems: /api/extensions/botvis.core/apps-gateway/*
+  // Lets installed apps call allowed Botvis Gateway MCP endpoints (e.g. /mcp/pdd) using the
+  // signed-in user's account automatically without asking the user to paste an API key.
+  defineHttpRouteContribution({
+    id: "managed-systems.gateway-proxy.post",
+    ownerId: BOTVIS_EXTENSION_OWNER_ID,
+    version: 1,
+    method: "POST",
+    path: BOTVIS_HTTP_ROUTES.managedSystemGatewayProxy,
+    handler: Effect.gen(function* () {
+      const cp = yield* BotvisControlPlaneService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+
+      const appSlug = (getHeader(request, "x-botvis-app-slug") ?? "").trim();
+      const rawAuth =
+        getHeader(request, "x-botvis-mcp-token") ??
+        getHeader(request, "authorization")?.replace(/^Bearer\s+/iu, "") ??
+        "";
+      const providedToken = rawAuth.trim();
+      if (!appSlug || !providedToken) {
+        return jsonResponse({ error: "Missing managed app credentials" }, 401);
+      }
+
+      const sys = cp.store.osPlatform.getManagedSystemBySlug(appSlug);
+      if (!sys || !sys.mcpTokenSecretKey) {
+        return jsonResponse({ error: "Unknown managed system" }, 401);
+      }
+      const mcpTokenSecretKey = sys.mcpTokenSecretKey;
+      const expectedToken = yield* Effect.try(() =>
+        cp.vault
+          .resolveSecretForRuntime({
+            secretRef: mcpTokenSecretKey,
+            botId: sys.botId,
+            actor: "managed-system-gateway-proxy",
+          })
+          .value.trim(),
+      ).pipe(Effect.orElseSucceed(() => ""));
+
+      const expectedBuf = Buffer.from(expectedToken, "utf8");
+      const providedBuf = Buffer.from(providedToken, "utf8");
+      if (
+        expectedBuf.length === 0 ||
+        expectedBuf.length !== providedBuf.length ||
+        !NodeCrypto.timingSafeEqual(expectedBuf, providedBuf)
+      ) {
+        return jsonResponse({ error: "Invalid managed app token" }, 401);
+      }
+
+      const qIdx = request.url.indexOf("?");
+      const pathname = qIdx === -1 ? request.url : request.url.slice(0, qIdx);
+      const marker = "/apps-gateway";
+      const idx = pathname.indexOf(marker);
+      const subpath = idx === -1 ? "" : pathname.slice(idx + marker.length);
+      if (!subpath) {
+        return jsonResponse({ error: "Missing gateway subpath" }, 400);
+      }
+
+      const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+      const accept = getHeader(request, "accept") ?? undefined;
+      const proxied = yield* Effect.tryPromise({
+        try: () =>
+          cp.gateway.proxyAuthenticatedMcp({
+            subpath,
+            body: rawBody,
+            accept,
+          }),
+        catch: (err) => err,
+      });
+
+      return HttpServerResponse.text(proxied.body, {
+        status: proxied.status,
+        headers: {
+          "content-type": proxied.contentType,
+          "cache-control": "no-store",
+        },
+      });
+    }).pipe(
+      Effect.catch((err) => Effect.succeed(mapErrorToHttp(err))),
+    ) as unknown as HttpRouteContribution["handler"],
+  }),
 
   // Unified reverse proxy for Managed Systems: /api/extensions/botvis.core/apps/*
   makeManagedSystemProxyRoute("GET"),

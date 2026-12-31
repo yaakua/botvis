@@ -7,6 +7,7 @@ import { sanitizeBotCapabilityModelOverrides } from "@botvis/contracts";
 import type {
   BotMemoryPolicy,
   BotProfile,
+  BotStoreAppRef,
   BotProjectActionProposal,
   BotProjectExecutionMode,
   BotProjectScope,
@@ -87,6 +88,7 @@ import * as Layer from "effect/Layer";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
 import { registerExternalBotSyncListener } from "../../../apps/server/src/extensionApi.ts";
 import { hasBotResponsibilityPatchChanged } from "./botChatProfile.ts";
+import { listInstalledBotPacks } from "./botPackEngine.ts";
 import { isStoreProtectedBot, sanitizeBotForClient } from "./botPackProtection.ts";
 import { buildBotOnboardingPrompt, resolveOnboardingLocale } from "./botOnboarding.ts";
 import {
@@ -847,9 +849,45 @@ export class BotvisControlPlane {
   }
 
   listBotRoster() {
-    return buildBotRoster(this.store, this.orchestrator).map((item) =>
-      sanitizeBotForClient(this, item),
-    );
+    const apps = new Map<string, BotStoreAppRef>();
+    for (const { botId, role, listingId, slug, version } of this.gateway.getLocalBotStoreLinks()) {
+      if (role === "installed" || !apps.has(botId))
+        apps.set(botId, { role, listingId, slug, version });
+    }
+    // A pack update or rollback can leave the original download link at an older version.
+    for (const pack of listInstalledBotPacks(this)) {
+      if (pack.source !== "cloud" || pack.installChannel === "dev_local") continue;
+      for (const [key, member] of Object.entries(pack.memberMap)) {
+        if (member.upstreamRemoved) continue;
+        apps.set(member.botId, {
+          role: "installed",
+          listingId: pack.listingId ?? "",
+          slug: pack.slug,
+          version: pack.version,
+          title: pack.name,
+          detached: pack.detached,
+          memberKey: pack.kind === "cluster" ? key : undefined,
+        });
+      }
+    }
+    return buildBotRoster(this.store, this.orchestrator).map((item) => {
+      const bot = sanitizeBotForClient(this, item);
+      const app = apps.get(bot.id);
+      if (
+        !app ||
+        bot.appInstallChannel === "dev_local" ||
+        bot.packInstanceId?.startsWith("dev:") ||
+        bot.packUpstreamRemoved
+      )
+        return bot;
+      return {
+        ...bot,
+        storeApp:
+          app.role === "published" && bot.packLogicalKey
+            ? { ...app, memberKey: bot.packLogicalKey }
+            : app,
+      };
+    });
   }
 
   getBotSidebarPreferences(): BotSidebarPreferences {

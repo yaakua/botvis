@@ -125,6 +125,7 @@ export interface BotStarterPrompt {
 }
 
 export interface BotProfile {
+  readonly storeApp?: import("@t3tools/client-runtime/bot-store").StoreAppRef | undefined;
   id: string;
   name: string;
   enabled: boolean;

@@ -358,6 +358,7 @@ export const BOTVIS_HTTP_ROUTES = {
   managedSystemExportStandalone: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/export-standalone`,
   managedSystemBridge: `${BOTVIS_HTTP_BASE_PATH}/managed-systems/:systemId/bridge`,
   managedSystemAppProxy: `${BOTVIS_HTTP_BASE_PATH}/apps/*`,
+  managedSystemGatewayProxy: `${BOTVIS_HTTP_BASE_PATH}/apps-gateway/*`,
 
   // Botvis OS Phase 3: Dual-Artifact Bot Pack Export, Preview & 5-Step Install
   osBotPackExport: `${BOTVIS_HTTP_BASE_PATH}/bot-packs/export`,
