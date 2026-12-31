@@ -139,6 +139,8 @@ import {
   type MobileSessionCenterGroupingMode,
 } from "./sessionCenter.logic";
 import { SessionCenterSwipePager, type SessionCenterSwipeTabItem } from "./SessionCenterSwipePager";
+import { PhoneSidebarSlidingIndicator, PhoneSidebarTabDeck } from "./PhoneSidebarTabDeck";
+import { PHONE_SIDEBAR_TABS, resolvePhoneSidebarActiveTab } from "./phoneSidebarTabs.logic";
 import { botvisMobileApi } from "./api";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import {
@@ -644,7 +646,12 @@ export function SessionCenterScreen(props: {
     });
   const filterState = embedded ? externalFilterState : standaloneFilterState;
   const activeGroupingMode = normalizeMobileSessionCenterGroupingMode(filterState.groupingMode);
+  const activePhoneTab = resolvePhoneSidebarActiveTab({
+    bots,
+    groupingMode: activeGroupingMode,
+  });
   const reduceMotion = useReducedMotion();
+  const [phoneTabBarWidth, setPhoneTabBarWidth] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -2569,6 +2576,367 @@ export function SessionCenterScreen(props: {
       </ScrollView>
     );
   };
+  const renderRecentPage = () => (
+    <ScrollView
+      ref={recentScrollRef}
+      nestedScrollEnabled
+      style={{ flex: 1 }}
+      className="flex-1"
+      contentContainerStyle={pageScrollContentStyle}
+      refreshControl={
+        <RefreshControl refreshing={manualRefreshing} onRefresh={handleManualRefresh} />
+      }
+      onScroll={(event) => {
+        const y = event.nativeEvent.contentOffset.y;
+        if (phone ? activePhoneTab === "recent" : activeGroupingMode === "recent") {
+          setPersistedMobileSessionCenterScrollOffset(y);
+        }
+      }}
+      scrollEventThrottle={120}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+    >
+      {renderFilters("recent")}
+      {offlineBanner}
+      {(
+        [
+          {
+            key: "attention",
+            title: t("Needs action", "待我处理"),
+            dotClassName: "bg-adaptive-amber-700-400",
+            filterId: "attention" as const,
+            items: recentSections.attention,
+          },
+          {
+            key: "running",
+            title: t("Running", "运行中"),
+            dotClassName: "bg-adaptive-sky-600-400",
+            filterId: "running" as const,
+            items: recentSections.running,
+          },
+          {
+            key: "unread",
+            title: t("Unread", "未读"),
+            dotClassName: "bg-adaptive-emerald-600-400",
+            filterId: "unread" as const,
+            items: recentSections.unread,
+          },
+          {
+            key: "waiting",
+            title: t("Queued", "排队中"),
+            dotClassName: "bg-foreground-tertiary",
+            filterId: null,
+            items: recentSections.waiting,
+          },
+          {
+            key: "read",
+            title: t("Recently viewed", "最近看过"),
+            dotClassName: "bg-foreground-tertiary",
+            filterId: null,
+            items: recentSections.recentRead,
+          },
+        ] as const
+      ).map((section) => {
+        if (section.items.length === 0) return null;
+        const grouped = groupActiveTasksWithParents(section.items, model.parentTaskMetaById);
+        const isFilterable = section.filterId !== null;
+        const isSelectedFilter =
+          activeGroupingMode === "recent" &&
+          section.filterId !== null &&
+          filterState.statusFilter === section.filterId;
+        const countLabel =
+          section.key === "read" && recentSections.totalReadCount > recentSections.recentRead.length
+            ? `${recentSections.recentRead.length} / ${recentSections.totalReadCount}`
+            : String(section.items.length);
+        return (
+          <View key={section.key} className="gap-1">
+            <Pressable
+              accessibilityRole={isFilterable ? "button" : undefined}
+              disabled={!isFilterable}
+              onPress={() => {
+                if (!section.filterId) return;
+                void Haptics.selectionAsync();
+                setRetainedIds(new Set());
+                updateFilter({
+                  statusFilter: isSelectedFilter ? "all" : section.filterId,
+                });
+              }}
+              className="flex-row items-center gap-1.5 px-1 py-0.5 active:opacity-70"
+            >
+              <View className={cn("size-1.5 rounded-full", section.dotClassName)} />
+              <Text
+                textRole="caption"
+                className={cn(
+                  "font-t3-semibold",
+                  isSelectedFilter ? "text-foreground" : "text-foreground-secondary",
+                )}
+              >
+                {section.title}
+              </Text>
+              <Text textRole="micro" className="tabular-nums text-foreground-tertiary">
+                {countLabel}
+              </Text>
+            </Pressable>
+            {grouped.map((entry) =>
+              entry.kind === "item" ? (
+                <SessionRow
+                  identityFor={model.identityFor}
+                  key={entry.item.id}
+                  item={entry.item}
+                  locale={locale}
+                  t={t}
+                  onPress={(target) => void handleSelectItem(target)}
+                  onLongPress={handleLongPressItem}
+                />
+              ) : (
+                <View key={entry.parentTaskId} className="gap-1 rounded-lg bg-subtle/40 p-1.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {entry.title}
+                  </Text>
+                  {entry.independentParentItem ? (
+                    <SessionRow
+                      identityFor={model.identityFor}
+                      item={entry.independentParentItem}
+                      locale={locale}
+                      t={t}
+                      onPress={(target) => void handleSelectItem(target)}
+                      onLongPress={handleLongPressItem}
+                    />
+                  ) : null}
+                  {entry.children.map((child) => (
+                    <SessionRow
+                      identityFor={model.identityFor}
+                      key={child.id}
+                      item={child}
+                      locale={locale}
+                      t={t}
+                      onPress={(target) => void handleSelectItem(target)}
+                      onLongPress={handleLongPressItem}
+                    />
+                  ))}
+                </View>
+              ),
+            )}
+            {section.key === "read" && recentSections.hiddenReadCount > 0 ? (
+              <BucketFooterActions
+                canExpandMoreInPlace={recentSections.canExpandMoreInPlace}
+                hiddenCount={recentSections.hiddenReadCount}
+                showViewAll={
+                  !recentSections.canExpandMoreInPlace ||
+                  recentSections.totalReadCount > SESSION_CENTER_RECENT_READ_MAX_LIMIT
+                }
+                viewAllLabel={t(
+                  `View all ${recentSections.totalReadCount}`,
+                  `查看全部 ${recentSections.totalReadCount} 条`,
+                )}
+                onExpandMore={() => updateFilter({ expandedRead: true })}
+                onViewAll={() => openAllSessionsTab()}
+                t={t}
+              />
+            ) : null}
+          </View>
+        );
+      })}
+      {recentFilteredItems.length === 0 ? (
+        <View className="items-center py-12">
+          <Text textRole="footnote" className="text-foreground-muted">
+            {recentHasStatusFilter
+              ? t("No matching sessions.", "没有符合当前筛选条件的会话。")
+              : t("No active sessions right now.", "当前暂无活跃会话。")}
+          </Text>
+        </View>
+      ) : null}
+    </ScrollView>
+  );
+  const renderProjectPage = () => (
+    <ScrollView
+      ref={projectScrollRef}
+      nestedScrollEnabled
+      style={{ flex: 1 }}
+      className="flex-1"
+      contentContainerStyle={pageScrollContentStyle}
+      refreshControl={
+        <RefreshControl refreshing={manualRefreshing} onRefresh={handleManualRefresh} />
+      }
+      onScroll={(event) => {
+        const y = event.nativeEvent.contentOffset.y;
+        if (phone ? activePhoneTab === "project" : activeGroupingMode === "project") {
+          setPersistedMobileSessionCenterScrollOffset(y);
+        }
+      }}
+      scrollEventThrottle={120}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
+    >
+      {renderFilters("project")}
+      {offlineBanner}
+      <View className="gap-1">
+        {projectGrouping.projectBuckets.map((bucket) =>
+          renderProjectRow(bucket.project, bucket.items, {
+            isDuplicateTitle: bucket.isDuplicateTitle,
+            hasActiveFilter: projectHasActiveFilter,
+          }),
+        )}
+        {projectGrouping.crossProjectItems.length > 0
+          ? (() => {
+              const capped = capSessionCenterBucketItems(projectGrouping.crossProjectItems, {
+                expanded: expandedBucketKeys.has("proj-cross"),
+              });
+              return (
+                <View className="gap-1 pt-1">
+                  <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
+                    {t("Cross-project", "跨项目")} · {projectGrouping.crossProjectItems.length}
+                  </Text>
+                  {capped.visibleItems.map((item) => (
+                    <SessionRow
+                      identityFor={model.identityFor}
+                      key={item.id}
+                      item={item}
+                      locale={locale}
+                      t={t}
+                      onPress={(target) => void handleSelectItem(target)}
+                      onLongPress={handleLongPressItem}
+                    />
+                  ))}
+                  <BucketFooterActions
+                    canExpandMoreInPlace={capped.canExpandMoreInPlace}
+                    hiddenCount={capped.hiddenCount}
+                    showViewAll={
+                      capped.cappedCount > 0 ||
+                      (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
+                    }
+                    viewAllLabel={t(
+                      `View all ${capped.totalCount}`,
+                      `查看全部 ${capped.totalCount} 条`,
+                    )}
+                    onExpandMore={() => toggleBucketExpanded("proj-cross")}
+                    onViewAll={() => openAllSessionsTab({ projectScope: "cross" })}
+                    t={t}
+                  />
+                </View>
+              );
+            })()
+          : null}
+        {projectGrouping.noProjectItems.length > 0
+          ? (() => {
+              const capped = capSessionCenterBucketItems(projectGrouping.noProjectItems, {
+                expanded: expandedBucketKeys.has("proj-none"),
+              });
+              return (
+                <View className="gap-1 pt-1">
+                  <Text textRole="caption" className="px-1 font-t3-semibold text-foreground-muted">
+                    {t("Sessions without project", "无项目会话")} ·{" "}
+                    {projectGrouping.noProjectItems.length}
+                  </Text>
+                  {capped.visibleItems.map((item) => (
+                    <SessionRow
+                      identityFor={model.identityFor}
+                      key={item.id}
+                      item={item}
+                      locale={locale}
+                      t={t}
+                      onPress={(target) => void handleSelectItem(target)}
+                      onLongPress={handleLongPressItem}
+                    />
+                  ))}
+                  <BucketFooterActions
+                    canExpandMoreInPlace={capped.canExpandMoreInPlace}
+                    hiddenCount={capped.hiddenCount}
+                    showViewAll={
+                      capped.cappedCount > 0 ||
+                      (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
+                    }
+                    viewAllLabel={t(
+                      `View all ${capped.totalCount}`,
+                      `查看全部 ${capped.totalCount} 条`,
+                    )}
+                    onExpandMore={() => toggleBucketExpanded("proj-none")}
+                    onViewAll={() => openAllSessionsTab({ projectScope: "none" })}
+                    t={t}
+                  />
+                </View>
+              );
+            })()
+          : null}
+        {projectGrouping.emptyProjects.length > 0 ? (
+          <View className="gap-1 pt-1">
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => updateFilter({ showEmptyProjects: !filterState.showEmptyProjects })}
+              style={{ minHeight: MIN_TOUCH }}
+              className="flex-row items-center gap-2 rounded-xl border border-dashed border-border-subtle px-3"
+            >
+              <SymbolView
+                name={filterState.showEmptyProjects ? "chevron.down" : "chevron.right"}
+                size={12}
+                tintColorClassName="accent-icon-muted"
+              />
+              <Text textRole="caption" className="text-foreground-muted">
+                {t(
+                  `Projects without sessions (${projectGrouping.emptyProjects.length})`,
+                  `暂无会话的项目（${projectGrouping.emptyProjects.length}）`,
+                )}
+              </Text>
+            </Pressable>
+            {filterState.showEmptyProjects
+              ? projectGrouping.emptyProjects.map((proj) =>
+                  renderProjectRow(proj, [], {
+                    isDuplicateTitle: projectGrouping.duplicateTitleKeys.has(proj.projectKey),
+                    hasActiveFilter: projectHasActiveFilter,
+                  }),
+                )
+              : null}
+          </View>
+        ) : null}
+        {projectGrouping.unlinkedBotItems.length > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => openAllSessionsTab({ owner: "bot", projectScope: "none" })}
+            style={{ minHeight: MIN_TOUCH }}
+            className="mt-1 flex-row items-center gap-2 rounded-lg bg-card px-2 py-1.5 active:bg-subtle"
+          >
+            <View className="size-8 items-center justify-center rounded-lg bg-subtle">
+              <SymbolView name="robot" size={15} tintColorClassName="accent-icon" />
+            </View>
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className="font-t3-semibold text-foreground"
+              >
+                {t(
+                  `Bot sessions without project (${projectGrouping.unlinkedBotItems.length})`,
+                  `未关联项目的 Bot 会话（${projectGrouping.unlinkedBotItems.length}）`,
+                )}
+              </Text>
+              <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                {t("View in All Sessions", "前往「所有会话」查看")}
+              </Text>
+            </View>
+            <View className="flex-row items-center gap-0.5">
+              <Text textRole="caption" className="font-t3-medium text-primary-text">
+                {t("View all", "查看全部")}
+              </Text>
+              <SymbolView name="chevron.right" size={12} tintColorClassName="accent-primary-text" />
+            </View>
+          </Pressable>
+        ) : null}
+        {projectGrouping.projectBuckets.length === 0 &&
+        projectGrouping.crossProjectItems.length === 0 &&
+        projectGrouping.noProjectItems.length === 0 &&
+        projectGrouping.emptyProjects.length === 0 &&
+        projectGrouping.unlinkedBotItems.length === 0 ? (
+          <View className="items-center py-12">
+            <Text textRole="footnote" className="text-foreground-muted">
+              {projectHasActiveFilter
+                ? t("No matching project sessions.", "没有符合当前筛选条件的项目会话。")
+                : t("No project sessions yet.", "当前暂无项目会话。")}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </ScrollView>
+  );
   const mainBody = (
     <View
       onTouchStart={() => {
@@ -2726,14 +3094,7 @@ export function SessionCenterScreen(props: {
           </View>
         ) : null}
         {topTabsHeader}
-        {phone && !filterState.historyMode && bots ? (
-          <BotsTabScreen
-            compact
-            active={isActiveScreen}
-            currentThread={current}
-            onSelectThread={enterThread}
-          />
-        ) : filterState.historyMode ? (
+        {filterState.historyMode ? (
           <ScrollView
             ref={historyScrollRef}
             style={{ flex: 1 }}
@@ -2867,9 +3228,36 @@ export function SessionCenterScreen(props: {
               </View>
             )}
           </ScrollView>
+        ) : phone && viewingPhoneTasks ? (
+          <SchedulesTabScreen
+            active={isActiveScreen}
+            embeddedSearchQuery={activeGroupingMode === "tasks" ? filterState.searchQuery : ""}
+            embeddedScrollToTopRef={tasksScrollToTopRef}
+          />
+        ) : phone ? (
+          <PhoneSidebarTabDeck
+            activeTab={activePhoneTab}
+            reduceMotion={reduceMotion}
+            renderPage={(tab, tabActive) => {
+              if (tab === "bots") {
+                return (
+                  <BotsTabScreen
+                    compact
+                    active={isActiveScreen && tabActive}
+                    currentThread={current}
+                    onSelectThread={enterThread}
+                  />
+                );
+              }
+              if (tab === "recent") {
+                return renderRecentPage();
+              }
+              return renderProjectPage();
+            }}
+          />
         ) : (
           <SessionCenterSwipePager
-            compact={phone}
+            compact={false}
             tabs={swipeTabs}
             activeGroup={activeGroupingMode}
             showTabBar={!searching}
@@ -2879,421 +3267,11 @@ export function SessionCenterScreen(props: {
             onReselectActiveGroup={handleReselectActiveGroup}
             renderPage={(group) => {
               if (group === "recent") {
-                return (
-                  <ScrollView
-                    ref={recentScrollRef}
-                    nestedScrollEnabled
-                    style={{ flex: 1 }}
-                    className="flex-1"
-                    contentContainerStyle={pageScrollContentStyle}
-                    refreshControl={
-                      <RefreshControl
-                        refreshing={manualRefreshing}
-                        onRefresh={handleManualRefresh}
-                      />
-                    }
-                    onScroll={(event) => {
-                      const y = event.nativeEvent.contentOffset.y;
-                      if (activeGroupingMode === "recent") {
-                        setPersistedMobileSessionCenterScrollOffset(y);
-                      }
-                    }}
-                    scrollEventThrottle={120}
-                    keyboardShouldPersistTaps="handled"
-                    keyboardDismissMode="on-drag"
-                  >
-                    {renderFilters("recent")}
-                    {offlineBanner}
-                    {(
-                      [
-                        {
-                          key: "attention",
-                          title: t("Needs action", "待我处理"),
-                          dotClassName: "bg-adaptive-amber-700-400",
-                          filterId: "attention" as const,
-                          items: recentSections.attention,
-                        },
-                        {
-                          key: "running",
-                          title: t("Running", "运行中"),
-                          dotClassName: "bg-adaptive-sky-600-400",
-                          filterId: "running" as const,
-                          items: recentSections.running,
-                        },
-                        {
-                          key: "unread",
-                          title: t("Unread", "未读"),
-                          dotClassName: "bg-adaptive-emerald-600-400",
-                          filterId: "unread" as const,
-                          items: recentSections.unread,
-                        },
-                        {
-                          key: "waiting",
-                          title: t("Queued", "排队中"),
-                          dotClassName: "bg-foreground-tertiary",
-                          filterId: null,
-                          items: recentSections.waiting,
-                        },
-                        {
-                          key: "read",
-                          title: t("Recently viewed", "最近看过"),
-                          dotClassName: "bg-foreground-tertiary",
-                          filterId: null,
-                          items: recentSections.recentRead,
-                        },
-                      ] as const
-                    ).map((section) => {
-                      if (section.items.length === 0) return null;
-                      const grouped = groupActiveTasksWithParents(
-                        section.items,
-                        model.parentTaskMetaById,
-                      );
-                      const isFilterable = section.filterId !== null;
-                      const isSelectedFilter =
-                        activeGroupingMode === "recent" &&
-                        section.filterId !== null &&
-                        filterState.statusFilter === section.filterId;
-                      const countLabel =
-                        section.key === "read" &&
-                        recentSections.totalReadCount > recentSections.recentRead.length
-                          ? `${recentSections.recentRead.length} / ${recentSections.totalReadCount}`
-                          : String(section.items.length);
-                      return (
-                        <View key={section.key} className="gap-1">
-                          <Pressable
-                            accessibilityRole={isFilterable ? "button" : undefined}
-                            disabled={!isFilterable}
-                            onPress={() => {
-                              if (!section.filterId) return;
-                              void Haptics.selectionAsync();
-                              setRetainedIds(new Set());
-                              updateFilter({
-                                statusFilter: isSelectedFilter ? "all" : section.filterId,
-                              });
-                            }}
-                            className="flex-row items-center gap-1.5 px-1 py-0.5 active:opacity-70"
-                          >
-                            <View className={cn("size-1.5 rounded-full", section.dotClassName)} />
-                            <Text
-                              textRole="caption"
-                              className={cn(
-                                "font-t3-semibold",
-                                isSelectedFilter ? "text-foreground" : "text-foreground-secondary",
-                              )}
-                            >
-                              {section.title}
-                            </Text>
-                            <Text
-                              textRole="micro"
-                              className="tabular-nums text-foreground-tertiary"
-                            >
-                              {countLabel}
-                            </Text>
-                          </Pressable>
-                          {grouped.map((entry) =>
-                            entry.kind === "item" ? (
-                              <SessionRow
-                                identityFor={model.identityFor}
-                                key={entry.item.id}
-                                item={entry.item}
-                                locale={locale}
-                                t={t}
-                                onPress={(target) => void handleSelectItem(target)}
-                                onLongPress={handleLongPressItem}
-                              />
-                            ) : (
-                              <View
-                                key={entry.parentTaskId}
-                                className="gap-1 rounded-lg bg-subtle/40 p-1.5"
-                              >
-                                <Text
-                                  textRole="micro"
-                                  className="font-t3-semibold text-foreground-muted"
-                                >
-                                  {entry.title}
-                                </Text>
-                                {entry.independentParentItem ? (
-                                  <SessionRow
-                                    identityFor={model.identityFor}
-                                    item={entry.independentParentItem}
-                                    locale={locale}
-                                    t={t}
-                                    onPress={(target) => void handleSelectItem(target)}
-                                    onLongPress={handleLongPressItem}
-                                  />
-                                ) : null}
-                                {entry.children.map((child) => (
-                                  <SessionRow
-                                    identityFor={model.identityFor}
-                                    key={child.id}
-                                    item={child}
-                                    locale={locale}
-                                    t={t}
-                                    onPress={(target) => void handleSelectItem(target)}
-                                    onLongPress={handleLongPressItem}
-                                  />
-                                ))}
-                              </View>
-                            ),
-                          )}
-                          {section.key === "read" && recentSections.hiddenReadCount > 0 ? (
-                            <BucketFooterActions
-                              canExpandMoreInPlace={recentSections.canExpandMoreInPlace}
-                              hiddenCount={recentSections.hiddenReadCount}
-                              showViewAll={
-                                !recentSections.canExpandMoreInPlace ||
-                                recentSections.totalReadCount > SESSION_CENTER_RECENT_READ_MAX_LIMIT
-                              }
-                              viewAllLabel={t(
-                                `View all ${recentSections.totalReadCount}`,
-                                `查看全部 ${recentSections.totalReadCount} 条`,
-                              )}
-                              onExpandMore={() => updateFilter({ expandedRead: true })}
-                              onViewAll={() => openAllSessionsTab()}
-                              t={t}
-                            />
-                          ) : null}
-                        </View>
-                      );
-                    })}
-                    {recentFilteredItems.length === 0 ? (
-                      <View className="items-center py-12">
-                        <Text textRole="footnote" className="text-foreground-muted">
-                          {recentHasStatusFilter
-                            ? t("No matching sessions.", "没有符合当前筛选条件的会话。")
-                            : t("No active sessions right now.", "当前暂无活跃会话。")}
-                        </Text>
-                      </View>
-                    ) : null}
-                  </ScrollView>
-                );
+                return renderRecentPage();
               }
-
               if (group === "project") {
-                return (
-                  <ScrollView
-                    ref={projectScrollRef}
-                    nestedScrollEnabled
-                    style={{ flex: 1 }}
-                    className="flex-1"
-                    contentContainerStyle={pageScrollContentStyle}
-                    refreshControl={
-                      <RefreshControl
-                        refreshing={manualRefreshing}
-                        onRefresh={handleManualRefresh}
-                      />
-                    }
-                    onScroll={(event) => {
-                      const y = event.nativeEvent.contentOffset.y;
-                      if (activeGroupingMode === "project") {
-                        setPersistedMobileSessionCenterScrollOffset(y);
-                      }
-                    }}
-                    scrollEventThrottle={120}
-                    keyboardShouldPersistTaps="handled"
-                    keyboardDismissMode="on-drag"
-                  >
-                    {renderFilters("project")}
-                    {offlineBanner}
-                    <View className="gap-1">
-                      {projectGrouping.projectBuckets.map((bucket) =>
-                        renderProjectRow(bucket.project, bucket.items, {
-                          isDuplicateTitle: bucket.isDuplicateTitle,
-                          hasActiveFilter: projectHasActiveFilter,
-                        }),
-                      )}
-                      {projectGrouping.crossProjectItems.length > 0
-                        ? (() => {
-                            const capped = capSessionCenterBucketItems(
-                              projectGrouping.crossProjectItems,
-                              {
-                                expanded: expandedBucketKeys.has("proj-cross"),
-                              },
-                            );
-                            return (
-                              <View className="gap-1 pt-1">
-                                <Text
-                                  textRole="caption"
-                                  className="px-1 font-t3-semibold text-foreground-muted"
-                                >
-                                  {t("Cross-project", "跨项目")} ·{" "}
-                                  {projectGrouping.crossProjectItems.length}
-                                </Text>
-                                {capped.visibleItems.map((item) => (
-                                  <SessionRow
-                                    identityFor={model.identityFor}
-                                    key={item.id}
-                                    item={item}
-                                    locale={locale}
-                                    t={t}
-                                    onPress={(target) => void handleSelectItem(target)}
-                                    onLongPress={handleLongPressItem}
-                                  />
-                                ))}
-                                <BucketFooterActions
-                                  canExpandMoreInPlace={capped.canExpandMoreInPlace}
-                                  hiddenCount={capped.hiddenCount}
-                                  showViewAll={
-                                    capped.cappedCount > 0 ||
-                                    (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
-                                  }
-                                  viewAllLabel={t(
-                                    `View all ${capped.totalCount}`,
-                                    `查看全部 ${capped.totalCount} 条`,
-                                  )}
-                                  onExpandMore={() => toggleBucketExpanded("proj-cross")}
-                                  onViewAll={() => openAllSessionsTab({ projectScope: "cross" })}
-                                  t={t}
-                                />
-                              </View>
-                            );
-                          })()
-                        : null}
-                      {projectGrouping.noProjectItems.length > 0
-                        ? (() => {
-                            const capped = capSessionCenterBucketItems(
-                              projectGrouping.noProjectItems,
-                              {
-                                expanded: expandedBucketKeys.has("proj-none"),
-                              },
-                            );
-                            return (
-                              <View className="gap-1 pt-1">
-                                <Text
-                                  textRole="caption"
-                                  className="px-1 font-t3-semibold text-foreground-muted"
-                                >
-                                  {t("Sessions without project", "无项目会话")} ·{" "}
-                                  {projectGrouping.noProjectItems.length}
-                                </Text>
-                                {capped.visibleItems.map((item) => (
-                                  <SessionRow
-                                    identityFor={model.identityFor}
-                                    key={item.id}
-                                    item={item}
-                                    locale={locale}
-                                    t={t}
-                                    onPress={(target) => void handleSelectItem(target)}
-                                    onLongPress={handleLongPressItem}
-                                  />
-                                ))}
-                                <BucketFooterActions
-                                  canExpandMoreInPlace={capped.canExpandMoreInPlace}
-                                  hiddenCount={capped.hiddenCount}
-                                  showViewAll={
-                                    capped.cappedCount > 0 ||
-                                    (!capped.canExpandMoreInPlace && capped.hiddenCount > 0)
-                                  }
-                                  viewAllLabel={t(
-                                    `View all ${capped.totalCount}`,
-                                    `查看全部 ${capped.totalCount} 条`,
-                                  )}
-                                  onExpandMore={() => toggleBucketExpanded("proj-none")}
-                                  onViewAll={() => openAllSessionsTab({ projectScope: "none" })}
-                                  t={t}
-                                />
-                              </View>
-                            );
-                          })()
-                        : null}
-                      {projectGrouping.emptyProjects.length > 0 ? (
-                        <View className="gap-1 pt-1">
-                          <Pressable
-                            accessibilityRole="button"
-                            onPress={() =>
-                              updateFilter({ showEmptyProjects: !filterState.showEmptyProjects })
-                            }
-                            style={{ minHeight: MIN_TOUCH }}
-                            className="flex-row items-center gap-2 rounded-xl border border-dashed border-border-subtle px-3"
-                          >
-                            <SymbolView
-                              name={
-                                filterState.showEmptyProjects ? "chevron.down" : "chevron.right"
-                              }
-                              size={12}
-                              tintColorClassName="accent-icon-muted"
-                            />
-                            <Text textRole="caption" className="text-foreground-muted">
-                              {t(
-                                `Projects without sessions (${projectGrouping.emptyProjects.length})`,
-                                `暂无会话的项目（${projectGrouping.emptyProjects.length}）`,
-                              )}
-                            </Text>
-                          </Pressable>
-                          {filterState.showEmptyProjects
-                            ? projectGrouping.emptyProjects.map((proj) =>
-                                renderProjectRow(proj, [], {
-                                  isDuplicateTitle: projectGrouping.duplicateTitleKeys.has(
-                                    proj.projectKey,
-                                  ),
-                                  hasActiveFilter: projectHasActiveFilter,
-                                }),
-                              )
-                            : null}
-                        </View>
-                      ) : null}
-                      {projectGrouping.unlinkedBotItems.length > 0 ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() => openAllSessionsTab({ owner: "bot", projectScope: "none" })}
-                          style={{ minHeight: MIN_TOUCH }}
-                          className="mt-1 flex-row items-center gap-2 rounded-lg bg-card px-2 py-1.5 active:bg-subtle"
-                        >
-                          <View className="size-8 items-center justify-center rounded-lg bg-subtle">
-                            <SymbolView name="robot" size={15} tintColorClassName="accent-icon" />
-                          </View>
-                          <View className="min-w-0 flex-1 gap-0.5">
-                            <Text
-                              textRole="footnote"
-                              numberOfLines={1}
-                              className="font-t3-semibold text-foreground"
-                            >
-                              {t(
-                                `Bot sessions without project (${projectGrouping.unlinkedBotItems.length})`,
-                                `未关联项目的 Bot 会话（${projectGrouping.unlinkedBotItems.length}）`,
-                              )}
-                            </Text>
-                            <Text
-                              textRole="micro"
-                              numberOfLines={1}
-                              className="text-foreground-muted"
-                            >
-                              {t("View in All Sessions", "前往「所有会话」查看")}
-                            </Text>
-                          </View>
-                          <View className="flex-row items-center gap-0.5">
-                            <Text textRole="caption" className="font-t3-medium text-primary-text">
-                              {t("View all", "查看全部")}
-                            </Text>
-                            <SymbolView
-                              name="chevron.right"
-                              size={12}
-                              tintColorClassName="accent-primary-text"
-                            />
-                          </View>
-                        </Pressable>
-                      ) : null}
-                      {projectGrouping.projectBuckets.length === 0 &&
-                      projectGrouping.crossProjectItems.length === 0 &&
-                      projectGrouping.noProjectItems.length === 0 &&
-                      projectGrouping.emptyProjects.length === 0 &&
-                      projectGrouping.unlinkedBotItems.length === 0 ? (
-                        <View className="items-center py-12">
-                          <Text textRole="footnote" className="text-foreground-muted">
-                            {projectHasActiveFilter
-                              ? t(
-                                  "No matching project sessions.",
-                                  "没有符合当前筛选条件的项目会话。",
-                                )
-                              : t("No project sessions yet.", "当前暂无项目会话。")}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                  </ScrollView>
-                );
+                return renderProjectPage();
               }
-
               return (
                 <SchedulesTabScreen
                   active={isActiveScreen}
@@ -3324,15 +3302,32 @@ export function SessionCenterScreen(props: {
                 </Text>
               </Pressable>
             ) : (
-              <View className="flex-1 flex-row">
-                {(["recent", "bots", "project"] as const).map((id) => {
-                  const selected = bots ? id === "bots" : id === activeGroupingMode;
+              <View
+                className="relative flex-1 flex-row"
+                onLayout={(event) => {
+                  const nextWidth = Math.round(event.nativeEvent.layout.width);
+                  if (nextWidth > 0 && nextWidth !== phoneTabBarWidth) {
+                    setPhoneTabBarWidth(nextWidth);
+                  }
+                }}
+              >
+                <PhoneSidebarSlidingIndicator
+                  activeTab={activePhoneTab}
+                  tabBarWidth={phoneTabBarWidth}
+                  reduceMotion={reduceMotion}
+                />
+                {PHONE_SIDEBAR_TABS.map((id) => {
+                  const selected = activePhoneTab === id;
                   const handlePress = () => {
                     if (id === "bots") {
-                      setBots(true);
+                      if (!selected) {
+                        void Haptics.selectionAsync().catch(() => {});
+                        setBots(true);
+                      }
                     } else if (selected) {
                       handleReselectActiveGroup();
                     } else {
+                      void Haptics.selectionAsync().catch(() => {});
                       handleSelectGroupingMode(id);
                     }
                   };
@@ -3341,6 +3336,7 @@ export function SessionCenterScreen(props: {
                       <PhoneRecentTabButton
                         key={id}
                         selected={selected}
+                        showFallbackIndicator={phoneTabBarWidth === 0}
                         label={labels.recent}
                         badge={
                           recentBadge
@@ -3368,7 +3364,9 @@ export function SessionCenterScreen(props: {
                       onPress={handlePress}
                       className={cn(
                         "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
-                        selected ? "border-primary" : "border-transparent",
+                        selected && phoneTabBarWidth === 0
+                          ? "border-primary"
+                          : "border-transparent",
                       )}
                     >
                       <Text
@@ -3647,6 +3645,7 @@ export function SessionCenterScreen(props: {
 
 function PhoneRecentTabButton({
   selected,
+  showFallbackIndicator,
   label,
   badge,
   canClearUnread,
@@ -3655,6 +3654,7 @@ function PhoneRecentTabButton({
   onClearUnread,
 }: {
   readonly selected: boolean;
+  readonly showFallbackIndicator: boolean;
   readonly label: string;
   readonly badge: { readonly text: string; readonly color: string } | null;
   readonly canClearUnread: boolean;
@@ -3773,7 +3773,7 @@ function PhoneRecentTabButton({
         onPress={onPress}
         className={cn(
           "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
-          selected ? "border-primary" : "border-transparent",
+          selected && showFallbackIndicator ? "border-primary" : "border-transparent",
         )}
       >
         <Text

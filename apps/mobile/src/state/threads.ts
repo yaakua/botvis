@@ -86,7 +86,25 @@ const WARM_RECENT_THREADS_LIMIT = 6;
 
 const warmRecentThreads = new Map<string, () => void>();
 
-function retainWarmEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId): void {
+/**
+ * Releases all warm background thread mounts. The currently visible ThreadRouteScreen
+ * holds its own React subscription and remains live, while backgrounded threads hand
+ * their snapshots off to `idleResumeCaches` so returning to the foreground does not
+ * burst-resubscribe up to 6 WebSocket thread streams simultaneously.
+ */
+export function releaseWarmEnvironmentThreads(): void {
+  if (warmRecentThreads.size === 0) return;
+  const releases = [...warmRecentThreads.values()];
+  warmRecentThreads.clear();
+  for (const release of releases) {
+    release();
+  }
+}
+
+export function retainWarmEnvironmentThread(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): void {
   const key = scopedThreadKey(environmentId, threadId);
   const existing = warmRecentThreads.get(key);
   if (existing !== undefined) {

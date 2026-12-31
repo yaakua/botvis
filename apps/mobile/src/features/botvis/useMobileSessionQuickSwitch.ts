@@ -12,10 +12,11 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useProjects } from "../../state/entities";
+import { useExternalStoreWhileVisible } from "../../lib/useExternalStoreWhileVisible";
+import { environmentProjects } from "../../state/projects";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import {
@@ -129,21 +130,22 @@ export function useMobileSessionQuickSwitch(input: {
 }): MobileQuickSwitchModel {
   const enabled = input.enabled !== false && input.environmentId !== null;
   const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, enabled);
-  const projects = useProjects();
-  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
-  const unifiedSync = useBotvisUnifiedSessionsSyncState();
-  const skippedThreadActivityByKey = useSyncExternalStore(
+  const projects = useAtomValueWhileVisible(environmentProjects.projectsAtom, enabled);
+  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt(enabled);
+  const unifiedSync = useBotvisUnifiedSessionsSyncState({ active: enabled });
+  const skippedThreadActivityByKey = useExternalStoreWhileVisible(
     subscribeQuickSwitchSkips,
     getSkippedQuickSwitchActivityByKey,
-    getSkippedQuickSwitchActivityByKey,
+    enabled,
   );
   const snapshot = useBotvisWorkspaceSnapshotView(enabled ? input.environmentId : null, {
+    active: enabled,
     deferInitialFetch: true,
   });
-  const minuteKey = useSyncExternalStore(
+  const minuteKey = useExternalStoreWhileVisible(
     minuteTick.subscribe,
     minuteTick.getSnapshot,
-    minuteTick.getSnapshot,
+    enabled,
   );
   const nowMs = Date.parse(`${minuteKey}Z`);
 

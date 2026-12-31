@@ -54,7 +54,11 @@ import { I18nProvider } from "./i18n/I18nProvider";
 import { DEFAULT_LOCALE } from "./i18n/locales";
 import { appAtomRegistry } from "./state/atom-registry";
 import { subscribeComposerDraftModelReconciliation } from "./state/use-composer-drafts";
-import { environmentThreadShells, threadEnvironment } from "./state/threads";
+import {
+  environmentThreadShells,
+  releaseWarmEnvironmentThreads,
+  threadEnvironment,
+} from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { AnimatedLaunchSplash } from "./components/AnimatedLaunchSplash";
@@ -79,6 +83,7 @@ import {
   type FoundationHotModule,
 } from "./lib/foundation-fast-refresh";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
+import { subscribeAppBackground } from "./lib/appState";
 import { installUiRuntimeMemoryWarningGc } from "./lib/useUiRuntimeMemoryWarningGc";
 import { SubscriptionUsageCoordinator } from "./widgets/SubscriptionUsageCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectDeviceApprovalCoordinator";
@@ -216,6 +221,7 @@ const deferNetworkServicesForCnConsent = isChinaAndroidBuild();
 
 const appServiceDisposers = [
   installUiRuntimeMemoryWarningGc(),
+  subscribeAppBackground(releaseWarmEnvironmentThreads),
   subscribeComposerDraftModelReconciliation({
     registry: appAtomRegistry,
     threadShellAtom: environmentThreadShells.threadShellAtom,

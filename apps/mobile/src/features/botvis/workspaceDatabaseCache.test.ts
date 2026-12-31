@@ -79,7 +79,7 @@ describe("workspaceDatabaseCache", () => {
     savePersistedBotvisProjects(envId, projects);
     savePersistedBotManagedProjects(envId, "site-ops", projects);
 
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(700);
 
     const loadedCore = await loadPersistedBotvisWorkspaceCore(envId);
     expect(loadedCore?.bots).toHaveLength(1);
@@ -112,5 +112,30 @@ describe("workspaceDatabaseCache", () => {
     expect(onClear).toHaveBeenCalledWith(envId);
     expect(store.size).toBe(0);
     unsubscribe();
+  });
+
+  it("defers JSON serialization until the debounce window elapses and coalesces rapid writes", async () => {
+    vi.useFakeTimers();
+    const { service, store } = makeMemoryDb();
+    attachBotvisWorkspaceDatabase(service);
+    const envId = "env-defer" as EnvironmentId;
+    const stringifySpy = vi.spyOn(JSON, "stringify");
+
+    savePersistedBotvisProjects(envId, [
+      { id: "p1", name: "first" },
+    ] as unknown as ProjectInstance[]);
+    savePersistedBotvisProjects(envId, [
+      { id: "p1", name: "second" },
+    ] as unknown as ProjectInstance[]);
+
+    // Neither call should synchronously serialize on the hot arrival frame.
+    expect(stringifySpy).not.toHaveBeenCalled();
+    expect(store.size).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(700);
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    const loaded = await loadPersistedBotvisProjects(envId);
+    expect(loaded?.projects[0]?.name).toBe("second");
+    stringifySpy.mockRestore();
   });
 });

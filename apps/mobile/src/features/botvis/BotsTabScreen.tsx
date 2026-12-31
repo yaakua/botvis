@@ -1290,15 +1290,16 @@ export function BotsTabScreen(
   });
   const isActive = props.active !== false;
   const selectDetail = useSelectWorkspaceDetail();
-  const primaryEnv = usePrimaryBotvisEnvironment();
+  const primaryEnv = usePrimaryBotvisEnvironment({ active: isActive });
   const snapshot = useBotvisWorkspaceSnapshotView(primaryEnv.environmentId, {
+    active: isActive,
     subscribe: !props.compact,
     deferInitialFetch: !isActive,
   });
-  const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId);
-  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
-  const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId);
-  const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId);
+  const localReadState = useBotvisMobileLocalReadState(primaryEnv.environmentId, isActive);
+  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt(isActive);
+  const sidebarPreferences = useBotvisMobileSidebarPreferences(primaryEnv.environmentId, isActive);
+  const syncedAppearance = useBotvisMobileAppearance(primaryEnv.environmentId, isActive);
   const homeVisible = useHomeRouteVisible();
   const threadShells = useAtomValueWhileVisible(
     environmentThreadShells.threadShellsAtom,

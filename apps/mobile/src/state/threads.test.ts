@@ -12,7 +12,12 @@ import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { threadOutboxManager } from "./thread-outbox";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
-import { cancelOpeningEnvironmentThread, startOpeningEnvironmentThread } from "./threads";
+import {
+  cancelOpeningEnvironmentThread,
+  releaseWarmEnvironmentThreads,
+  retainWarmEnvironmentThread,
+  startOpeningEnvironmentThread,
+} from "./threads";
 
 const loads = vi.hoisted(() => [] as string[]);
 const unloads = vi.hoisted(() => [] as string[]);
@@ -122,6 +127,17 @@ describe("startOpeningEnvironmentThread", () => {
     expect(unloads).toEqual([threadKey]);
 
     cancelOpeningEnvironmentThread({ environmentId, threadId: otherThreadId });
+    vi.advanceTimersByTime(0);
+    expect(unloads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
+  });
+
+  it("releases warm recent thread holds so backgrounded threads do not burst-resubscribe on resume", () => {
+    const otherThreadId = ThreadId.make("thread-2");
+    retainWarmEnvironmentThread(environmentId, threadId);
+    retainWarmEnvironmentThread(environmentId, otherThreadId);
+    expect(loads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
+
+    releaseWarmEnvironmentThreads();
     vi.advanceTimersByTime(0);
     expect(unloads).toEqual([threadKey, `${environmentId}:${otherThreadId}`]);
   });

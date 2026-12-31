@@ -22,14 +22,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { m } from "../../i18n/messages";
 import { isAppActive, subscribeAppActive } from "../../lib/appState";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { useExternalStoreWhileVisible } from "../../lib/useExternalStoreWhileVisible";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentProjects } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { environmentThreadShells, startOpeningEnvironmentThread } from "../../state/threads";
 import { setComposerDraftText } from "../../state/use-composer-drafts";
-import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "../../state/workspace";
+import { workspaceConnections } from "../../state/workspace";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { botvisMobileApi } from "./api";
+import { isJsonValueEqual } from "./snapshotEquality.logic";
 import { mergeBotvisConversations } from "./botConversations.logic";
 import {
   DEMO_BOTVIS_ENVIRONMENT_ID,
@@ -106,12 +109,9 @@ function subscribeBotvisMobileRefresh(listener: () => void): () => void {
   };
 }
 
-export function useBotvisRefreshVersion(): number {
-  return useSyncExternalStore(
-    subscribeBotvisMobileRefresh,
-    () => refreshVersion,
-    () => refreshVersion,
-  );
+export function useBotvisRefreshVersion(active = true): number {
+  const getSnapshot = useCallback(() => refreshVersion, []);
+  return useExternalStoreWhileVisible(subscribeBotvisMobileRefresh, getSnapshot, active);
 }
 
 let createBotSheetRequestVersion = 0;
@@ -257,11 +257,11 @@ export function getAllMobileThreadLastVisitedAt(): Readonly<Record<string, strin
   return allThreadVisitsSnapshot;
 }
 
-export function useAllMobileThreadLastVisitedAt(): Readonly<Record<string, string>> {
-  return useSyncExternalStore(
+export function useAllMobileThreadLastVisitedAt(active = true): Readonly<Record<string, string>> {
+  return useExternalStoreWhileVisible(
     subscribeLocalReadState,
     getAllMobileThreadLastVisitedAt,
-    getAllMobileThreadLastVisitedAt,
+    active,
   );
 }
 
@@ -317,12 +317,13 @@ export function getMobileScheduleRunReadState(
 
 export function useMobileScheduleRunReadState(
   environmentId: EnvironmentId | null,
+  active = true,
 ): Readonly<Record<string, TaskRunLocalReadOverride>> {
   const getSnapshot = useCallback(
     () => getMobileScheduleRunReadState(environmentId),
     [environmentId],
   );
-  return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
+  return useExternalStoreWhileVisible(subscribeLocalReadState, getSnapshot, active);
 }
 
 export function markMobileScheduleRunRead(
@@ -426,6 +427,7 @@ export function markBotvisMobileBotUnreadOptimistic(
 
 export function useBotvisMobileLocalReadState(
   environmentId: EnvironmentId | null,
+  active = true,
 ): Readonly<Record<string, BotLocalReadOverride>> {
   const getSnapshot = useCallback(
     () =>
@@ -434,7 +436,7 @@ export function useBotvisMobileLocalReadState(
         : EMPTY_LOCAL_READ_STATE,
     [environmentId],
   );
-  return useSyncExternalStore(subscribeLocalReadState, getSnapshot, getSnapshot);
+  return useExternalStoreWhileVisible(subscribeLocalReadState, getSnapshot, active);
 }
 
 const sidebarPreferencesByEnv = new Map<EnvironmentId, BotSidebarPreferences>();
@@ -470,9 +472,9 @@ function applyServerSidebarPreferences(
   if (
     existing &&
     existing.updatedAt === normalized.updatedAt &&
-    JSON.stringify(existing.pinnedBotIds) === JSON.stringify(normalized.pinnedBotIds) &&
-    JSON.stringify(existing.layout) === JSON.stringify(normalized.layout) &&
-    JSON.stringify(existing.appearance ?? null) === JSON.stringify(normalized.appearance ?? null)
+    isJsonValueEqual(existing.pinnedBotIds, normalized.pinnedBotIds) &&
+    isJsonValueEqual(existing.layout, normalized.layout) &&
+    isJsonValueEqual(existing.appearance ?? null, normalized.appearance ?? null)
   ) {
     return;
   }
@@ -523,6 +525,7 @@ export function updateBotvisMobileSidebarPreferences(
 
 export function useBotvisMobileSidebarPreferences(
   environmentId: EnvironmentId | null,
+  active = true,
 ): BotSidebarPreferences {
   const getSnapshot = useCallback(
     () =>
@@ -531,15 +534,16 @@ export function useBotvisMobileSidebarPreferences(
         : DEFAULT_BOT_SIDEBAR_PREFERENCES,
     [environmentId],
   );
-  return useSyncExternalStore(subscribeSidebarPreferences, getSnapshot, getSnapshot);
+  return useExternalStoreWhileVisible(subscribeSidebarPreferences, getSnapshot, active);
 }
 
 export function useBotvisMobileAppearance(
   environmentId?: EnvironmentId | null,
+  active = true,
 ): BotSidebarAppearancePreferences {
-  const primaryEnv = usePrimaryBotvisEnvironment();
+  const primaryEnv = usePrimaryBotvisEnvironment({ active });
   const targetEnvId = environmentId === undefined ? primaryEnv.environmentId : environmentId;
-  const prefs = useBotvisMobileSidebarPreferences(targetEnvId);
+  const prefs = useBotvisMobileSidebarPreferences(targetEnvId, active);
   return useMemo(
     () =>
       prefs.appearance
@@ -630,9 +634,12 @@ export interface PrimaryBotvisEnvironment {
   readonly environments: ReadonlyArray<BotvisEnvironmentOption>;
 }
 
-export function usePrimaryBotvisEnvironment(): PrimaryBotvisEnvironment {
-  const environments = useWorkspaceEnvironments();
-  const connectionState = useWorkspaceConnectionState();
+export function usePrimaryBotvisEnvironment(options?: {
+  readonly active?: boolean | undefined;
+}): PrimaryBotvisEnvironment {
+  const active = options?.active !== false;
+  const environments = useAtomValueWhileVisible(workspaceConnections.environmentsAtom, active);
+  const connectionState = useAtomValueWhileVisible(workspaceConnections.stateAtom, active);
   const preferredEnvironmentId = useSelectedBotvisEnvironmentId();
   const demoMode = useBotvisDemoMode();
 
@@ -919,17 +926,21 @@ export interface BotvisUnifiedSessionsSyncState {
   readonly primaryEnvironmentId: EnvironmentId | null;
 }
 
-export function useBotvisUnifiedSessionsSyncState(): BotvisUnifiedSessionsSyncState {
-  const { environmentId } = usePrimaryBotvisEnvironment();
+export function useBotvisUnifiedSessionsSyncState(options?: {
+  readonly active?: boolean | undefined;
+}): BotvisUnifiedSessionsSyncState {
+  const active = options?.active !== false;
+  const { environmentId } = usePrimaryBotvisEnvironment({ active });
   const {
     bots,
     conversations,
     silentConversationIds: rawSilentConversationIds,
     occurrences,
-  } = useCachedBotvisWorkspaceSnapshot(environmentId);
-  const localReadState = useBotvisMobileLocalReadState(environmentId);
+  } = useCachedBotvisWorkspaceSnapshot(environmentId, active);
+  const localReadState = useBotvisMobileLocalReadState(environmentId, active);
   const hostTasks = useEnvironmentQuery(
     environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
+    { active },
   ).data?.tasks;
 
   const silentConversationIds = useMemo(
@@ -981,6 +992,7 @@ export function useBotvisUnifiedSessionsSyncState(): BotvisUnifiedSessionsSyncSt
 
 function useCachedBotvisWorkspaceSnapshot(
   environmentId: EnvironmentId | null,
+  active = true,
 ): WorkspaceSnapshotData {
   const getSnapshot = useCallback(
     () =>
@@ -989,7 +1001,7 @@ function useCachedBotvisWorkspaceSnapshot(
         : EMPTY_SNAPSHOT_DATA,
     [environmentId],
   );
-  return useSyncExternalStore(subscribeWorkspaceSnapshotCache, getSnapshot, getSnapshot);
+  return useExternalStoreWhileVisible(subscribeWorkspaceSnapshotCache, getSnapshot, active);
 }
 
 async function syncMissingWorkspaceProjectsOnce(
@@ -1040,7 +1052,21 @@ const BOTVIS_SCHEDULES_REFRESH_MS = 120_000;
 const BOTVIS_OCCURRENCES_IDLE_FALLBACK_MS = 5 * 60_000;
 const BOTVIS_SIDEBAR_PREFS_REFRESH_MS = 300_000;
 const BOTVIS_FOREGROUND_RESUME_MIN_AGE_MS = 15_000;
+const BOTVIS_FOREGROUND_RESUME_SETTLE_MS = 450;
 export const BOTVIS_PROJECTS_CACHE_TTL_MS = 5 * 60_000;
+
+function isEnvironmentCurrentlyConnected(environmentId: EnvironmentId): boolean {
+  if (isBotvisDemoEnvironmentId(environmentId)) {
+    return true;
+  }
+  const connectionState = appAtomRegistry.get(workspaceConnections.stateAtom);
+  if (connectionState.networkStatus === "offline") {
+    return false;
+  }
+  const environments = appAtomRegistry.get(workspaceConnections.environmentsAtom);
+  const envEntry = environments.find((item) => item.environmentId === environmentId);
+  return envEntry === undefined || envEntry.connectionState === "connected";
+}
 
 interface SharedEnvSnapshotEntry {
   data: WorkspaceSnapshotData;
@@ -1068,6 +1094,7 @@ interface SharedEnvSnapshotEntry {
   unsubscribeThreadShells: (() => void) | null;
   unsubscribeProjects: (() => void) | null;
   shellSyncTimer: ReturnType<typeof setTimeout> | null;
+  foregroundResumeTimer: ReturnType<typeof setTimeout> | null;
   lastShellSignature: string | null;
   lastSuccessFetchAt: number;
   lastSchedulesFetchAt: number;
@@ -1263,6 +1290,7 @@ function getOrCreateSharedEnvSnapshotEntry(environmentId: EnvironmentId): Shared
       unsubscribeThreadShells: null,
       unsubscribeProjects: null,
       shellSyncTimer: null,
+      foregroundResumeTimer: null,
       lastShellSignature: null,
       lastSuccessFetchAt: 0,
       lastSchedulesFetchAt: 0,
@@ -1324,12 +1352,12 @@ function isWorkspaceSnapshotDataEqual(
     return false;
   }
   return (
-    JSON.stringify(left.bots) === JSON.stringify(right.bots) &&
-    JSON.stringify(left.conversations) === JSON.stringify(right.conversations) &&
-    JSON.stringify(left.silentConversationIds) === JSON.stringify(right.silentConversationIds) &&
-    JSON.stringify(left.projects) === JSON.stringify(right.projects) &&
-    JSON.stringify(left.schedules) === JSON.stringify(right.schedules) &&
-    JSON.stringify(left.occurrences) === JSON.stringify(right.occurrences)
+    isJsonValueEqual(left.bots, right.bots) &&
+    isJsonValueEqual(left.conversations, right.conversations) &&
+    isJsonValueEqual(left.silentConversationIds, right.silentConversationIds) &&
+    isJsonValueEqual(left.projects, right.projects) &&
+    isJsonValueEqual(left.schedules, right.schedules) &&
+    isJsonValueEqual(left.occurrences, right.occurrences)
   );
 }
 
@@ -1501,9 +1529,10 @@ function runSharedEnvSnapshotFetch(
                   entry.todayOccurrences,
                   entry.earlierOccurrences,
                 );
-                const occurrencesChanged =
-                  mergedOccurrences.length !== entry.data.occurrences.length ||
-                  JSON.stringify(mergedOccurrences) !== JSON.stringify(entry.data.occurrences);
+                const occurrencesChanged = !areScheduleOccurrencesEqual(
+                  mergedOccurrences,
+                  entry.data.occurrences,
+                );
                 if (
                   occurrencesChanged ||
                   entry.snapshotObj.earlierLoadedDayKey !== entry.earlierLoadedDayKey
@@ -1663,7 +1692,7 @@ function updateSharedEnvPollInterval(
     }
     entry.pollIntervalMs = pollIntervalMs;
     entry.pollTimer = setInterval(() => {
-      if (isAppActive()) {
+      if (isAppActive() && isEnvironmentCurrentlyConnected(environmentId)) {
         void runSharedEnvSnapshotFetch(environmentId, {
           manual: false,
           targetVersion: refreshVersion,
@@ -1688,14 +1717,16 @@ export function useBotvisWorkspaceSnapshot(
 export function useBotvisWorkspaceSnapshotView(
   environmentId: EnvironmentId | null,
   options?: {
+    readonly active?: boolean | undefined;
     readonly deferInitialFetch?: boolean | undefined;
     readonly subscribe?: boolean | undefined;
   },
 ): BotvisWorkspaceSnapshot {
+  const active = options?.active !== false;
   const subscribe = options?.subscribe === true;
   const deferInitialFetch = !subscribe && options?.deferInitialFetch === true;
-  const version = useBotvisRefreshVersion();
-  const environments = useWorkspaceEnvironments();
+  const version = useBotvisRefreshVersion(active);
+  const environments = useAtomValueWhileVisible(workspaceConnections.environmentsAtom, active);
 
   const envEntry = useMemo(
     () =>
@@ -1716,10 +1747,10 @@ export function useBotvisWorkspaceSnapshotView(
         : EMPTY_SHARED_ENV_SNAPSHOT_VIEW,
     [environmentId],
   );
-  const sharedView = useSyncExternalStore(
+  const sharedView = useExternalStoreWhileVisible(
     subscribeSharedEnvSnapshots,
     getSharedView,
-    getSharedView,
+    active,
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch workspace snapshot per refresh version when subscribed, or once when unpopulated for read-only views
@@ -1771,7 +1802,7 @@ export function useBotvisWorkspaceSnapshotView(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- share a single foreground, periodic poll, and thread/project atom observer per environment without re-rendering React callers on streaming ticks
   useEffect(() => {
-    if (!subscribe || environmentId === null || !isEnvConnected) {
+    if (!subscribe || environmentId === null) {
       return;
     }
     const entry = getOrCreateSharedEnvSnapshotEntry(environmentId);
@@ -1791,10 +1822,21 @@ export function useBotvisWorkspaceSnapshotView(
         ) {
           return;
         }
-        void runSharedEnvSnapshotFetch(environmentId, {
-          manual: false,
-          targetVersion: refreshVersion,
-        });
+        if (entry.foregroundResumeTimer !== null) {
+          clearTimeout(entry.foregroundResumeTimer);
+        }
+        // Defer background workspace HTTP polling past the initial foreground resume
+        // frames and active thread WebSocket probe/sync so resume never stutters.
+        entry.foregroundResumeTimer = setTimeout(() => {
+          entry.foregroundResumeTimer = null;
+          if (!isAppActive() || !isEnvironmentCurrentlyConnected(environmentId)) {
+            return;
+          }
+          void runSharedEnvSnapshotFetch(environmentId, {
+            manual: false,
+            targetVersion: refreshVersion,
+          });
+        }, BOTVIS_FOREGROUND_RESUME_SETTLE_MS);
       });
     }
 
@@ -1815,6 +1857,9 @@ export function useBotvisWorkspaceSnapshotView(
           if (entry.shellSyncTimer === null) {
             entry.shellSyncTimer = setTimeout(() => {
               entry.shellSyncTimer = null;
+              if (!isEnvironmentCurrentlyConnected(environmentId)) {
+                return;
+              }
               void runSharedEnvSnapshotFetch(environmentId, {
                 manual: false,
                 targetVersion: refreshVersion,
@@ -1832,7 +1877,8 @@ export function useBotvisWorkspaceSnapshotView(
         if (
           !entry.projectsLoaded ||
           entry.data.environmentId !== environmentId ||
-          candidates.length === 0
+          candidates.length === 0 ||
+          !isEnvironmentCurrentlyConnected(environmentId)
         ) {
           return;
         }
@@ -1885,9 +1931,13 @@ export function useBotvisWorkspaceSnapshotView(
           clearTimeout(entry.shellSyncTimer);
           entry.shellSyncTimer = null;
         }
+        if (entry.foregroundResumeTimer !== null) {
+          clearTimeout(entry.foregroundResumeTimer);
+          entry.foregroundResumeTimer = null;
+        }
       }
     };
-  }, [environmentId, isEnvConnected, subscribe]);
+  }, [environmentId, subscribe]);
 
   const loadEarlierOccurrences = useCallback(async () => {
     if (environmentId === null || !isEnvConnected) {
@@ -1996,9 +2046,7 @@ export function ensureBotvisProjectsLoaded(
       const nextProjects = (syncedProjects ?? rawProjects).filter(
         (proj) => !isInternalBotvisChatProject(proj),
       );
-      const projectsChanged =
-        entry.data.projects.length !== nextProjects.length ||
-        JSON.stringify(entry.data.projects) !== JSON.stringify(nextProjects);
+      const projectsChanged = !isJsonValueEqual(entry.data.projects, nextProjects);
       entry.projectsLoaded = true;
       entry.lastProjectsFetchAt = Date.now();
       if (projectsChanged || entry.data.environmentId !== environmentId) {
@@ -2035,7 +2083,7 @@ export function useEnsureBotvisProjects(
   readonly refresh: () => Promise<void>;
 } {
   const maxAgeMs = options?.maxAgeMs;
-  const environments = useWorkspaceEnvironments();
+  const environments = useAtomValueWhileVisible(workspaceConnections.environmentsAtom, enabled);
   const envEntry = useMemo(
     () =>
       environmentId === null
@@ -2055,10 +2103,10 @@ export function useEnsureBotvisProjects(
         : EMPTY_SHARED_ENV_SNAPSHOT_VIEW,
     [environmentId],
   );
-  const sharedView = useSyncExternalStore(
+  const sharedView = useExternalStoreWhileVisible(
     subscribeSharedEnvSnapshots,
     getSharedView,
-    getSharedView,
+    enabled,
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetch the full Botvis project catalog only when the user opens a project-list surface

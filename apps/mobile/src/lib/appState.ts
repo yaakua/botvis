@@ -20,6 +20,14 @@ export function subscribeAppActive(onActive: Listener): () => void {
   return () => subscription.remove();
 }
 
+/** Runs `onBackground` each time the app moves to the background. */
+export function subscribeAppBackground(onBackground: Listener): () => void {
+  const subscription = AppState.addEventListener("change", (state) => {
+    if (state === "background") onBackground();
+  });
+  return () => subscription.remove();
+}
+
 export function useAppActive(): boolean {
   return useSyncExternalStore(subscribeAppState, isAppActive);
 }

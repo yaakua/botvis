@@ -3,10 +3,12 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { isAppActive, subscribeAppActive } from "../../lib/appState";
 import { botvisMobileApi } from "./api";
+import { isJsonValueEqual } from "./snapshotEquality.logic";
 import { useBotvisRefreshVersion } from "./state";
 import type { BotThreadContextResponse } from "./types";
 
 const ACTIVE_TURN_POLL_MS = 10_000;
+const FOREGROUND_RESUME_FETCH_DELAY_MS = 280;
 const MAX_CACHED_THREADS = 24;
 
 interface CachedThreadContextEntry {
@@ -42,7 +44,7 @@ function setCachedThreadContext(
   context: BotThreadContextResponse,
 ): CachedThreadContextEntry {
   const previous = threadContextCache.get(key);
-  if (previous !== undefined && JSON.stringify(previous.context) === JSON.stringify(context)) {
+  if (previous !== undefined && isJsonValueEqual(previous.context, context)) {
     return previous;
   }
   const entry: CachedThreadContextEntry = {
@@ -147,10 +149,18 @@ export function useBotvisThreadContext(
     if (!enabled || !environmentId || !threadId || !cacheKey) {
       return;
     }
+    let resumeTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = subscribeAppActive(() => {
-      if (isAppActive()) {
-        void fetchThreadContextForKey(environmentId, threadId, projectId);
+      if (resumeTimer !== null) {
+        clearTimeout(resumeTimer);
       }
+      // Yield past initial foreground resume frames + WebSocket catch-up before refreshing context.
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
+        if (isAppActive()) {
+          void fetchThreadContextForKey(environmentId, threadId, projectId);
+        }
+      }, FOREGROUND_RESUME_FETCH_DELAY_MS);
     });
     const timer = isWorking
       ? setInterval(() => {
@@ -161,6 +171,9 @@ export function useBotvisThreadContext(
       : null;
     return () => {
       unsubscribe();
+      if (resumeTimer !== null) {
+        clearTimeout(resumeTimer);
+      }
       if (timer !== null) {
         clearInterval(timer);
       }

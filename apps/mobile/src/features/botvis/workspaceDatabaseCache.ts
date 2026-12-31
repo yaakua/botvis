@@ -17,7 +17,7 @@ const CACHE_SCHEMA_VERSION = 1;
 const MAX_CACHED_CONVERSATIONS = 150;
 const MAX_CACHED_OCCURRENCES = 100;
 const MAX_RECORD_BYTES = 2 * 1024 * 1024;
-const SAVE_DEBOUNCE_MS = 250;
+const SAVE_DEBOUNCE_MS = 600;
 
 export interface PersistedBotvisWorkspaceCore {
   readonly schemaVersion: 1;
@@ -50,7 +50,7 @@ const pendingPayloads = new Map<
   {
     readonly environmentId: EnvironmentId;
     readonly cacheKey: string;
-    readonly payload: string;
+    readonly value: unknown;
   }
 >();
 const clearListeners = new Set<(environmentId?: EnvironmentId) => void>();
@@ -108,17 +108,11 @@ function scheduleWrite(environmentId: EnvironmentId, cacheKey: string, value: un
   if (!database) {
     return;
   }
-  let payload: string;
-  try {
-    payload = JSON.stringify(value);
-  } catch {
-    return;
-  }
-  if (payload.length > MAX_RECORD_BYTES) {
-    return;
-  }
   const timerKey = `${String(environmentId)}::${cacheKey}`;
-  pendingPayloads.set(timerKey, { environmentId, cacheKey, payload });
+  // Store the raw object and defer JSON.stringify until the debounce timer fires so
+  // incoming network snapshots never block the JS thread on the arrival frame, and
+  // back-to-back updates (e.g. core snapshot + occurrences) serialize only once.
+  pendingPayloads.set(timerKey, { environmentId, cacheKey, value });
   const existing = pendingTimers.get(timerKey);
   if (existing !== undefined) {
     clearTimeout(existing);
@@ -131,15 +125,18 @@ function scheduleWrite(environmentId: EnvironmentId, cacheKey: string, value: un
     if (!queued || !db) {
       return;
     }
+    let payload: string;
+    try {
+      payload = JSON.stringify(queued.value);
+    } catch {
+      return;
+    }
+    if (payload.length > MAX_RECORD_BYTES) {
+      return;
+    }
     void Effect.runPromise(
       db
-        .saveCache(
-          queued.environmentId,
-          CACHE_KIND,
-          queued.cacheKey,
-          CACHE_SCHEMA_VERSION,
-          queued.payload,
-        )
+        .saveCache(queued.environmentId, CACHE_KIND, queued.cacheKey, CACHE_SCHEMA_VERSION, payload)
         .pipe(Effect.ignore),
     );
   }, SAVE_DEBOUNCE_MS);

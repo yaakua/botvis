@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo } from "react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import {
   ALL_SESSIONS_DEFAULT_PAGE_SIZE,
@@ -34,11 +35,12 @@ import {
   isThreadPendingApprovalOrInput,
   resolveProjectThreadBadge,
 } from "@t3tools/client-runtime/state/workspace-badges";
-import { useProjects } from "../../state/entities";
+import { useExternalStoreWhileVisible } from "../../lib/useExternalStoreWhileVisible";
+import { environmentProjects } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
-import { useWorkspaceEnvironments } from "../../state/workspace";
+import { workspaceConnections } from "../../state/workspace";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { botvisMobileApi } from "./api";
@@ -115,7 +117,7 @@ function mapTaskStatus(task: BotInboxTask): SessionCenterStatusKind {
 }
 
 export interface MobileSessionCenterProjectEntry extends SessionCenterProjectLike {
-  readonly rawProject: ReturnType<typeof useProjects>[number] | null;
+  readonly rawProject: EnvironmentProject | null;
   readonly rawBotvisProject: ProjectInstance | null;
 }
 
@@ -291,7 +293,7 @@ const EMPTY_SESSION_CENTER_COUNTS = computeSessionCenterCounts([]);
 interface MobileSessionCenterComputedCacheKey {
   readonly primaryEnvId: string | null;
   readonly isConnected: boolean;
-  readonly workspaceEnvs: unknown;
+  readonly envLabelSignature: string;
   readonly rawProjects: unknown;
   readonly snapshotProjects: unknown;
   readonly snapshotBots: unknown;
@@ -348,7 +350,7 @@ function readCachedMobileSessionCenterComputed(
     cached !== null &&
     cached.primaryEnvId === key.primaryEnvId &&
     cached.isConnected === key.isConnected &&
-    cached.workspaceEnvs === key.workspaceEnvs &&
+    cached.envLabelSignature === key.envLabelSignature &&
     cached.rawProjects === key.rawProjects &&
     cached.snapshotProjects === key.snapshotProjects &&
     cached.snapshotBots === key.snapshotBots &&
@@ -386,39 +388,50 @@ export function useMobileSessionCenter(options?: {
 }) {
   const enabled = options?.enabled !== false;
   const active = enabled && options?.active !== false;
-  const primaryEnv = usePrimaryBotvisEnvironment();
+  const primaryEnv = usePrimaryBotvisEnvironment({ active });
   const snapshot = useBotvisWorkspaceSnapshotView(enabled ? primaryEnv.environmentId : null, {
+    active,
     deferInitialFetch: !active,
     subscribe: options?.subscribeSnapshot === true,
   });
-  const rawProjects = useProjects();
+  const rawProjects = useAtomValueWhileVisible(environmentProjects.projectsAtom, active);
   const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, active);
-  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt();
-  const localReadState = useBotvisMobileLocalReadState(enabled ? primaryEnv.environmentId : null);
+  const localVisitedAtByKey = useAllMobileThreadLastVisitedAt(active);
+  const localReadState = useBotvisMobileLocalReadState(
+    enabled ? primaryEnv.environmentId : null,
+    active,
+  );
   const localRunReadState = useMobileScheduleRunReadState(
     enabled ? primaryEnv.environmentId : null,
+    active,
   );
   const sidebarPreferences = useBotvisMobileSidebarPreferences(
     enabled ? primaryEnv.environmentId : null,
+    active,
   );
-  const workspaceEnvs = useWorkspaceEnvironments();
+  const workspaceEnvs = useAtomValueWhileVisible(workspaceConnections.environmentsAtom, active);
   const hostTasks = useEnvironmentQuery(
     enabled && primaryEnv.environmentId
       ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnv.environmentId, input: {} })
       : null,
+    { active },
   ).data?.tasks;
   const nowIso = useThreadListNow(threads);
   const snapshotNowMs = Date.parse(nowIso);
 
   const inboxTasksEnvId =
     enabled && primaryEnv.environmentId && primaryEnv.isConnected ? primaryEnv.environmentId : null;
-  const inboxTasks = useSyncExternalStore(
-    subscribeInboxTasks,
+  const getInboxTasksSnapshot = useCallback(
     () =>
       inboxTasksEnvId
         ? (inboxTasksCacheByEnv.get(inboxTasksEnvId)?.tasks ?? EMPTY_INBOX_TASKS)
         : EMPTY_INBOX_TASKS,
-    () => EMPTY_INBOX_TASKS,
+    [inboxTasksEnvId],
+  );
+  const inboxTasks = useExternalStoreWhileVisible(
+    subscribeInboxTasks,
+    getInboxTasksSnapshot,
+    active,
   );
 
   const fetchInboxTasks = useCallback(
@@ -468,15 +481,24 @@ export function useMobileSessionCenter(options?: {
     fetchInboxTasks();
   }, [active, fetchInboxTasks]);
 
+  // Stabilize environment labels across connection phase transitions (`offline`/`reconnecting`/`connected`)
+  // so transient reconnect ticks do not invalidate normalizedProjects or the full session-center cache.
+  const envLabelSignature = workspaceEnvs
+    .map((env) => `${String(env.environmentId)}=${env.environmentLabel?.trim() ?? ""}`)
+    .join("|");
   const envLabelById = useMemo(() => {
     const map = new Map<string, string>();
-    for (const env of workspaceEnvs) {
-      if (env.environmentLabel?.trim()) {
-        map.set(String(env.environmentId), env.environmentLabel.trim());
+    if (!envLabelSignature) return map;
+    for (const part of envLabelSignature.split("|")) {
+      const sep = part.indexOf("=");
+      if (sep <= 0) continue;
+      const label = part.slice(sep + 1);
+      if (label) {
+        map.set(part.slice(0, sep), label);
       }
     }
     return map;
-  }, [workspaceEnvs]);
+  }, [envLabelSignature]);
 
   const normalizedProjects = useMemo<MobileSessionCenterProjectEntry[]>(() => {
     const botvisById = new Map<string, ProjectInstance>();
@@ -571,7 +593,7 @@ export function useMobileSessionCenter(options?: {
     const cacheKey: MobileSessionCenterComputedCacheKey = {
       primaryEnvId: primaryEnv.environmentId,
       isConnected: primaryEnv.isConnected,
-      workspaceEnvs,
+      envLabelSignature,
       rawProjects,
       snapshotProjects: snapshot.projects,
       snapshotBots: snapshot.bots,
@@ -1147,7 +1169,7 @@ export function useMobileSessionCenter(options?: {
     snapshot.silentConversationIds,
     snapshotNowMs,
     threads,
-    workspaceEnvs,
+    envLabelSignature,
   ]);
 
   return {
