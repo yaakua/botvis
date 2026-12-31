@@ -37,7 +37,7 @@ import {
 } from "./httpHelpers.ts";
 import { exportManagedSystemStandalone } from "./managedSystemExport.ts";
 import { resolveSystemUpgradeSession, syncSystemUpstream } from "./managedSystemSync.ts";
-import { BotvisControlPlaneService } from "./runtime.ts";
+import { type BotvisControlPlane, BotvisControlPlaneService } from "./runtime.ts";
 
 const SSE_HEARTBEAT_INTERVAL = Duration.seconds(20);
 
@@ -190,6 +190,24 @@ const runEventsStreamRoute = defineHttpRouteContribution({
     });
   }) as unknown as HttpRouteContribution["handler"],
 });
+
+function resolveManagedAppGatewayToken(
+  cp: BotvisControlPlane,
+  secretRef: string,
+  botId: string,
+): string {
+  try {
+    return cp.vault
+      .resolveSecretForRuntime({
+        secretRef,
+        botId,
+        actor: "managed-system-gateway-proxy",
+      })
+      .value.trim();
+  } catch {
+    return "";
+  }
+}
 
 export const BOTVIS_OS_PLATFORM_ROUTES: ReadonlyArray<HttpRouteContribution> = [
   // P1-1: Form card submit & lock (+ optional direct MCP tool invocation)
@@ -1045,15 +1063,7 @@ export const BOTVIS_OS_PLATFORM_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         return jsonResponse({ error: "Unknown managed system" }, 401);
       }
       const mcpTokenSecretKey = sys.mcpTokenSecretKey;
-      const expectedToken = yield* Effect.try(() =>
-        cp.vault
-          .resolveSecretForRuntime({
-            secretRef: mcpTokenSecretKey,
-            botId: sys.botId,
-            actor: "managed-system-gateway-proxy",
-          })
-          .value.trim(),
-      ).pipe(Effect.orElseSucceed(() => ""));
+      const expectedToken = resolveManagedAppGatewayToken(cp, mcpTokenSecretKey, sys.botId);
 
       const expectedBuf = Buffer.from(expectedToken, "utf8");
       const providedBuf = Buffer.from(providedToken, "utf8");

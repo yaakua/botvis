@@ -9798,7 +9798,7 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
             });
           }
           const invocation = yield* McpInvocationContext;
-          const caller = yield* resolveCallerContext(cp, invocation.threadId);
+          const caller = yield* resolveCallerContext(cp, invocation.thread?.threadId);
           const requestedBotId = typeof raw.botId === "string" ? raw.botId.trim() : "";
           if (caller.botId && requestedBotId && requestedBotId !== caller.botId) {
             return new McpSchema.CallToolResult({

@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import type { CloudBotStoreListing } from "@botvis/contracts";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   auditBotPackForStore,
@@ -971,10 +972,14 @@ describe("botStorePublisher", () => {
           {
             id: "ffmpeg",
             name: "FFmpeg",
-            kind: "cli",
-            checkCommand: "ffmpeg -version",
-            installHint: "brew install ffmpeg",
+            kind: "binary",
             required: true,
+            description: "FFmpeg media processing CLI",
+            checkBinary: "ffmpeg",
+            checkArgs: ["-version"],
+            installMethod: "brew",
+            installPackage: "ffmpeg",
+            installCommandPreview: "brew install ffmpeg",
           },
         ],
         i18n: {
@@ -998,18 +1003,22 @@ describe("botStorePublisher", () => {
       // even when botvis.dev Zod schema strips unknown fields from manifest.bots[]
       const submitted = await submitStorePack(cp, { draftId: prepared.draftId });
       expect(submitted.ok).toBe(true);
-      const savedListing = mockCloud.listings.get("clipcraft-portable-test")!;
+      const savedListing = mockCloud.listings.get(
+        "clipcraft-portable-test",
+      ) as unknown as CloudBotStoreListing;
+      const savedManifest = (savedListing.manifest ?? {}) as Record<string, unknown>;
+      const savedTemplatePayload = (savedListing.templatePayload ?? {}) as Record<string, unknown>;
       const strippedBots = (
-        (savedListing.templatePayload?.bots as Array<Record<string, unknown>>) ?? []
+        (savedTemplatePayload.bots as Array<Record<string, unknown>> | undefined) ?? []
       ).map(({ managedFiles: _stripped, ...rest }) => rest);
-      const botvisDevSimulatedListing = {
+      const botvisDevSimulatedListing: CloudBotStoreListing = {
         ...savedListing,
         manifest: {
-          ...savedListing.manifest,
+          ...savedManifest,
           bots: strippedBots,
-        },
+        } as unknown as CloudBotStoreListing["manifest"],
         templatePayload: {
-          ...savedListing.templatePayload,
+          ...savedTemplatePayload,
           bots: strippedBots,
         },
       };
@@ -1079,8 +1088,8 @@ describe("botStorePublisher", () => {
           skills: [],
           schedules: [],
           quickCommands: [],
-          knowledgeSeeds: [],
-          capabilitySlots: [],
+          seedMemories: [],
+          capabilitySlotKeys: [],
         },
       ],
       topology: [],

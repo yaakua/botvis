@@ -578,7 +578,7 @@ export const BOTVIS_ASSET_HUB_ROUTES: ReadonlyArray<HttpRouteContribution> = [
     BOTVIS_HTTP_ROUTES.assetHubDistPlans,
     (ctx) => {
       const store = ctx.cp.assetHub.requireStore();
-      const body = ctx.readBody<Parameters<typeof store.distribution.savePlan>[0]>();
+      const body = ctx.readBody() as unknown as Parameters<typeof store.distribution.savePlan>[0];
       const plan = store.distribution.savePlan(body);
       return jsonResponse({ plan }, 201);
     },

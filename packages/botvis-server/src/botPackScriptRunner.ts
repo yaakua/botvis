@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -102,7 +102,7 @@ export function listInstalledBotManagedFiles(
   const lock = findInstalledPackForBot(cp, bot.id);
   if (!lock) return [];
   const packRootDir = NodePath.dirname(lock.dataDir);
-  const logicalKey = bot.packLogicalKey || Object.keys(lock.members)[0];
+  const logicalKey = bot.packLogicalKey || Object.keys(lock.memberMap)[0];
   if (!logicalKey) return [];
   const managedDir = NodePath.join(packRootDir, "managed", logicalKey);
   return collectDiskManagedFiles(managedDir);
@@ -310,7 +310,7 @@ export async function runBotPackScript(
       filesDir = ephemeralTempDir;
     } else {
       const packRootDir = NodePath.dirname(lock.dataDir);
-      const logicalKey = bot.packLogicalKey || Object.keys(lock.members)[0];
+      const logicalKey = bot.packLogicalKey || Object.keys(lock.memberMap)[0];
       if (!logicalKey) {
         throw new Error(`No pack member logicalKey found for bot "${bot.id}".`);
       }
