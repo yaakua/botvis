@@ -24,6 +24,10 @@ import {
   resolveHorizontalScrollLockMode,
   shouldClearUnreadOnBadgeRelease,
   shouldCommitPullToSearch,
+  shouldCommitSwipeUpSearch,
+  SWIPE_UP_SEARCH_CANCEL_VELOCITY,
+  SWIPE_UP_SEARCH_COMMIT_VELOCITY,
+  SWIPE_UP_SEARCH_THRESHOLD,
   shouldSuppressLongPressAfterDrag,
   shouldTriggerDrawerSwrRefresh,
 } from "./phoneSessionDrawer.logic";
@@ -381,6 +385,46 @@ describe("phoneSessionDrawer.logic", () => {
       expect(
         shouldClearUnreadOnBadgeRelease({
           dy: -60,
+          velocityY: -500,
+          canceled: true,
+        }),
+      ).toBe(false);
+    });
+  });
+
+  describe("swipe-up-to-search helper", () => {
+    it("commits search on upward release past threshold or fast flick and ignores canceled/downward releases", () => {
+      expect(
+        shouldCommitSwipeUpSearch({
+          dy: -SWIPE_UP_SEARCH_THRESHOLD,
+          velocityY: 0,
+          canceled: false,
+        }),
+      ).toBe(true);
+      expect(
+        shouldCommitSwipeUpSearch({
+          dy: -20,
+          velocityY: SWIPE_UP_SEARCH_COMMIT_VELOCITY,
+          canceled: false,
+        }),
+      ).toBe(true);
+      expect(
+        shouldCommitSwipeUpSearch({
+          dy: -60,
+          velocityY: SWIPE_UP_SEARCH_CANCEL_VELOCITY,
+          canceled: false,
+        }),
+      ).toBe(false);
+      expect(
+        shouldCommitSwipeUpSearch({
+          dy: -28,
+          velocityY: -80,
+          canceled: false,
+        }),
+      ).toBe(false);
+      expect(
+        shouldCommitSwipeUpSearch({
+          dy: -64,
           velocityY: -500,
           canceled: true,
         }),

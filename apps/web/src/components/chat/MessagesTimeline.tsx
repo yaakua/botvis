@@ -4,6 +4,7 @@ import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { findFleetBatchTimelineRowIndex, subscribeLocateFleetBatch } from "./fleetLocate";
+import { subscribeLocateThreadMessage } from "./threadMessageLocate";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
@@ -1004,6 +1005,100 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (!citationThreadRef) return;
     return subscribeLocateFleetBatch(citationThreadRef, handleLocateFleetBatch);
   }, [citationThreadRef, handleLocateFleetBatch]);
+
+  const [locatedMessageId, setLocatedMessageId] = useState<string | null>(null);
+  const pendingLocateMessageIdRef = useRef<string | null>(null);
+  const locateHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastLocateRequestedThroughRef = useRef<string | null>(null);
+
+  const clearLocatedHighlight = useStableCallback(() => {
+    if (locateHighlightTimerRef.current !== null) {
+      clearTimeout(locateHighlightTimerRef.current);
+      locateHighlightTimerRef.current = null;
+    }
+    setLocatedMessageId(null);
+  });
+
+  const performLocateMessage = useStableCallback((messageId: string): boolean => {
+    const index = rows.findIndex(
+      (row) =>
+        (row.kind === "message" || row.kind === "assistant-meta") && row.message.id === messageId,
+    );
+    if (index < 0) return false;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    navigateTimeline();
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: !reducedMotion,
+      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+    });
+    if (locateHighlightTimerRef.current !== null) {
+      clearTimeout(locateHighlightTimerRef.current);
+    }
+    setLocatedMessageId(messageId);
+    locateHighlightTimerRef.current = setTimeout(() => {
+      locateHighlightTimerRef.current = null;
+      setLocatedMessageId(null);
+    }, 3500);
+    return true;
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to saved-reply / search locate requests and scrolls or loads earlier history until found.
+  useEffect(() => {
+    if (!citationThreadRef) return;
+    return subscribeLocateThreadMessage(citationThreadRef, (messageId) => {
+      lastLocateRequestedThroughRef.current = null;
+      if (performLocateMessage(messageId)) {
+        pendingLocateMessageIdRef.current = null;
+        return;
+      }
+      pendingLocateMessageIdRef.current = messageId;
+      if (historyControls?.hasMoreHistory && !historyControls.loading) {
+        lastLocateRequestedThroughRef.current = messageId;
+        historyControls.onLoadEarlier(messageId);
+      }
+    });
+  }, [citationThreadRef, historyControls, performLocateMessage]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads earlier history pages when locating a message not yet present in the loaded timeline slice.
+  useEffect(() => {
+    const pendingLocateMessageId = pendingLocateMessageIdRef.current;
+    if (!pendingLocateMessageId || rows.length === 0) return;
+    if (performLocateMessage(pendingLocateMessageId)) {
+      pendingLocateMessageIdRef.current = null;
+      return;
+    }
+    if (!historyControls?.hasMoreHistory) {
+      if (!historyControls?.loading) {
+        pendingLocateMessageIdRef.current = null;
+      }
+      return;
+    }
+    if (historyControls.loading) return;
+    if (lastLocateRequestedThroughRef.current === pendingLocateMessageId) {
+      pendingLocateMessageIdRef.current = null;
+      return;
+    }
+    lastLocateRequestedThroughRef.current = pendingLocateMessageId;
+    historyControls.onLoadEarlier(pendingLocateMessageId);
+  }, [historyControls, performLocateMessage, rows.length]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears highlight timer on unmount and dismisses highlight on Escape.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && locatedMessageId !== null) {
+        clearLocatedHighlight();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (locateHighlightTimerRef.current !== null) {
+        clearTimeout(locateHighlightTimerRef.current);
+        locateHighlightTimerRef.current = null;
+      }
+    };
+  }, [clearLocatedHighlight, locatedMessageId]);
   const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace(
     rows,
     anchorMessageId,
@@ -1596,6 +1691,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
           <AudioPreviewUnmountContext value={onAudioUnmount}>
             <TimelineRowContent
               row={item}
+              highlighted={
+                locatedMessageId !== null &&
+                (item.kind === "message" || item.kind === "assistant-meta") &&
+                item.message.id === locatedMessageId
+              }
               showTurnHeader={
                 item.kind === "turn-fold"
                   ? turnHeaderOwnership.turnFoldRunIdsWithHeader.has(item.runId)
@@ -1613,6 +1713,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     rowCount: rows.length,
     sharedState,
     turnHeaderOwnership,
+    locatedMessageId,
   };
   const timelineListFooter = (
     <TimelineListFooter
@@ -1911,9 +2012,11 @@ function getItemType(item: MessagesTimelineRow) {
 const TimelineRowContent = memo(function TimelineRowContent({
   row,
   showTurnHeader,
+  highlighted = false,
 }: {
   row: TimelineRow;
   showTurnHeader: boolean;
+  highlighted?: boolean;
 }) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
@@ -1952,9 +2055,12 @@ const TimelineRowContent = memo(function TimelineRowContent({
           row.kind === "assistant-meta"
           ? "group/assistant"
           : null,
+        highlighted &&
+          "rounded-xl bg-warning-surface ring-2 ring-inset ring-warning/45 transition-[background-color,box-shadow] duration-300",
       )}
       data-timeline-row-id={row.id}
       data-timeline-row-kind={row.kind}
+      data-read-later-highlight={highlighted ? "true" : undefined}
       data-message-id={
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }

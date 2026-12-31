@@ -86,7 +86,6 @@ import Reanimated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
-  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -120,12 +119,16 @@ import { BotsHeaderControls } from "./BotsHeaderControls";
 import { DemoFirstUseHero } from "./DemoFirstUseHero";
 import { enableBotvisDemoMode } from "./demoWorkspace";
 import {
-  BADGE_DRAG_CLEAR_THRESHOLD,
-  BADGE_DRAG_HYSTERESIS_THRESHOLD,
+  clipSearchMatchSnippet,
+  hasNewerReplyThanBookmark,
+  normalizeReplyExcerptText,
+  type SavedReplyBookmark,
+} from "@t3tools/client-runtime/state/read-later";
+import {
   PHONE_DRAWER_SWR_REFRESH_DELAY_MS,
   PHONE_DRAWER_SWR_STALE_MS,
-  computeBadgeDragOffset,
-  shouldClearUnreadOnBadgeRelease,
+  SWIPE_UP_SEARCH_THRESHOLD,
+  shouldCommitSwipeUpSearch,
   shouldTriggerDrawerSwrRefresh,
 } from "./phoneSessionDrawer.logic";
 import { PendingInboxTriageSheet } from "./PendingInboxTriageSheet";
@@ -143,9 +146,21 @@ import { PhoneSidebarSlidingIndicator, PhoneSidebarTabDeck } from "./PhoneSideba
 import { PHONE_SIDEBAR_TABS, resolvePhoneSidebarActiveTab } from "./phoneSidebarTabs.logic";
 import { botvisMobileApi } from "./api";
 import { useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
+import { useThreadSearch } from "../../state/queries";
+import { requestThreadMessageJump } from "../threads/threadMessageJump";
+import { showMobileActionToast } from "./MobileActionToast";
 import {
+  mobileReadLaterStore,
+  prefetchMobileThreadReplyPreview,
+  useMobileReadLaterSnapshot,
+} from "./readLaterStore";
+import { SessionQuickSwitchSheet, type QuickSwitchSheetCategory } from "./SessionQuickSwitchSheet";
+import { useMobileSessionQuickSwitch } from "./useMobileSessionQuickSwitch";
+import {
+  clearMobileThreadVisited,
   openQuickSettingsDrawer,
   markBotvisMobileBotReadOptimistic,
+  markBotvisMobileBotUnreadOptimistic,
   markMobileScheduleRunRead,
   markMobileThreadVisited,
   useOpenBotConversation,
@@ -365,6 +380,7 @@ export const CurrentDrawerThread = createContext<{
   readonly environmentId: string | null;
   readonly threadId: string | null;
 } | null>(null);
+const SavedThreadKeysContext = createContext<ReadonlySet<string>>(new Set());
 const SessionRow = memo(function SessionRow({
   item,
   identityFor,
@@ -383,6 +399,12 @@ const SessionRow = memo(function SessionRow({
   readonly onLongPress?: ((item: SessionCenterItem) => void) | undefined;
 }) {
   const current = use(CurrentDrawerThread);
+  const savedThreadKeys = use(SavedThreadKeysContext);
+  const isSaved = Boolean(
+    item.environmentId &&
+    item.threadId &&
+    savedThreadKeys.has(`${item.environmentId}:${item.threadId}`),
+  );
   const selected =
     !!current?.threadId &&
     current.threadId === item.threadId &&
@@ -504,6 +526,9 @@ const SessionRow = memo(function SessionRow({
           >
             {item.title}
           </Text>
+          {isSaved ? (
+            <SymbolView name="bookmark.fill" size={12} tintColorClassName="accent-primary" />
+          ) : null}
           <StatusPill item={item} t={t} />
           {!hasStatusPill && timeLabel ? (
             <Text textRole="micro" className="shrink-0 tabular-nums text-foreground-tertiary">
@@ -535,6 +560,7 @@ export function SessionCenterScreen(props: {
   readonly drawerVisible?: boolean | undefined;
   readonly onRegisterBackHandler?: ((fn: (() => boolean) | null) => void) | undefined;
   readonly onRegisterResetTransient?: ((fn: (() => void) | null) => void) | undefined;
+  readonly onRegisterOpenSearch?: ((fn: (() => void) | null) => void) | undefined;
   readonly onDismiss?: () => void;
   readonly initialStatusFilter?: SessionCenterStatusFilter | undefined;
   readonly initialGroupingMode?: SessionCenterGroupingMode | undefined;
@@ -571,12 +597,38 @@ export function SessionCenterScreen(props: {
   const { openExistingConversation, openLatestOrCreateBotConversation } = useOpenBotConversation();
   const threadListActions = useThreadListActions();
   const visitThreadCommand = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const markThreadUnreadCommand = useAtomCommand(threadEnvironment.markUnread, {
+    reportFailure: false,
+  });
   const model = useMobileSessionCenter({
     active: isActiveScreen,
     subscribeSnapshot: props.phone === "home",
   });
-  const { refreshOnReturn, refreshOnDrawerOpen } = model;
+  const readLater = useMobileReadLaterSnapshot(isActiveScreen);
+  const savedThreadKeys = useMemo(
+    () => new Set(readLater.bookmarks.map((bookmark) => bookmark.threadKey)),
+    [readLater.bookmarks],
+  );
+  const [viewingSavedLater, setViewingSavedLater] = useState(false);
+  const [quickSheetVisible, setQuickSheetVisible] = useState(false);
+  const [quickSheetCategory, setQuickSheetCategory] = useState<QuickSwitchSheetCategory>("unread");
+  const [bottomSwipeHint, setBottomSwipeHint] = useState<"idle" | "pull" | "release">("idle");
+  const bottomSwipeArmed = useSharedValue(false);
   const current = use(CurrentDrawerThread);
+  const quickSwitch = useMobileSessionQuickSwitch({
+    environmentId: model.primaryEnv.environmentId,
+    allEnvironments: true,
+    currentThreadId: current?.threadId ? ThreadId.make(current.threadId) : null,
+    enabled: isActiveScreen && quickSheetVisible,
+  });
+  const connectedEnvIds = useMemo(
+    () =>
+      model.primaryEnv.environments
+        .filter((env) => env.isEnabled && env.connectionState === "connected")
+        .map((env) => env.environmentId),
+    [model.primaryEnv.environments],
+  );
+  const { refreshOnReturn, refreshOnDrawerOpen } = model;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resume only the initial unlinked launch once the workspace index has loaded
   useEffect(() => {
     if (props.phone !== "home") return;
@@ -654,6 +706,9 @@ export function SessionCenterScreen(props: {
   const [phoneTabBarWidth, setPhoneTabBarWidth] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
+  const searchQueryForFts =
+    searchOpen && filterState.searchQuery.trim().length > 0 ? filterState.searchQuery : "";
+  const threadSearch = useThreadSearch(connectedEnvIds, searchQueryForFts, {});
   const [triageOpen, setTriageOpen] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const searchOpenRef = useRef(false);
@@ -897,6 +952,7 @@ export function SessionCenterScreen(props: {
     searchOpenRef.current = false;
     setSearchOpen(false);
     setSearchMounted(false);
+    setViewingSavedLater(false);
     searchProgress.set(0);
     if (filterState.searchQuery) {
       setRetainedIds(new Set());
@@ -904,7 +960,7 @@ export function SessionCenterScreen(props: {
     }
   });
 
-  const { onRegisterResetTransient, onRegisterBackHandler } = props;
+  const { onRegisterResetTransient, onRegisterBackHandler, onRegisterOpenSearch } = props;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- allow PhoneSessionDrawer to reset transient search state after close animation finishes
   useEffect(() => {
@@ -923,6 +979,10 @@ export function SessionCenterScreen(props: {
   const handleDrawerBackPress = useEffectEvent(() => {
     if (searchOpen || searchMounted || filterState.searchQuery.length > 0) {
       closeSearch();
+      return true;
+    }
+    if (viewingSavedLater) {
+      setViewingSavedLater(false);
       return true;
     }
     if (filterState.historyMode && !props.initialHistoryMode) {
@@ -1378,14 +1438,83 @@ export function SessionCenterScreen(props: {
     }
   };
 
+  const openSavedBookmark = (bookmark: SavedReplyBookmark) => {
+    Keyboard.dismiss();
+    searchOpenRef.current = false;
+    setSearchOpen(false);
+    setSearchMounted(false);
+    setViewingSavedLater(false);
+    searchProgress.set(0);
+    const matchedItem = model.items.find(
+      (item) =>
+        item.environmentId === bookmark.environmentId &&
+        (item.threadId === bookmark.threadId ||
+          (bookmark.conversationId !== null && item.conversationId === bookmark.conversationId)),
+    );
+    const hasNewer = hasNewerReplyThanBookmark(bookmark, {
+      lastCompletedAt: matchedItem?.lastActivityAt ?? null,
+    });
+    if (hasNewer) {
+      mobileReadLaterStore.enterAnchoredSavedView(bookmark, true);
+    } else {
+      mobileReadLaterStore.exitAnchoredSavedView(bookmark.threadKey);
+      if (matchedItem) {
+        applySessionReadPlan(buildSessionCenterOpenItemReadPlan(matchedItem));
+      }
+    }
+    if (bookmark.messageId) {
+      requestThreadMessageJump(bookmark.threadKey, bookmark.messageId);
+    }
+    navigateToChat(bookmark.environmentId, bookmark.threadId);
+  };
+
   const handleMarkAllUnreadRead = () => {
     const envId = model.primaryEnv.environmentId;
     if (!envId) return;
     const plan = buildSessionCenterMarkReadPlan(model.items);
     if (plan.itemIds.length === 0) return;
+    const prevBotUnreads = plan.botReads
+      .filter((botRead) => !botRead.conversationId)
+      .map((botRead) => {
+        const bot = model.bots.find((b) => b.id === botRead.botId);
+        return {
+          botId: botRead.botId,
+          completedAt: bot?.lastCompletedAt ?? botRead.readAt,
+        };
+      });
+    const prevThreads = plan.threadVisits.map((visit) => ({
+      environmentId: visit.environmentId,
+      threadId: visit.threadId,
+      syncServer: visit.syncServer,
+    }));
+    const count = plan.itemIds.length;
     void Haptics.selectionAsync().catch(() => {});
     setRetainedIds((prev) => new Set([...prev, ...plan.itemIds]));
     applySessionReadPlan(plan);
+    showMobileActionToast({
+      message: t(`Marked ${count} unread as read`, `已将 ${count} 条未读标为已读（稍后看不变）`),
+      tone: "success",
+      actionLabel: t("Undo", "撤销"),
+      onAction: () => {
+        setRetainedIds((prev) => {
+          const next = new Set(prev);
+          for (const id of plan.itemIds) next.delete(id);
+          return next;
+        });
+        for (const thread of prevThreads) {
+          clearMobileThreadVisited(thread.environmentId as EnvironmentId, thread.threadId);
+          if (thread.syncServer) {
+            void markThreadUnreadCommand({
+              environmentId: thread.environmentId as EnvironmentId,
+              input: { threadId: ThreadId.make(thread.threadId) },
+            });
+          }
+        }
+        for (const botUnread of prevBotUnreads) {
+          markBotvisMobileBotUnreadOptimistic(envId, botUnread.botId, botUnread.completedAt);
+        }
+      },
+    });
   };
 
   const toggleProjectExpanded = (projectExpandKey: string, defaultExpanded: boolean) => {
@@ -1613,6 +1742,57 @@ export function SessionCenterScreen(props: {
     setSearchOpen(true);
     searchInputRef.current?.focus();
   };
+
+  const openSearchFromDrawer = useEffectEvent(() => {
+    openSearch();
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- allow PhoneSessionDrawer to open directly into focused Search when swiped up from the chat dock
+  useEffect(() => {
+    if (!onRegisterOpenSearch) return;
+    onRegisterOpenSearch(() => openSearchFromDrawer());
+    return () => {
+      onRegisterOpenSearch(null);
+    };
+  }, [onRegisterOpenSearch]);
+
+  const bottomSwipeSearchGesture = usePanGesture({
+    enabled: phone && !searchOpen && !viewingSavedLater && !filterState.historyMode,
+    activeOffsetY: -10,
+    failOffsetY: 8,
+    failOffsetX: [-14, 14],
+    cancelsTouchesInView: true,
+    cancelsJSResponder: true,
+    onActivate: () => {
+      "worklet";
+      bottomSwipeArmed.set(false);
+      runOnJS(setBottomSwipeHint)("pull");
+    },
+    onUpdate: (event) => {
+      "worklet";
+      const up = -event.translationY;
+      if (up >= SWIPE_UP_SEARCH_THRESHOLD && !bottomSwipeArmed.get()) {
+        bottomSwipeArmed.set(true);
+        runOnJS(setBottomSwipeHint)("release");
+      } else if (up < SWIPE_UP_SEARCH_THRESHOLD - 10 && bottomSwipeArmed.get()) {
+        bottomSwipeArmed.set(false);
+        runOnJS(setBottomSwipeHint)("pull");
+      }
+    },
+    onDeactivate: (event) => {
+      "worklet";
+      const shouldOpen = shouldCommitSwipeUpSearch({
+        dy: event.translationY,
+        velocityY: event.velocityY,
+        canceled: event.canceled,
+      });
+      bottomSwipeArmed.set(false);
+      runOnJS(setBottomSwipeHint)("idle");
+      if (shouldOpen) {
+        runOnJS(openSearch)();
+      }
+    },
+  });
 
   const totalPendingTriageCount = useMemo(
     () => countTotalPendingTriageForBots(model.bots),
@@ -2449,8 +2629,147 @@ export function SessionCenterScreen(props: {
       ? model.schedules.filter((task) => matches(task.kind === "bot" ? task.name : task.title))
       : [];
     const results = query
-      ? filterSessionCenterItems(model.items, { query })
-      : recentSections.recentRead;
+      ? (() => {
+          const seen = new Set<string>();
+          const merged: Array<{
+            readonly item: SessionCenterItem;
+            readonly snippet: string;
+            readonly messageId: string | null;
+          }> = [];
+          for (const hit of threadSearch.matches) {
+            const key = `${hit.environmentId}:${hit.threadId}`;
+            if (seen.has(key)) continue;
+            const matched = model.items.find(
+              (item) => item.environmentId === hit.environmentId && item.threadId === hit.threadId,
+            );
+            if (!matched) continue;
+            seen.add(key);
+            merged.push({
+              item: matched,
+              snippet: normalizeReplyExcerptText(hit.snippet, 260),
+              messageId: hit.messageId,
+            });
+          }
+          for (const item of model.items) {
+            const key =
+              item.environmentId && item.threadId
+                ? `${item.environmentId}:${item.threadId}`
+                : item.id;
+            if (seen.has(key)) continue;
+            const viewed = readLater.recentlyViewedByThreadKey[key];
+            const bookmark = readLater.bookmarksByThreadKey[key];
+            const preview = readLater.previewByThreadKey[key];
+            const replyCandidate =
+              preview?.replyText ||
+              viewed?.replyText ||
+              bookmark?.replyText ||
+              item.previewText ||
+              "";
+            if (
+              matches(item.title) ||
+              matches(item.botName ?? "") ||
+              matches(item.projectName ?? "") ||
+              matches(replyCandidate) ||
+              matches(bookmark?.replyText ?? "") ||
+              matches(viewed?.replyText ?? "")
+            ) {
+              seen.add(key);
+              merged.push({
+                item,
+                snippet:
+                  matches(bookmark?.replyText ?? "") && bookmark
+                    ? bookmark.replyText
+                    : replyCandidate,
+                messageId:
+                  matches(bookmark?.replyText ?? "") && bookmark?.messageId
+                    ? bookmark.messageId
+                    : (viewed?.messageId ?? preview?.messageId ?? null),
+              });
+            }
+          }
+          return merged;
+        })()
+      : (() => {
+          const seen = new Set<string>();
+          const merged: Array<{
+            readonly item: SessionCenterItem;
+            readonly snippet: string;
+            readonly messageId: string | null;
+          }> = [];
+          for (const entry of readLater.recentlyViewed) {
+            const matched = model.items.find(
+              (item) =>
+                item.environmentId === entry.environmentId &&
+                (item.threadId === entry.threadId ||
+                  (entry.conversationId !== null && item.conversationId === entry.conversationId)),
+            );
+            const synthetic: SessionCenterItem = matched ?? {
+              id: `past:${entry.threadKey}`,
+              sourceKind: "chat",
+              ownerKind: entry.botId ? "bot" : "project",
+              title: entry.title,
+              subtitle: entry.replyText,
+              status: "idle",
+              pendingActionCount: 0,
+              hasChatSession: true,
+              environmentId: entry.environmentId,
+              environmentLabel: null,
+              projectId: entry.projectId,
+              projectKey:
+                entry.projectId && entry.environmentId
+                  ? `${entry.environmentId}:${entry.projectId}`
+                  : null,
+              projectName: entry.projectName,
+              projectPath: null,
+              linkedProjectKeys: [],
+              isCrossProject: false,
+              botId: entry.botId,
+              botName: entry.botName,
+              conversationId: entry.conversationId,
+              threadId: entry.threadId,
+              taskId: null,
+              parentTaskId: null,
+              scheduleId: null,
+              scheduleName: null,
+              occurrenceId: null,
+              startedAt: null,
+              scheduledAt: null,
+              lastActivityAt: entry.viewedAt,
+              lastVisitedAt: entry.viewedAt,
+              isCurrent: false,
+              isSilent: false,
+              isArchived: false,
+              isOffline: false,
+              previewText: entry.replyText,
+            };
+            const key = `${entry.environmentId}:${entry.threadId}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            merged.push({
+              item: synthetic,
+              snippet: entry.replyText || matched?.previewText || "",
+              messageId: entry.messageId,
+            });
+          }
+          for (const item of recentSections.recentRead) {
+            const key =
+              item.environmentId && item.threadId
+                ? `${item.environmentId}:${item.threadId}`
+                : item.id;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const preview = readLater.previewByThreadKey[key];
+            if (!preview?.replyText && !item.previewText && item.environmentId && item.threadId) {
+              prefetchMobileThreadReplyPreview(item.environmentId, item.threadId);
+            }
+            merged.push({
+              item,
+              snippet: preview?.replyText || item.previewText || "",
+              messageId: preview?.messageId ?? null,
+            });
+          }
+          return merged;
+        })();
     return (
       <ScrollView
         className="flex-1 px-3"
@@ -2539,20 +2858,125 @@ export function SessionCenterScreen(props: {
         ))}
         {results.length ? (
           <Text textRole="caption" className="py-2 text-foreground-muted">
-            {query ? t("Sessions", "会话") : t("Recently viewed", "最近看过")}
+            {query
+              ? threadSearch.isPending
+                ? t("Searching replies...", "正在搜索回复...")
+                : t("Sessions & replies", "会话与回复")
+              : t("Recently viewed", "最近看过")}
           </Text>
         ) : null}
-        {results.slice(0, query || searchOpen ? 50 : 14).map((item) => (
-          <SessionRow
-            key={item.id}
-            item={item}
-            identityFor={model.identityFor}
-            locale={locale}
-            t={t}
-            onPress={handleSelectItem}
-            onLongPress={handleLongPressItem}
-          />
-        ))}
+        {results.slice(0, query || searchOpen ? 50 : 14).map(({ item, snippet, messageId }) => {
+          const threadKey =
+            item.environmentId && item.threadId
+              ? `${item.environmentId}:${item.threadId}`
+              : item.id;
+          const isSaved = savedThreadKeys.has(threadKey);
+          const identity = model.identityFor(item);
+          const metaParts = [
+            item.botName,
+            item.projectName,
+            item.status === "unread"
+              ? t("Unread", "未读")
+              : item.status === "running"
+                ? t("Running", "运行中")
+                : item.status === "attention"
+                  ? t("Action", "待处理")
+                  : null,
+          ].filter(Boolean);
+          const matchClip = query && snippet ? clipSearchMatchSnippet(snippet, query, 120) : null;
+          return (
+            <Pressable
+              key={item.id}
+              accessibilityRole="button"
+              onPress={() => {
+                Keyboard.dismiss();
+                if (messageId && item.environmentId && item.threadId) {
+                  requestThreadMessageJump(threadKey, messageId);
+                }
+                void handleSelectItem(item);
+              }}
+              onLongPress={() => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                handleLongPressItem(item);
+              }}
+              delayLongPress={320}
+              className="mb-1.5 flex-row items-start gap-2.5 rounded-xl bg-card px-2.5 py-2.5 active:opacity-75"
+            >
+              <View className="mt-0.5 size-7 shrink-0 items-center justify-center rounded-lg bg-subtle">
+                {identity?.bot ? (
+                  <BotvisMobileBotAvatar
+                    botId={identity.bot.id}
+                    avatar={identity.bot.avatar}
+                    size={24}
+                    storeApp={isStoreInstalledAiApp(identity.bot)}
+                  />
+                ) : identity?.project ? (
+                  <SessionProjectIcon project={identity.project} size={20} />
+                ) : (
+                  <SymbolView
+                    name="bubble.left.and.bubble.right"
+                    size={14}
+                    tintColorClassName="accent-icon"
+                  />
+                )}
+              </View>
+              <View className="min-w-0 flex-1">
+                <View className="flex-row items-center gap-1.5">
+                  <Text
+                    numberOfLines={1}
+                    className="min-w-0 flex-1 text-[14px] font-t3-semibold text-foreground"
+                  >
+                    {item.title}
+                  </Text>
+                  {isSaved ? (
+                    <SymbolView
+                      name="bookmark.fill"
+                      size={12}
+                      tintColorClassName="accent-primary"
+                    />
+                  ) : null}
+                  <Text textRole="micro" className="shrink-0 tabular-nums text-foreground-tertiary">
+                    {formatCompactRelativeTime(item.lastActivityAt, locale)}
+                  </Text>
+                </View>
+                {metaParts.length > 0 ? (
+                  <Text numberOfLines={1} textRole="micro" className="mt-0.5 text-foreground-muted">
+                    {metaParts.join(" · ")}
+                  </Text>
+                ) : null}
+                <Text
+                  numberOfLines={2}
+                  className="mt-1 text-[12.5px] leading-[18px] text-foreground/85"
+                >
+                  {snippet ? (
+                    matchClip ? (
+                      <>
+                        <Text className="text-[11px] font-t3-semibold text-foreground-muted">
+                          AI{" "}
+                        </Text>
+                        {matchClip.prefixEllipsis ? "…" : ""}
+                        {matchClip.before}
+                        <Text className="bg-adaptive-amber-500-a12-a16 font-t3-semibold text-adaptive-amber-700-300">
+                          {matchClip.match}
+                        </Text>
+                        {matchClip.after}
+                      </>
+                    ) : (
+                      <>
+                        <Text className="text-[11px] font-t3-semibold text-foreground-muted">
+                          AI{" "}
+                        </Text>
+                        {snippet}
+                      </>
+                    )
+                  ) : (
+                    t("No AI reply yet", "暂无 AI 回复")
+                  )}
+                </Text>
+              </View>
+            </Pressable>
+          );
+        })}
         {results.length > 50 && (query || searchOpen) ? (
           <Pressable
             className="min-h-12 justify-center"
@@ -3228,6 +3652,118 @@ export function SessionCenterScreen(props: {
               </View>
             )}
           </ScrollView>
+        ) : phone && viewingSavedLater ? (
+          <View className="flex-1">
+            <View className="flex-row items-center gap-2 border-b border-border-subtle px-2 py-1.5">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("Back to Recent", "返回最近")}
+                onPress={() => setViewingSavedLater(false)}
+                className="size-10 items-center justify-center rounded-full active:opacity-70"
+              >
+                <SymbolView name="chevron.left" size={18} tintColorClassName="accent-icon" />
+              </Pressable>
+              <Text textRole="headline" className="flex-1 font-t3-semibold text-foreground">
+                {t("Read later", "稍后看")} {readLater.bookmarks.length}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("Search sessions", "全局搜索")}
+                onPress={openSearch}
+                className="size-10 items-center justify-center rounded-full active:opacity-70"
+              >
+                <SymbolView name="magnifyingglass" size={17} tintColorClassName="accent-icon" />
+              </Pressable>
+            </View>
+            <ScrollView
+              className="flex-1 px-3 pt-2"
+              contentContainerStyle={pageScrollContentStyle}
+              keyboardShouldPersistTaps="handled"
+            >
+              {readLater.bookmarks.length === 0 ? (
+                <View className="items-center gap-2 px-4 py-12">
+                  <SymbolView name="bookmark" size={24} tintColorClassName="accent-icon-muted" />
+                  <Text className="text-center text-sm font-t3-medium text-foreground">
+                    {t("No replies saved for later", "还没有留待稍后看的回复")}
+                  </Text>
+                  <Text textRole="caption" className="text-center text-foreground-muted">
+                    {t(
+                      "Tap Read later below the chat composer so you can handle urgent tasks first.",
+                      "在聊天框下方点「稍后看」，就可以先去忙别的事了。",
+                    )}
+                  </Text>
+                </View>
+              ) : (
+                readLater.bookmarks.map((bookmark) => {
+                  const matched = model.items.find(
+                    (item) =>
+                      item.environmentId === bookmark.environmentId &&
+                      (item.threadId === bookmark.threadId ||
+                        (bookmark.conversationId !== null &&
+                          item.conversationId === bookmark.conversationId)),
+                  );
+                  const hasNewer = hasNewerReplyThanBookmark(bookmark, {
+                    lastCompletedAt: matched?.lastActivityAt ?? null,
+                  });
+                  return (
+                    <Pressable
+                      key={bookmark.id}
+                      accessibilityRole="button"
+                      onPress={() => openSavedBookmark(bookmark)}
+                      className="mb-1.5 flex-row items-start gap-2.5 rounded-xl bg-card px-2.5 py-2.5 active:opacity-75"
+                    >
+                      <View className="mt-0.5 size-7 shrink-0 items-center justify-center rounded-lg bg-primary/12">
+                        <SymbolView
+                          name="bookmark.fill"
+                          size={14}
+                          tintColorClassName="accent-primary"
+                        />
+                      </View>
+                      <View className="min-w-0 flex-1">
+                        <View className="flex-row items-center gap-1.5">
+                          <Text
+                            numberOfLines={1}
+                            className="min-w-0 flex-1 text-[14px] font-t3-semibold text-foreground"
+                          >
+                            {bookmark.title}
+                          </Text>
+                          <Text
+                            textRole="micro"
+                            className="shrink-0 tabular-nums text-foreground-tertiary"
+                          >
+                            {formatCompactRelativeTime(bookmark.savedAt, locale)}
+                          </Text>
+                        </View>
+                        <Text
+                          numberOfLines={1}
+                          textRole="micro"
+                          className="mt-0.5 text-foreground-muted"
+                        >
+                          {hasNewer ? (
+                            <Text className="font-t3-semibold text-primary">
+                              {matched?.status === "unread"
+                                ? t("New reply · ", "另有新回复 · ")
+                                : t("Earlier reply · ", "之前的回复 · ")}
+                            </Text>
+                          ) : null}
+                          {[bookmark.botName, bookmark.projectName].filter(Boolean).join(" · ")}
+                        </Text>
+                        <Text
+                          numberOfLines={2}
+                          className="mt-1 text-[12.5px] leading-[18px] text-foreground/85"
+                        >
+                          <Text className="text-[11px] font-t3-semibold text-foreground-muted">
+                            AI{" "}
+                          </Text>
+                          {bookmark.replyText}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })
+              )}
+            </ScrollView>
+          </View>
         ) : phone && viewingPhoneTasks ? (
           <SchedulesTabScreen
             active={isActiveScreen}
@@ -3286,103 +3822,171 @@ export function SessionCenterScreen(props: {
         )}
 
         {phone ? (
-          <View
-            className="flex-row items-center border-t border-border-subtle px-2"
-            style={{ paddingBottom: insets.bottom }}
-          >
-            {filterState.historyMode || viewingPhoneTasks ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={filterState.historyMode ? exitAllSessions : exitPhoneTasks}
-                className="min-h-12 flex-1 flex-row items-center gap-1.5 px-2 active:opacity-70"
-              >
-                <SymbolView name="chevron.left" size={15} tintColorClassName="accent-icon" />
-                <Text textRole="footnote" className="font-t3-medium text-foreground">
-                  {t("Back to Recent", "返回最近")}
-                </Text>
-              </Pressable>
-            ) : (
+          <View className="relative">
+            {bottomSwipeHint !== "idle" ? (
               <View
-                className="relative flex-1 flex-row"
-                onLayout={(event) => {
-                  const nextWidth = Math.round(event.nativeEvent.layout.width);
-                  if (nextWidth > 0 && nextWidth !== phoneTabBarWidth) {
-                    setPhoneTabBarWidth(nextWidth);
-                  }
-                }}
+                pointerEvents="none"
+                className="absolute -top-9 left-1/2 -translate-x-1/2 rounded-xl border border-border bg-card px-3 py-1.5 shadow-md"
               >
-                <PhoneSidebarSlidingIndicator
-                  activeTab={activePhoneTab}
-                  tabBarWidth={phoneTabBarWidth}
-                  reduceMotion={reduceMotion}
-                />
-                {PHONE_SIDEBAR_TABS.map((id) => {
-                  const selected = activePhoneTab === id;
-                  const handlePress = () => {
-                    if (id === "bots") {
-                      if (!selected) {
-                        void Haptics.selectionAsync().catch(() => {});
-                        setBots(true);
-                      }
-                    } else if (selected) {
-                      handleReselectActiveGroup();
-                    } else {
-                      void Haptics.selectionAsync().catch(() => {});
-                      handleSelectGroupingMode(id);
-                    }
-                  };
-                  if (id === "recent") {
-                    return (
-                      <PhoneRecentTabButton
-                        key={id}
-                        selected={selected}
-                        showFallbackIndicator={phoneTabBarWidth === 0}
-                        label={labels.recent}
-                        badge={
-                          recentBadge
-                            ? {
-                                text: recentBadge.text,
-                                color: SESSION_CENTER_TAB_BADGE_COLORS[recentBadge.tone],
-                              }
-                            : null
-                        }
-                        canClearUnread={recentBadge !== null && model.counts.unreadCount > 0}
-                        clearHint={t(
-                          "Drag upward to mark all unread as read",
-                          "按住向上滑动可全部标为已读",
-                        )}
-                        onPress={handlePress}
-                        onClearUnread={handleMarkAllUnreadRead}
-                      />
-                    );
-                  }
-                  return (
+                <Text textRole="caption" className="font-t3-medium text-foreground">
+                  {bottomSwipeHint === "release"
+                    ? t("Release to search", "松开搜索")
+                    : t("Swipe up to search", "上滑搜索")}
+                </Text>
+              </View>
+            ) : null}
+            <GestureDetector gesture={bottomSwipeSearchGesture}>
+              <Reanimated.View>
+                {!filterState.historyMode &&
+                !viewingPhoneTasks &&
+                !viewingSavedLater &&
+                activePhoneTab === "recent" ? (
+                  <View className="flex-row items-center justify-between border-t border-border-subtle px-2">
                     <Pressable
-                      key={id}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected }}
-                      onPress={handlePress}
-                      className={cn(
-                        "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
-                        selected && phoneTabBarWidth === 0
-                          ? "border-primary"
-                          : "border-transparent",
-                      )}
+                      testID="drawer-laterbar-quick-switch"
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => {});
+                        setQuickSheetCategory("unread");
+                        setQuickSheetVisible(true);
+                      }}
+                      className="min-h-[44px] flex-1 flex-row items-center gap-1.5 px-2 active:opacity-70"
                     >
-                      <Text
-                        textRole="footnote"
-                        numberOfLines={1}
-                        className={
-                          selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"
-                        }
-                      >
-                        {id === "bots" ? t("Bot", "Bot") : labels[id]}
+                      <SymbolView name="list.bullet" size={16} tintColorClassName="accent-icon" />
+                      <Text textRole="footnote" className="text-foreground">
+                        {t("Quick switch", "快速切换")}
                       </Text>
                     </Pressable>
-                  );
-                })}
-              </View>
-            )}
+                    <Pressable
+                      testID="drawer-laterbar-read-later"
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void Haptics.selectionAsync().catch(() => {});
+                        setViewingSavedLater(true);
+                      }}
+                      className="min-h-[44px] flex-1 flex-row items-center justify-end gap-1.5 px-2 active:opacity-70"
+                    >
+                      <SymbolView
+                        name={readLater.bookmarks.length > 0 ? "bookmark.fill" : "bookmark"}
+                        size={15}
+                        tintColorClassName={
+                          readLater.bookmarks.length > 0 ? "accent-primary" : "accent-icon"
+                        }
+                      />
+                      <Text
+                        textRole="footnote"
+                        className={cn(
+                          readLater.bookmarks.length > 0
+                            ? "font-t3-semibold text-primary"
+                            : "text-foreground",
+                        )}
+                      >
+                        {t("Read later", "稍后看")}
+                        {readLater.bookmarks.length > 0 ? ` ${readLater.bookmarks.length}` : ""}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+                <View
+                  className="flex-row items-center border-t border-border-subtle px-2"
+                  style={{ paddingBottom: insets.bottom }}
+                >
+                  {filterState.historyMode || viewingPhoneTasks || viewingSavedLater ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        if (viewingSavedLater) setViewingSavedLater(false);
+                        else if (filterState.historyMode) exitAllSessions();
+                        else exitPhoneTasks();
+                      }}
+                      className="min-h-12 flex-1 flex-row items-center gap-1.5 px-2 active:opacity-70"
+                    >
+                      <SymbolView name="chevron.left" size={15} tintColorClassName="accent-icon" />
+                      <Text textRole="footnote" className="font-t3-medium text-foreground">
+                        {t("Back to Recent", "返回最近")}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <View
+                      className="relative flex-1 flex-row"
+                      onLayout={(event) => {
+                        const nextWidth = Math.round(event.nativeEvent.layout.width);
+                        if (nextWidth > 0 && nextWidth !== phoneTabBarWidth) {
+                          setPhoneTabBarWidth(nextWidth);
+                        }
+                      }}
+                    >
+                      <PhoneSidebarSlidingIndicator
+                        activeTab={activePhoneTab}
+                        tabBarWidth={phoneTabBarWidth}
+                        reduceMotion={reduceMotion}
+                      />
+                      {PHONE_SIDEBAR_TABS.map((id) => {
+                        const selected = activePhoneTab === id;
+                        const handlePress = () => {
+                          if (id === "bots") {
+                            if (!selected) {
+                              void Haptics.selectionAsync().catch(() => {});
+                              setBots(true);
+                            }
+                          } else if (selected) {
+                            handleReselectActiveGroup();
+                          } else {
+                            void Haptics.selectionAsync().catch(() => {});
+                            handleSelectGroupingMode(id);
+                          }
+                        };
+                        if (id === "recent") {
+                          return (
+                            <PhoneRecentTabButton
+                              key={id}
+                              selected={selected}
+                              showFallbackIndicator={phoneTabBarWidth === 0}
+                              label={labels.recent}
+                              badge={
+                                recentBadge
+                                  ? {
+                                      text: recentBadge.text,
+                                      color: SESSION_CENTER_TAB_BADGE_COLORS[recentBadge.tone],
+                                    }
+                                  : null
+                              }
+                              onPress={handlePress}
+                            />
+                          );
+                        }
+                        return (
+                          <Pressable
+                            key={id}
+                            accessibilityRole="tab"
+                            accessibilityState={{ selected }}
+                            onPress={handlePress}
+                            className={cn(
+                              "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
+                              selected && phoneTabBarWidth === 0
+                                ? "border-primary"
+                                : "border-transparent",
+                            )}
+                          >
+                            <Text
+                              textRole="footnote"
+                              numberOfLines={1}
+                              className={
+                                selected
+                                  ? "font-t3-semibold text-foreground"
+                                  : "text-foreground-muted"
+                              }
+                            >
+                              {id === "bots" ? t("Bot", "Bot") : labels[id]}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  )}
+                </View>
+              </Reanimated.View>
+            </GestureDetector>
           </View>
         ) : null}
       </Reanimated.View>
@@ -3622,23 +4226,39 @@ export function SessionCenterScreen(props: {
           </View>
         </View>
       </Modal>
+      <SessionQuickSwitchSheet
+        visible={quickSheetVisible}
+        initialCategory={quickSheetCategory}
+        quickSwitch={quickSwitch}
+        onClose={() => setQuickSheetVisible(false)}
+        onSelectSession={(item) => {
+          setQuickSheetVisible(false);
+          enterThread(String(item.entry.environmentId), String(item.entry.threadId));
+        }}
+        onSelectSavedBookmark={(bookmark) => {
+          setQuickSheetVisible(false);
+          openSavedBookmark(bookmark);
+        }}
+      />
     </View>
   );
 
   if (!embedded) {
     return (
       <SessionCenterMotionActiveContext value={isActiveScreen}>
-        {mainBody}
+        <SavedThreadKeysContext value={savedThreadKeys}>{mainBody}</SavedThreadKeysContext>
       </SessionCenterMotionActiveContext>
     );
   }
 
   return (
     <SessionCenterMotionActiveContext value={isActiveScreen}>
-      <View className="flex-1 bg-screen">
-        {workspaceHeader}
-        <ScreenContent surface="screen">{mainBody}</ScreenContent>
-      </View>
+      <SavedThreadKeysContext value={savedThreadKeys}>
+        <View className="flex-1 bg-screen">
+          {workspaceHeader}
+          <ScreenContent surface="screen">{mainBody}</ScreenContent>
+        </View>
+      </SavedThreadKeysContext>
     </SessionCenterMotionActiveContext>
   );
 }
@@ -3648,168 +4268,39 @@ function PhoneRecentTabButton({
   showFallbackIndicator,
   label,
   badge,
-  canClearUnread,
-  clearHint,
   onPress,
-  onClearUnread,
 }: {
   readonly selected: boolean;
   readonly showFallbackIndicator: boolean;
   readonly label: string;
   readonly badge: { readonly text: string; readonly color: string } | null;
-  readonly canClearUnread: boolean;
-  readonly clearHint: string;
   readonly onPress: () => void;
-  readonly onClearUnread: () => void;
 }) {
-  const reduceMotion = useReducedMotion();
-  const dragX = useSharedValue(0);
-  const dragY = useSharedValue(0);
-  const dragProgress = useSharedValue(0);
-  const badgeScale = useSharedValue(1);
-  const badgeOpacity = useSharedValue(1);
-  const armed = useSharedValue(false);
-
-  const triggerArmHaptic = () => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-  };
-
-  const commitClearUnread = () => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    onClearUnread();
-  };
-
-  const dragClearGesture = usePanGesture({
-    enabled: canClearUnread,
-    activeOffsetY: -10,
-    failOffsetY: 8,
-    failOffsetX: [-14, 14],
-    cancelsTouchesInView: true,
-    cancelsJSResponder: true,
-    onActivate: () => {
-      "worklet";
-      armed.set(false);
-      badgeOpacity.set(1);
-      badgeScale.set(1);
-    },
-    onUpdate: (event) => {
-      "worklet";
-      const next = computeBadgeDragOffset(event.translationX, event.translationY);
-      dragX.set(reduceMotion ? 0 : next.x);
-      dragY.set(reduceMotion ? 0 : next.y);
-      dragProgress.set(next.progress);
-      badgeScale.set(reduceMotion ? 1 : interpolate(next.progress, [0, 1], [1, 1.18]));
-      if (-event.translationY >= BADGE_DRAG_CLEAR_THRESHOLD && !armed.get()) {
-        armed.set(true);
-        runOnJS(triggerArmHaptic)();
-      } else if (-event.translationY < BADGE_DRAG_HYSTERESIS_THRESHOLD && armed.get()) {
-        armed.set(false);
-      }
-    },
-    onDeactivate: (event) => {
-      "worklet";
-      const shouldClear = shouldClearUnreadOnBadgeRelease({
-        dy: event.translationY,
-        velocityY: event.velocityY,
-        canceled: event.canceled,
-      });
-      armed.set(false);
-      if (shouldClear) {
-        runOnJS(commitClearUnread)();
-        if (reduceMotion) {
-          dragX.set(0);
-          dragY.set(0);
-          dragProgress.set(0);
-          badgeScale.set(1);
-          badgeOpacity.set(1);
-        } else {
-          badgeScale.set(withTiming(1.45, { duration: 130, easing: Easing.out(Easing.cubic) }));
-          badgeOpacity.set(
-            withTiming(0, { duration: 130, easing: Easing.out(Easing.cubic) }, (done) => {
-              if (done) {
-                dragX.set(0);
-                dragY.set(0);
-                dragProgress.set(0);
-                badgeScale.set(1);
-                badgeOpacity.set(1);
-              }
-            }),
-          );
-        }
-        return;
-      }
-      const spring = { damping: 18, stiffness: 320, mass: 0.7 };
-      dragX.set(reduceMotion ? 0 : withSpring(0, spring));
-      dragY.set(reduceMotion ? 0 : withSpring(0, spring));
-      dragProgress.set(reduceMotion ? 0 : withTiming(0, { duration: 150 }));
-      badgeScale.set(reduceMotion ? 1 : withSpring(1, spring));
-    },
-  });
-
-  const floatingBadgeStyle = useAnimatedStyle(() => ({
-    opacity: badgeOpacity.value,
-    transform: [
-      { translateX: dragX.value },
-      { translateY: dragY.value },
-      { scale: badgeScale.value },
-    ],
-  }));
-
-  const anchorDotStyle = useAnimatedStyle(() => ({
-    opacity: reduceMotion
-      ? 0
-      : interpolate(dragProgress.value, [0, 0.12, 0.85, 1], [0, 0.42, 0.18, 0]),
-    transform: [
-      { scale: reduceMotion ? 0.5 : interpolate(dragProgress.value, [0, 1], [0.9, 0.35]) },
-    ],
-  }));
-
   return (
-    <GestureDetector gesture={dragClearGesture}>
-      <Pressable
-        accessibilityRole="tab"
-        accessibilityState={{ selected }}
-        accessibilityHint={canClearUnread ? clearHint : undefined}
-        onPress={onPress}
-        className={cn(
-          "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
-          selected && showFallbackIndicator ? "border-primary" : "border-transparent",
-        )}
+    <Pressable
+      accessibilityRole="tab"
+      accessibilityState={{ selected }}
+      onPress={onPress}
+      className={cn(
+        "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
+        selected && showFallbackIndicator ? "border-primary" : "border-transparent",
+      )}
+    >
+      <Text
+        textRole="footnote"
+        numberOfLines={1}
+        className={selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"}
       >
-        <Text
-          textRole="footnote"
-          numberOfLines={1}
-          className={selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"}
-        >
-          {label}
-        </Text>
-        {badge ? (
-          <View className="relative items-center justify-center">
-            <Reanimated.View
-              pointerEvents="none"
-              style={[
-                {
-                  position: "absolute",
-                  width: 8,
-                  height: 8,
-                  borderRadius: 4,
-                  backgroundColor: badge.color,
-                },
-                anchorDotStyle,
-              ]}
-            />
-            <Reanimated.View
-              style={[{ backgroundColor: badge.color }, floatingBadgeStyle]}
-              className="rounded-md px-1"
-            >
-              <Text textRole="micro" className="font-t3-semibold text-white">
-                {badge.text}
-              </Text>
-            </Reanimated.View>
-          </View>
-        ) : null}
-      </Pressable>
-    </GestureDetector>
+        {label}
+      </Text>
+      {badge ? (
+        <View style={{ backgroundColor: badge.color }} className="rounded-md px-1">
+          <Text textRole="micro" className="font-t3-semibold text-white">
+            {badge.text}
+          </Text>
+        </View>
+      ) : null}
+    </Pressable>
   );
 }
 

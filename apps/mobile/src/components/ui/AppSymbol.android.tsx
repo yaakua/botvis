@@ -25,7 +25,10 @@ import IconArrowsMinimize from "@tabler/icons-react-native/IconArrowsMinimize";
 import IconBan from "@tabler/icons-react-native/IconBan";
 import IconBellRinging from "@tabler/icons-react-native/IconBellRinging";
 import IconBolt from "@tabler/icons-react-native/IconBolt";
+import IconBookmark from "@tabler/icons-react-native/IconBookmark";
+import IconBookmarkFilled from "@tabler/icons-react-native/IconBookmarkFilled";
 import IconBox from "@tabler/icons-react-native/IconBox";
+import IconList from "@tabler/icons-react-native/IconList";
 import IconBrain from "@tabler/icons-react-native/IconBrain";
 import IconBuildingStore from "@tabler/icons-react-native/IconBuildingStore";
 import IconCamera from "@tabler/icons-react-native/IconCamera";
@@ -178,6 +181,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "bell.badge": IconBellRinging,
   "bolt.circle": IconBolt,
   "bolt.horizontal.circle": IconBolt,
+  bookmark: IconBookmark,
+  "bookmark.fill": IconBookmarkFilled,
   brain: IconBrain,
   "cable.connector": IconPlug,
   camera: IconCamera,
@@ -233,6 +238,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   keyboard: IconKeyboard,
   laptopcomputer: IconDeviceLaptop,
   link: IconLink,
+  "list.bullet": IconList,
   "list.number": IconListNumbers,
   "line.3.horizontal": IconMenu2,
   "line.3.horizontal.decrease": IconFilter,

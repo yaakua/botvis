@@ -4,6 +4,7 @@ import type { PhoneDrawerTouchClaim } from "./phoneSessionDrawer.logic";
 
 export interface PhoneSessionDrawerHandle {
   readonly open: () => void;
+  readonly openToSearch: () => void;
   readonly close: () => void;
   readonly isOpen: () => boolean;
   readonly handleBack: () => boolean;

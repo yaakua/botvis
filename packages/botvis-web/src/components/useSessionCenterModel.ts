@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import type { InboxTask, ProjectInstance } from "@botvis/contracts";
+import {
+  hasNewerReplyThanBookmark,
+  type SavedReplyBookmark,
+} from "@t3tools/client-runtime/state/read-later";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -31,14 +35,17 @@ import {
   isTaskRunSilenced,
   isTaskRunUnread,
 } from "@t3tools/client-runtime/state/task-run-badges";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { openCommandPalette } from "~/commandPaletteBus";
 import { toastManager } from "~/components/ui/toast";
+import { requestLocateThreadMessage } from "~/components/chat/threadMessageLocate";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import { useConnectedEnvironmentIds, useEnvironments } from "~/state/environments";
 import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
+import { closeQuickPreview, type QuickPreviewTarget } from "~/state/quickPreviewStore";
+import { webReadLaterStore } from "~/state/readLaterStore";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { threadEnvironment } from "~/state/threads";
@@ -48,6 +55,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import {
   bumpBotvisEventVersion,
   markBotvisBotReadOptimistic,
+  markBotvisBotUnreadOptimistic,
   markBotvisInboxTasksReadOptimistic,
   openBotvisHostScheduleDrawer,
   openBotvisScheduleDrawer,
@@ -81,6 +89,8 @@ import {
   syncSessionCenterEnvironment,
 } from "./sessionCenterStore.ts";
 import {
+  getTaskRunReadState,
+  restoreTaskRunReadOverrides,
   setTaskRunReadOverride,
   useBotvisSchedulesSnapshot,
   useTaskRunReadState,
@@ -173,6 +183,9 @@ export function useSessionCenterModel() {
   const serverConfigs = useServerConfigs();
   const newThreadHandler = useNewThreadHandler();
   const visitThreadMutation = useAtomCommand(threadEnvironment.visit, {
+    reportFailure: false,
+  });
+  const markThreadUnreadMutation = useAtomCommand(threadEnvironment.markUnread, {
     reportFailure: false,
   });
 
@@ -1077,10 +1090,158 @@ export function useSessionCenterModel() {
     const plan = buildSessionCenterMarkReadPlan(items);
     if (plan.itemIds.length === 0) return 0;
 
+    const uiState = useUiStateStore.getState();
+    const prevThreadVisits = plan.threadVisits.map((visit) => {
+      const scopedKey = `${visit.environmentId}:${visit.threadId}`;
+      const matched = items.find(
+        (item) => item.environmentId === visit.environmentId && item.threadId === visit.threadId,
+      );
+      return {
+        visit,
+        scopedKey,
+        activityAt: matched?.lastActivityAt ?? visit.visitedAt,
+        prevLocalVisitedAt: uiState.threadLastVisitedAtById[scopedKey],
+      };
+    });
+    const prevBotUnreads = plan.botReads
+      .filter((botRead) => !botRead.conversationId)
+      .map((botRead) => {
+        const bot = bots.find((b) => b.id === botRead.botId);
+        return {
+          botId: botRead.botId,
+          completedAt: bot?.lastCompletedAt ?? botRead.readAt,
+        };
+      });
+    const prevRunOverrides = { ...getTaskRunReadState() };
+
     retainJustReadSessions(plan.itemIds);
     applySessionReadPlan(plan);
-    return plan.itemIds.length;
-  }, [applySessionReadPlan, items]);
+
+    const markedCount = plan.itemIds.length;
+    let undone = false;
+    const toastId = toastManager.add({
+      type: "success",
+      title: t(
+        `Marked ${markedCount} unread as read`,
+        `已将 ${markedCount} 条未读标为已读（保留稍后看和待我处理）`,
+      ),
+      actionProps: {
+        children: t("Undo", "撤销"),
+        onClick: () => {
+          if (undone) return;
+          undone = true;
+          const currentUiState = useUiStateStore.getState();
+          for (const entry of prevThreadVisits) {
+            currentUiState.markThreadUnread(entry.scopedKey, entry.activityAt);
+            if (entry.visit.syncServer) {
+              void markThreadUnreadMutation({
+                environmentId: entry.visit.environmentId as EnvironmentId,
+                input: { threadId: ThreadId.make(entry.visit.threadId) },
+              });
+            }
+          }
+          for (const botEntry of prevBotUnreads) {
+            markBotvisBotUnreadOptimistic(botEntry.botId, botEntry.completedAt);
+          }
+          restoreTaskRunReadOverrides(prevRunOverrides);
+          toastManager.close(toastId);
+        },
+      },
+    });
+    return markedCount;
+  }, [applySessionReadPlan, bots, items, markThreadUnreadMutation, t]);
+
+  const selectSavedBookmark = useCallback(
+    async (bookmark: SavedReplyBookmark): Promise<boolean> => {
+      const matchedItem = items.find(
+        (item) =>
+          item.environmentId === bookmark.environmentId &&
+          (item.threadId === bookmark.threadId ||
+            (bookmark.conversationId !== null && item.conversationId === bookmark.conversationId)),
+      );
+      const hasNewer = hasNewerReplyThanBookmark(bookmark, {
+        lastCompletedAt: matchedItem?.lastActivityAt ?? null,
+      });
+
+      if (hasNewer) {
+        webReadLaterStore.enterAnchoredSavedView(bookmark, true);
+      } else {
+        webReadLaterStore.exitAnchoredSavedView(bookmark.threadKey);
+      }
+
+      const ref = {
+        environmentId: EnvironmentId.make(bookmark.environmentId),
+        threadId: ThreadId.make(bookmark.threadId),
+      };
+
+      if (bookmark.conversationId && bookmark.botId) {
+        setBotvisDraftConversation(bookmark.botId, false);
+        selectBotvisBot(bookmark.botId);
+        selectBotvisConversation(bookmark.botId, bookmark.conversationId);
+        setBotvisSettingsOpen(false);
+        setBotvisWorkspaceMode("bot");
+        if (!hasNewer && matchedItem) {
+          applySessionReadPlan(buildSessionCenterOpenItemReadPlan(matchedItem));
+        }
+        if (pathname !== "/botvis") {
+          await navigate({ to: "/$", params: { _splat: "botvis" } });
+        }
+      } else {
+        if (!hasNewer && matchedItem) {
+          applySessionReadPlan(buildSessionCenterOpenItemReadPlan(matchedItem));
+        }
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: {
+            environmentId: bookmark.environmentId,
+            threadId: bookmark.threadId,
+          },
+        });
+      }
+
+      if (bookmark.messageId) {
+        requestLocateThreadMessage(ref, bookmark.messageId);
+      }
+      return true;
+    },
+    [applySessionReadPlan, items, navigate, pathname],
+  );
+
+  const openQuickPreviewTarget = useCallback(
+    async (target: QuickPreviewTarget): Promise<boolean> => {
+      closeQuickPreview();
+      if (target.savedBookmark) {
+        return selectSavedBookmark(target.savedBookmark);
+      }
+      const existing = itemsById.get(target.itemId);
+      if (existing) {
+        return selectItem(existing);
+      }
+      if (target.conversationId && target.botId) {
+        setBotvisDraftConversation(target.botId, false);
+        selectBotvisBot(target.botId);
+        selectBotvisConversation(target.botId, target.conversationId);
+        setBotvisSettingsOpen(false);
+        setBotvisWorkspaceMode("bot");
+        if (pathname !== "/botvis") {
+          await navigate({ to: "/$", params: { _splat: "botvis" } });
+        }
+        return true;
+      }
+      if (target.environmentId && target.threadId) {
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: {
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+          },
+        });
+        return true;
+      }
+      return false;
+    },
+    [itemsById, navigate, pathname, selectItem, selectSavedBookmark],
+  );
 
   const newProjectSession = useCallback(
     async (project: SessionCenterProjectEntry): Promise<boolean> => {
@@ -1203,6 +1364,8 @@ export function useSessionCenterModel() {
     lastUpdatedAt,
     environments,
     selectItem,
+    selectSavedBookmark,
+    openQuickPreviewTarget,
     markAllUnreadRead,
     newProjectSession,
     newBotSession,

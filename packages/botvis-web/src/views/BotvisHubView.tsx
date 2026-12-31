@@ -135,6 +135,7 @@ import {
 } from "../components/BotvisSidebarSection.logic.ts";
 import { resolveConversationTabStatusMap } from "../components/botLiveStatus.logic.ts";
 import { useLiveBotRoster } from "../components/useLiveBotRoster.ts";
+import { webReadLaterStore } from "~/state/readLaterStore";
 import {
   bumpBotvisEventVersion,
   clearHighlightedAssetMessage,
@@ -803,6 +804,10 @@ function BotvisHubViewContent() {
           : isDraftConversation
             ? null
             : selectedConversationId;
+      if (scopedConversationId && activeEnvironmentId) {
+        const scopedKey = `${activeEnvironmentId}:${botConversationThreadId(scopedConversationId)}`;
+        if (webReadLaterStore.isVisitWatermarkSuppressed(scopedKey)) return;
+      }
       markBotvisBotReadOptimistic(activeBotId, readAt);
       void api
         .markBotRead(
@@ -813,7 +818,14 @@ function BotvisHubViewContent() {
         )
         .catch(() => {});
     },
-    [activeBotForReadCheck, api, isDraftConversation, localBotReadState, selectedConversationId],
+    [
+      activeBotForReadCheck,
+      activeEnvironmentId,
+      api,
+      isDraftConversation,
+      localBotReadState,
+      selectedConversationId,
+    ],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears unread completion while user actively views the Bot chat when window is visible and focused
@@ -835,6 +847,10 @@ function BotvisHubViewContent() {
       }
       const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
       const scopedConversationId = isDraftConversation ? null : selectedConversationId;
+      if (scopedConversationId && activeEnvironmentId) {
+        const scopedKey = `${activeEnvironmentId}:${botConversationThreadId(scopedConversationId)}`;
+        if (webReadLaterStore.isVisitWatermarkSuppressed(scopedKey)) return;
+      }
       markBotvisBotReadOptimistic(activeBotId, readAt);
       void api
         .markBotRead(
@@ -850,6 +866,7 @@ function BotvisHubViewContent() {
     return subscribeDocumentReturn(markVisibleBotRead);
   }, [
     activeBotForReadCheck,
+    activeEnvironmentId,
     api,
     isDraftConversation,
     localBotReadState,

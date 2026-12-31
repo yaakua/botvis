@@ -124,11 +124,13 @@ const EMPTY_QUICK_SWITCH_MODEL: MobileQuickSwitchModel = {
 
 export function useMobileSessionQuickSwitch(input: {
   readonly environmentId: EnvironmentId | null;
+  readonly allEnvironments?: boolean | undefined;
   readonly currentThreadId: ThreadId | null;
   readonly skippedThreadKeys?: ReadonlySet<string> | undefined;
   readonly enabled?: boolean | undefined;
 }): MobileQuickSwitchModel {
-  const enabled = input.enabled !== false && input.environmentId !== null;
+  const enabled =
+    input.enabled !== false && (input.allEnvironments === true || input.environmentId !== null);
   const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, enabled);
   const projects = useAtomValueWhileVisible(environmentProjects.projectsAtom, enabled);
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt(enabled);
@@ -177,7 +179,7 @@ export function useMobileSessionQuickSwitch(input: {
     () =>
       enabled
         ? buildSessionQuickSwitchQueue({
-            environmentId: input.environmentId,
+            environmentId: input.allEnvironments ? null : input.environmentId,
             currentThreadKey,
             projects,
             threads,
@@ -195,6 +197,7 @@ export function useMobileSessionQuickSwitch(input: {
     [
       currentThreadKey,
       enabled,
+      input.allEnvironments,
       input.environmentId,
       input.skippedThreadKeys,
       localVisitedAtByKey,

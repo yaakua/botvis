@@ -57,6 +57,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { welcomeAgentState } from "~/onboarding/welcomePage.logic";
 import { useQuietThreadProjection } from "~/state/entities";
 import { environmentThreadShells, threadEnvironment } from "~/state/threads";
+import { webReadLaterStore } from "~/state/readLaterStore";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -469,13 +470,15 @@ export function BotvisBotChatView({
   const syncViewedScheduleRunsRead = useCallback(
     (options: { readonly clearManualUnread: boolean }) => {
       if (isDraft || !effectiveConversationId || !primaryEnvId) return;
+      const scopedKey = `${primaryEnvId}:${activeThreadId}`;
+      // Hold visit watermarks while the user is inspecting an older saved reply so newer replies stay unread.
+      if (webReadLaterStore.isVisitWatermarkSuppressed(scopedKey)) return;
       const liveShell = appAtomRegistry.get(
         environmentThreadShells.threadShellAtom({
           environmentId: primaryEnvId,
           threadId: activeThreadId,
         }),
       );
-      const scopedKey = `${primaryEnvId}:${activeThreadId}`;
       const localVisitedAt = useUiStateStore.getState().threadLastVisitedAtById[scopedKey];
       const serverVisitedAt = liveShell?.lastVisitedAt ?? null;
       const serverVisitedMs = serverVisitedAt ? Date.parse(serverVisitedAt) : Number.NaN;

@@ -61,6 +61,7 @@ import {
 } from "./state/threads";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
+import { MobileActionToastHost } from "./features/botvis/MobileActionToast";
 import { AnimatedLaunchSplash } from "./components/AnimatedLaunchSplash";
 import { shouldHandleAppLink, restoreDraftLinkState } from "./lib/appLinking";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
@@ -392,6 +393,7 @@ function AppContent() {
               </NativeLayoutMetricsProvider>
             </GlobalVoiceInputControl>
             <OverlayPortalHost />
+            <MobileActionToastHost />
             <SplashScreenCoordinator />
           </SafeAreaProvider>
         </KeyboardProvider>

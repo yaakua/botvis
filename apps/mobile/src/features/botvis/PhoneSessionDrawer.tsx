@@ -52,6 +52,8 @@ export function PhoneSessionDrawer({
   const openRef = useRef(false);
   const drawerBackHandlerRef = useRef<(() => boolean) | null>(null);
   const drawerResetRef = useRef<(() => void) | null>(null);
+  const drawerOpenSearchRef = useRef<(() => void) | null>(null);
+  const pendingOpenSearchRef = useRef(false);
   const progress = useSharedValue(0);
   const start = useSharedValue(0);
   const isOpenShared = useSharedValue(false);
@@ -126,14 +128,35 @@ export function PhoneSessionDrawer({
     drawerResetRef.current = fn;
   }, []);
 
+  const registerOpenSearch = useCallback((fn: (() => void) | null) => {
+    drawerOpenSearchRef.current = fn;
+    if (fn && pendingOpenSearchRef.current && openRef.current) {
+      pendingOpenSearchRef.current = false;
+      fn();
+    }
+  }, []);
+
+  const openToSearch = useCallback(() => {
+    pendingOpenSearchRef.current = true;
+    reveal();
+    if (drawerOpenSearchRef.current) {
+      pendingOpenSearchRef.current = false;
+      // Wait a tick for the drawer container to become active before focusing the input.
+      setTimeout(() => {
+        drawerOpenSearchRef.current?.();
+      }, 60);
+    }
+  }, [reveal]);
+
   const handle = useMemo(
     () => ({
       open: reveal,
+      openToSearch,
       close,
       isOpen: () => openRef.current,
       handleBack,
     }),
-    [reveal, close, handleBack],
+    [reveal, openToSearch, close, handleBack],
   );
 
   const gestureLock = useMemo(() => ({ claim: gestureLockClaim }), [gestureLockClaim]);
@@ -291,6 +314,7 @@ export function PhoneSessionDrawer({
                           drawerVisible={active}
                           onRegisterBackHandler={registerBackHandler}
                           onRegisterResetTransient={registerResetTransient}
+                          onRegisterOpenSearch={registerOpenSearch}
                           initialGroupingMode="recent"
                           initialStatusFilter="all"
                           onDismiss={close}

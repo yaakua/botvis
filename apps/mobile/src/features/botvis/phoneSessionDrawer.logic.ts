@@ -326,3 +326,30 @@ export function shouldClearUnreadOnBadgeRelease(input: {
   }
   return upwardDistance >= 16 && input.velocityY <= BADGE_DRAG_CLEAR_VELOCITY;
 }
+
+export const SWIPE_UP_SEARCH_THRESHOLD = 44;
+export const SWIPE_UP_SEARCH_COMMIT_VELOCITY = -360;
+export const SWIPE_UP_SEARCH_CANCEL_VELOCITY = 220;
+
+/**
+ * Decides on touch release whether an upward swipe on the bottom tab bar or
+ * chat quick dock should open focused search.
+ */
+export function shouldCommitSwipeUpSearch(input: {
+  readonly dy: number;
+  readonly velocityY: number;
+  readonly canceled: boolean;
+}): boolean {
+  "worklet";
+  if (input.canceled) {
+    return false;
+  }
+  if (input.velocityY >= SWIPE_UP_SEARCH_CANCEL_VELOCITY) {
+    return false;
+  }
+  const upwardDistance = -input.dy;
+  if (upwardDistance >= SWIPE_UP_SEARCH_THRESHOLD) {
+    return true;
+  }
+  return upwardDistance >= 18 && input.velocityY <= SWIPE_UP_SEARCH_COMMIT_VELOCITY;
+}

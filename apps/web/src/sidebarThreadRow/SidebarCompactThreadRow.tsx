@@ -8,7 +8,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import type { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, EllipsisIcon } from "lucide-react";
+import { ArchiveIcon, BookmarkIcon, EllipsisIcon, EyeIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -39,6 +39,8 @@ import {
   SIDEBAR_LIST_ROW_INTRINSIC_SIZE,
   SIDEBAR_LIST_ROW_SPACING,
 } from "../sidebarMetrics/sidebarMetrics";
+import { toggleQuickPreview, useQuickPreviewState } from "../state/quickPreviewStore";
+import { useSavedBookmark } from "../state/readLaterStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { relativeTimeElapsedMs } from "../timestampFormat";
 import type { SidebarThreadSummary } from "../types";
@@ -296,6 +298,34 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
     setMenuOpen(true);
     onContextMenu(threadRef, { x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event));
   };
+  const savedBookmark = useSavedBookmark(threadKey);
+  const quickPreview = useQuickPreviewState();
+  const isPeeked = quickPreview.target?.threadKey === threadKey;
+  const openRowQuickPreview = () => {
+    const status = filterState.isAwaitingAction
+      ? "attention"
+      : filterState.isRunning
+        ? "running"
+        : filterState.isUnread
+          ? "unread"
+          : "idle";
+    toggleQuickPreview({
+      itemId: `thread:${threadKey}`,
+      threadKey,
+      environmentId: String(thread.environmentId),
+      threadId: String(thread.id),
+      conversationId: null,
+      title: thread.title,
+      botId: null,
+      botName: null,
+      projectId: String(thread.projectId),
+      projectName: props.projectDisplayName,
+      status,
+      subtitle: savedBookmark?.replyText ?? null,
+      lastActivityAt: thread.latestUserMessageAt ?? thread.updatedAt,
+      savedBookmark,
+    });
+  };
   const canQuickArchive =
     onArchive !== undefined &&
     !isRenaming &&
@@ -432,33 +462,73 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
           {thread.title}
         </span>
       )}
+      {savedBookmark && !isRenaming ? (
+        <BookmarkIcon
+          aria-label={gt("Saved for later")}
+          className="size-3 shrink-0 fill-primary/20 text-primary"
+        />
+      ) : null}
       {!showProjectBadge && !isRenaming ? providerIcon : null}
       <SidebarListRowEnd
-        pinned={menuOpen}
+        pinned={menuOpen || isPeeked}
         labelClassName={inFolder ? "text-2xs" : undefined}
         secondaryAction={
-          canQuickArchive ? (
+          <span className="inline-flex items-center gap-0.5">
             <Tooltip>
               <TooltipTrigger
                 render={
                   <button
                     type="button"
                     data-thread-selection-safe
-                    data-testid="sidebar-row-archive-button"
-                    aria-label={gt("Archive thread")}
-                    className={cn(sidebarListRowExtraActionClassName(menuOpen), "[&>svg]:size-3.5")}
+                    data-testid="sidebar-row-preview-button"
+                    aria-label={gt("Quick preview thread")}
+                    aria-pressed={isPeeked}
+                    className={cn(
+                      sidebarListRowExtraActionClassName(menuOpen || isPeeked),
+                      "[&>svg]:size-3.5",
+                      isPeeked && "text-primary opacity-100",
+                    )}
                     onPointerDown={(event) => event.stopPropagation()}
-                    onClick={handleArchiveClick}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openRowQuickPreview();
+                    }}
                   />
                 }
               >
-                <ArchiveIcon />
+                <EyeIcon />
               </TooltipTrigger>
               <TooltipPopup side="top">
-                <T>Archive</T>
+                <T>Quick preview</T>
               </TooltipPopup>
             </Tooltip>
-          ) : null
+            {canQuickArchive ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      data-thread-selection-safe
+                      data-testid="sidebar-row-archive-button"
+                      aria-label={gt("Archive thread")}
+                      className={cn(
+                        sidebarListRowExtraActionClassName(menuOpen),
+                        "[&>svg]:size-3.5",
+                      )}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={handleArchiveClick}
+                    />
+                  }
+                >
+                  <ArchiveIcon />
+                </TooltipTrigger>
+                <TooltipPopup side="top">
+                  <T>Archive</T>
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
+          </span>
         }
         action={
           <button
@@ -555,7 +625,12 @@ export const SidebarCompactThreadRow = memo(function SidebarCompactThreadRow(
         }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;
-          if (event.key !== "Enter" && event.key !== " ") return;
+          if (event.key === " " && !event.repeat) {
+            event.preventDefault();
+            openRowQuickPreview();
+            return;
+          }
+          if (event.key !== "Enter") return;
           event.preventDefault();
           onThreadActivate(threadRef);
         }}

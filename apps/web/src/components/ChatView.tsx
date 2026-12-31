@@ -76,6 +76,14 @@ import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./cha
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
+import {
+  SavedReplyAnchorBanner,
+  SessionChatBottomBar,
+  useAutoRecordRecentlyViewed,
+  getThreadLatestReplyInfo,
+} from "./chat/SessionChatBottomBar";
+import { closeQuickPreview } from "../state/quickPreviewStore";
+import { webReadLaterStore } from "../state/readLaterStore";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Schema from "effect/Schema";
 import {
@@ -3547,7 +3555,38 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(answeringAgentSetupOffer(agentSetupOffer, onSend));
+  const sendWithReadLaterReset = answeringAgentSetupOffer(
+    agentSetupOffer,
+    (...args: Parameters<typeof onSend>) => {
+      webReadLaterStore.exitAnchoredSavedView(routeThreadKey);
+      return onSend(...args);
+    },
+  );
+  const onComposerSendStable = useStableCallback(sendWithReadLaterReset);
+  const latestReplyInfo = getThreadLatestReplyInfo(
+    serverVisibleTurnItems,
+    serverProjection?.messages,
+  );
+  const activeThreadIsUnread = (() => {
+    const completedAt = activeLatestRun?.completedAt;
+    const visitedAt = serverThread?.lastVisitedAt;
+    if (!completedAt || activeLatestRun?.status !== "completed") return false;
+    if (!visitedAt) return false;
+    return Date.parse(completedAt) > Date.parse(visitedAt);
+  })();
+  useAutoRecordRecentlyViewed({
+    enabled: isServerThread && !embedded && latestReplyInfo !== null,
+    threadKey: routeThreadKey,
+    environmentId: String(environmentId),
+    threadId: String(threadId),
+    conversationId: botMode?.conversationId ?? null,
+    botId: botMode?.botId ?? null,
+    botName: botMode?.botName ?? null,
+    projectId: activeProject ? String(activeProject.id) : null,
+    projectName: activeProject?.title ?? null,
+    title: activeThread?.title ?? "",
+    latestReply: latestReplyInfo,
+  });
   const sendAgentSetupReplyStable = useStableCallback((text: string) => {
     promptRef.current = text;
     useComposerDraftStore.getState().setPrompt(composerDraftTarget, text);
@@ -4386,7 +4425,22 @@ export default function ChatView(props: ChatViewProps) {
                         ? { onOpenChangedFiles: botMode.onOpenChangedFiles }
                         : {})}
                     />
-                    <div className="relative">
+                    {isServerThread && activeThreadRef && !embedded ? (
+                      <SavedReplyAnchorBanner
+                        threadRef={activeThreadRef}
+                        threadKey={routeThreadKey}
+                        latestReply={latestReplyInfo}
+                        latestRunCompletedAt={activeLatestRun?.completedAt ?? null}
+                        isUnread={activeThreadIsUnread}
+                        onScrollToEnd={() => scrollToEnd(true)}
+                      />
+                    ) : null}
+                    <div
+                      className="relative"
+                      onFocusCapture={() => {
+                        closeQuickPreview();
+                      }}
+                    >
                       <ComposerSurface.Shell
                         contextRow={showComposerContextStrip}
                         className={composerLookClass("shell")}
@@ -4694,6 +4748,20 @@ export default function ChatView(props: ChatViewProps) {
                             }
                           />
                         </div>
+                      ) : null}
+                      {!embedded && isServerThread && activeThreadRef ? (
+                        <SessionChatBottomBar
+                          threadRef={activeThreadRef}
+                          threadKey={routeThreadKey}
+                          title={activeThread?.title ?? ""}
+                          conversationId={botMode?.conversationId ?? null}
+                          botId={botMode?.botId ?? null}
+                          botName={botMode?.botName ?? null}
+                          projectId={activeProject ? String(activeProject.id) : null}
+                          projectName={activeProject?.title ?? null}
+                          latestReply={latestReplyInfo}
+                          latestRunCompletedAt={activeLatestRun?.completedAt ?? null}
+                        />
                       ) : null}
                     </div>
                     <div

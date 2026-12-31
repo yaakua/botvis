@@ -161,10 +161,22 @@ import { useThreadServerBrowserTabs } from "../../state/preview";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
+  extractLatestReplyFromTurnItems,
+  hasNewerReplyThanBookmark,
+  type ExtractedReplyInfo,
+} from "@t3tools/client-runtime/state/read-later";
+import {
   finishThreadMessageJump,
   pendingThreadMessageJump,
+  requestThreadMessageJump,
   subscribeThreadMessageJump,
 } from "./threadMessageJump";
+import {
+  mobileReadLaterStore,
+  useMobileAnchoredSavedView,
+  useMobileIsVisitWatermarkSuppressed,
+  useMobileSavedBookmark,
+} from "../botvis/readLaterStore";
 import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
@@ -191,6 +203,7 @@ import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { botvisMobileApi } from "../botvis/api";
 import { AppDiagnosticsSheet } from "../botvis/AppDiagnosticsSheet";
 import { useBotvisMobileText } from "../botvis/i18n";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -245,6 +258,9 @@ export interface ThreadDetailScreenProps {
   readonly header?: React.ReactNode;
   /** Optional floating control rendered directly above `FloatingWorkingControl` in the thumb zone when idle. */
   readonly floatingTopAccessory?: React.ReactNode;
+  /** Optional compact one-hand dock rendered below the composer when keyboard is hidden. */
+  readonly bottomQuickDock?: React.ReactNode;
+  readonly onLatestReplyChange?: (reply: ExtractedReplyInfo | null) => void;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -519,6 +535,7 @@ function ThreadDetailBody(
   };
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   const liveKeyboardHeight = useKeyboardState((state) => state.height);
+  const [ownedInputFocused, setOwnedInputFocused] = useState(false);
   const isKeyboardVisibleRef = useRef(isKeyboardVisible);
   const liveKeyboardHeightRef = useRef(liveKeyboardHeight);
   // Android can lose IME hide callbacks on backgrounding. Quarantine translation on resume only
@@ -557,6 +574,7 @@ function ThreadDetailBody(
   }, [isKeyboardVisible, liveKeyboardHeight]);
   const handleOwnedInputFocusChange = (focused: boolean) => {
     ownedInputFocusedRef.current = focused;
+    setOwnedInputFocused(focused);
     if (focused) {
       if (deviceType === "duo-folded" || deviceType === "duo-unfolded")
         setComposerOwnsKeyboard(true);
@@ -1337,10 +1355,81 @@ function ThreadDetailBody(
     }
   };
   const showContent = props.showContent ?? true;
-  // Showing the thread counts as viewing it, before its live shell arrives too.
+  const suppressVisitForSavedReply = useMobileIsVisitWatermarkSuppressed(
+    props.draftMode ? null : selectedThreadKey,
+  );
+  const savedBookmark = useMobileSavedBookmark(props.draftMode ? null : selectedThreadKey);
+  const anchoredSavedView = useMobileAnchoredSavedView(props.draftMode ? null : selectedThreadKey);
+
+  const latestReplyInfo = useMemo<ExtractedReplyInfo | null>(() => {
+    const projected = props.selectedThreadFeed
+      .filter(
+        (entry): entry is Extract<ThreadFeedEntry, { type: "message" }> => entry.type === "message",
+      )
+      .map((entry) => ({
+        item: {
+          type: entry.message.role === "assistant" ? "assistant_message" : "user_message",
+          messageId: String(entry.message.id),
+          runId: entry.runId ? String(entry.runId) : null,
+          text: entry.message.text,
+          streaming: entry.message.streaming === true,
+          updatedAt: entry.message.createdAt,
+          createdAt: entry.message.createdAt,
+        },
+      }));
+    return extractLatestReplyFromTurnItems(projected);
+  }, [props.selectedThreadFeed]);
+
+  const reportLatestReplyChange = props.onLatestReplyChange;
+  const lastReportedReplySigRef = useRef<string | null>(null);
+  const lastRecordedViewRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports settled latest reply identity to optional bottom quick dock and records Recently Viewed
+  useEffect(() => {
+    const reportSig = latestReplyInfo
+      ? `${selectedThreadKey}:${latestReplyInfo.messageId}:${latestReplyInfo.replyAt ?? ""}:${latestReplyInfo.replyText.length > 0 ? 1 : 0}`
+      : `${selectedThreadKey}:none`;
+    if (lastReportedReplySigRef.current !== reportSig) {
+      lastReportedReplySigRef.current = reportSig;
+      reportLatestReplyChange?.(latestReplyInfo);
+    }
+    if (!showContent || props.draftMode || !latestReplyInfo) return;
+    const signature = `${selectedThreadKey}:${latestReplyInfo.messageId}:${latestReplyInfo.replyText.length}`;
+    if (lastRecordedViewRef.current === signature) return;
+    lastRecordedViewRef.current = signature;
+    mobileReadLaterStore.recordRecentlyViewed({
+      threadKey: selectedThreadKey,
+      environmentId: String(props.environmentId),
+      threadId: String(props.selectedThread.id),
+      conversationId: props.botConversationId ?? null,
+      botId: props.botId ?? null,
+      botName: null,
+      projectId: String(props.selectedThread.projectId),
+      projectName: null,
+      title: props.selectedThread.title,
+      messageId: latestReplyInfo.messageId,
+      promptText: latestReplyInfo.promptText,
+      replyText: latestReplyInfo.replyText,
+      replyAt: latestReplyInfo.replyAt,
+    });
+  }, [
+    latestReplyInfo,
+    props.botConversationId,
+    props.botId,
+    props.draftMode,
+    props.environmentId,
+    reportLatestReplyChange,
+    props.selectedThread.id,
+    props.selectedThread.projectId,
+    props.selectedThread.title,
+    selectedThreadKey,
+    showContent,
+  ]);
+
+  // Showing the thread counts as viewing it, before its live shell arrives too —
+  // unless anchored on an older saved reply while a newer reply exists.
   useAtomMount(
     threadVisitTracker(
-      showContent && !props.draftMode
+      showContent && !props.draftMode && !suppressVisitForSavedReply
         ? { environmentId: props.environmentId, threadId: props.selectedThread.id }
         : null,
     ),
@@ -1407,6 +1496,7 @@ function ThreadDetailBody(
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
   ) => {
+    mobileReadLaterStore.exitAnchoredSavedView(selectedThreadKey);
     const scope = threadScope.current.signal;
     const targetThreadKey = selectedThreadKey;
     const hasUserMessage = selectedThreadFeed.some(
@@ -2207,6 +2297,71 @@ function ThreadDetailBody(
                     />
                   </>
                 )}
+                {!props.draftMode && anchoredSavedView?.hasNewerReply && showContent ? (
+                  <View className="mt-1 items-center px-3">
+                    <Pressable
+                      testID="mobile-saved-reply-jump-latest"
+                      accessibilityRole="button"
+                      onPress={() => {
+                        mobileReadLaterStore.exitAnchoredSavedView(selectedThreadKey);
+                        scrollMessageToEnd(true);
+                      }}
+                      className="min-h-[38px] flex-row items-center gap-1.5 rounded-full border border-emerald-500/40 bg-adaptive-emerald-500-a12-a16 px-3.5 py-1.5 active:opacity-75"
+                    >
+                      <SymbolView
+                        name="arrow.down"
+                        size={13}
+                        tintColorClassName="accent-emerald-600"
+                      />
+                      <AppText
+                        allowFontScaling={false}
+                        className="text-[12.5px] font-t3-medium text-adaptive-emerald-700-300"
+                      >
+                        {tBotvis("New reply, view latest", "有新回复，查看最新")}
+                      </AppText>
+                    </Pressable>
+                  </View>
+                ) : !props.draftMode &&
+                  savedBookmark &&
+                  savedBookmark.messageId &&
+                  hasNewerReplyThanBookmark(savedBookmark, {
+                    messageId: latestReplyInfo?.messageId,
+                    replyAt: latestReplyInfo?.replyAt,
+                    lastCompletedAt: props.selectedThread.latestRun?.completedAt ?? null,
+                  }) ? (
+                  <View className="mt-1 items-center px-3">
+                    <Pressable
+                      testID="mobile-saved-reply-jump-bookmark"
+                      accessibilityRole="button"
+                      onPress={() => {
+                        mobileReadLaterStore.enterAnchoredSavedView(savedBookmark, true);
+                        requestThreadMessageJump(selectedThreadKey, savedBookmark.messageId!);
+                      }}
+                      className="min-h-[36px] flex-row items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-3 py-1 active:opacity-75"
+                    >
+                      <SymbolView
+                        name="bookmark.fill"
+                        size={12}
+                        tintColorClassName="accent-primary"
+                      />
+                      <AppText
+                        allowFontScaling={false}
+                        className="text-[12px] font-t3-medium text-primary"
+                      >
+                        {tBotvis("Back to saved reply", "回到标记的回复")}
+                      </AppText>
+                    </Pressable>
+                  </View>
+                ) : null}
+                {props.bottomQuickDock &&
+                !props.draftMode &&
+                !isKeyboardVisible &&
+                !ownedInputFocused &&
+                !props.activePendingApproval &&
+                !props.activePendingUserInput &&
+                props.queuedRunEdit === null
+                  ? props.bottomQuickDock
+                  : null}
               </View>
             </View>
           </Animated.View>
