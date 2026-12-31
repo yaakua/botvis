@@ -289,6 +289,21 @@ function normalizeDeclaredLocales(
   return out;
 }
 
+function normalizeStoreMultilineCopy(raw: string | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\\r\\n|\\n|\\r/gu, "\n")
+    .replace(/\r\n|\r/gu, "\n")
+    .replace(/[ \t]+\n/gu, "\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
+function normalizeStoreSingleLineCopy(raw: string | undefined): string {
+  const normalized = normalizeStoreMultilineCopy(raw);
+  return normalized ? normalized.replace(/\s*\n+\s*/gu, " ").trim() : "";
+}
+
 function toCloudI18n(
   i18n?: BotStoreI18n,
   supportedLocales?: ReadonlyArray<string>,
@@ -296,11 +311,13 @@ function toCloudI18n(
   if (!i18n) return undefined;
   const mapLoc = (loc: NonNullable<BotStoreI18n[string]>) => {
     const demoVideo = toCloudDemoVideo(loc.demoVideo);
+    const description = normalizeStoreSingleLineCopy(loc.description);
+    const overview = normalizeStoreMultilineCopy(loc.overview) || description;
     return {
       name: loc.name.trim(),
       customRoleLabel: loc.customRoleLabel?.trim() || "",
-      description: loc.description.trim(),
-      overview: loc.overview?.trim() || loc.description.trim(),
+      description,
+      overview,
       highlights: (loc.highlights ?? []).map((h) => h.trim()).filter(Boolean),
       starterPrompts: (loc.starterPrompts ?? []).map((s) => s.trim()).filter(Boolean),
       ...(demoVideo ? { demoVideo } : {}),
@@ -689,6 +706,7 @@ export function buildStorePublishGuideMarkdown(): string {
     "   - **Name (`name`)**: Give the AI App a crisp, memorable App Store brand name (Chinese: **2–6 chars**, e.g. `影匠`; English: **1–2 words**, e.g. `ClipCraft`). Avoid verbose sentence-like titles such as `全链路多平台自动视频制作系统工具Bot`.",
     "   - **Subtitle (`customRoleLabel`)**: One short scannable tagline (Chinese: **8–16 chars**; English: **3–6 words**), e.g. `4K 全平台视频制作与质感封面工作室`.",
     "   - **User-Facing Terminology**: In Chinese UI copy, refer to products as **「AI 应用 / 应用 / 多角色套件」** instead of technical jargon like `Bot` or `机器人`.",
+    "   - **Customer-Value-First Copywriting (站在终端用户/店家视角写收益与优势)**: Write `description`, `overview`, and `highlights` from the target user's perspective: lead with concrete outcomes, time/cost savings, reduced risk, and why the app matches what they want, rather than dumping a dry feature checklist. Avoid internal or engineering jargon (e.g. `网关密钥`, `SKU`, `图床编码`, `Token`, `快照同步`, `Webhook`) unless the target audience is explicitly developers. Format `overview` with short readable paragraphs and `- ` bullet lines using real line breaks (never literal `\\n`).",
     "   - **App Icon (`avatar`)**: Prefer a clean, high-contrast, squircle-friendly custom SVG data URL (`data:image/svg+xml;base64,...`, `128×128`, centered bold symbol, zero tiny text) or a clear built-in icon (`sparkles` | `video` | `store` | `image` | `code` | `rocket` | `search` | `file-text` | `shield-check` | `globe`). Note: keep `templatePayload.bots[].avatar` as a short built-in icon token if targeting legacy servers while setting top-level listing `avatar` to the custom icon.",
     "2. **Low-Density HD Local Close-Up Banner (`demoVideo.posterUrl`)**:",
     "   - **Canvas Ratio**: Use **`1600×640` (2.5:1 wide banner)** tailored for the storefront card's compact `h-[184px]` top strip, and compress to **JPEG/WebP (~150–250 KB)** for instant storefront loading.",
@@ -1300,11 +1318,13 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     customRoleLabel: primaryLoc.customRoleLabel?.trim() || undefined,
     avatar: input.avatar?.trim() || undefined,
     category: input.category?.trim() || "general",
-    description: primaryLoc.description.trim(),
-    overview: primaryLoc.overview?.trim() || primaryLoc.description.trim(),
+    description: normalizeStoreSingleLineCopy(primaryLoc.description),
+    overview:
+      normalizeStoreMultilineCopy(primaryLoc.overview) ||
+      normalizeStoreSingleLineCopy(primaryLoc.description),
     version: input.version.trim(),
     changelog:
-      input.changelog?.trim() ||
+      normalizeStoreMultilineCopy(input.changelog) ||
       (input.mode === "update" ? `Updated to v${input.version.trim()}` : "Initial release"),
     highlights: mergedHighlights,
     tags: input.tags,

@@ -2032,7 +2032,6 @@ function ThreadRouteContent(
           selectedThreadDetailRef={selectedThreadDetailRef}
           contentPresentation={contentPresentation}
           loadingDiagnostic={loadingDiagnostic}
-          pauseHydration={botConversationsVisible || projectSessionsVisible}
           screenTone={connectionTone(
             routeConnectionState,
             routeEnvironmentRuntime?.connectionAwaitingApproval === true,

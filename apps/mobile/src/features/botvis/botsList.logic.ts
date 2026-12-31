@@ -12,7 +12,10 @@ import type { EnvironmentId, OrchestrationV2TurnItem } from "@t3tools/contracts"
 import * as DateTime from "effect/DateTime";
 
 import type { BotMobileCharacterState } from "./BotvisMobileBotAvatar";
-import { extractBotConversationIdFromThread } from "./projectIdentity";
+import {
+  extractBotConversationIdFromThread,
+  extractBotConversationIdFromThreadId,
+} from "./projectIdentity";
 import { normalizeBotSidebarAppearance } from "./sidebarAppearance.logic";
 import type {
   BotRosterItem,
@@ -346,8 +349,12 @@ interface LiveBotThreadAggregate {
   attentionCount: number;
   bestRunningPreview: string | null;
   bestRunningSortMs: number;
+  bestRunningLatestMessage: string | null;
+  bestRunningMessageAt: string | null;
+  bestRunningMessageMs: number;
   bestRunningFallbackTitle: string | null;
   bestRunningFallbackSortMs: number;
+  bestRunningActivityAt: string | null;
   bestLatestPreview: string | null;
   bestLatestMessageAt: string | null;
   bestLatestMessageMs: number;
@@ -375,10 +382,14 @@ export function mergeBotsWithLiveThreads(
   }
 
   const botIdByConvId = new Map<string, string>();
+  const convTitleByConvId = new Map<string, string>();
   const effectiveSilentIds = new Set<string>(silentConversationIds ?? []);
   for (const conv of conversations) {
     if (conv.botId) {
       botIdByConvId.set(conv.id, conv.botId);
+    }
+    if (conv.title) {
+      convTitleByConvId.set(conv.id, conv.title);
     }
     if (conv.silent === true) {
       effectiveSilentIds.add(conv.id);
@@ -390,6 +401,7 @@ export function mergeBotsWithLiveThreads(
 
   const botNameById = new Map(bots.map((bot) => [bot.id, bot.name.trim()] as const));
   const aggregates = new Map<string, LiveBotThreadAggregate>();
+  let hasUnmatchedRunningBotThread = false;
 
   const getOrCreate = (botId: string): LiveBotThreadAggregate => {
     let agg = aggregates.get(botId);
@@ -400,8 +412,12 @@ export function mergeBotsWithLiveThreads(
         attentionCount: 0,
         bestRunningPreview: null,
         bestRunningSortMs: -Infinity,
+        bestRunningLatestMessage: null,
+        bestRunningMessageAt: null,
+        bestRunningMessageMs: -Infinity,
         bestRunningFallbackTitle: null,
         bestRunningFallbackSortMs: -Infinity,
+        bestRunningActivityAt: null,
         bestLatestPreview: null,
         bestLatestMessageAt: null,
         bestLatestMessageMs: -Infinity,
@@ -421,12 +437,24 @@ export function mergeBotsWithLiveThreads(
     if (!isListedBotHostThread(thread)) continue;
     const convId = extractBotConversationIdFromThread(thread);
     if (!convId) continue;
-    const botId = botIdByConvId.get(convId);
-    if (!botId) continue;
 
     const runtimeStatus = thread.runtime?.status ?? null;
     const attention = isThreadPendingApprovalOrInput(thread);
     const failed = runtimeStatus === "failed" || thread.latestRun?.status === "failed";
+    const botId = botIdByConvId.get(convId);
+    if (!botId) {
+      if (
+        !isScheduleChildConversationId(convId) &&
+        !effectiveSilentIds.has(convId) &&
+        !attention &&
+        isThreadStatusRunning(runtimeStatus) &&
+        thread.blockedOnThreadWait !== true
+      ) {
+        hasUnmatchedRunningBotThread = true;
+      }
+      continue;
+    }
+
     if (isScheduleChildConversationId(convId)) {
       if (attention) {
         getOrCreate(botId).attentionCount += 1;
@@ -462,6 +490,8 @@ export function mergeBotsWithLiveThreads(
 
     const latestVisibleText = formatBotPreviewText(thread.source.latestVisibleMessage?.text);
     const latestVisibleRole = thread.source.latestVisibleMessage?.role ?? null;
+    const latestVisibleUpdatedAt =
+      toIsoString(thread.source.latestVisibleMessage?.updatedAt) ?? thread.updatedAt;
     const rawCachedEntry = cachedMessagePreviewByThreadKey?.[threadKey] ?? null;
     const cachedMessageText = formatBotPreviewText(
       typeof rawCachedEntry === "string" ? rawCachedEntry : rawCachedEntry?.text,
@@ -472,6 +502,13 @@ export function mergeBotsWithLiveThreads(
         : null;
 
     if (running) {
+      agg.bestRunningActivityAt = pickLaterIso(
+        agg.bestRunningActivityAt,
+        pickLaterIso(
+          thread.runtime?.updatedAt ?? thread.runtime?.activityStartedAt,
+          thread.updatedAt,
+        ),
+      );
       const liveTurnPreview = formatBotPreviewText(livePreviewByThreadKey?.[threadKey]);
       const startingLabel = formatBotPreviewText(thread.latestRun?.providerStartingLabel);
       const activityStartedMs = parseTimestampMs(thread.runtime?.activityStartedAt);
@@ -491,8 +528,22 @@ export function mergeBotsWithLiveThreads(
         agg.bestRunningSortMs = sortMs;
       }
 
+      const runningMsgText = latestVisibleText ?? cachedMessageText;
+      const runningMsgAt = latestVisibleText
+        ? latestVisibleUpdatedAt
+        : (cachedMessageUpdatedAt ?? thread.updatedAt);
+      const runningMsgMs = parseTimestampMs(runningMsgAt);
+      const runningMsgSortMs = Number.isNaN(runningMsgMs) ? sortMs : runningMsgMs;
+      if (runningMsgText && runningMsgSortMs >= agg.bestRunningMessageMs) {
+        agg.bestRunningLatestMessage = runningMsgText;
+        agg.bestRunningMessageAt = runningMsgAt;
+        agg.bestRunningMessageMs = runningMsgSortMs;
+      }
+
       const botName = botNameById.get(botId) ?? "";
-      const fallbackTitle = formatMeaningfulConversationTitle(thread.title, botName);
+      const fallbackTitle =
+        formatMeaningfulConversationTitle(thread.title, botName) ??
+        formatMeaningfulConversationTitle(convTitleByConvId.get(convId), botName);
       if (fallbackTitle && sortMs >= agg.bestRunningFallbackSortMs) {
         agg.bestRunningFallbackTitle = fallbackTitle;
         agg.bestRunningFallbackSortMs = sortMs;
@@ -501,7 +552,7 @@ export function mergeBotsWithLiveThreads(
 
     if (latestVisibleText && sortMs >= agg.bestLatestMessageMs) {
       agg.bestLatestPreview = latestVisibleText;
-      agg.bestLatestMessageAt = thread.updatedAt;
+      agg.bestLatestMessageAt = latestVisibleUpdatedAt;
       agg.bestLatestMessageMs = sortMs;
     } else if (cachedMessageText) {
       if (cachedMessageUpdatedAt) {
@@ -539,25 +590,40 @@ export function mergeBotsWithLiveThreads(
     if (!live) return bot;
 
     // Live host thread shells are authoritative for active running sessions so a
-    // stale REST roster snapshot never pins a Bot in "Running" once its threads settle.
-    const nextRunning = live.runningCount;
+    // stale REST roster snapshot never pins a Bot in "Running" once its threads settle,
+    // unless a newly-created running Bot thread has not yet landed in `conversations`.
+    const nextRunning =
+      live.runningCount > 0
+        ? live.runningCount
+        : hasUnmatchedRunningBotThread && (bot.running ?? 0) > 0
+          ? bot.running
+          : 0;
     const nextWaiting = Math.max(bot.waiting ?? 0, live.waitingCount);
     const nextApprovals = Math.max(bot.approvals ?? 0, live.attentionCount);
     const liveHasNewerMessage = isLaterIso(live.bestLatestMessageAt, bot.lastMessageAt);
+    const serverRunningPreviewIsFresh =
+      (bot.running ?? 0) > 0 && !isLaterIso(live.bestRunningMessageAt, bot.lastMessageAt);
     const nextPreview =
       nextRunning > 0
         ? (live.bestRunningPreview ??
-          bot.lastMessagePreview ??
+          (serverRunningPreviewIsFresh ? bot.lastMessagePreview : null) ??
+          live.bestRunningLatestMessage ??
+          live.bestRunningFallbackTitle ??
+          ((bot.running ?? 0) > 0 ? bot.lastMessagePreview : null) ??
           live.bestLatestPreview ??
           live.bestFallbackPreview ??
-          live.bestRunningFallbackTitle ??
           null)
         : liveHasNewerMessage && live.bestLatestPreview
           ? live.bestLatestPreview
           : (bot.lastMessagePreview ?? live.bestLatestPreview ?? live.bestFallbackPreview ?? null);
     const nextLastMessageAt = pickLaterIso(
       bot.lastMessageAt,
-      live.bestLatestMessageAt ?? live.bestLatestUpdatedAt,
+      nextRunning > 0
+        ? pickLaterIso(
+            live.bestRunningActivityAt,
+            live.bestRunningMessageAt ?? live.bestLatestMessageAt ?? live.bestLatestUpdatedAt,
+          )
+        : (live.bestLatestMessageAt ?? live.bestLatestUpdatedAt),
     );
     const liveHasNewerCompletion = isLaterIso(live.bestCompletedAt, bot.lastCompletedAt);
     const nextLastCompletedAt = liveHasNewerCompletion
@@ -601,6 +667,165 @@ export function mergeBotsWithLiveThreads(
         : {}),
     };
   });
+}
+
+export interface BotLiveConversationContext {
+  readonly activeConversationTitleByBotId: ReadonlyMap<string, string>;
+  readonly latestActivityIsoByBotId: ReadonlyMap<string, string>;
+  readonly runningBotThreads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly hasUnmappedActiveBotThread: boolean;
+  readonly currentThreadBotId: string | null;
+}
+
+/**
+ * Resolves live per-Bot conversation context from host thread shells for the mobile
+ * Bot sidebar: active conversation title, live activity timestamp, running threads to
+ * subscribe to for streaming progress, unmapped-thread detection, and current-chat Bot.
+ */
+export function resolveBotLiveConversationContext(input: {
+  readonly bots: ReadonlyArray<Pick<BotRosterItem, "id" | "name">>;
+  readonly conversations: ReadonlyArray<Pick<Conversation, "id" | "botId" | "title" | "silent">>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly currentThreadId?: string | null | undefined;
+  readonly silentConversationIds?: ReadonlySet<string> | undefined;
+}): BotLiveConversationContext {
+  const { bots, conversations, threads, environmentId, currentThreadId, silentConversationIds } =
+    input;
+
+  const botNameById = new Map(bots.map((bot) => [bot.id, bot.name.trim()] as const));
+  const botIdByConvId = new Map<string, string>();
+  const convTitleByConvId = new Map<string, string>();
+  const effectiveSilentIds = new Set<string>(silentConversationIds ?? []);
+  for (const conv of conversations) {
+    if (conv.botId) {
+      botIdByConvId.set(conv.id, conv.botId);
+    }
+    if (conv.title) {
+      convTitleByConvId.set(conv.id, conv.title);
+    }
+    if (conv.silent === true) {
+      effectiveSilentIds.add(conv.id);
+    }
+  }
+
+  let currentThreadBotId: string | null = null;
+  if (currentThreadId) {
+    const directConvId = extractBotConversationIdFromThreadId(currentThreadId);
+    if (directConvId) {
+      currentThreadBotId = botIdByConvId.get(directConvId) ?? null;
+    }
+  }
+
+  const bestTitleByBotId = new Map<
+    string,
+    { readonly title: string; readonly priority: number; readonly sortMs: number }
+  >();
+  const latestActivityIsoByBotId = new Map<string, string>();
+  const runningBotThreads: EnvironmentThreadShell[] = [];
+  let hasUnmappedActiveBotThread = false;
+
+  for (const thread of threads) {
+    if (environmentId && thread.environmentId !== environmentId) continue;
+    if (!isListedBotHostThread(thread)) continue;
+    const convId = extractBotConversationIdFromThread(thread);
+    if (!convId) continue;
+
+    const runtimeStatus = thread.runtime?.status ?? null;
+    const attention = isThreadPendingApprovalOrInput(thread);
+    const failed = runtimeStatus === "failed" || thread.latestRun?.status === "failed";
+    const running =
+      !attention && isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true;
+    const waiting =
+      !attention &&
+      !running &&
+      (isThreadStatusWaiting(runtimeStatus) ||
+        (isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait === true));
+
+    const botId = botIdByConvId.get(convId);
+    if (!botId) {
+      if (
+        !isScheduleChildConversationId(convId) &&
+        !effectiveSilentIds.has(convId) &&
+        (attention || running || waiting)
+      ) {
+        hasUnmappedActiveBotThread = true;
+      }
+      continue;
+    }
+
+    if (currentThreadId && String(thread.id) === currentThreadId) {
+      currentThreadBotId = botId;
+    }
+
+    if (isScheduleChildConversationId(convId)) continue;
+    if (!attention && !failed && effectiveSilentIds.has(convId)) continue;
+
+    if (running) {
+      runningBotThreads.push(thread);
+    }
+
+    const msgUpdatedAt = toIsoString(thread.source.latestVisibleMessage?.updatedAt);
+    const threadActivityIso =
+      pickLaterIso(
+        pickLaterIso(thread.runtime?.updatedAt ?? thread.runtime?.activityStartedAt, msgUpdatedAt),
+        pickLaterIso(thread.latestRun?.completedAt, thread.updatedAt),
+      ) ?? thread.updatedAt;
+    const prevActivity = latestActivityIsoByBotId.get(botId);
+    const nextActivity = pickLaterIso(prevActivity, threadActivityIso);
+    if (nextActivity) {
+      latestActivityIsoByBotId.set(botId, nextActivity);
+    }
+
+    const botName = botNameById.get(botId) ?? "";
+    const meaningfulTitle =
+      formatMeaningfulConversationTitle(thread.title, botName) ??
+      formatMeaningfulConversationTitle(convTitleByConvId.get(convId), botName);
+    if (meaningfulTitle) {
+      const priority = attention ? 3 : running ? 2 : waiting ? 1 : 0;
+      const sortMs = parseTimestampMs(threadActivityIso);
+      const safeSortMs = Number.isNaN(sortMs) ? 0 : sortMs;
+      const prev = bestTitleByBotId.get(botId);
+      if (
+        !prev ||
+        priority > prev.priority ||
+        (priority === prev.priority && safeSortMs >= prev.sortMs)
+      ) {
+        bestTitleByBotId.set(botId, {
+          title: meaningfulTitle,
+          priority,
+          sortMs: safeSortMs,
+        });
+      }
+    }
+  }
+
+  runningBotThreads.sort((a, b) => {
+    const aIsCurrent =
+      currentThreadId !== null && currentThreadId !== undefined && String(a.id) === currentThreadId;
+    const bIsCurrent =
+      currentThreadId !== null && currentThreadId !== undefined && String(b.id) === currentThreadId;
+    if (aIsCurrent !== bIsCurrent) return aIsCurrent ? -1 : 1;
+    const aMs = parseTimestampMs(a.runtime?.updatedAt ?? a.updatedAt);
+    const bMs = parseTimestampMs(b.runtime?.updatedAt ?? b.updatedAt);
+    const safeA = Number.isNaN(aMs) ? 0 : aMs;
+    const safeB = Number.isNaN(bMs) ? 0 : bMs;
+    if (safeA !== safeB) return safeB - safeA;
+    return String(a.id).localeCompare(String(b.id));
+  });
+
+  const activeConversationTitleByBotId = new Map<string, string>();
+  for (const [botId, entry] of bestTitleByBotId) {
+    activeConversationTitleByBotId.set(botId, entry.title);
+  }
+
+  return {
+    activeConversationTitleByBotId,
+    latestActivityIsoByBotId,
+    runningBotThreads,
+    hasUnmappedActiveBotThread,
+    currentThreadBotId,
+  };
 }
 
 export function resolveBotStatusFullLabel(

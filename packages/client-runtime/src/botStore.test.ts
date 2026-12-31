@@ -18,6 +18,9 @@ import {
   matchesStoreLocale,
   normalizeCloudListingToStoreItem,
   normalizeStoreLocale,
+  normalizeStoreSingleLineText,
+  normalizeStoreTextNewlines,
+  parseStoreOverviewBlocks,
   pickDefaultStoreSlotCandidate,
   pickRecommendedStoreApps,
   requiresBotvisAccountLoginForStoreInstall,
@@ -623,5 +626,36 @@ describe("store apps in chat", () => {
     expect(resolveStoreAppUpdate(app, { ...listing, id: "other" })).toBe("unknown");
     expect(resolveStoreAppUpdate(app, { ...listing, status: "draft" })).toBe("unknown");
     expect(resolveStoreAppUpdate({ ...app, detached: true }, listing)).toBe("detached");
+  });
+});
+
+describe("store overview formatting", () => {
+  it("decodes literal escaped newlines and splits paragraphs and bullet points cleanly", () => {
+    const raw =
+      "第一段简介。\\n\\n- 省时：自动改写文案\\n• 省钱：同款素材跨店复用\\r\\n\\n第三段总结。";
+    expect(normalizeStoreTextNewlines(raw)).toBe(
+      "第一段简介。\n\n- 省时：自动改写文案\n• 省钱：同款素材跨店复用\n\n第三段总结。",
+    );
+    expect(parseStoreOverviewBlocks(raw)).toEqual([
+      { key: "paragraph:第一段简介。", kind: "paragraph", text: "第一段简介。" },
+      { key: "bullet:省时：自动改写文案", kind: "bullet", text: "省时：自动改写文案" },
+      { key: "bullet:省钱：同款素材跨店复用", kind: "bullet", text: "省钱：同款素材跨店复用" },
+      { key: "paragraph:第三段总结。", kind: "paragraph", text: "第三段总结。" },
+    ]);
+    expect(normalizeStoreSingleLineText("第一句。\\n第二句。\n第三句。")).toBe(
+      "第一句。 第二句。 第三句。",
+    );
+  });
+
+  it("normalizes literal escaped newlines during cloud listing normalization", () => {
+    const item = normalizeCloudListingToStoreItem(
+      makeListing({
+        description: "简洁介绍。\\n适合店家使用。",
+        overview: "第一段。\\n第二段。",
+      }),
+      "zh",
+    );
+    expect(item.description).toBe("简洁介绍。 适合店家使用。");
+    expect(item.overview).toBe("第一段。\n第二段。");
   });
 });

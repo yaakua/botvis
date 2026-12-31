@@ -75,6 +75,7 @@ import {
   normalizePinnedBotIds,
   partitionBotsForSidebar,
   renameBotGroup,
+  resolveBotLiveConversationContext,
   resolveBotRowPreview,
   resolveBotRowStatus,
   toggleBotGroupCollapsed,
@@ -127,11 +128,17 @@ interface EnrichedBotEntry {
   readonly runningCount: number;
   readonly waitingCount: number;
   readonly isUnread: boolean;
+  readonly isCurrent: boolean;
   readonly rowStatus: BotRowStatus;
+  readonly activeConversationTitle: string | null;
   readonly previewText: string;
   readonly lastActivityIso: string | null;
   readonly conversations: ReadonlyArray<Conversation>;
 }
+
+const MAX_LIVE_RUNNING_BOT_SUBSCRIPTIONS = 6;
+const LIVE_RUNNING_PREVIEW_THROTTLE_MS = 200;
+const ACTIVE_RUNNING_BOTS_REFRESH_INTERVAL_MS = 4_000;
 
 function resolveErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -456,12 +463,17 @@ function BotListRow(props: {
   const { entry, locale, busy, isLast, isPinned, compactIndent } = props;
   const { bot, rowStatus } = entry;
   const timeLabel =
-    rowStatus.kind !== "running" && entry.lastActivityIso
+    rowStatus.kind === "idle" && entry.lastActivityIso
       ? formatRelativeTime(entry.lastActivityIso, locale)
       : null;
   const isHighlighted =
     rowStatus.kind === "unread" || rowStatus.kind === "running" || rowStatus.kind === "attention";
   const isAttention = rowStatus.kind === "attention";
+  const isRunning = rowStatus.kind === "running";
+  const showActiveConversationTitle =
+    isRunning &&
+    entry.activeConversationTitle !== null &&
+    entry.activeConversationTitle.trim().toLowerCase() !== entry.previewText.trim().toLowerCase();
   const pressScale = useSpringPressScale(MOBILE_PRESS_SCALE.row, busy);
 
   return (
@@ -469,7 +481,7 @@ function BotListRow(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={bot.name}
-        accessibilityState={{ disabled: busy }}
+        accessibilityState={{ disabled: busy, selected: entry.isCurrent }}
         disabled={busy}
         onPressIn={pressScale.onPressIn}
         onPressOut={pressScale.onPressOut}
@@ -481,6 +493,7 @@ function BotListRow(props: {
           compactIndent ? "px-2.5" : "px-4",
           isLast && "border-b-0",
           isAttention && "bg-adaptive-amber-500-a12-a16",
+          !isAttention && entry.isCurrent && "bg-subtle/60",
           busy && "opacity-60",
         )}
       >
@@ -495,7 +508,7 @@ function BotListRow(props: {
           <BotAvatarCornerBadge status={rowStatus} variant="row" />
         </View>
 
-        <View className="min-w-0 flex-1 gap-1">
+        <View className="min-w-0 flex-1 gap-0.5">
           <View className="flex-row items-center justify-between gap-2">
             <View className="min-w-0 flex-1 flex-row items-center gap-1">
               {isPinned ? (
@@ -506,7 +519,7 @@ function BotListRow(props: {
                 numberOfLines={1}
                 className={cn(
                   "min-w-0 flex-1 text-foreground",
-                  isHighlighted ? "font-t3-bold" : "font-t3-medium",
+                  isHighlighted || entry.isCurrent ? "font-t3-bold" : "font-t3-medium",
                 )}
               >
                 {bot.name}
@@ -523,7 +536,29 @@ function BotListRow(props: {
             </View>
           </View>
 
-          <Text textRole="footnote" numberOfLines={1} className="text-foreground-muted">
+          {showActiveConversationTitle ? (
+            <Text
+              textRole="caption"
+              numberOfLines={1}
+              className="font-t3-medium text-foreground-secondary"
+            >
+              {entry.activeConversationTitle}
+            </Text>
+          ) : null}
+
+          <Text
+            textRole="footnote"
+            numberOfLines={1}
+            className={cn(
+              isRunning
+                ? "text-adaptive-sky-700-300"
+                : isAttention
+                  ? "text-adaptive-amber-700-300"
+                  : rowStatus.kind === "unread"
+                    ? "text-foreground-secondary"
+                    : "text-foreground-muted",
+            )}
+          >
             {entry.previewText}
           </Text>
         </View>
@@ -1229,6 +1264,10 @@ export function BotsTabScreen(
     readonly sidebar?: WorkspaceListHeaderProps["sidebar"];
     readonly compact?: boolean;
     readonly active?: boolean;
+    readonly currentThread?: {
+      readonly environmentId: string | null;
+      readonly threadId: string | null;
+    } | null;
     readonly onSelectThread?: (environmentId: string, threadId: string) => void;
     readonly disableRefreshControl?: boolean;
     readonly onScrollAtTopChange?: (atTop: boolean) => void;
@@ -1350,8 +1389,185 @@ export function BotsTabScreen(
     [snapshot.conversations, snapshot.occurrences, snapshot.silentConversationIds],
   );
 
+  const currentThreadIdForEnv =
+    props.currentThread?.threadId &&
+    (!primaryEnv.environmentId ||
+      !props.currentThread.environmentId ||
+      props.currentThread.environmentId === String(primaryEnv.environmentId))
+      ? props.currentThread.threadId
+      : null;
+
+  const liveConversationContext = useMemo(
+    () =>
+      resolveBotLiveConversationContext({
+        bots: snapshot.bots,
+        conversations: snapshot.conversations,
+        threads: threadShells,
+        environmentId: primaryEnv.environmentId,
+        currentThreadId: currentThreadIdForEnv,
+        silentConversationIds,
+      }),
+    [
+      currentThreadIdForEnv,
+      primaryEnv.environmentId,
+      silentConversationIds,
+      snapshot.bots,
+      snapshot.conversations,
+      threadShells,
+    ],
+  );
+
+  const subscribedRunningSpecsJson = useMemo(
+    () =>
+      JSON.stringify(
+        liveConversationContext.runningBotThreads
+          .slice(0, MAX_LIVE_RUNNING_BOT_SUBSCRIPTIONS)
+          .map((thread) => ({
+            environmentId: thread.environmentId,
+            threadId: thread.id,
+            activeRunId: thread.runtime?.activeRunId ?? thread.latestRun?.runId ?? null,
+          })),
+      ),
+    [liveConversationContext.runningBotThreads],
+  );
+  const [streamedPreviewState, setStreamedPreviewState] = useState<{
+    readonly specsJson: string;
+    readonly previews: Readonly<Record<string, string | null>>;
+  }>({ specsJson: "[]", previews: {} });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribe to live turn projections for actively running Bots while the Bot list is visible so streaming progress updates in real time
+  useEffect(() => {
+    if (!isActive || subscribedRunningSpecsJson === "[]") {
+      return;
+    }
+
+    const targets = JSON.parse(subscribedRunningSpecsJson) as ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly threadId: (typeof threadShells)[number]["id"];
+      readonly activeRunId: string | null;
+    }>;
+    let disposed = false;
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastCommitMs = 0;
+
+    const collectPreviews = (): Record<string, string | null> => {
+      const next: Record<string, string | null> = {};
+      for (const target of targets) {
+        const projection = peekEnvironmentThreadProjection(
+          appAtomRegistry,
+          environmentThreads.stateAtom(target.environmentId, target.threadId),
+        );
+        if (!projection) continue;
+        const preview = extractLiveTurnProgressPreview({
+          turnItems: projection.turnItems,
+          messages: projection.messages,
+          activeRunId: target.activeRunId,
+        });
+        if (preview) {
+          next[`${target.environmentId}:${target.threadId}`] = preview;
+        }
+      }
+      return next;
+    };
+
+    const commit = () => {
+      if (disposed) return;
+      lastCommitMs = Date.now();
+      const next = collectPreviews();
+      setStreamedPreviewState((prev) => {
+        if (prev.specsJson === subscribedRunningSpecsJson) {
+          const prevKeys = Object.keys(prev.previews);
+          const nextKeys = Object.keys(next);
+          if (
+            prevKeys.length === nextKeys.length &&
+            nextKeys.every((key) => prev.previews[key] === next[key])
+          ) {
+            return prev;
+          }
+        }
+        return { specsJson: subscribedRunningSpecsJson, previews: next };
+      });
+    };
+
+    const scheduleCommit = () => {
+      if (disposed) return;
+      const elapsed = Date.now() - lastCommitMs;
+      if (elapsed >= LIVE_RUNNING_PREVIEW_THROTTLE_MS) {
+        if (throttleTimer !== null) {
+          clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        commit();
+        return;
+      }
+      if (throttleTimer === null) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null;
+          commit();
+        }, LIVE_RUNNING_PREVIEW_THROTTLE_MS - elapsed);
+      }
+    };
+
+    const initialTimer = setTimeout(commit, 0);
+    const unsubscribes = targets.map((target) =>
+      appAtomRegistry.subscribe(
+        environmentThreads.stateAtom(target.environmentId, target.threadId),
+        scheduleCommit,
+      ),
+    );
+
+    return () => {
+      disposed = true;
+      clearTimeout(initialTimer);
+      if (throttleTimer !== null) {
+        clearTimeout(throttleTimer);
+      }
+      for (const unsub of unsubscribes) {
+        unsub();
+      }
+    };
+  }, [isActive, subscribedRunningSpecsJson]);
+
+  const streamedPreviewByThreadKey =
+    isActive && streamedPreviewState.specsJson === subscribedRunningSpecsJson
+      ? streamedPreviewState.previews
+      : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh compact sidebar Bot roster on open or when an unmapped live Bot thread appears so newly started conversations map immediately
+  useEffect(() => {
+    if (!isActive || !primaryEnv.isConnected) return;
+    if (liveConversationContext.hasUnmappedActiveBotThread) {
+      void silentRefresh({ maxAgeMs: 1_500 });
+      return;
+    }
+    if (props.compact) {
+      void silentRefresh({ maxAgeMs: 4_000 });
+    }
+  }, [
+    isActive,
+    liveConversationContext.hasUnmappedActiveBotThread,
+    primaryEnv.isConnected,
+    props.compact,
+    silentRefresh,
+  ]);
+
+  const hasAnyRunningBot =
+    liveConversationContext.runningBotThreads.length > 0 ||
+    snapshot.bots.some((bot) => bot.running > 0);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep server-side live progress and status counts fresh while the user is actively viewing running Bots
+  useEffect(() => {
+    if (!isActive || !primaryEnv.isConnected || !hasAnyRunningBot) return;
+    const timer = setInterval(() => {
+      void silentRefresh({ maxAgeMs: ACTIVE_RUNNING_BOTS_REFRESH_INTERVAL_MS - 500 });
+    }, ACTIVE_RUNNING_BOTS_REFRESH_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [hasAnyRunningBot, isActive, primaryEnv.isConnected, silentRefresh]);
+
   const liveBotState = useMemo(() => {
-    const livePreviewByThreadKey: Record<string, string | null> = {};
+    const livePreviewByThreadKey: Record<string, string | null> = streamedPreviewByThreadKey
+      ? { ...streamedPreviewByThreadKey }
+      : {};
     const cachedMessagePreviewByThreadKey: Record<string, CachedThreadMessagePreview | null> = {};
     for (const thread of threadShells) {
       if (primaryEnv.environmentId && thread.environmentId !== primaryEnv.environmentId) continue;
@@ -1364,7 +1580,7 @@ export function BotsTabScreen(
       if (!projection) continue;
 
       const threadKey = `${thread.environmentId}:${thread.id}`;
-      if (isThreadStatusRunning(thread.runtime?.status)) {
+      if (isThreadStatusRunning(thread.runtime?.status) && !livePreviewByThreadKey[threadKey]) {
         const preview = extractLiveTurnProgressPreview({
           turnItems: projection.turnItems,
           messages: projection.messages,
@@ -1403,6 +1619,7 @@ export function BotsTabScreen(
     silentConversationIds,
     snapshot.bots,
     snapshot.conversations,
+    streamedPreviewByThreadKey,
     threadShells,
   ]);
 
@@ -1450,8 +1667,19 @@ export function BotsTabScreen(
       const unreadCount = unreadCountByBotId.get(bot.id) ?? 0;
       const rowStatus = resolveBotRowStatus(bot, { unread: unreadCount }, unreadCount > 0);
       const isUnread = rowStatus.kind === "unread";
+      const isCurrent = Boolean(
+        props.compact && liveConversationContext.currentThreadBotId === bot.id,
+      );
+      const activeConversationTitle =
+        liveConversationContext.activeConversationTitleByBotId.get(bot.id) ?? null;
+      const liveActivityIso = liveConversationContext.latestActivityIsoByBotId.get(bot.id) ?? null;
       const latestConvUpdatedAt = latestConversation ? latestConversation.updatedAt : null;
-      const activityCandidates = [bot.lastMessageAt, latestConvUpdatedAt, bot.updatedAt]
+      const activityCandidates = [
+        liveActivityIso,
+        bot.lastMessageAt,
+        latestConvUpdatedAt,
+        bot.updatedAt,
+      ]
         .filter((iso): iso is string => Boolean(iso))
         .sort((a, b) => b.localeCompare(a));
       const lastActivityIso = activityCandidates[0] ?? null;
@@ -1460,7 +1688,7 @@ export function BotsTabScreen(
         rowStatus,
         runningCount,
         waitingCount,
-        latestConversationTitle: latestConversation?.title,
+        latestConversationTitle: activeConversationTitle ?? latestConversation?.title,
         localizeDescription: (raw) => localizeBuiltInBotDescription(raw ?? "", t),
         t,
       });
@@ -1470,7 +1698,9 @@ export function BotsTabScreen(
         runningCount,
         waitingCount,
         isUnread,
+        isCurrent,
         rowStatus,
+        activeConversationTitle,
         previewText,
         lastActivityIso,
         conversations,
@@ -1485,6 +1715,10 @@ export function BotsTabScreen(
     });
   }, [
     liveBotState.mergedBots,
+    liveConversationContext.activeConversationTitleByBotId,
+    liveConversationContext.currentThreadBotId,
+    liveConversationContext.latestActivityIsoByBotId,
+    props.compact,
     silentConversationIds,
     snapshot.conversations,
     t,

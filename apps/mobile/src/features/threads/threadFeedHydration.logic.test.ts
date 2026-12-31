@@ -2,15 +2,17 @@ import { describe, expect, it } from "@effect/vitest";
 
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 import {
-  advanceTailHydrationState,
   computeInitialTailFeedLimit,
   EMPTY_STAGED_THREAD_FEED,
   INITIAL_TAIL_FEED_LIMIT,
   isStagedFeedPending,
   MIN_HEAVY_TAIL_FEED_LIMIT,
   MIN_TAIL_FEED_LIMIT,
+  resolveComposerOverlayInsetHeight,
   resolveStateAfterYield,
+  resolveThreadFeedDrawDistance,
   shouldBypassInitialFeedSettling,
+  shouldQuarantineAndroidResumeKeyboard,
   sliceStagedThreadFeed,
   stepThreadFeedHydrationState,
 } from "./threadFeedHydration.logic";
@@ -58,7 +60,7 @@ describe("threadFeedHydration.logic", () => {
     expect(isStagedFeedPending(feed.length, state.stage)).toBe(false);
   });
 
-  it("caps initial tail by render weight even when total row count is small", () => {
+  it("yields heavy feeds for one frame then hands the full virtualized list to LegendList without tail prepends", () => {
     const heavy = fakeHeavyMessageFeed(6);
     expect(computeInitialTailFeedLimit(heavy)).toBe(MIN_TAIL_FEED_LIMIT);
 
@@ -68,24 +70,18 @@ describe("threadFeedHydration.logic", () => {
       hasJumpTarget: false,
     });
     expect(initial).toEqual({ key: "env:heavy", stage: "yield", mountedCount: 0 });
+    expect(sliceStagedThreadFeed(heavy, initial)).toBe(EMPTY_STAGED_THREAD_FEED);
 
-    const tail = resolveStateAfterYield({
+    const afterYield = resolveStateAfterYield({
       key: "env:heavy",
       feed: heavy,
       hasJumpTarget: false,
     });
-    expect(tail).toEqual({ key: "env:heavy", stage: "tail", mountedCount: MIN_TAIL_FEED_LIMIT });
-    expect(sliceStagedThreadFeed(heavy, tail).map((entry) => entry.id)).toEqual(["msg-4", "msg-5"]);
-
-    const expandedOnce = advanceTailHydrationState(tail, heavy);
-    expect(expandedOnce.stage).toBe("tail");
-    expect(expandedOnce.mountedCount).toBe(4);
-
-    const expandedTwice = advanceTailHydrationState(expandedOnce, heavy);
-    expect(expandedTwice).toEqual({ key: "env:heavy", stage: "full", mountedCount: 6 });
+    expect(afterYield).toEqual({ key: "env:heavy", stage: "full", mountedCount: heavy.length });
+    expect(sliceStagedThreadFeed(heavy, afterYield)).toBe(heavy);
   });
 
-  it("mounts only the single newest entry first when it contains a large table with many file links", () => {
+  it("yields when the newest entry contains a large table with many file links before handing the full list", () => {
     const tableReport = [
       "### Daily Cookie Export Report",
       "| # | Profile | File |",
@@ -109,7 +105,7 @@ describe("threadFeedHydration.logic", () => {
           text: tableReport,
           attachments: [],
           runId: null,
-          visibility: "local",
+          visibility: "local" as const,
           sourceThreadId: "thread-table" as never,
           createdAt: "2026-12-27T00:00:00.000Z",
           updatedAt: "2026-12-27T00:00:00.000Z",
@@ -119,19 +115,23 @@ describe("threadFeedHydration.logic", () => {
     ];
 
     expect(computeInitialTailFeedLimit(feed)).toBe(MIN_HEAVY_TAIL_FEED_LIMIT);
-    const tail = resolveStateAfterYield({
+    const initial = stepThreadFeedHydrationState(null, {
       key: "env:table",
       feed,
       hasJumpTarget: false,
     });
-    expect(tail).toEqual({
+    expect(initial).toEqual({ key: "env:table", stage: "yield", mountedCount: 0 });
+    const afterYield = resolveStateAfterYield({
       key: "env:table",
-      stage: "tail",
-      mountedCount: MIN_HEAVY_TAIL_FEED_LIMIT,
+      feed,
+      hasJumpTarget: false,
     });
-    expect(sliceStagedThreadFeed(feed, tail).map((entry) => entry.id)).toEqual([
-      "msg-table-report",
-    ]);
+    expect(afterYield).toEqual({
+      key: "env:table",
+      stage: "full",
+      mountedCount: feed.length,
+    });
+    expect(sliceStagedThreadFeed(feed, afterYield)).toBe(feed);
   });
 
   it("stages cold-opened feeds when transitioning from empty to populated", () => {
@@ -151,7 +151,7 @@ describe("threadFeedHydration.logic", () => {
     expect(afterLoad).toEqual({ key: "env:cold", stage: "yield", mountedCount: 0 });
   });
 
-  it("stages large light feeds through yield, newest tail, and progressive chunks", () => {
+  it("stages large light feeds through a single yield directly to full so index-0 prepends never fight MVCP", () => {
     const feed = fakeFeed(25);
     const initial = stepThreadFeedHydrationState(null, {
       key: "env:t1",
@@ -169,34 +169,67 @@ describe("threadFeedHydration.logic", () => {
     });
     expect(afterYield).toEqual({
       key: "env:t1",
-      stage: "tail",
-      mountedCount: INITIAL_TAIL_FEED_LIMIT,
+      stage: "full",
+      mountedCount: 25,
     });
     expect(isStagedFeedPending(feed.length, afterYield.stage)).toBe(false);
-    expect(sliceStagedThreadFeed(feed, afterYield).map((entry) => entry.id)).toEqual(
-      feed.slice(-INITIAL_TAIL_FEED_LIMIT).map((entry) => entry.id),
-    );
-
-    const step1 = advanceTailHydrationState(afterYield, feed);
-    expect(step1).toEqual({ key: "env:t1", stage: "tail", mountedCount: 18 });
-
-    const step2 = advanceTailHydrationState(step1, feed);
-    expect(step2).toEqual({ key: "env:t1", stage: "full", mountedCount: 25 });
-    expect(sliceStagedThreadFeed(feed, step2)).toBe(feed);
+    expect(sliceStagedThreadFeed(feed, afterYield)).toBe(feed);
   });
 
-  it("promotes tail feeds immediately to full when jumping to a specific message", () => {
+  it("resolves jump targets directly to full after yield", () => {
     const feed = fakeFeed(20);
-    const state = stepThreadFeedHydrationState(
-      { key: "env:t1", stage: "tail", mountedCount: INITIAL_TAIL_FEED_LIMIT },
-      { key: "env:t1", feed, hasJumpTarget: true },
-    );
-    expect(state).toEqual({ key: "env:t1", stage: "full", mountedCount: 20 });
     expect(resolveStateAfterYield({ key: "env:t1", feed, hasJumpTarget: true })).toEqual({
       key: "env:t1",
       stage: "full",
       mountedCount: 20,
     });
+  });
+
+  it("keeps Android post-settle drawDistance large enough to absorb keyboard and scroll motion without remounting adjacent rows", () => {
+    expect(resolveThreadFeedDrawDistance({ settling: true, platform: "android" })).toBe(150);
+    expect(resolveThreadFeedDrawDistance({ settling: true, platform: "ios" })).toBe(150);
+    expect(resolveThreadFeedDrawDistance({ settling: false, platform: "android" })).toBe(900);
+    expect(resolveThreadFeedDrawDistance({ settling: false, platform: "ios" })).toBe(400);
+  });
+
+  it("ignores sub-pixel composer overlay inset jitter while applying real height changes", () => {
+    expect(resolveComposerOverlayInsetHeight(124, 124.4)).toBe(124);
+    expect(resolveComposerOverlayInsetHeight(124, 124.9)).toBe(124);
+    expect(resolveComposerOverlayInsetHeight(124, 123.2)).toBe(124);
+    expect(resolveComposerOverlayInsetHeight(124, 126.2)).toBe(126);
+    expect(resolveComposerOverlayInsetHeight(124, Number.NaN)).toBe(124);
+    expect(resolveComposerOverlayInsetHeight(124, -10)).toBe(124);
+  });
+
+  it("only quarantines Android resume keyboard state when a keyboard is reported open without focused input", () => {
+    expect(
+      shouldQuarantineAndroidResumeKeyboard({
+        ownedInputFocused: false,
+        keyboardVisible: false,
+        liveKeyboardHeight: 0,
+      }),
+    ).toBe(false);
+    expect(
+      shouldQuarantineAndroidResumeKeyboard({
+        ownedInputFocused: true,
+        keyboardVisible: true,
+        liveKeyboardHeight: 320,
+      }),
+    ).toBe(false);
+    expect(
+      shouldQuarantineAndroidResumeKeyboard({
+        ownedInputFocused: false,
+        keyboardVisible: true,
+        liveKeyboardHeight: 0,
+      }),
+    ).toBe(true);
+    expect(
+      shouldQuarantineAndroidResumeKeyboard({
+        ownedInputFocused: false,
+        keyboardVisible: false,
+        liveKeyboardHeight: 280,
+      }),
+    ).toBe(true);
   });
 
   it("resets staging cleanly when switching threads", () => {

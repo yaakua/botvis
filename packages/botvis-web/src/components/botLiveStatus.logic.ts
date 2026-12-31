@@ -180,8 +180,12 @@ interface LiveBotThreadAggregate {
   attentionCount: number;
   bestRunningPreview: string | null;
   bestRunningSortMs: number;
+  bestRunningLatestMessage: string | null;
+  bestRunningMessageAt: string | null;
+  bestRunningMessageMs: number;
   bestRunningFallbackTitle: string | null;
   bestRunningFallbackSortMs: number;
+  bestRunningActivityAt: string | null;
   bestLatestPreview: string | null;
   bestLatestMessageAt: string | null;
   bestLatestMessageMs: number;
@@ -198,9 +202,13 @@ export function mergeBotsWithLiveThreads(
   }
 
   const botIdByConvId = new Map<string, string>();
+  const convTitleByConvId = new Map<string, string>();
   for (const conv of conversations) {
     if (conv.botId) {
       botIdByConvId.set(conv.id, conv.botId);
+    }
+    if (conv.title) {
+      convTitleByConvId.set(conv.id, conv.title);
     }
   }
   if (botIdByConvId.size === 0) {
@@ -209,6 +217,7 @@ export function mergeBotsWithLiveThreads(
 
   const botNameById = new Map(bots.map((bot) => [bot.id, bot.name.trim()] as const));
   const aggregates = new Map<string, LiveBotThreadAggregate>();
+  let hasUnmatchedRunningBotThread = false;
 
   const getOrCreate = (botId: string): LiveBotThreadAggregate => {
     let agg = aggregates.get(botId);
@@ -219,8 +228,12 @@ export function mergeBotsWithLiveThreads(
         attentionCount: 0,
         bestRunningPreview: null,
         bestRunningSortMs: -Infinity,
+        bestRunningLatestMessage: null,
+        bestRunningMessageAt: null,
+        bestRunningMessageMs: -Infinity,
         bestRunningFallbackTitle: null,
         bestRunningFallbackSortMs: -Infinity,
+        bestRunningActivityAt: null,
         bestLatestPreview: null,
         bestLatestMessageAt: null,
         bestLatestMessageMs: -Infinity,
@@ -236,13 +249,26 @@ export function mergeBotsWithLiveThreads(
     if (!isListedBotHostThread(thread)) continue;
     const convId = conversationIdForHostThread(thread);
     if (!convId) continue;
-    const botId = botIdByConvId.get(convId);
-    if (!botId) continue;
 
     const attention =
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
       thread.pendingSubagentRequest != null;
+    const runtimeStatus = thread.runtime?.status ?? null;
+    const botId = botIdByConvId.get(convId);
+    if (!botId) {
+      if (
+        !isScheduleChildConversationId(convId) &&
+        !silentConversationIds?.has(convId) &&
+        !attention &&
+        isThreadStatusRunning(runtimeStatus) &&
+        thread.blockedOnThreadWait !== true
+      ) {
+        hasUnmatchedRunningBotThread = true;
+      }
+      continue;
+    }
+
     if (isScheduleChildConversationId(convId)) {
       const agg = getOrCreate(botId);
       if (attention) {
@@ -254,7 +280,6 @@ export function mergeBotsWithLiveThreads(
       continue;
     }
     const agg = getOrCreate(botId);
-    const runtimeStatus = thread.runtime?.status ?? null;
     const running =
       !attention && isThreadStatusRunning(runtimeStatus) && thread.blockedOnThreadWait !== true;
     const waiting =
@@ -280,6 +305,13 @@ export function mergeBotsWithLiveThreads(
     const latestVisibleRole = thread.source.latestVisibleMessage?.role ?? null;
 
     if (running) {
+      agg.bestRunningActivityAt = pickLaterIso(
+        agg.bestRunningActivityAt,
+        pickLaterIso(
+          thread.runtime?.updatedAt ?? thread.runtime?.activityStartedAt,
+          thread.updatedAt,
+        ),
+      );
       const liveTurnPreview = formatSidebarPreviewText(livePreviewByThreadKey?.[threadKey]);
       const startingLabel = formatSidebarPreviewText(thread.latestRun?.providerStartingLabel);
       const activityStartedMs = parseTimestampMs(thread.runtime?.activityStartedAt);
@@ -299,15 +331,23 @@ export function mergeBotsWithLiveThreads(
         agg.bestRunningSortMs = sortMs;
       }
 
+      if (latestVisibleText && sortMs >= agg.bestRunningMessageMs) {
+        agg.bestRunningLatestMessage = latestVisibleText;
+        agg.bestRunningMessageAt = thread.updatedAt;
+        agg.bestRunningMessageMs = sortMs;
+      }
+
       const botName = botNameById.get(botId) ?? "";
-      const threadTitle = formatSidebarPreviewText(thread.title);
-      const fallbackTitle =
-        threadTitle &&
-        threadTitle !== botName &&
-        threadTitle !== "New Conversation" &&
-        !RAW_INTERNAL_THREAD_TITLE_RE.test(threadTitle)
-          ? threadTitle
+      const rawTitle = formatSidebarPreviewText(thread.title);
+      const rawConvTitle = formatSidebarPreviewText(convTitleByConvId.get(convId));
+      const pickTitle = (candidate: string | null) =>
+        candidate &&
+        candidate !== botName &&
+        candidate !== "New Conversation" &&
+        !RAW_INTERNAL_THREAD_TITLE_RE.test(candidate)
+          ? candidate
           : null;
+      const fallbackTitle = pickTitle(rawTitle) ?? pickTitle(rawConvTitle);
       if (fallbackTitle && sortMs >= agg.bestRunningFallbackSortMs) {
         agg.bestRunningFallbackTitle = fallbackTitle;
         agg.bestRunningFallbackSortMs = sortMs;
@@ -341,22 +381,40 @@ export function mergeBotsWithLiveThreads(
 
     // Live host thread shells are authoritative for active running sessions so a
     // stale REST roster snapshot (or orphaned streaming message) never pins a Bot
-    // in "Running" once all of its host threads have settled.
-    const nextRunning = live.runningCount;
+    // in "Running" once all of its host threads have settled, unless a newly-created
+    // running Bot thread has not yet landed in `conversations`.
+    const nextRunning =
+      live.runningCount > 0
+        ? live.runningCount
+        : hasUnmatchedRunningBotThread && (bot.running ?? 0) > 0
+          ? bot.running
+          : 0;
     const nextWaiting = Math.max(bot.waiting ?? 0, live.waitingCount);
     const nextApprovals = Math.max(bot.approvals ?? 0, live.attentionCount);
     const liveHasNewerMessage = isLaterIso(live.bestLatestMessageAt, bot.lastMessageAt);
+    const serverRunningPreviewIsFresh =
+      (bot.running ?? 0) > 0 && !isLaterIso(live.bestRunningMessageAt, bot.lastMessageAt);
     const nextPreview =
       nextRunning > 0
         ? (live.bestRunningPreview ??
-          bot.lastMessagePreview ??
-          live.bestLatestPreview ??
+          (serverRunningPreviewIsFresh ? bot.lastMessagePreview : null) ??
+          live.bestRunningLatestMessage ??
           live.bestRunningFallbackTitle ??
+          ((bot.running ?? 0) > 0 ? bot.lastMessagePreview : null) ??
+          live.bestLatestPreview ??
           null)
         : liveHasNewerMessage && live.bestLatestPreview
           ? live.bestLatestPreview
           : (bot.lastMessagePreview ?? live.bestLatestPreview ?? null);
-    const nextLastMessageAt = pickLaterIso(bot.lastMessageAt, live.bestLatestMessageAt);
+    const nextLastMessageAt = pickLaterIso(
+      bot.lastMessageAt,
+      nextRunning > 0
+        ? pickLaterIso(
+            live.bestRunningActivityAt,
+            live.bestRunningMessageAt ?? live.bestLatestMessageAt,
+          )
+        : live.bestLatestMessageAt,
+    );
     const liveHasNewerCompletion = isLaterIso(live.bestCompletedAt, bot.lastCompletedAt);
     const nextLastCompletedAt = liveHasNewerCompletion
       ? (live.bestCompletedAt ?? null)

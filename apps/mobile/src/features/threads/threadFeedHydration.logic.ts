@@ -1,9 +1,8 @@
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 
 /**
- * Maximum number of newest feed rows mounted first when opening a thread on mobile.
- * Light chats mount up to 8 rows immediately; heavy Bot replies (long Markdown,
- * tables, images) stop early by render weight so initial paint stays responsive.
+ * Thresholds for yielding one frame before handing a heavy feed to LegendList
+ * so header/back taps stay responsive without post-reveal index-0 prepends.
  */
 export const INITIAL_TAIL_FEED_LIMIT = 8;
 export const MIN_TAIL_FEED_LIMIT = 2;
@@ -11,14 +10,13 @@ export const MIN_HEAVY_TAIL_FEED_LIMIT = 1;
 export const INITIAL_TAIL_WEIGHT_BUDGET = 6_000;
 export const SINGLE_ENTRY_HEAVY_WEIGHT_THRESHOLD = 7_000;
 
-export const EXPAND_CHUNK_MIN_ROWS = 2;
-export const EXPAND_CHUNK_MAX_ROWS = 10;
-export const EXPAND_CHUNK_WEIGHT_BUDGET = 12_000;
-export const EXPAND_CHUNK_INTERVAL_MS = 140;
+export const THREAD_FEED_SETTLING_DRAW_DISTANCE = 150;
+export const THREAD_FEED_ANDROID_DRAW_DISTANCE = 900;
+export const THREAD_FEED_DEFAULT_DRAW_DISTANCE = 400;
 
 export const EMPTY_STAGED_THREAD_FEED: ReadonlyArray<ThreadFeedEntry> = Object.freeze([]);
 
-export type ThreadFeedHydrationStage = "yield" | "tail" | "full";
+export type ThreadFeedHydrationStage = "yield" | "full";
 
 export interface ThreadFeedHydrationState {
   readonly key: string;
@@ -38,7 +36,7 @@ function countOccurrences(haystack: string, needle: string): number {
 
 /**
  * Estimates relative JS + native layout cost of one feed entry so heavy Markdown/image
- * replies do not get packed together into the initial frame budget.
+ * replies yield one animation frame before mounting.
  */
 export function estimateThreadFeedEntryRenderWeight(entry: ThreadFeedEntry): number {
   switch (entry.type) {
@@ -109,30 +107,6 @@ export function computeInitialTailFeedLimit(feed: ReadonlyArray<ThreadFeedEntry>
   return Math.max(minRows, count);
 }
 
-/**
- * Computes how many additional older rows to prepend in the next progressive chunk.
- */
-export function computeNextExpansionChunkCount(
-  feed: ReadonlyArray<ThreadFeedEntry>,
-  mountedCount: number,
-): number {
-  const remaining = Math.max(0, feed.length - mountedCount);
-  if (remaining === 0) return 0;
-  const maxRows = Math.min(remaining, EXPAND_CHUNK_MAX_ROWS);
-  const minRows = Math.min(remaining, EXPAND_CHUNK_MIN_ROWS);
-  let added = 0;
-  let weight = 0;
-  for (let index = remaining - 1; index >= 0 && added < maxRows; index -= 1) {
-    const entryWeight = estimateThreadFeedEntryRenderWeight(feed[index]!);
-    if (added >= minRows && weight + entryWeight > EXPAND_CHUNK_WEIGHT_BUDGET) {
-      break;
-    }
-    weight += entryWeight;
-    added += 1;
-  }
-  return Math.max(minRows, added);
-}
-
 export function resolveInitialFeedHydrationState(input: {
   readonly key: string;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
@@ -148,32 +122,16 @@ export function resolveInitialFeedHydrationState(input: {
   return { key: input.key, stage: "yield", mountedCount: 0 };
 }
 
+/**
+ * Transitions directly from the 1-frame yield to the full virtualized feed;
+ * post-reveal index-0 tail prepends fight Android MVCP + maintainScrollAtEnd.
+ */
 export function resolveStateAfterYield(input: {
   readonly key: string;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly hasJumpTarget: boolean;
 }): ThreadFeedHydrationState {
-  if (input.feed.length === 0) {
-    return { key: input.key, stage: "full", mountedCount: 0 };
-  }
-  const tailLimit = computeInitialTailFeedLimit(input.feed);
-  if (input.hasJumpTarget || tailLimit >= input.feed.length) {
-    return { key: input.key, stage: "full", mountedCount: input.feed.length };
-  }
-  return { key: input.key, stage: "tail", mountedCount: tailLimit };
-}
-
-export function advanceTailHydrationState(
-  current: ThreadFeedHydrationState,
-  feed: ReadonlyArray<ThreadFeedEntry>,
-): ThreadFeedHydrationState {
-  if (current.stage !== "tail") return current;
-  const chunkSize = computeNextExpansionChunkCount(feed, current.mountedCount);
-  const nextMountedCount = Math.min(feed.length, current.mountedCount + chunkSize);
-  if (nextMountedCount >= feed.length) {
-    return { key: current.key, stage: "full", mountedCount: feed.length };
-  }
-  return { key: current.key, stage: "tail", mountedCount: nextMountedCount };
+  return { key: input.key, stage: "full", mountedCount: input.feed.length };
 }
 
 export function stepThreadFeedHydrationState(
@@ -192,12 +150,6 @@ export function stepThreadFeedHydrationState(
   if (current.stage === "full" && current.mountedCount === 0 && input.feed.length > 0) {
     return resolveInitialFeedHydrationState(input);
   }
-  if (current.stage === "full") {
-    return current;
-  }
-  if (input.hasJumpTarget && current.stage === "tail") {
-    return { key: input.key, stage: "full", mountedCount: input.feed.length };
-  }
   return current;
 }
 
@@ -208,14 +160,54 @@ export function sliceStagedThreadFeed(
   if (state.stage === "yield") {
     return EMPTY_STAGED_THREAD_FEED;
   }
-  if (state.stage === "tail" && state.mountedCount < feed.length) {
-    return feed.slice(-Math.max(MIN_HEAVY_TAIL_FEED_LIMIT, state.mountedCount));
-  }
   return feed;
 }
 
 export function isStagedFeedPending(feedLength: number, stage: ThreadFeedHydrationStage): boolean {
   return feedLength > 0 && stage === "yield";
+}
+
+/**
+ * Keeps Android's post-settle drawDistance large enough so keyboard open/close
+ * (~300dp) and small scrolls do not unmount and remount adjacent async-measured
+ * EnrichedMarkdown rows right behind the viewport.
+ */
+export function resolveThreadFeedDrawDistance(input: {
+  readonly settling: boolean;
+  readonly platform: string;
+}): number {
+  if (input.settling) {
+    return THREAD_FEED_SETTLING_DRAW_DISTANCE;
+  }
+  return input.platform === "android"
+    ? THREAD_FEED_ANDROID_DRAW_DISTANCE
+    : THREAD_FEED_DEFAULT_DRAW_DISTANCE;
+}
+
+/**
+ * Rounds and epsilon-guards composer overlay heights before pushing them into
+ * the shared inset value so sub-pixel Android density jitter never retriggers
+ * KeyboardChatScrollView extra-padding scroll corrections.
+ */
+export function resolveComposerOverlayInsetHeight(current: number, measuredHeight: number): number {
+  if (!Number.isFinite(measuredHeight) || measuredHeight < 0) {
+    return current;
+  }
+  const rounded = Math.round(measuredHeight);
+  return Math.abs(rounded - current) <= 1 ? current : rounded;
+}
+
+/**
+ * Android can lose IME hide callbacks across backgrounding, so quarantine
+ * sticky translation on resume only when a keyboard is still reported visible
+ * or non-zero without an owned focused input.
+ */
+export function shouldQuarantineAndroidResumeKeyboard(input: {
+  readonly ownedInputFocused: boolean;
+  readonly keyboardVisible: boolean;
+  readonly liveKeyboardHeight: number;
+}): boolean {
+  return !input.ownedInputFocused && (input.keyboardVisible || input.liveKeyboardHeight > 0);
 }
 
 /**

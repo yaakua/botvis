@@ -1643,7 +1643,7 @@ function evaluateBotThreadLifecycle(
       hasRunningBot = true;
     }
     parts.push(
-      `${thread.id}:${thread.runtime?.status ?? ""}:${thread.latestRun?.status ?? ""}:${thread.latestRun?.completedAt ?? ""}:${thread.hasPendingApprovals ? 1 : 0}:${thread.hasPendingUserInput ? 1 : 0}`,
+      `${thread.id}:${thread.runtime?.status ?? ""}:${thread.blockedOnThreadWait ? 1 : 0}:${thread.latestRun?.status ?? ""}:${thread.latestRun?.completedAt ?? ""}:${thread.hasPendingApprovals ? 1 : 0}:${thread.hasPendingUserInput ? 1 : 0}`,
     );
   }
   return { signature: `${environmentId}::${parts.join("|")}`, hasRunningBot };

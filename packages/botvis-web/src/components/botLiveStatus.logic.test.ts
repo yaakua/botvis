@@ -181,6 +181,94 @@ describe("botLiveStatus.logic", () => {
     expect(merged[0]?.lastMessagePreview).toBe("正在运行单元测试验证修复");
   });
 
+  it("replaces stale idle server preview with running conversation info when a bot starts a new turn", () => {
+    const bots = [
+      makeBot({
+        id: "bot-rd",
+        name: "产品研发",
+        running: 0,
+        lastMessagePreview: "昨天的旧汇报已完成",
+        lastMessageAt: "2026-12-07T02:00:00.000Z",
+      }),
+    ];
+    const conversations = [{ id: "conv-new", botId: "bot-rd", title: "排查侧栏 Bot 状态" }];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-new",
+        title: "排查侧栏 Bot 状态",
+        latestMessageText: "请帮我实时展示该 Bot 最近的会话信息",
+        latestMessageRole: "user",
+        runtime: {
+          status: "running",
+          activeRunId: "run-15" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+          activityStartedAt: "2026-12-08T02:04:00.000Z",
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-08T02:05:00.000Z",
+        },
+        updatedAt: "2026-12-08T02:05:00.000Z",
+      }),
+    ];
+
+    const withFreshUserMsg = mergeBotsWithLiveThreads({ bots, conversations, threads });
+    expect(withFreshUserMsg[0]?.running).toBe(1);
+    expect(withFreshUserMsg[0]?.lastMessagePreview).toBe("请帮我实时展示该 Bot 最近的会话信息");
+
+    const withoutMsg = mergeBotsWithLiveThreads({
+      bots,
+      conversations,
+      threads: [
+        makeBotThread({
+          id: "botvis:conv:conv-new",
+          title: "排查侧栏 Bot 状态",
+          runtime: threads[0]!.runtime,
+          updatedAt: "2026-12-08T02:05:00.000Z",
+        }),
+      ],
+    });
+    expect(withoutMsg[0]?.running).toBe(1);
+    expect(withoutMsg[0]?.lastMessagePreview).toBe("排查侧栏 Bot 状态");
+  });
+
+  it("preserves server running count when an unmapped newly-created bot thread is running in shells", () => {
+    const bots = [
+      makeBot({
+        id: "bot-rd",
+        name: "产品研发",
+        running: 1,
+        lastMessagePreview: "正在执行构建任务",
+        lastMessageAt: "2026-12-08T02:05:00.000Z",
+      }),
+    ];
+    const conversations = [{ id: "conv-old", botId: "bot-rd", title: "历史对话" }];
+    const threads = [
+      makeBotThread({
+        id: "botvis:conv:conv-old",
+        title: "历史对话",
+        updatedAt: "2026-12-07T02:00:00.000Z",
+      }),
+      makeBotThread({
+        id: "botvis:conv:conv-brand-new",
+        title: "新发起的对话",
+        runtime: {
+          status: "running",
+          activeRunId: "run-new" as NonNullable<EnvironmentThreadShell["runtime"]>["activeRunId"],
+          activityStartedAt: "2026-12-08T02:04:00.000Z",
+          providerInstanceId: "provider-1" as EnvironmentThreadShell["providerInstanceId"],
+          providerName: "Antigravity",
+          lastError: null,
+          updatedAt: "2026-12-08T02:05:00.000Z",
+        },
+        updatedAt: "2026-12-08T02:05:00.000Z",
+      }),
+    ];
+
+    const merged = mergeBotsWithLiveThreads({ bots, conversations, threads });
+    expect(merged[0]?.running).toBe(1);
+    expect(merged[0]?.lastMessagePreview).toBe("正在执行构建任务");
+  });
+
   it("marks bot unread and refreshes preview when a live host thread completes after lastReadAt", () => {
     const bots = [
       makeBot({

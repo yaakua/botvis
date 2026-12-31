@@ -793,13 +793,15 @@ export function normalizeCloudListingToStoreItem(
     (typeof activeLoc.customRoleLabel === "string" && activeLoc.customRoleLabel.trim()) ||
     listing.customRoleLabel ||
     "Cloud Bot";
-  const localizedDescription =
+  const localizedDescription = normalizeStoreSingleLineText(
     (typeof activeLoc.description === "string" && activeLoc.description.trim()) ||
-    listing.description;
-  const localizedOverview =
+      listing.description,
+  );
+  const localizedOverview = normalizeStoreTextNewlines(
     (typeof activeLoc.overview === "string" && activeLoc.overview.trim()) ||
-    listing.overview ||
-    localizedDescription;
+      listing.overview ||
+      localizedDescription,
+  );
 
   const searchKeywords = uniqueStrings([
     listing.name,
@@ -1099,6 +1101,70 @@ export function canDirectApplyBotPackUpdate(
 
 export function formatCardHighlightText(highlight: string): string {
   return highlight.replace(/^[a-z0-9]+(?:-[a-z0-9]+)+[:：]\s*/i, "");
+}
+
+export type StoreOverviewBlock =
+  | { readonly key: string; readonly kind: "paragraph"; readonly text: string }
+  | { readonly key: string; readonly kind: "bullet"; readonly text: string };
+
+const ESCAPED_NEWLINE_RE = /\\r\\n|\\n|\\r/gu;
+const RAW_NEWLINE_RE = /\r\n|\r/gu;
+const OVERVIEW_BULLET_PREFIX_RE = /^(?:[-*•·▪]|\u2022)\s+/u;
+
+/**
+ * Normalizes line breaks in Store copy, decoding accidentally double-escaped
+ * literal `\n` sequences into real newlines while preserving paragraph structure.
+ */
+export function normalizeStoreTextNewlines(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(ESCAPED_NEWLINE_RE, "\n")
+    .replace(RAW_NEWLINE_RE, "\n")
+    .replace(/[ \t]+\n/gu, "\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
+/**
+ * Collapses Store summary copy into a clean single-line string for cards and
+ * compact headers, ensuring literal `\n` sequences never leak into UI text.
+ */
+export function normalizeStoreSingleLineText(raw: string | null | undefined): string {
+  const normalized = normalizeStoreTextNewlines(raw);
+  if (!normalized) return "";
+  return normalized.replace(/\s*\n+\s*/gu, " ").trim();
+}
+
+/**
+ * Parses Store app overview copy into structured paragraph and bullet blocks so
+ * PC web, desktop, and mobile clients render consistent, readable formatting.
+ */
+export function parseStoreOverviewBlocks(
+  raw: string | null | undefined,
+): ReadonlyArray<StoreOverviewBlock> {
+  const normalized = normalizeStoreTextNewlines(raw);
+  if (!normalized) return [];
+  const blocks: StoreOverviewBlock[] = [];
+  const seenCounts = new Map<string, number>();
+  const makeKey = (kind: "paragraph" | "bullet", text: string): string => {
+    const base = `${kind}:${text}`;
+    const count = (seenCounts.get(base) ?? 0) + 1;
+    seenCounts.set(base, count);
+    return count === 1 ? base : `${base}#${count}`;
+  };
+  for (const rawLine of normalized.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (OVERVIEW_BULLET_PREFIX_RE.test(line)) {
+      const text = line.replace(OVERVIEW_BULLET_PREFIX_RE, "").trim();
+      if (text) {
+        blocks.push({ key: makeKey("bullet", text), kind: "bullet", text });
+      }
+      continue;
+    }
+    blocks.push({ key: makeKey("paragraph", line), kind: "paragraph", text: line });
+  }
+  return blocks;
 }
 
 export function extractCloudListingDetailMeta(

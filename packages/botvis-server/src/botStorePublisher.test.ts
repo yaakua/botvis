@@ -1034,8 +1034,60 @@ describe("botStorePublisher", () => {
       const guide = buildStorePublishGuideMarkdown();
       expect(guide).toContain("Portability & Self-Contained Packaging Standard");
       expect(guide).toContain("botvis_pack_run_script");
+      expect(guide).toContain("Customer-Value-First Copywriting");
     } finally {
       cp.close();
     }
+  });
+
+  it("normalizes accidentally escaped literal newlines in store i18n copy", () => {
+    const cloud = toCloudStoreManifestPayload({
+      schemaVersion: 2,
+      slug: "copy-format-pack",
+      name: "拼货台",
+      version: "1.1.1",
+      description: "省心上新。\\n多店复用。",
+      overview: "第一段。\\n\\n- 好处一\\n- 好处二",
+      category: "ecommerce",
+      kind: "single",
+      os: ["darwin", "win32", "linux"],
+      recommendedModelTier: "coding",
+      permissions: {
+        directories: [],
+        outboundDomains: [],
+        secrets: [],
+        connectors: [],
+        defaultPermissionMode: "approval_required",
+      },
+      capabilitySlots: [],
+      dependencies: [],
+      supportedLocales: ["zh"],
+      i18n: {
+        zh: {
+          name: "拼货台",
+          customRoleLabel: "拼多多省心上新助手",
+          description: "省心上新。\\n多店复用。",
+          overview: "第一段。\\n\\n- 好处一\\n- 好处二",
+        },
+      },
+      bots: [
+        {
+          logicalKey: "primary",
+          name: "拼货台",
+          customRoleLabel: "拼多多省心上新助手",
+          instructions: "帮助店家上新。",
+          skills: [],
+          schedules: [],
+          quickCommands: [],
+          knowledgeSeeds: [],
+          capabilitySlots: [],
+        },
+      ],
+      topology: [],
+    });
+
+    const i18nZh = (cloud.i18n as Record<string, Record<string, string>>).zh;
+    expect(i18nZh?.description).toBe("省心上新。 多店复用。");
+    expect(i18nZh?.overview).toBe("第一段。\n\n- 好处一\n- 好处二");
   });
 });

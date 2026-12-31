@@ -8,6 +8,7 @@ import {
   isBotStoreAuthRequiredError,
   isStoreOfficialGatewaySlotKey,
   normalizeCloudListingToStoreItem,
+  parseStoreOverviewBlocks,
   requiresBotvisAccountLoginForStoreInstall,
   resolveStoreProtectionMode,
   resolveStorePublisherType,
@@ -84,6 +85,35 @@ function formatShortDate(iso?: string | null): string {
   if (!iso) return "-";
   const trimmed = iso.trim();
   return trimmed.length >= 10 ? trimmed.slice(0, 10) : trimmed;
+}
+
+function StoreOverviewContent(props: {
+  readonly text: string | null | undefined;
+  readonly muted?: boolean | undefined;
+}) {
+  const blocks = useMemo(() => parseStoreOverviewBlocks(props.text), [props.text]);
+  if (blocks.length === 0) return null;
+  const textClass = props.muted
+    ? "leading-relaxed text-foreground-muted"
+    : "leading-relaxed text-foreground";
+  return (
+    <View className="gap-2.5">
+      {blocks.map((block) =>
+        block.kind === "bullet" ? (
+          <View key={block.key} className="flex-row items-start gap-2.5">
+            <View className="mt-[7px] size-1.5 shrink-0 rounded-full bg-primary" />
+            <Text textRole="footnote" className={cn("min-w-0 flex-1", textClass)}>
+              {block.text}
+            </Text>
+          </View>
+        ) : (
+          <Text key={block.key} textRole="footnote" className={textClass}>
+            {block.text}
+          </Text>
+        ),
+      )}
+    </View>
+  );
 }
 
 export type BotStoreDetailSheetProps =
@@ -337,11 +367,9 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
     }
   };
 
-  const description = effectiveItem ? (
-    <Text textRole="footnote" className="leading-relaxed text-foreground">
-      {effectiveItem.overview || effectiveItem.description}
-    </Text>
-  ) : null;
+  const summaryText = effectiveItem?.description.trim() ?? "";
+  const overviewText = effectiveItem?.overview.trim() ?? "";
+  const hasDistinctOverview = Boolean(overviewText && overviewText !== summaryText);
   const publisherType = effectiveItem ? resolveStorePublisherType(effectiveItem) : "official";
   const isProtected = effectiveItem
     ? resolveStoreProtectionMode(effectiveItem) === "store_protected"
@@ -407,7 +435,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                 >
                   {/* Visual Poster Banner */}
                   {posterUrl ? (
-                    <View className="relative h-44 w-full overflow-hidden bg-subtle">
+                    <View className="relative aspect-[5/2] w-full overflow-hidden bg-subtle">
                       <Image
                         source={{ uri: posterUrl }}
                         contentFit="cover"
@@ -527,7 +555,9 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                       </View>
                     ) : null}
 
-                    {!chatDetails ? description : null}
+                    {!chatDetails && (summaryText || overviewText) ? (
+                      <StoreOverviewContent text={summaryText || overviewText} muted />
+                    ) : null}
 
                     {/* Segmented Section Tabs */}
                     <View className="flex-row rounded-xl bg-subtle p-1">
@@ -589,7 +619,21 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                     {/* TAB 1: Overview */}
                     {activeTab === "overview" ? (
                       <View className="gap-3.5">
-                        {chatDetails ? description : null}
+                        {chatDetails && (overviewText || summaryText) ? (
+                          <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5">
+                            <Text textRole="caption" className="font-t3-semibold text-foreground">
+                              {t("About This App", "应用介绍")}
+                            </Text>
+                            <StoreOverviewContent text={overviewText || summaryText} />
+                          </View>
+                        ) : !chatDetails && hasDistinctOverview ? (
+                          <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5">
+                            <Text textRole="caption" className="font-t3-semibold text-foreground">
+                              {t("About This App", "应用介绍")}
+                            </Text>
+                            <StoreOverviewContent text={overviewText} />
+                          </View>
+                        ) : null}
                         {/* Highlights */}
                         {highlights.length > 0 ? (
                           <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5">

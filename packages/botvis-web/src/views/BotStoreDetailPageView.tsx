@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { storeAppSummary } from "@t3tools/client-runtime/bot-store";
+import { parseStoreOverviewBlocks, type storeAppSummary } from "@t3tools/client-runtime/bot-store";
 import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangleIcon,
@@ -1590,9 +1590,32 @@ export function BotStoreDetailPageView({
                 </span>
               </div>
             ) : null}
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              {effectiveTemplate.overview ?? description}
-            </p>
+            {(() => {
+              const overviewBlocks = parseStoreOverviewBlocks(
+                effectiveTemplate.overview ?? description,
+              );
+              if (overviewBlocks.length === 0) return null;
+              return (
+                <div
+                  data-bot-store-overview=""
+                  className="space-y-2.5 text-sm leading-relaxed text-muted-foreground"
+                >
+                  {overviewBlocks.map((block) =>
+                    block.kind === "bullet" ? (
+                      <div key={block.key} className="flex items-start gap-2.5">
+                        <span
+                          aria-hidden="true"
+                          className="mt-2 size-1.5 shrink-0 rounded-full bg-primary/75"
+                        />
+                        <p className="min-w-0 flex-1">{block.text}</p>
+                      </div>
+                    ) : (
+                      <p key={block.key}>{block.text}</p>
+                    ),
+                  )}
+                </div>
+              );
+            })()}
             {effectiveTemplate.highlights && effectiveTemplate.highlights.length > 0 ? (
               <ul className="grid gap-2.5 sm:grid-cols-2">
                 {effectiveTemplate.highlights.map((item) => (

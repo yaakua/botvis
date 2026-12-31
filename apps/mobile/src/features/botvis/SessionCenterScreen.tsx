@@ -201,6 +201,8 @@ function formatCompactRelativeTime(iso: string | null | undefined, locale: "zh" 
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
+const SessionCenterMotionActiveContext = createContext(true);
+
 function StatusPill({
   item,
   t,
@@ -208,11 +210,12 @@ function StatusPill({
   readonly item: SessionCenterItem;
   readonly t: (en: string, zh: string) => string;
 }) {
+  const motionActive = use(SessionCenterMotionActiveContext);
   const isRunning =
     item.stickySettledLabel !== "completed" &&
     item.stickySettledLabel !== "read" &&
     item.status === "running";
-  const { animated, pillOpacity } = useBreathingStatusMotion(isRunning);
+  const { animated, pillOpacity } = useBreathingStatusMotion(motionActive && isRunning);
 
   if (item.stickySettledLabel === "completed") {
     return (
@@ -248,7 +251,11 @@ function StatusPill({
     return (
       <Animated.View style={animated ? { opacity: pillOpacity } : undefined}>
         <View className="flex-row items-center gap-1 rounded-md bg-adaptive-sky-500-a12-a16 px-2 py-0.5">
-          <BreathingStatusDot size={6} dotClassName="bg-adaptive-sky-600-400" />
+          <BreathingStatusDot
+            size={6}
+            dotClassName="bg-adaptive-sky-600-400"
+            enabled={motionActive}
+          />
           <Text textRole="micro" className="font-t3-medium text-adaptive-sky-700-300">
             {t("Running", "处理中")}
           </Text>
@@ -2720,7 +2727,12 @@ export function SessionCenterScreen(props: {
         ) : null}
         {topTabsHeader}
         {phone && !filterState.historyMode && bots ? (
-          <BotsTabScreen compact active={isActiveScreen} onSelectThread={enterThread} />
+          <BotsTabScreen
+            compact
+            active={isActiveScreen}
+            currentThread={current}
+            onSelectThread={enterThread}
+          />
         ) : filterState.historyMode ? (
           <ScrollView
             ref={historyScrollRef}
@@ -3616,14 +3628,20 @@ export function SessionCenterScreen(props: {
   );
 
   if (!embedded) {
-    return mainBody;
+    return (
+      <SessionCenterMotionActiveContext value={isActiveScreen}>
+        {mainBody}
+      </SessionCenterMotionActiveContext>
+    );
   }
 
   return (
-    <View className="flex-1 bg-screen">
-      {workspaceHeader}
-      <ScreenContent surface="screen">{mainBody}</ScreenContent>
-    </View>
+    <SessionCenterMotionActiveContext value={isActiveScreen}>
+      <View className="flex-1 bg-screen">
+        {workspaceHeader}
+        <ScreenContent surface="screen">{mainBody}</ScreenContent>
+      </View>
+    </SessionCenterMotionActiveContext>
   );
 }
 

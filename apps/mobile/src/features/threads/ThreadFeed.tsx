@@ -133,7 +133,6 @@ import { useDeviceType } from "../../native/native-layout-metrics";
 import { isDuoDevice } from "../../lib/device-type";
 import {
   memo,
-  startTransition,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -266,10 +265,9 @@ import {
   type ThreadLoadingDiagnosticDisplay,
 } from "./threadContentPresentation";
 import {
-  advanceTailHydrationState,
-  EXPAND_CHUNK_INTERVAL_MS,
   isStagedFeedPending,
   resolveStateAfterYield,
+  resolveThreadFeedDrawDistance,
   shouldBypassInitialFeedSettling,
   sliceStagedThreadFeed,
   stepThreadFeedHydrationState,
@@ -414,7 +412,6 @@ export interface ThreadFeedProps {
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly contentPresentation: ThreadContentPresentation;
   readonly loadingDiagnostic?: ThreadLoadingDiagnosticDisplay | null | undefined;
-  readonly pauseHydration?: boolean | undefined;
   readonly latestRun: ThreadFeedLatestRun | null;
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
@@ -4044,9 +4041,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const unsettledTurnId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const hasJumpTarget = Boolean(props.jumpToMessageId);
-  // Mount large or Markdown-heavy feeds in deterministic budget-aware stages
-  // (1-frame yield -> newest viewport tail -> progressive older chunks -> full)
-  // instead of mounting an entire conversation in one synchronous commit.
+  // Yield large or Markdown-heavy feeds for 1 frame so header/navigation taps stay responsive,
+  // then hand the full list to LegendList so its virtualizer mounts from the bottom without
+  // post-reveal index-0 prepends fighting native MVCP on Android.
   const [hydrationState, setHydrationState] = useState(() =>
     stepThreadFeedHydrationState(null, {
       key: feedThreadKey,
@@ -4136,8 +4133,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const settling =
     stagedFeed.length > 0 && !bypassInitialSettling && landedListKey !== feedThreadKey;
   const hydrationStage = effectiveHydration.stage;
-  const hydrationMountedCount = effectiveHydration.mountedCount;
-  const pauseHydration = props.pauseHydration === true;
   const advanceAfterYield = useEffectEvent((targetThreadKey: string, jumpTarget: boolean) => {
     setHydrationState((current) =>
       current.key === targetThreadKey && current.stage === "yield"
@@ -4149,19 +4144,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         : current,
     );
   });
-  const advanceNextTailChunk = useEffectEvent(
-    (targetThreadKey: string, expectedMounted: number) => {
-      startTransition(() => {
-        setHydrationState((current) =>
-          current.key === targetThreadKey &&
-          current.stage === "tail" &&
-          current.mountedCount === expectedMounted
-            ? advanceTailHydrationState(current, props.feed)
-            : current,
-        );
-      });
-    },
-  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances staged feed hydration after a 1-frame yield so header interactions stay responsive on thread open
   useEffect(() => {
     if (hydrationStage !== "yield") return;
@@ -4184,14 +4166,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     };
   }, [feedThreadKey, hasJumpTarget, hydrationStage]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- expands the tail-mounted feed in progressive weight-budgeted chunks once initial viewport layout settles
-  useEffect(() => {
-    if (hydrationStage !== "tail" || settling || pauseHydration) return;
-    const timer = setTimeout(() => {
-      advanceNextTailChunk(feedThreadKey, hydrationMountedCount);
-    }, EXPAND_CHUNK_INTERVAL_MS);
-    return () => clearTimeout(timer);
-  }, [feedThreadKey, hydrationMountedCount, hydrationStage, pauseHydration, settling]);
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
@@ -4339,7 +4313,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures a populated feed never stays hidden at opacity 0 if LegendList.onReady or end-follow stalls
   useEffect(() => {
     if (!settling) return;
-    const timeoutMs = loadedListKey === feedThreadKey ? 120 : 280;
+    const timeoutMs = loadedListKey === feedThreadKey ? 220 : 450;
     const timer = setTimeout(() => setLandedListKey(feedThreadKey), timeoutMs);
     return () => clearTimeout(timer);
   }, [settling, loadedListKey, feedThreadKey]);
@@ -4425,11 +4399,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
   const { contentInsetEndAdjustment } = props;
-  const attachList = (list: LegendListRef | null) => {
-    listRef.current = list;
-    const bottom = contentInsetEndAdjustment.get();
-    if (list && bottom > 0) list.reportContentInset({ bottom });
-  };
+  const attachList = useCallback(
+    (list: LegendListRef | null) => {
+      const previousList = listRef.current;
+      listRef.current = list;
+      if (list && list !== previousList) {
+        const bottom = contentInsetEndAdjustment.get();
+        if (bottom > 0) list.reportContentInset({ bottom });
+      }
+    },
+    [contentInsetEndAdjustment, listRef],
+  );
   const jumpIndex = jumpReady
     ? presentedFeed.findIndex((entry) => entry.type === "message" && entry.id === jumpToMessageId)
     : null;
@@ -4897,7 +4877,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 : `message:${entry.message.role}`;
             }}
             getFixedItemSize={getFixedItemSize}
-            drawDistance={settling ? 150 : 400}
+            drawDistance={resolveThreadFeedDrawDistance({ settling, platform: Platform.OS })}
             {...(retainedMediaRowId ? { alwaysRender: { keys: [retainedMediaRowId] } } : {})}
             keyboardShouldPersistTaps="always"
             keyboardDismissMode="none"
@@ -4914,8 +4894,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             alignItemsAtEnd
             initialScrollAtEnd={initialScrollAtEnd}
             onReady={() => {
-              setLoadedListKey(feedThreadKey);
               if (stagedFeed.length === 0) return;
+              setLoadedListKey(feedThreadKey);
               reportMetrics(true);
               // Never leave the feed hidden if end following stalls short of the end.
               if (landingFallback.current !== null) clearTimeout(landingFallback.current);

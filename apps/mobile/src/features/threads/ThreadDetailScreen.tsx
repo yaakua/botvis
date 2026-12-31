@@ -220,6 +220,10 @@ import {
   type ThreadComposerProps,
 } from "./ThreadComposer";
 import { ThreadFeed, type ThreadFeedHistoryControls, type ThreadFeedProps } from "./ThreadFeed";
+import {
+  resolveComposerOverlayInsetHeight,
+  shouldQuarantineAndroidResumeKeyboard,
+} from "./threadFeedHydration.logic";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
@@ -262,7 +266,6 @@ export interface ThreadDetailScreenProps {
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly contentPresentation: ThreadContentPresentation;
   readonly loadingDiagnostic?: ThreadLoadingDiagnosticDisplay | null | undefined;
-  readonly pauseHydration?: boolean | undefined;
   readonly screenTone: StatusTone;
   readonly connectionError: string | null;
   readonly environmentLabel: string | null;
@@ -516,28 +519,41 @@ function ThreadDetailBody(
   };
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   const liveKeyboardHeight = useKeyboardState((state) => state.height);
-  // Android can lose IME hide callbacks on backgrounding. Quarantine translation on resume unless focused input retained its keyboard.
+  const isKeyboardVisibleRef = useRef(isKeyboardVisible);
+  const liveKeyboardHeightRef = useRef(liveKeyboardHeight);
+  // Android can lose IME hide callbacks on backgrounding. Quarantine translation on resume only
+  // when a keyboard is still reported open without an owned focused input.
   const [keyboardStateSuspect, setKeyboardStateSuspect] = useState(false);
   const ownedInputFocusedRef = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to AppState on Android to mark keyboard state suspect when the app resumes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to AppState on Android to mark keyboard state suspect when the app resumes with a stale keyboard
   useEffect(() => {
     if (Platform.OS !== "android") {
       return;
     }
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") {
-        setKeyboardStateSuspect(!ownedInputFocusedRef.current);
+        setKeyboardStateSuspect(
+          shouldQuarantineAndroidResumeKeyboard({
+            ownedInputFocused: ownedInputFocusedRef.current,
+            keyboardVisible: isKeyboardVisibleRef.current || KeyboardController.isVisible(),
+            liveKeyboardHeight: Math.max(
+              liveKeyboardHeightRef.current,
+              KeyboardController.state().height,
+            ),
+          }),
+        );
       }
     });
     return () => {
       subscription.remove();
     };
   }, []);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the suspect flag whenever the native keyboard reports a visibility or height change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the suspect flag and mirrors latest keyboard state refs whenever native keyboard reports change
   useEffect(() => {
+    isKeyboardVisibleRef.current = isKeyboardVisible;
+    liveKeyboardHeightRef.current = liveKeyboardHeight;
     // oxlint-disable-next-line react/set-state-in-effect -- Any native keyboard report clears the suspect flag set when the app resumed.
     setKeyboardStateSuspect(false);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Any keyboard visibility or height report clears the suspect flag set when the app resumed.
   }, [isKeyboardVisible, liveKeyboardHeight]);
   const handleOwnedInputFocusChange = (focused: boolean) => {
     ownedInputFocusedRef.current = focused;
@@ -1148,8 +1164,12 @@ function ThreadDetailBody(
   const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   const onComposerLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      // The composer already animates its measured height on each layout.
-      contentInsetEndAdjustment.set(event.nativeEvent.layout.height);
+      // Round and ignore sub-pixel Android layout jitter so extraContentPadding does not oscillate.
+      const current = contentInsetEndAdjustment.get();
+      const next = resolveComposerOverlayInsetHeight(current, event.nativeEvent.layout.height);
+      if (next !== current) {
+        contentInsetEndAdjustment.set(next);
+      }
     },
     [contentInsetEndAdjustment],
   );
@@ -1656,7 +1676,6 @@ function ThreadDetailBody(
                   }
                   contentPresentation={props.contentPresentation}
                   loadingDiagnostic={props.loadingDiagnostic}
-                  pauseHydration={props.pauseHydration}
                   threadTitle={props.selectedThread.title}
                   latestRun={props.activityRun}
                   activeWorkStartedAt={props.activeWorkStartedAt}
@@ -1757,19 +1776,31 @@ function ThreadDetailBody(
                     ]
             }
           >
+            {/* Keep transient floating accessories outside the measured composer overlay
+                so their delayed mount or keyboard show/hide toggle does not mutate the
+                list's bottom inset mid-keyboard-transition. */}
+            {props.floatingTopAccessory &&
+            !props.draftMode &&
+            !isKeyboardVisible &&
+            !props.activePendingApproval &&
+            !props.activePendingUserInput &&
+            props.queuedRunEdit === null ? (
+              <View
+                pointerEvents="box-none"
+                className="w-full self-center"
+                style={{
+                  maxWidth: contentMaxWidth,
+                  marginBottom: showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0,
+                }}
+              >
+                {props.floatingTopAccessory}
+              </View>
+            ) : null}
             {/* No paddingTop here: the overlay's measured height becomes the
                 list's bottom inset, so any padding above the pill/composer
                 pushes the resting content floor up by the same amount. */}
             <View onLayout={handleComposerOverlayLayout} className="w-full">
               <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
-                {props.floatingTopAccessory &&
-                !props.draftMode &&
-                !isKeyboardVisible &&
-                !props.activePendingApproval &&
-                !props.activePendingUserInput &&
-                props.queuedRunEdit === null
-                  ? props.floatingTopAccessory
-                  : null}
                 <FloatingWorkingControl
                   colorScheme={isDarkMode ? "dark" : "light"}
                   status={floatingStatus}
