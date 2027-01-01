@@ -78,7 +78,7 @@ import {
   type TextInputInstance,
   View,
 } from "react-native";
-import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
+import { GestureDetector, usePanGesture, type PanGesture } from "react-native-gesture-handler";
 import Reanimated, {
   Easing,
   interpolate,
@@ -86,6 +86,7 @@ import Reanimated, {
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -125,9 +126,14 @@ import {
   type SavedReplyBookmark,
 } from "@t3tools/client-runtime/state/read-later";
 import {
+  BADGE_DRAG_CLEAR_THRESHOLD,
+  BADGE_DRAG_HYSTERESIS_THRESHOLD,
   PHONE_DRAWER_SWR_REFRESH_DELAY_MS,
   PHONE_DRAWER_SWR_STALE_MS,
   SWIPE_UP_SEARCH_THRESHOLD,
+  canDragClearPhoneRecentBadge,
+  computeBadgeDragOffset,
+  shouldClearUnreadOnBadgeRelease,
   shouldCommitSwipeUpSearch,
   shouldTriggerDrawerSwrRefresh,
 } from "./phoneSessionDrawer.logic";
@@ -614,7 +620,9 @@ export function SessionCenterScreen(props: {
   const [viewingSavedLater, setViewingSavedLater] = useState(false);
   const [quickSheetVisible, setQuickSheetVisible] = useState(false);
   const [quickSheetCategory, setQuickSheetCategory] = useState<QuickSwitchSheetCategory>("unread");
-  const [bottomSwipeHint, setBottomSwipeHint] = useState<"idle" | "pull" | "release">("idle");
+  const [bottomSwipeHint, setBottomSwipeHint] = useState<
+    "idle" | "search-pull" | "search-release" | "clear-pull" | "clear-release"
+  >("idle");
   const bottomSwipeArmed = useSharedValue(false);
   const current = use(CurrentDrawerThread);
   const quickSwitch = useMobileSessionQuickSwitch({
@@ -1772,17 +1780,17 @@ export function SessionCenterScreen(props: {
     onActivate: () => {
       "worklet";
       bottomSwipeArmed.set(false);
-      runOnJS(setBottomSwipeHint)("pull");
+      runOnJS(setBottomSwipeHint)("search-pull");
     },
     onUpdate: (event) => {
       "worklet";
       const up = -event.translationY;
       if (up >= SWIPE_UP_SEARCH_THRESHOLD && !bottomSwipeArmed.get()) {
         bottomSwipeArmed.set(true);
-        runOnJS(setBottomSwipeHint)("release");
+        runOnJS(setBottomSwipeHint)("search-release");
       } else if (up < SWIPE_UP_SEARCH_THRESHOLD - 10 && bottomSwipeArmed.get()) {
         bottomSwipeArmed.set(false);
-        runOnJS(setBottomSwipeHint)("pull");
+        runOnJS(setBottomSwipeHint)("search-pull");
       }
     },
     onDeactivate: (event) => {
@@ -3859,12 +3867,17 @@ export function SessionCenterScreen(props: {
             {bottomSwipeHint !== "idle" ? (
               <View
                 pointerEvents="none"
+                style={{ zIndex: 30, elevation: 6 }}
                 className="absolute -top-9 left-1/2 -translate-x-1/2 rounded-xl border border-border bg-card px-3 py-1.5 shadow-md"
               >
                 <Text textRole="caption" className="font-t3-medium text-foreground">
-                  {bottomSwipeHint === "release"
-                    ? t("Release to search", "松开搜索")
-                    : t("Swipe up to search", "上滑搜索")}
+                  {bottomSwipeHint === "clear-release"
+                    ? t("Release to mark all read", "松开消除未读")
+                    : bottomSwipeHint === "clear-pull"
+                      ? t("Drag up to mark all read", "上滑消除未读")
+                      : bottomSwipeHint === "search-release"
+                        ? t("Release to search", "松开搜索")
+                        : t("Swipe up to search", "上滑搜索")}
                 </Text>
               </View>
             ) : null}
@@ -3970,6 +3983,10 @@ export function SessionCenterScreen(props: {
                           }
                         };
                         if (id === "recent") {
+                          const canClearUnread = canDragClearPhoneRecentBadge({
+                            hasBadge: recentBadge !== null,
+                            unreadCount: model.counts.unreadCount,
+                          });
                           return (
                             <PhoneRecentTabButton
                               key={id}
@@ -3984,7 +4001,15 @@ export function SessionCenterScreen(props: {
                                     }
                                   : null
                               }
+                              canClearUnread={canClearUnread}
+                              clearHint={t(
+                                "Drag upward to mark all unread as read",
+                                "按住向上滑动可全部标为已读",
+                              )}
+                              blockGesture={bottomSwipeSearchGesture}
                               onPress={handlePress}
+                              onClearUnread={handleMarkAllUnreadRead}
+                              onDragHintChange={setBottomSwipeHint}
                             />
                           );
                         }
@@ -4301,39 +4326,183 @@ function PhoneRecentTabButton({
   showFallbackIndicator,
   label,
   badge,
+  canClearUnread,
+  clearHint,
+  blockGesture,
   onPress,
+  onClearUnread,
+  onDragHintChange,
 }: {
   readonly selected: boolean;
   readonly showFallbackIndicator: boolean;
   readonly label: string;
   readonly badge: { readonly text: string; readonly color: string } | null;
+  readonly canClearUnread: boolean;
+  readonly clearHint: string;
+  readonly blockGesture: PanGesture;
   readonly onPress: () => void;
+  readonly onClearUnread: () => void;
+  readonly onDragHintChange: (hint: "idle" | "clear-pull" | "clear-release") => void;
 }) {
+  const reduceMotion = useReducedMotion();
+  const dragX = useSharedValue(0);
+  const dragY = useSharedValue(0);
+  const dragProgress = useSharedValue(0);
+  const badgeScale = useSharedValue(1);
+  const badgeOpacity = useSharedValue(1);
+  const armed = useSharedValue(false);
+
+  const triggerArmHaptic = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  };
+
+  const commitClearUnread = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    onClearUnread();
+  };
+
+  const dragClearGesture = usePanGesture({
+    enabled: canClearUnread,
+    // Block the parent bottom-bar swipe-up-to-search gesture while dragging an unread badge upward.
+    block: canClearUnread ? blockGesture : undefined,
+    activeOffsetY: -10,
+    failOffsetY: 8,
+    failOffsetX: [-14, 14],
+    cancelsTouchesInView: true,
+    cancelsJSResponder: true,
+    onActivate: () => {
+      "worklet";
+      armed.set(false);
+      badgeOpacity.set(1);
+      badgeScale.set(1);
+      runOnJS(onDragHintChange)("clear-pull");
+    },
+    onUpdate: (event) => {
+      "worklet";
+      const next = computeBadgeDragOffset(event.translationX, event.translationY);
+      dragX.set(reduceMotion ? 0 : next.x);
+      dragY.set(reduceMotion ? 0 : next.y);
+      dragProgress.set(next.progress);
+      badgeScale.set(reduceMotion ? 1 : interpolate(next.progress, [0, 1], [1, 1.18]));
+      if (-event.translationY >= BADGE_DRAG_CLEAR_THRESHOLD && !armed.get()) {
+        armed.set(true);
+        runOnJS(triggerArmHaptic)();
+        runOnJS(onDragHintChange)("clear-release");
+      } else if (-event.translationY < BADGE_DRAG_HYSTERESIS_THRESHOLD && armed.get()) {
+        armed.set(false);
+        runOnJS(onDragHintChange)("clear-pull");
+      }
+    },
+    onDeactivate: (event) => {
+      "worklet";
+      const shouldClear = shouldClearUnreadOnBadgeRelease({
+        dy: event.translationY,
+        velocityY: event.velocityY,
+        canceled: event.canceled,
+      });
+      armed.set(false);
+      runOnJS(onDragHintChange)("idle");
+      if (shouldClear) {
+        runOnJS(commitClearUnread)();
+        if (reduceMotion) {
+          dragX.set(0);
+          dragY.set(0);
+          dragProgress.set(0);
+          badgeScale.set(1);
+          badgeOpacity.set(1);
+        } else {
+          badgeScale.set(withTiming(1.45, { duration: 130, easing: Easing.out(Easing.cubic) }));
+          badgeOpacity.set(
+            withTiming(0, { duration: 130, easing: Easing.out(Easing.cubic) }, (done) => {
+              if (done) {
+                dragX.set(0);
+                dragY.set(0);
+                dragProgress.set(0);
+                badgeScale.set(1);
+                badgeOpacity.set(1);
+              }
+            }),
+          );
+        }
+        return;
+      }
+      const spring = { damping: 18, stiffness: 320, mass: 0.7 };
+      dragX.set(reduceMotion ? 0 : withSpring(0, spring));
+      dragY.set(reduceMotion ? 0 : withSpring(0, spring));
+      dragProgress.set(reduceMotion ? 0 : withTiming(0, { duration: 150 }));
+      badgeScale.set(reduceMotion ? 1 : withSpring(1, spring));
+    },
+  });
+
+  const floatingBadgeStyle = useAnimatedStyle(() => ({
+    opacity: badgeOpacity.value,
+    transform: [
+      { translateX: dragX.value },
+      { translateY: dragY.value },
+      { scale: badgeScale.value },
+    ],
+  }));
+
+  const anchorDotStyle = useAnimatedStyle(() => ({
+    opacity: reduceMotion
+      ? 0
+      : interpolate(dragProgress.value, [0, 0.12, 0.85, 1], [0, 0.42, 0.18, 0]),
+    transform: [
+      { scale: reduceMotion ? 0.5 : interpolate(dragProgress.value, [0, 1], [0.9, 0.35]) },
+    ],
+  }));
+
   return (
-    <Pressable
-      accessibilityRole="tab"
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      className={cn(
-        "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
-        selected && showFallbackIndicator ? "border-primary" : "border-transparent",
-      )}
-    >
-      <Text
-        textRole="footnote"
-        numberOfLines={1}
-        className={selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"}
+    <GestureDetector gesture={dragClearGesture}>
+      <Pressable
+        testID="phone-sidebar-tab-recent"
+        accessibilityRole="tab"
+        accessibilityState={{ selected }}
+        accessibilityHint={canClearUnread ? clearHint : undefined}
+        onPress={onPress}
+        className={cn(
+          "min-h-12 flex-1 flex-row items-center justify-center gap-1 border-t-2 active:opacity-70",
+          selected && showFallbackIndicator ? "border-primary" : "border-transparent",
+        )}
       >
-        {label}
-      </Text>
-      {badge ? (
-        <View style={{ backgroundColor: badge.color }} className="rounded-md px-1">
-          <Text textRole="micro" className="font-t3-semibold text-white">
-            {badge.text}
-          </Text>
-        </View>
-      ) : null}
-    </Pressable>
+        <Text
+          textRole="footnote"
+          numberOfLines={1}
+          className={selected ? "font-t3-semibold text-foreground" : "text-foreground-muted"}
+        >
+          {label}
+        </Text>
+        {badge ? (
+          <View
+            testID="phone-sidebar-recent-badge"
+            style={{ zIndex: 20 }}
+            className="relative items-center justify-center"
+          >
+            <Reanimated.View
+              pointerEvents="none"
+              style={[
+                {
+                  position: "absolute",
+                  width: 8,
+                  height: 8,
+                  borderRadius: 4,
+                  backgroundColor: badge.color,
+                },
+                anchorDotStyle,
+              ]}
+            />
+            <Reanimated.View
+              style={[{ backgroundColor: badge.color }, floatingBadgeStyle]}
+              className="rounded-md px-1"
+            >
+              <Text textRole="micro" className="font-t3-semibold text-white">
+                {badge.text}
+              </Text>
+            </Reanimated.View>
+          </View>
+        ) : null}
+      </Pressable>
+    </GestureDetector>
   );
 }
 

@@ -372,4 +372,36 @@ describe("buildSessionQuickSwitchQueue", () => {
     expect(queue.remainingAttentionCount).toBe(1);
     expect(queue.nextAttention?.threadId).toBe("botvis:conv:conv-regular-unread");
   });
+
+  it("excludes bot-chat host threads and orphan Bot conversations absent from activeBotConversationIds", () => {
+    const threads = [
+      makeThread("bot-chat:bot-default", {
+        latestRun: makeRun("completed", "2026-12-27T01:40:00.000Z", "2026-12-27T01:45:00.000Z"),
+      }),
+      makeThread("botvis:conv:conv-orphan", {
+        latestRun: makeRun("completed", "2026-12-27T01:41:00.000Z", "2026-12-27T01:46:00.000Z"),
+      }),
+      makeThread("botvis:conv:conv-active", {
+        latestRun: makeRun("completed", "2026-12-27T01:30:00.000Z", "2026-12-27T01:35:00.000Z"),
+      }),
+      makeThread("proj-regular", {
+        latestRun: makeRun("completed", "2026-12-27T01:32:00.000Z", "2026-12-27T01:36:00.000Z"),
+      }),
+    ];
+
+    const queue = buildSessionQuickSwitchQueue({
+      environmentId: ENV_ID,
+      currentThreadKey: `${ENV_ID}:other`,
+      projects,
+      threads,
+      activeBotConversationIds: new Set(["conv-active"]),
+      nowMs,
+    });
+
+    expect(queue.allItems.map((item) => item.threadId)).toEqual([
+      "proj-regular",
+      "botvis:conv:conv-active",
+    ]);
+    expect(queue.unreadItems).toHaveLength(2);
+  });
 });

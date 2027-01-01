@@ -122,6 +122,28 @@ export function SessionChatBottomDock(props: SessionChatBottomDockProps) {
 
       <GestureDetector gesture={swipeUpSearchGesture}>
         <Reanimated.View className="flex-row items-center rounded-xl border border-border-subtle bg-card">
+          {props.pendingApprovalCount > 0 ? (
+            <>
+              <Pressable
+                testID="chat-dock-attention-btn"
+                accessibilityRole="button"
+                accessibilityLabel={t("Open items needing action", "查看待处理事项")}
+                accessibilityHint={t("Swipe up to open search", "上滑打开搜索")}
+                onPress={() => {
+                  void Haptics.selectionAsync().catch(() => {});
+                  props.onOpenSwitcher("attention");
+                }}
+                className="min-h-[40px] flex-row items-center gap-1 px-2 active:opacity-70"
+              >
+                <View className="size-2 rounded-full bg-adaptive-amber-700-400" />
+                <Text allowFontScaling={false} className="text-[12px] text-foreground tabular-nums">
+                  {t("Action", "待处理")}{" "}
+                  <Text className="font-t3-semibold">{props.pendingApprovalCount}</Text>
+                </Text>
+              </Pressable>
+              <View className="h-3.5 w-px bg-border-subtle" />
+            </>
+          ) : null}
           <Pressable
             testID="chat-dock-unread-btn"
             accessibilityRole="button"
@@ -131,17 +153,10 @@ export function SessionChatBottomDock(props: SessionChatBottomDockProps) {
               void Haptics.selectionAsync().catch(() => {});
               props.onOpenSwitcher("unread");
             }}
-            className="min-h-[40px] flex-row items-center gap-1.5 px-2.5 active:opacity-70"
+            className="min-h-[40px] flex-row items-center gap-1.5 px-2 active:opacity-70"
           >
-            <View
-              className={cn(
-                "size-2 rounded-full",
-                props.pendingApprovalCount > 0
-                  ? "bg-adaptive-amber-700-400"
-                  : "bg-adaptive-emerald-600-400",
-              )}
-            />
-            <Text allowFontScaling={false} className="text-[12.5px] text-foreground tabular-nums">
+            <View className="size-2 rounded-full bg-adaptive-emerald-600-400" />
+            <Text allowFontScaling={false} className="text-[12px] text-foreground tabular-nums">
               {t("Unread", "未读")} <Text className="font-t3-semibold">{props.unreadCount}</Text>
             </Text>
           </Pressable>
@@ -154,10 +169,10 @@ export function SessionChatBottomDock(props: SessionChatBottomDockProps) {
               void Haptics.selectionAsync().catch(() => {});
               props.onOpenSwitcher("running");
             }}
-            className="min-h-[40px] flex-row items-center gap-1 px-2.5 active:opacity-70"
+            className="min-h-[40px] flex-row items-center gap-1 px-2 active:opacity-70"
           >
             <View className="size-2 rounded-full bg-sky-500" />
-            <Text allowFontScaling={false} className="text-[12.5px] text-foreground tabular-nums">
+            <Text allowFontScaling={false} className="text-[12px] text-foreground tabular-nums">
               {t("Running", "运行中")}{" "}
               <Text className="font-t3-semibold">{props.runningCount}</Text>
             </Text>

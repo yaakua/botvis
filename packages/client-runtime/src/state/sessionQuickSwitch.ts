@@ -48,6 +48,7 @@ export interface BuildSessionQuickSwitchQueueInput {
   readonly threadLastVisitedAtById?: Readonly<Record<string, string>> | undefined;
   readonly botReadAtByConversationId?: ReadonlyMap<string, string> | undefined;
   readonly botUnreadByConversationId?: ReadonlySet<string> | undefined;
+  readonly activeBotConversationIds?: ReadonlySet<string> | undefined;
   readonly silentConversationIds?: ReadonlySet<string> | undefined;
   readonly disabledConversationIds?: ReadonlySet<string> | undefined;
   readonly scheduledTaskThreadKeys?: ReadonlySet<string> | undefined;
@@ -206,6 +207,7 @@ export function buildSessionQuickSwitchQueue(
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
       thread.sidebarHidden ||
+      String(thread.id).startsWith("bot-chat:") ||
       !isListedThread(thread) ||
       isScheduledTaskExecutionThread(thread, input.scheduledTaskThreadKeys)
     ) {
@@ -228,6 +230,12 @@ export function buildSessionQuickSwitchQueue(
 
     if (convId !== null) {
       sourceKind = "bot";
+      if (
+        input.activeBotConversationIds !== undefined &&
+        !input.activeBotConversationIds.has(convId)
+      ) {
+        continue;
+      }
       if (input.disabledConversationIds?.has(convId)) continue;
       if (input.silentConversationIds?.has(convId)) {
         const attention = isThreadPendingApprovalOrInput(thread);

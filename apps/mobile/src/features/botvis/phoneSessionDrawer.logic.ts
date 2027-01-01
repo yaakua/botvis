@@ -283,6 +283,18 @@ export function shouldCommitPullToSearch(input: {
 }
 
 /**
+ * Returns true when upward drags on the phone sidebar's Recent tab should be
+ * claimed by the unread-badge drag-to-clear gesture (blocking the parent
+ * bottom-bar swipe-up-to-search gesture).
+ */
+export function canDragClearPhoneRecentBadge(input: {
+  readonly hasBadge: boolean;
+  readonly unreadCount: number;
+}): boolean {
+  return input.hasBadge && input.unreadCount > 0;
+}
+
+/**
  * Computes clamped visual translation and normalized clear progress `[0, 1]`
  * while dragging the bottom Recent unread badge upward.
  */

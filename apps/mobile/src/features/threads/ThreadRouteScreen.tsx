@@ -2505,11 +2505,14 @@ function SessionChatBottomDockHost(props: {
     return () => clearTimeout(timer);
   }, [props.ready, targetKey]);
 
+  // Read in-memory cached threads/bots immediately so the bottom-left dock never flashes 0
+  // while connecting or offline; defer only the live scheduled-tasks RPC subscription until ready.
   const quickSwitch = useMobileSessionQuickSwitch({
     environmentId: props.environmentId,
     allEnvironments: true,
     currentThreadId: props.currentThreadId,
-    enabled: props.ready && activatedKey === targetKey,
+    enabled: true,
+    subscribeLiveTasks: props.ready && activatedKey === targetKey,
   });
 
   const savedBookmark = useMobileSavedBookmark(targetKey);

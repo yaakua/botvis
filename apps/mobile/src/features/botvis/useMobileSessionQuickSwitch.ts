@@ -7,6 +7,7 @@ import {
   type QuickSwitchQueueModel,
   type QuickSwitchSessionEntry,
 } from "@t3tools/client-runtime/state/session-quick-switch";
+import { isScheduleChildConversationId } from "@t3tools/client-runtime/state/workspace-badges";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -128,13 +129,17 @@ export function useMobileSessionQuickSwitch(input: {
   readonly currentThreadId: ThreadId | null;
   readonly skippedThreadKeys?: ReadonlySet<string> | undefined;
   readonly enabled?: boolean | undefined;
+  readonly subscribeLiveTasks?: boolean | undefined;
 }): MobileQuickSwitchModel {
   const enabled =
     input.enabled !== false && (input.allEnvironments === true || input.environmentId !== null);
   const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, enabled);
   const projects = useAtomValueWhileVisible(environmentProjects.projectsAtom, enabled);
   const localVisitedAtByKey = useAllMobileThreadLastVisitedAt(enabled);
-  const unifiedSync = useBotvisUnifiedSessionsSyncState({ active: enabled });
+  const unifiedSync = useBotvisUnifiedSessionsSyncState({
+    active: enabled,
+    subscribeLiveTasks: input.subscribeLiveTasks,
+  });
   const skippedThreadActivityByKey = useExternalStoreWhileVisible(
     subscribeQuickSwitchSkips,
     getSkippedQuickSwitchActivityByKey,
@@ -169,6 +174,23 @@ export function useMobileSessionQuickSwitch(input: {
       enabled ? new Map(snapshot.conversations.map((conv) => [conv.id, conv] as const)) : new Map(),
     [enabled, snapshot.conversations],
   );
+  // Keep Bot quick-switch rows aligned with Session Center by skipping orphan, archived,
+  // disabled-bot, and schedule-child threads once the environment snapshot has conversations.
+  const activeBotConversationIds = useMemo(() => {
+    if (!enabled || snapshot.conversations.length === 0) return undefined;
+    const enabledBotById = snapshot.bots.length > 0 ? botById : null;
+    const ids = new Set<string>();
+    for (const conv of snapshot.conversations) {
+      if (!conv.botId || conv.archivedAt) continue;
+      if (isScheduleChildConversationId(conv.id)) continue;
+      if (enabledBotById) {
+        const bot = enabledBotById.get(conv.botId);
+        if (!bot || bot.enabled === false) continue;
+      }
+      ids.add(conv.id);
+    }
+    return ids;
+  }, [botById, enabled, snapshot.bots.length, snapshot.conversations]);
 
   const currentThreadKey =
     input.environmentId !== null && input.currentThreadId !== null
@@ -186,6 +208,7 @@ export function useMobileSessionQuickSwitch(input: {
             threadLastVisitedAtById: localVisitedAtByKey,
             botReadAtByConversationId: unifiedSync.botReadAtByConversationId,
             botUnreadByConversationId: unifiedSync.botUnreadByConversationId,
+            activeBotConversationIds,
             silentConversationIds: unifiedSync.silentConversationIds,
             disabledConversationIds: unifiedSync.disabledConversationIds,
             scheduledTaskThreadKeys: unifiedSync.scheduledTaskThreadKeys,
@@ -195,6 +218,7 @@ export function useMobileSessionQuickSwitch(input: {
           })
         : EMPTY_QUICK_SWITCH_QUEUE,
     [
+      activeBotConversationIds,
       currentThreadKey,
       enabled,
       input.allEnvironments,

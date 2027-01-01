@@ -928,8 +928,10 @@ export interface BotvisUnifiedSessionsSyncState {
 
 export function useBotvisUnifiedSessionsSyncState(options?: {
   readonly active?: boolean | undefined;
+  readonly subscribeLiveTasks?: boolean | undefined;
 }): BotvisUnifiedSessionsSyncState {
   const active = options?.active !== false;
+  const subscribeLiveTasks = active && options?.subscribeLiveTasks !== false;
   const { environmentId } = usePrimaryBotvisEnvironment({ active });
   const {
     bots,
@@ -939,7 +941,7 @@ export function useBotvisUnifiedSessionsSyncState(options?: {
   } = useCachedBotvisWorkspaceSnapshot(environmentId, active);
   const localReadState = useBotvisMobileLocalReadState(environmentId, active);
   const hostTasks = useEnvironmentQuery(
-    active && environmentId
+    subscribeLiveTasks && environmentId
       ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
       : null,
   ).data?.tasks;

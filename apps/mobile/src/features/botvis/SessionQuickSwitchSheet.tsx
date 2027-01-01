@@ -25,6 +25,7 @@ import Reanimated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
@@ -405,6 +406,17 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
                           size={28}
                           storeApp={isStoreInstalledAiApp(item.bot)}
                         />
+                      ) : item.project ? (
+                        <View className="size-7 items-center justify-center rounded-lg bg-subtle">
+                          <ProjectFavicon
+                            environmentId={item.project.environmentId}
+                            projectTitle={item.project.title}
+                            workspaceRoot={item.project.workspaceRoot}
+                            faviconPath={item.project.faviconPath}
+                            projectIcon={item.project.projectIcon}
+                            size={16}
+                          />
+                        </View>
                       ) : (
                         <View className="size-7 items-center justify-center rounded-lg bg-subtle">
                           <SymbolView

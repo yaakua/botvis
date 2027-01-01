@@ -16,6 +16,7 @@ import {
   PULL_TO_SEARCH_COMMIT_VELOCITY,
   PULL_TO_SEARCH_DISTANCE,
   computeBadgeDragOffset,
+  canDragClearPhoneRecentBadge,
   computePullToSearchProgress,
   decidePhoneDrawerPanMove,
   decidePullToSearchPanMove,
@@ -339,6 +340,13 @@ describe("phoneSessionDrawer.logic", () => {
   });
 
   describe("badge drag-to-clear helpers", () => {
+    it("claims upward drag only when the Recent badge includes unread items", () => {
+      expect(canDragClearPhoneRecentBadge({ hasBadge: true, unreadCount: 3 })).toBe(true);
+      expect(canDragClearPhoneRecentBadge({ hasBadge: true, unreadCount: 0 })).toBe(false);
+      expect(canDragClearPhoneRecentBadge({ hasBadge: false, unreadCount: 2 })).toBe(false);
+      expect(canDragClearPhoneRecentBadge({ hasBadge: false, unreadCount: 0 })).toBe(false);
+    });
+
     it("tracks upward badge drag with soft resistance past threshold and clamps horizontal travel", () => {
       expect(computeBadgeDragOffset(0, 0)).toEqual({ x: 0, y: 0, progress: 0 });
       expect(computeBadgeDragOffset(200, 20)).toEqual({ x: 28, y: 6, progress: 0 });
