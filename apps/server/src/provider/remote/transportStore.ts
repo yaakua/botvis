@@ -131,7 +131,19 @@ export function makeStore(dir: string, vault: BotvisControlPlane["vault"], now: 
         item.id === entry.id && item.direction === "outgoing" && item.device === entry.device,
     );
     if (index === -1) throw failure();
-    entries[index] = entry;
+    entries[index] = { ...entry, label: entries[index]!.label };
+    save(entries);
+  }
+
+  function edit(id: string, name: string, sourceIds?: readonly string[]) {
+    const entries = list();
+    const entry = entries.find((item) => item.id === id);
+    if (!entry) throw failure();
+    entry.label = label.parse(name);
+    if (sourceIds !== undefined) {
+      if (entry.direction !== "incoming" || !("device" in entry.binding)) throw failure();
+      entry.scope = scopeSchema.parse([...new Set(sourceIds)]);
+    }
     save(entries);
   }
 
@@ -143,5 +155,5 @@ export function makeStore(dir: string, vault: BotvisControlPlane["vault"], now: 
     erase(entry);
   }
 
-  return { list, outgoing, incoming, install, credential, update, remove };
+  return { list, outgoing, incoming, install, credential, update, edit, remove };
 }

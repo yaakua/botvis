@@ -40,7 +40,7 @@ const source = z
     (item) => item.mode === "patch" || item.driver === "codex" || item.driver === "claudeAgent",
   );
 export const sourcesSchema = z.array(source).max(64);
-export const scopeSchema = z.array(id).min(1).max(64);
+export const scopeSchema = z.array(id).max(64);
 
 export function catalogOf(sources: readonly RemoteSource[], ids?: readonly string[]) {
   const seen = new Set<string>();

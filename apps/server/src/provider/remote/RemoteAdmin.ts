@@ -106,7 +106,13 @@ export const administer = Effect.fn("RemoteAdmin.administer")(function* (
   const transport = yield* Transport.RemoteTransport;
   const registry = yield* Registry.ProviderInstanceRegistry;
   const result = yield* transport.admin(input, yield* sources(registry));
-  if (input.action === "connect" || input.action === "refresh" || input.action === "disconnect")
+  if (
+    input.action === "connect" ||
+    input.action === "refresh" ||
+    input.action === "disconnect" ||
+    (input.action === "update" &&
+      result.connections.some((c) => c.id === input.id && c.direction === "outgoing"))
+  )
     yield* syncInstances(result);
   return result;
 });

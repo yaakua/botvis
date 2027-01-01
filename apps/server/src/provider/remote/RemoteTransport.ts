@@ -76,7 +76,15 @@ function session(id?: string) {
   };
   controller.signal.addEventListener("abort", clear, { once: true });
   deadline(handshakeMs);
-  return { id, controller, signal: controller.signal, stop, deadline, replied: false };
+  return {
+    id,
+    sourceId: "",
+    controller,
+    signal: controller.signal,
+    stop,
+    deadline,
+    replied: false,
+  };
 }
 
 type Session = ReturnType<typeof session>;
@@ -189,6 +197,7 @@ const make = Effect.gen(function* () {
 
       if (request.type === "run") {
         authorize(shared, request.turn);
+        active.sourceId = request.turn.sourceId;
         return runHost(socket, active, request.turn, runTurn, io);
       }
       io.send({ type: "catalog", sources: shared });
@@ -287,8 +296,14 @@ const make = Effect.gen(function* () {
         signal,
       );
       if (!response) throw failure();
-      const sources = catalogOf(response.sources, grant.scope);
-      store.update({ ...grant, sources, offline: false });
+      // The authenticated host owns the current account list, including additions after pairing.
+      const sources = response.sources;
+      store.update({
+        ...grant,
+        scope: sources.map((source) => source.id),
+        sources,
+        offline: false,
+      });
       return sources;
     } catch {
       if (!signal.aborted) store.update({ ...grant, offline: true });
@@ -311,7 +326,7 @@ const make = Effect.gen(function* () {
           case "invite": {
             const url = endpoint(input.baseUrl);
             const scope = scopeSchema.parse([...new Set(input.sourceIds)]);
-            if (catalogOf(sources, scope).length !== scope.length) throw failure();
+            if (!scope.length || catalogOf(sources, scope).length !== scope.length) throw failure();
             const id = NodeCrypto.randomUUID();
             const secret = NodeCrypto.randomBytes(32).toString("base64url");
             const expiresAt = DateTime.formatIso(
@@ -351,6 +366,25 @@ const make = Effect.gen(function* () {
             );
             break;
           }
+          case "update": {
+            const ids = input.sourceIds;
+            if (ids) {
+              const previous = store.incoming(input.id, false).scope;
+              const eligible = new Set([
+                ...previous,
+                ...catalogOf(sources).map((source) => source.id),
+              ]);
+              if (ids.some((id) => !eligible.has(id))) throw failure();
+            }
+            store.edit(input.id, input.label, ids);
+            if (ids) {
+              for (const active of sessions) {
+                if (active.id === input.id && active.sourceId && !ids.includes(active.sourceId))
+                  active.stop();
+              }
+            }
+            break;
+          }
           case "refresh":
             try {
               await refresh(input.id, signal);
@@ -384,6 +418,7 @@ const make = Effect.gen(function* () {
               id,
               label,
               direction,
+              sourceIds: entry.scope,
               sources: catalogOf(sources, entry.scope),
               ...("expiresAt" in entry.binding
                 ? { status: "pending" as const, expiresAt: entry.binding.expiresAt }

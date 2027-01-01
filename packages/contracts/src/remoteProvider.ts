@@ -26,6 +26,14 @@ export const RemoteProviderAdminInput = Schema.Union([
   Schema.Struct({ action: Schema.Literal("revoke"), id: TrimmedNonEmptyString }),
   Schema.Struct({ action: Schema.Literal("disconnect"), id: TrimmedNonEmptyString }),
   Schema.Struct({ action: Schema.Literal("refresh"), id: TrimmedNonEmptyString }),
+  Schema.Struct({
+    action: Schema.Literal("update"),
+    id: TrimmedNonEmptyString,
+    label: TrimmedNonEmptyString,
+    sourceIds: Schema.optionalKey(
+      Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(64)),
+    ),
+  }),
 ]);
 export type RemoteProviderAdminInput = typeof RemoteProviderAdminInput.Type;
 
@@ -36,6 +44,7 @@ export const RemoteProviderAdminResult = Schema.Struct({
       id: TrimmedNonEmptyString,
       label: Schema.String,
       direction: Schema.Literals(["incoming", "outgoing"]),
+      sourceIds: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
       sources: Schema.Array(RemoteSource),
       status: Schema.Literals(["pending", "paired", "offline"]),
       expiresAt: Schema.optionalKey(Schema.String),

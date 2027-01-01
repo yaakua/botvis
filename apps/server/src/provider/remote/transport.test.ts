@@ -213,6 +213,49 @@ it.live(
     }),
 );
 
+it.live("changes account access per device without replacing pairings or losing local names", () =>
+  Effect.gen(function* () {
+    const { client, connect, id, server, invitation } = yield* fixture(async () => {});
+    yield* connect;
+    const other = yield* device();
+    const next = yield* server.admin(
+      {
+        action: "invite",
+        label: "Windows",
+        baseUrl: invitation.split("#")[0]!,
+        sourceIds: [provider.id],
+      },
+      sources,
+    );
+    const second = yield* other.transport.admin(
+      { action: "connect", label: "Mac", invitation: next.invitation! },
+      [],
+    );
+    const otherId = second.connections[0]!.id;
+    const change = (sourceIds: string[]) =>
+      server.admin({ action: "update", id, label: "Laptop", sourceIds }, sources);
+    yield* Effect.flip(change(["unknown"]));
+    yield* Effect.flip(
+      client.transport.admin({ action: "update", id, label: "Mac", sourceIds: ["denied"] }, []),
+    );
+    const updated = yield* change(["denied", provider.id]);
+    expect(updated.connections.find((c) => c.id === id)?.label).toBe("Laptop");
+    yield* client.transport.admin({ action: "update", id, label: "Studio" }, []);
+    const restored = yield* client.build;
+    const refresh = restored.admin({ action: "refresh", id }, []);
+    const current = (yield* refresh).connections[0]!;
+    expect(current.label).toBe("Studio");
+    expect(current.sources.map((s) => s.id)).toEqual([provider.id, "denied"]);
+    yield* change([]);
+    expect((yield* refresh).connections[0]?.sources).toEqual([]);
+    expect(yield* other.transport.catalog(otherId)).toEqual([provider]);
+    yield* change([provider.id]);
+    expect(yield* restored.catalog(id)).toEqual([provider]);
+    yield* server.admin({ action: "revoke", id }, sources);
+    expect(yield* other.transport.catalog(otherId)).toEqual([provider]);
+  }),
+);
+
 it.live("allows only one of two simultaneous redemptions and rejects expired invitations", () =>
   Effect.gen(function* () {
     const { client, connect, id, server, machine, invitation } = yield* fixture(async () => {});
@@ -265,7 +308,7 @@ it.live("allows only one of two simultaneous redemptions and rejects expired inv
   }),
 );
 
-it.live.each(["revoke", "disconnect", "abort"] as const)(
+it.live.each(["revoke", "disconnect", "abort", "unshare"] as const)(
   "rejects outstanding tools and aborts the host on %s",
   (action) =>
     Effect.gen(function* () {
@@ -295,12 +338,15 @@ it.live.each(["revoke", "disconnect", "abort"] as const)(
       const rejected = expect(run).rejects.toThrow("Provider share request failed");
       yield* Effect.promise(() => started.promise);
       if (action === "abort") abort.abort();
+      else if (action === "unshare")
+        yield* server.admin({ action: "update", id, label: "PC", sourceIds: [] }, sources);
       else if (action === "disconnect") yield* client.transport.admin({ action, id }, []);
       else yield* server.admin({ action, id }, sources);
       yield* Effect.promise(() => rejected);
       expect(yield* Effect.promise(() => stopped.promise)).toBe(true);
       result.resolve({ id: "files", text: "late result", success: true });
       if (action === "abort") expect(yield* client.transport.catalog(id)).toEqual([provider]);
+      else if (action === "unshare") expect(yield* client.transport.catalog(id)).toEqual([]);
       else yield* Effect.flip(client.transport.catalog(id));
     }),
 );
