@@ -672,7 +672,9 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
         remoteAddress: "127.0.0.1",
       });
       expect(localUiRes.status).toBe(200);
-      expect(localUiRes.headers["content-security-policy"]).toBe("frame-ancestors 'self'");
+      expect(localUiRes.headers["content-security-policy"]).toBe(
+        "frame-ancestors 'self' wails: http://wails.localhost http://wails.localhost:* http://127.0.0.1:* http://localhost:*",
+      );
       expect(Buffer.from(localUiRes.body).toString("utf8")).toContain("CRM Live");
 
       const lanNoPass = await cp1.managedSystems.proxyRequest({

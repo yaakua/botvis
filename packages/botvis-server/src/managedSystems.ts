@@ -2151,7 +2151,8 @@ export class ManagedSystemService {
       respHeaders[lower] = value;
     });
     if (row.embeddable) {
-      respHeaders["content-security-policy"] = "frame-ancestors 'self'";
+      respHeaders["content-security-policy"] =
+        "frame-ancestors 'self' wails: http://wails.localhost http://wails.localhost:* http://127.0.0.1:* http://localhost:*";
     }
 
     const arrBuf = await upstream.arrayBuffer();

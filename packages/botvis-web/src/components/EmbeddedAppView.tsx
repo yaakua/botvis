@@ -50,6 +50,13 @@ export function EmbeddedAppView({
   const resolvedProxyUrl = normalizedBase
     ? `${normalizedBase}${system.proxyBasePath}/`
     : `${system.proxyBasePath}/`;
+  const expectedIframeOrigin = (() => {
+    try {
+      return new URL(resolvedProxyUrl, window.location.origin).origin;
+    } catch {
+      return window.location.origin;
+    }
+  })();
   const iframeSrc = `${resolvedProxyUrl}${reloadNonce > 0 ? `?r=${reloadNonce}` : ""}`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to same-origin window postMessage events from the mounted iframe (send-to-ai + controlled botvisBridge)
@@ -62,7 +69,7 @@ export function EmbeddedAppView({
       // 1. Legacy/direct send-to-ai message
       const parsed = parseEmbeddedAppSendToAiMessage({
         eventOrigin: event.origin,
-        expectedOrigin: window.location.origin,
+        expectedOrigin: expectedIframeOrigin,
         data: event.data,
         expectedAppSlug: system.slug,
       });
@@ -91,7 +98,7 @@ export function EmbeddedAppView({
       const reqId = typeof rawRec.requestId === "string" ? rawRec.requestId : "unknown";
       const validation = validateClientBridgeMessage({
         eventOrigin: event.origin,
-        expectedOrigin: window.location.origin,
+        expectedOrigin: expectedIframeOrigin,
         data: rawData,
         expectedAppSlug: system.slug,
       });
@@ -105,7 +112,7 @@ export function EmbeddedAppView({
           code: validation.code ?? "forbidden_privilege",
           error: validation.reason ?? "Bridge request denied by sandbox policy",
         });
-        replyTarget?.postMessage(denied, window.location.origin);
+        replyTarget?.postMessage(denied, expectedIframeOrigin);
         setLastBridgeNotice(
           isZh
             ? `安全沙盒已拦截越权桥接请求：${validation.reason ?? validation.code}`
@@ -138,7 +145,7 @@ export function EmbeddedAppView({
             ok: true,
             data: { dispatched: true },
           }),
-          window.location.origin,
+          expectedIframeOrigin,
         );
         setLastBridgeNotice(
           isZh ? "已通过 botvisBridge 发送至 AI 对话" : "Dispatched to AI chat via botvisBridge",
@@ -163,7 +170,7 @@ export function EmbeddedAppView({
               error: res.error,
               code: res.code,
             }),
-            window.location.origin,
+            expectedIframeOrigin,
           );
           if (
             bridgeReq.action === "capability.estimate" &&
@@ -193,13 +200,13 @@ export function EmbeddedAppView({
               ok: false,
               error: err instanceof Error ? err.message : String(err),
             }),
-            window.location.origin,
+            expectedIframeOrigin,
           );
         });
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [api, isZh, onSendToAi, system.id, system.slug]);
+  }, [api, expectedIframeOrigin, isZh, onSendToAi, system.id, system.slug]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dispatches imperative refresh postMessage to the mounted same-origin iframe
   useEffect(() => {
@@ -210,8 +217,8 @@ export function EmbeddedAppView({
       toolName: refreshSignal.toolName,
       reason: "mcp_mutation",
     });
-    win.postMessage(msg, window.location.origin);
-  }, [refreshSignal, system.slug]);
+    win.postMessage(msg, expectedIframeOrigin);
+  }, [expectedIframeOrigin, refreshSignal, system.slug]);
 
   return (
     <div
