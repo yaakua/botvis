@@ -3372,6 +3372,7 @@
   "409b14214ca00186": "Check host for updates",
   "9a940c20f7a80bc0": "Checks both lightweight OTA and desktop app releases",
   "d4cc3276162e1dd3": "Provider sharing",
+  "3809cba503724011": "Text only",
   "3362b0b92e6d5268": "To manage sharing, pair this client with the relay:configure permission.",
   "3d7cdab1909733c0": "Manage",
   "d8649852f9bb6ce3": "Sharing failed. Check the address, invitation and connection.",

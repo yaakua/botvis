@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { initialSharingState, providerSharing } from "@t3tools/client-runtime/remote-provider";
+import {
+  initialSharingState,
+  providerSharing,
+  sharedProviderLabel,
+} from "@t3tools/client-runtime/remote-provider";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
@@ -42,6 +46,7 @@ function SharingPanel({ environmentId }: { readonly environmentId: EnvironmentId
   });
   const { result, busy } = state;
   const invitation = result?.invitation;
+  const textOnly = gt("Text only");
   const { sources, toggle, update, run, invite, connect } = providerSharing(
     state,
     setState,
@@ -97,7 +102,10 @@ function SharingPanel({ environmentId }: { readonly environmentId: EnvironmentId
                 {connection.direction === "incoming"
                   ? gt("Shared with this device")
                   : gt("From this device")}{" "}
-                · {connection.sources.map((source) => source.name).join(", ")}
+                ·{" "}
+                {connection.sources
+                  .map((source) => sharedProviderLabel(source, textOnly))
+                  .join(", ")}
               </Text>
               <View className="flex-row flex-wrap gap-2">
                 {connection.direction === "outgoing" ? (
@@ -150,9 +158,9 @@ function SharingPanel({ environmentId }: { readonly environmentId: EnvironmentId
                   key={source.id}
                   className="min-h-11 flex-row items-center justify-between gap-2"
                 >
-                  <Text className="flex-1">{source.name}</Text>
+                  <Text className="flex-1">{sharedProviderLabel(source, textOnly)}</Text>
                   <ThemedSwitch
-                    accessibilityLabel={source.name}
+                    accessibilityLabel={sharedProviderLabel(source, textOnly)}
                     disabled={busy}
                     value={state.selected.includes(source.id)}
                     onValueChange={() => toggle(source.id)}

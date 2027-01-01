@@ -201,10 +201,15 @@ it.live(
       const refreshed = yield* restored.admin({ action: "refresh", id }, []);
       expect(refreshed.connections[0]?.sources[0]?.models[0]?.slug).toBe("replacement");
       yield* server.admin({ action: "revoke", id }, sources);
+      const offline = yield* restored.admin({ action: "refresh", id }, []);
+      expect(offline.connections[0]?.status).toBe("offline");
       yield* Effect.flip(restored.catalog(id));
       expect((yield* restored.admin({ action: "list" }, [])).connections[0]?.status).toBe(
         "offline",
       );
+      const disconnected = yield* restored.admin({ action: "disconnect", id }, []);
+      expect(disconnected.connections).toEqual([]);
+      yield* Effect.flip(restored.admin({ action: "refresh", id }, []));
     }),
 );
 

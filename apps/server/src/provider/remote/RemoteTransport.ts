@@ -352,7 +352,11 @@ const make = Effect.gen(function* () {
             break;
           }
           case "refresh":
-            await refresh(input.id, signal);
+            try {
+              await refresh(input.id, signal);
+            } catch (error) {
+              if (signal.aborted || !store.outgoing(input.id).offline) throw error;
+            }
             break;
           case "revoke":
           case "disconnect":

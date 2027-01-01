@@ -62,6 +62,7 @@ import {
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
+  makeClaudeRemoteEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
@@ -448,6 +449,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           Effect.provideService(Path.Path, path),
         ),
       orchestrationAdapter,
+      remoteLaunch: () =>
+        makeClaudeRemoteEnvironment(effectiveConfig, processEnv).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.map((env) => ({ binaryPath: effectiveConfig.binaryPath.trim() || "claude", env })),
+        ),
       textGeneration,
       consumeResetCredit,
     } satisfies ProviderInstance;

@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { initialSharingState, providerSharing } from "@t3tools/client-runtime/remote-provider";
+import {
+  initialSharingState,
+  providerSharing,
+  sharedProviderLabel,
+} from "@t3tools/client-runtime/remote-provider";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useState } from "react";
@@ -40,6 +44,7 @@ function SharingPanel({ environmentId }: { readonly environmentId: EnvironmentId
   });
   const { result, busy } = state;
   const invitation = result?.invitation;
+  const textOnly = gt("Text only");
   const { sources, toggle, update, run, invite, connect } = providerSharing(
     state,
     setState,
@@ -91,7 +96,10 @@ function SharingPanel({ environmentId }: { readonly environmentId: EnvironmentId
                   {connection.direction === "incoming"
                     ? gt("Shared with this device")
                     : gt("From this device")}{" "}
-                  · {connection.sources.map((source) => source.name).join(", ")}
+                  ·{" "}
+                  {connection.sources
+                    .map((source) => sharedProviderLabel(source, textOnly))
+                    .join(", ")}
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -156,7 +164,7 @@ function SharingPanel({ environmentId }: { readonly environmentId: EnvironmentId
                         checked={state.selected.includes(source.id)}
                         onCheckedChange={() => toggle(source.id)}
                       />
-                      {source.name}
+                      {sharedProviderLabel(source, textOnly)}
                     </label>
                   ))}
                 </fieldset>
@@ -183,7 +191,7 @@ function SharingPanel({ environmentId }: { readonly environmentId: EnvironmentId
               {gt("Paste invitation from another device")}
               <Input
                 type="password"
-                autoComplete="off"
+                autoComplete="one-time-code"
                 spellCheck={false}
                 disabled={busy}
                 value={state.code}

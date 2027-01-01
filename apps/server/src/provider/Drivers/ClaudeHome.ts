@@ -45,6 +45,19 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
   };
 });
 
+// Remote CLI sessions disable all settings sources. Keep only the selected account's connection.
+export const makeClaudeRemoteEnvironment = Effect.fn("makeClaudeRemoteEnvironment")(function* (
+  config: Pick<ClaudeSettings, "homePath">,
+  baseEnv: NodeJS.ProcessEnv,
+) {
+  const env = { ...(yield* makeClaudeEnvironment(config, baseEnv)) };
+  const settings = yield* readClaudeSettingsEnv(config, undefined, env);
+  for (const key of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] as const) {
+    if (settings[key]) env[key] = settings[key];
+  }
+  return env;
+});
+
 // A Claude Code session that launched T3 exports these. A claude spawned with them acts as part of
 // that session: its session id, messaging socket and token, and effort.
 const CLAUDE_HOST_SESSION_VARIABLES = [

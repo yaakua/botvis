@@ -121,6 +121,7 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
       );
       const agentOptions = {
         apiKey,
+        ...(operation === "generateRemoteReply" ? { tools: [] } : {}),
         mode: "plan",
         model: cursorSdkModelSelection(modelSelection, getModels?.() ?? [], getSdkModels?.() ?? []),
         local: {
@@ -189,7 +190,10 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
       // sources isolate the unsandboxed retry from user projects.
       const request = Effect.gen(function* () {
         const promptResult = yield* runPrompt(true).pipe(
-          Effect.catchIf(cursorSandboxUnsupported, () => runPrompt(false)),
+          Effect.catchIf(
+            (error) => operation !== "generateRemoteReply" && cursorSandboxUnsupported(error),
+            () => runPrompt(false),
+          ),
         );
         const rawResult = promptResult.result?.trim() ?? "";
         if (promptResult.status !== "finished" || !rawResult) {
@@ -239,7 +243,7 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
     },
   );
 
-  return TextGenerationOperations.fromRunner(
+  return TextGenerationOperations.fromIsolatedRunner(
     "CursorTextGeneration",
     TextGenerationOperations.withoutInvestigation("Cursor", runCursorJson),
   );

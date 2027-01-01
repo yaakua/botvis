@@ -353,6 +353,22 @@ func TestAuthMiddlewareScopePolicies(t *testing.T) {
 	if got := doReq("GET", "/ws", nil, ""); got != http.StatusUnauthorized {
 		t.Fatalf("GET /ws without credentials: got %d, want 401", got)
 	}
+	upgrade := map[string]string{"Connection": "Upgrade", "Upgrade": "websocket", HeaderRelayForwarded: "1"}
+	if got := doReq("GET", "/ws/provider-share", upgrade, ""); got != http.StatusOK {
+		t.Fatalf("provider share upgrade must reach the upstream handshake: got %d", got)
+	}
+	upgrade["Connection"] = "keep-alive, Upgrade"
+	if got := doReq("GET", "/ws/provider-share", upgrade, ""); got != http.StatusOK {
+		t.Fatalf("provider share with multiple Connection tokens: got %d, want 200", got)
+	}
+	for _, route := range []string{"/ws", "/ws/provider-share/extra", "/ws/other"} {
+		if got := doReq("GET", route, upgrade, ""); got != http.StatusUnauthorized {
+			t.Fatalf("upgrade to %s without ticket: got %d, want 401", route, got)
+		}
+	}
+	if got := doReq("GET", "/ws/provider-share", nil, ""); got != http.StatusUnauthorized {
+		t.Fatalf("provider share without upgrade: got %d, want 401", got)
+	}
 	if got := doReq("GET", "/api/extensions/botvis.core/tasks?wsTicket=fake", nil, ""); got != http.StatusUnauthorized {
 		t.Fatalf("control-plane route with wsTicket must remain 401, got %d", got)
 	}

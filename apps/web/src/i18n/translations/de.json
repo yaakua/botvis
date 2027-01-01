@@ -11305,6 +11305,7 @@
   "c165e95dd1b35bfd": "Diese Sitzung kann die Anbieter von {environment} anzeigen, aber ihre Einstellungen nicht ändern.",
   "afbd4633a6c5679c": "Back to {provider}",
   "d4cc3276162e1dd3": "Anbieterfreigabe",
+  "3809cba503724011": "Nur Text",
   "3362b0b92e6d5268": "Kopple diesen Client mit der Berechtigung relay:configure, um Freigaben zu verwalten.",
   "14767bf60fbecde4": "Anbieter geräteübergreifend nutzen",
   "96de98d454d30892": "Nur vertrauenswürdige Geräte koppeln. Prompts und Werkzeugergebnisse gehen an das Gerät des Anbieters. Dateien bleiben auf dem Projektgerät.",

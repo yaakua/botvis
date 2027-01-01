@@ -1,5 +1,13 @@
-import type { RemoteProviderAdminInput, RemoteProviderAdminResult } from "@t3tools/contracts";
+import type {
+  RemoteProviderAdminInput,
+  RemoteProviderAdminResult,
+  RemoteSource,
+} from "@t3tools/contracts";
 import type { AtomCommandResult } from "./state/runtime.ts";
+
+export function sharedProviderLabel(source: RemoteSource, textOnly: string) {
+  return source.mode === "patch" ? `${source.name} (${textOnly})` : source.name;
+}
 
 export function relayPublicUrl(response: unknown): string {
   if (!response || typeof response !== "object") return "";

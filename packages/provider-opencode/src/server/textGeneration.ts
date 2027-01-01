@@ -26,6 +26,7 @@ const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateThreadTitle",
   "generateReviewGuide",
   "generateTranscriptionPostProcessing",
+  "generateRemoteReply",
 ]);
 
 const openCodeTextGenerationErrorContext = {
@@ -229,10 +230,12 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
             client.session.create(
               {
                 title: `Botvis ${input.operation}`,
-                // OpenCode Zen refuses free-model requests that carry no tools, so keep read.
+                // Zen free models need read, which a remote caller must never get on the host.
                 permission: [
                   { permission: "*", pattern: "*", action: "deny" },
-                  { permission: "read", pattern: "*", action: "allow" },
+                  ...(input.operation === "generateRemoteReply"
+                    ? []
+                    : [{ permission: "read", pattern: "*", action: "allow" as const }]),
                 ],
               },
               { signal },
@@ -412,7 +415,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
     return yield* TextGenerationOperations.decodeJsonReply(input, "OpenCode", rawOutput);
   });
 
-  return TextGenerationOperations.fromRunner(
+  return TextGenerationOperations.fromIsolatedRunner(
     "OpenCodeTextGeneration",
     TextGenerationOperations.withoutInvestigation("OpenCode", runOpenCodeJson),
   );

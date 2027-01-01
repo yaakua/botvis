@@ -11312,6 +11312,7 @@
   "c165e95dd1b35bfd": "Den här sessionen kan visa leverantörerna för {environment} men inte ändra deras inställningar.",
   "afbd4633a6c5679c": "Back to {provider}",
   "d4cc3276162e1dd3": "Leverantörsdelning",
+  "3809cba503724011": "Endast text",
   "3362b0b92e6d5268": "Parkoppla klienten med behörigheten relay:configure för att hantera delning.",
   "14767bf60fbecde4": "Använd leverantörer på flera enheter",
   "96de98d454d30892": "Parkoppla bara betrodda enheter. Prompter och verktygsresultat skickas till leverantörens enhet. Filerna stannar på projektenheten.",

@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { RemoteDelta, RemoteToolCall, RemoteToolResult, RemoteTurn } from "@t3tools/contracts";
+import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -15,6 +16,7 @@ import { workspaceTools } from "./Workspace.ts";
 
 interface HostOptions {
   readonly binaryPath: string;
+  readonly launchArgs?: string;
   readonly env: NodeJS.ProcessEnv;
   readonly driver: string;
   readonly turn: RemoteTurn;
@@ -343,6 +345,7 @@ const run = Effect.fn("HostRunner.run")(function* (options: HostOptions) {
   const args = isCodex
     ? [
         "app-server",
+        ...tokenizeCliArgs(options.launchArgs),
         "--listen",
         "stdio://",
         "--disable",

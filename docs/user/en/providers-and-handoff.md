@@ -27,6 +27,18 @@ Configure providers under **Settings → Providers**:
 - **Pi, Kiro, Muse Code, fx**
 - **ACP Registry & Custom Local ACP Commands**
 
+## Edit a Windows project with an agent on a Mac
+
+Run Botvis on both computers. Install and sign in to Codex or Claude Code on the Mac only. Keep the project, Git and build tools on Windows. No SSH access or repository sync is required.
+
+1. Enable public access through Botvis Connect on the Mac and keep it online. Open **Settings → Providers → Provider sharing → Manage**, enter the Windows device name and select the accounts to share. Leave the address blank to use the current relay. If entering an address manually, keep its `/m/…` path.
+2. Select **Create invitation**. On Windows, open the same settings, enter the Mac’s name, paste the invitation and select **Pair device**. Invitations expire after 10 minutes and work once. Share them privately since pairing grants access to the selected accounts’ quota.
+3. Open the local project on Windows, start a chat and select the provider labeled with the Mac’s name. Try asking it to read a file and propose a change before editing or testing. Review commands with the permissions they will have on Windows in mind.
+
+Remote chats accept text messages. Codex and Claude Code ask for approval for each file read, edit and command. Messages, requested file contents and command results travel to the Mac and the model service. Providers marked **Text only** can suggest changes. Select a local provider to use its native tools.
+
+After a connection drops, select **Refresh models** to check availability. Interrupted actions do not replay automatically. Check the project for changes before retrying. To stop sharing, revoke access on the Mac or disconnect on Windows.
+
 ## Local Account Discovery & Multi-Account Failover
 
 If you hold multiple subscriptions or API accounts for the same provider:

@@ -11305,6 +11305,7 @@
   "c165e95dd1b35bfd": "Cette session peut afficher les fournisseurs de {environment} mais pas modifier leurs paramètres.",
   "afbd4633a6c5679c": "Back to {provider}",
   "d4cc3276162e1dd3": "Partage de fournisseurs",
+  "3809cba503724011": "Texte uniquement",
   "3362b0b92e6d5268": "Pour gérer le partage, associez ce client avec l’autorisation relay:configure.",
   "14767bf60fbecde4": "Utiliser des fournisseurs sur plusieurs appareils",
   "96de98d454d30892": "Associez uniquement des appareils de confiance. Les instructions et les résultats des outils sont envoyés à l’appareil du fournisseur. Les fichiers restent sur celui du projet.",

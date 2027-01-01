@@ -188,7 +188,7 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
     },
   );
 
-  return TextGenerationOperations.fromRunner(
+  return TextGenerationOperations.fromIsolatedRunner(
     "PiTextGeneration",
     TextGenerationOperations.withoutInvestigation("Pi", runPiJson),
   );

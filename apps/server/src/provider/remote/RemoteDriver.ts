@@ -77,7 +77,9 @@ export const RemoteDriver: ProviderDriver<typeof configSchema.Type, RemoteDriver
         current.mode === source.mode &&
         current.driver === source.driver &&
         current.mode !== "unsupported" &&
-        (current.driver === "codex" || current.driver === "claudeAgent") &&
+        (current.mode === "patch" ||
+          current.driver === "codex" ||
+          current.driver === "claudeAgent") &&
         Schema.is(sourceSchema)(current) &&
         current.models.length > 0;
       return {

@@ -20,7 +20,7 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
 import * as OpenCodeTextGeneration from "./textGeneration.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type { IsolatedTextGeneration } from "@t3tools/provider-core/server/textGenerationOperations";
 
 const runtimeMock = {
   state: {
@@ -238,7 +238,7 @@ const EXTERNAL_SERVER_WITHOUT_AUTH_OPENCODE_SETTINGS = Schema.decodeSync(OpenCod
 
 function withOpenCodeTextGeneration<A, E, R>(
   settings: OpenCodeSettings,
-  effectFn: (textGeneration: ProviderTextGeneration) => Effect.Effect<A, E, R>,
+  effectFn: (textGeneration: IsolatedTextGeneration) => Effect.Effect<A, E, R>,
   environment?: NodeJS.ProcessEnv,
 ) {
   return Effect.gen(function* () {
@@ -445,6 +445,18 @@ it.layer(layerOpenCodeTextGenerationTest)("OpenCodeTextGeneration", (it) => {
             { permission: "*", pattern: "*", action: "deny" },
             { permission: "read", pattern: "*", action: "allow" },
           ],
+        ]);
+        runtimeMock.state.promptResult = {
+          data: { parts: [{ type: "text", text: '{"reply":"hello"}' }] },
+        };
+        const reply = yield* textGeneration.generateRemoteReply({
+          cwd: process.cwd(),
+          prompt: "hi",
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        });
+        expect(reply).toBe("hello");
+        expect(runtimeMock.state.sessionPermissions[1]).toEqual([
+          { permission: "*", pattern: "*", action: "deny" },
         ]);
       }),
     ),

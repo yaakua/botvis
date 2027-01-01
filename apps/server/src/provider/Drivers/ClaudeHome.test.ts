@@ -10,6 +10,7 @@ import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
+  makeClaudeRemoteEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
@@ -92,12 +93,24 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
 
         yield* fileSystem.writeFileString(
           path.join(homePath, "settings.json"),
-          JSON.stringify({ env: { CLAUDE_CODE_ENTRYPOINT: "custom" } }),
+          JSON.stringify({
+            env: {
+              CLAUDE_CODE_ENTRYPOINT: "custom",
+              ANTHROPIC_BASE_URL: "https://gateway.example.test",
+              ANTHROPIC_AUTH_TOKEN: "test-auth",
+              CLAUDE_CODE_PLUGIN_DIRS: "untrusted",
+            },
+          }),
         );
-        expect(
-          (yield* mergeClaudeProcessEnvironment({ homePath }, instance, host))
-            .CLAUDE_CODE_ENTRYPOINT,
-        ).toBe("custom");
+        const local = yield* mergeClaudeProcessEnvironment({ homePath }, instance, host);
+        expect(local.CLAUDE_CODE_ENTRYPOINT).toBe("custom");
+        expect(local.ANTHROPIC_BASE_URL).toBeUndefined();
+        expect(yield* makeClaudeRemoteEnvironment({ homePath }, local)).toEqual({
+          ...local,
+          CLAUDE_CONFIG_DIR: homePath,
+          ANTHROPIC_BASE_URL: "https://gateway.example.test",
+          ANTHROPIC_AUTH_TOKEN: "test-auth",
+        });
       }),
   );
 });

@@ -487,6 +487,16 @@ export const CodexDriver: ProviderDriver<
       snapshot,
       snapshotForCwd,
       consumeResetCredit,
+      remoteLaunch: () =>
+        resolveEffectiveBinaryPath().pipe(
+          Effect.map((binaryPath) => ({
+            binaryPath,
+            env: effectiveConfig.homePath
+              ? { ...processEnv, CODEX_HOME: effectiveConfig.homePath }
+              : processEnv,
+            launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+          })),
+        ),
       orchestrationAdapter,
       textGeneration,
     } satisfies ProviderInstance;

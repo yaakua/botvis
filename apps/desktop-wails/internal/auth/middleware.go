@@ -103,7 +103,7 @@ func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
 // Middleware enforces authentication and scope-based route authorization.
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isPublicRoute(r.Method, r.URL.Path) || isUpstreamTicketRoute(r) || isUpstreamSignedRoute(r) {
+		if isPublicRoute(r.Method, r.URL.Path) || isUpstreamTicketRoute(r) || isUpstreamSignedRoute(r) || isProviderShareUpgrade(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -267,6 +267,21 @@ func isPublicRoute(method string, path string) bool {
 	}
 	if m == http.MethodPost && (path == "/api/botvis/v1/auth/pair/exchange" || path == "/api/auth/browser-session" || path == "/oauth/token") {
 		return true
+	}
+	return false
+}
+
+// The provider channel authenticates inside the socket and never grants a desktop session.
+func isProviderShareUpgrade(r *http.Request) bool {
+	if r.Method != http.MethodGet || r.URL.Path != "/ws/provider-share" || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return false
+	}
+	for _, value := range r.Header.Values("Connection") {
+		for _, token := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
 	}
 	return false
 }

@@ -1034,7 +1034,7 @@ describe("EnvironmentProviderSettings default agent", () => {
         instance: {
           driver: ProviderDriverKind.make("codex"),
           enabled: true,
-          displayName: "Codex",
+          displayName: "Codex2",
           config: { setupMode: "existing" },
         },
       }),

@@ -66,6 +66,7 @@ import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRunt
 import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
+import * as RemoteTransport from "./remote/RemoteTransport.ts";
 import * as ProviderInstanceRegistryHydration from "./ProviderInstanceRegistryHydration.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ServerConfig from "../config.ts";
@@ -4533,6 +4534,13 @@ it.layer(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
               Layer.provide(
+                Layer.mock(RemoteTransport.RemoteTransport)({
+                  run: async () => {
+                    throw new Error("Unexpected remote turn");
+                  },
+                }),
+              ),
+              Layer.provide(
                 Layer.mergeAll(
                   PortScanner.layerTest,
                   ProviderInstallationGate.layer,
@@ -4658,6 +4666,13 @@ it.layer(
         const layerProviderRegistry = ProviderRegistry.layer.pipe(
           Layer.provideMerge(
             ProviderInstanceRegistryHydration.layer.pipe(
+              Layer.provide(
+                Layer.mock(RemoteTransport.RemoteTransport)({
+                  run: async () => {
+                    throw new Error("Unexpected remote turn");
+                  },
+                }),
+              ),
               Layer.provide(
                 Layer.mergeAll(
                   PortScanner.layerTest,
@@ -4801,6 +4816,13 @@ it.layer(
       readSeed = false;
       const services = yield* Layer.build(
         ProviderInstanceRegistryHydration.layer.pipe(
+          Layer.provide(
+            Layer.mock(RemoteTransport.RemoteTransport)({
+              run: async () => {
+                throw new Error("Unexpected remote turn");
+              },
+            }),
+          ),
           Layer.provide(
             Layer.mergeAll(
               PortScanner.layerTest,

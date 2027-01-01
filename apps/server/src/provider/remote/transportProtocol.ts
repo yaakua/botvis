@@ -25,16 +25,20 @@ const slug = z
   .string()
   .max(200)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/+@[\]-]*$/);
-const source = z.object({
-  id,
-  name: label,
-  driver: z.enum(["codex", "claudeAgent"]),
-  models: z
-    .array(z.object({ slug, name: label }))
-    .min(1)
-    .max(256),
-  mode: z.enum(["tools", "patch"]),
-});
+const source = z
+  .object({
+    id,
+    name: label,
+    driver: z.enum(["codex", "claudeAgent", "cursor", "opencode", "pi", "antigravity"]),
+    models: z
+      .array(z.object({ slug, name: label }))
+      .min(1)
+      .max(256),
+    mode: z.enum(["tools", "patch"]),
+  })
+  .refine(
+    (item) => item.mode === "patch" || item.driver === "codex" || item.driver === "claudeAgent",
+  );
 export const sourcesSchema = z.array(source).max(64);
 export const scopeSchema = z.array(id).min(1).max(64);
 

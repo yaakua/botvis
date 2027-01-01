@@ -88,6 +88,30 @@ beforeEach(() => {
 });
 
 describe("CursorTextGeneration", () => {
+  it.effect("withholds host tools from a remote request", () =>
+    Effect.gen(function* () {
+      const generation = yield* makeCursorTextGeneration(cursorSettings, {
+        CURSOR_API_KEY: "test-cursor-key",
+      });
+      cursorSdkMock.prompt.mockResolvedValueOnce({
+        id: "remote",
+        status: "finished",
+        result: '{"reply":"answer"}',
+      });
+      const input = {
+        cwd: process.cwd(),
+        prompt: "hello",
+        modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "composer-2" },
+      };
+      const reply = yield* generation.generateRemoteReply(input);
+      expect(reply).toBe("answer");
+      cursorSdkMock.create.mockRejectedValueOnce(new Error("sandboxing is not supported"));
+      yield* Effect.flip(generation.generateRemoteReply(input));
+      expect(cursorSdkMock.create).toHaveBeenCalledTimes(2);
+      expect(cursorSdkMock.create).toHaveBeenCalledWith(expect.objectContaining({ tools: [] }));
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("resolves the browser credential for every request after an account change", () =>
     Effect.gen(function* () {
       let apiKey = "first-browser-key";

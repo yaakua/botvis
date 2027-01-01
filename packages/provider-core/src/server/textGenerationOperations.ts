@@ -84,6 +84,27 @@ export const generatedThreadTitle = (raw: string) => {
     : Effect.succeed(title);
 };
 
+export type IsolatedTextGeneration = ProviderTextGeneration & {
+  readonly generateRemoteReply: NonNullable<ProviderTextGeneration["generateRemoteReply"]>;
+};
+
+const RemoteReply = Schema.Struct({ reply: Schema.String });
+
+export function fromIsolatedRunner(name: string, run: Runner): IsolatedTextGeneration {
+  const generateRemoteReply: IsolatedTextGeneration["generateRemoteReply"] = Effect.fn(
+    `${name}.generateRemoteReply`,
+  )(function* (input) {
+    const result = yield* run({
+      ...input,
+      operation: "generateRemoteReply",
+      prompt: `${input.prompt}\n\nReturn only a JSON object with one string field "reply" containing your response. No markdown fences around the object.`,
+      outputSchema: RemoteReply,
+    });
+    return result.reply;
+  });
+  return { ...fromRunner(name, run), generateRemoteReply };
+}
+
 export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,

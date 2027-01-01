@@ -11314,6 +11314,7 @@
   "c165e95dd1b35bfd": "This session can view {environment}''s providers but can't change their settings.",
   "afbd4633a6c5679c": "Back to {provider}",
   "d4cc3276162e1dd3": "Provider sharing",
+  "3809cba503724011": "Text only",
   "3362b0b92e6d5268": "To manage sharing, pair this client with the relay:configure permission.",
   "14767bf60fbecde4": "Use providers across devices",
   "96de98d454d30892": "Pair only trusted devices. Prompts and tool results go to the provider device. Files stay on the project device.",

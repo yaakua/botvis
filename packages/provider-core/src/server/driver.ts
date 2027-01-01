@@ -68,6 +68,12 @@ export interface ProviderInstance {
     creditId: string | undefined,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
   readonly orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"];
+  /** Host-only, resolved lazily so credentials never enter discovery snapshots. */
+  readonly remoteLaunch?: () => Effect.Effect<{
+    readonly binaryPath: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly launchArgs?: string;
+  }>;
   readonly textGeneration: ProviderTextGeneration;
   readonly auth?: ProviderAuthController;
   readonly acpSessionManagement?: {

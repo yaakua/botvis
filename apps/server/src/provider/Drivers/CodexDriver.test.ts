@@ -182,6 +182,9 @@ it.layer(layerTest)("CodexDriver", (it) => {
       expect(launches).toHaveLength(1);
       const settings = launches[0]!.settings;
       expect(settings.homePath).toBe(shadowHome);
+      const remote = yield* instance.remoteLaunch!();
+      expect(remote.env.CODEX_HOME).toBe(shadowHome);
+      expect(remote.launchArgs).toBe(settings.launchArgs);
       const bundledSource = NodePath.join(
         shadowHome,
         ".tmp",
