@@ -187,14 +187,9 @@ export function BotvisBotChatView({
         : new URL(`${proxyBasePath}/`, window.location.origin).toString();
       const shell = readLocalApi()?.shell;
       if (shell?.openExternal) {
-        void shell
-          .openExternal(targetUrl)
-          .then((opened) => {
-            if (!opened) window.open(targetUrl, "_blank", "noopener,noreferrer");
-          })
-          .catch(() => {
-            window.open(targetUrl, "_blank", "noopener,noreferrer");
-          });
+        void shell.openExternal(targetUrl).catch(() => {
+          window.open(targetUrl, "_blank", "noopener,noreferrer");
+        });
         return;
       }
       window.open(targetUrl, "_blank", "noopener,noreferrer");
@@ -1071,7 +1066,7 @@ export function BotvisBotChatView({
         </div>
       ) : null;
 
-    const welcome = buildBotWelcomeForm(activeBot.tags, emptyWelcomeState, t);
+    const welcome = buildBotWelcomeForm(activeBot.tags, emptyWelcomeState, t, activeBot.name);
     if (welcome) {
       return (send, busy) => (
         <div className="mx-auto my-auto w-full max-w-lg space-y-3 px-4 py-4">

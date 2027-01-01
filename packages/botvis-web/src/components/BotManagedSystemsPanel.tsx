@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
   AppWindowIcon,
@@ -85,6 +85,7 @@ export function BotManagedSystemsPanel({
 
   // Embedded App View state
   const [embeddedSystemId, setEmbeddedSystemId] = useState<string | null>(null);
+  const autoOpenedBotIdRef = useRef<string | null>(null);
 
   // Logs & Diff drawer state
   const [logsSystemId, setLogsSystemId] = useState<string | null>(null);
@@ -128,6 +129,16 @@ export function BotManagedSystemsPanel({
       ]);
       setSystems(list);
       setDbStatus(db);
+      if (
+        scopeFilter === "bot" &&
+        autoOpenedBotIdRef.current !== botId &&
+        list.length === 1 &&
+        list[0]?.status === "running" &&
+        list[0]?.embeddable
+      ) {
+        autoOpenedBotIdRef.current = botId;
+        setEmbeddedSystemId(list[0].id);
+      }
       const pendingPairs = await Promise.all(
         list
           .filter((sys) => Boolean(sys.pendingUpgradeSessionId))

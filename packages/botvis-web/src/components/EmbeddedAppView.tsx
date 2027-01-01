@@ -273,17 +273,14 @@ export function EmbeddedAppView({
               const targetUrl = /^https?:\/\//i.test(resolvedProxyUrl)
                 ? resolvedProxyUrl
                 : new URL(resolvedProxyUrl, window.location.origin).toString();
-              void readLocalApi()
-                ?.shell.openExternal(targetUrl)
-                .then((opened) => {
-                  if (!opened) window.open(targetUrl, "_blank", "noopener,noreferrer");
-                })
-                .catch(() => {
+              const shell = readLocalApi()?.shell;
+              if (shell?.openExternal) {
+                void shell.openExternal(targetUrl).catch(() => {
                   window.open(targetUrl, "_blank", "noopener,noreferrer");
                 });
-              if (!readLocalApi()?.shell.openExternal) {
-                window.open(targetUrl, "_blank", "noopener,noreferrer");
+                return;
               }
+              window.open(targetUrl, "_blank", "noopener,noreferrer");
             }}
           >
             <ExternalLinkIcon className="size-3.5" />

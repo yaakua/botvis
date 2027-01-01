@@ -63,16 +63,30 @@ export function buildBotWelcomeForm(
   tags: BotOriginLike["tags"],
   state: ResolvedBotEmptyWelcomeState,
   t: (en: string, zh: string) => string = (en) => en,
+  botName?: string | null,
 ) {
   if (!tags?.includes("welcome:form") || !state.showIntroText || !state.starterPrompts.length)
     return null;
-  const messages =
+  const parsed =
     state.introText
       ?.split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean) ?? [];
-  const title = messages.pop();
-  if (!title) return null;
+  const messages = [...parsed];
+  let title = messages.pop();
+  if (!title) {
+    const cleanName = typeof botName === "string" ? botName.trim() : "";
+    if (cleanName) {
+      messages.push(t(`Hi, I'm ${cleanName}.`, `你好，我是${cleanName}。`));
+    }
+    messages.push(
+      t(
+        "Pick one and click Continue, and I'll guide you step by step.",
+        "选一项，点「继续」，我会一步步带你做。",
+      ),
+    );
+    title = t("What would you like to do today?", "今天想先做什么？");
+  }
   const card: BotFormCard = {
     id: "welcome",
     title,
@@ -257,9 +271,7 @@ export function resolveBotEmptyWelcomeState<
       const savedIntro =
         sanitizeBotChatIntro(bot.chatIntro) ?? sanitizeBotChatIntro(input.overrideChatIntro);
       const hasWelcomeForm =
-        Boolean(bot.tags?.includes("welcome:form")) &&
-        Boolean(savedIntro) &&
-        starterPrompts.length > 0;
+        Boolean(bot.tags?.includes("welcome:form")) && starterPrompts.length > 0;
       return {
         mode: "store_app_launcher",
         originKind,
@@ -277,11 +289,12 @@ export function resolveBotEmptyWelcomeState<
 
     const savedIntro =
       sanitizeBotChatIntro(bot.chatIntro) ?? sanitizeBotChatIntro(input.overrideChatIntro);
+    const hasWelcomeForm = Boolean(bot.tags?.includes("welcome:form")) && starterPrompts.length > 0;
     const hasNoPersistedProfile = !savedIntro && starterPrompts.length === 0;
     return {
       mode: "store_quick_entries",
       originKind,
-      showIntroText: Boolean(savedIntro) && starterPrompts.length > 0,
+      showIntroText: (Boolean(savedIntro) || hasWelcomeForm) && starterPrompts.length > 0,
       introText: starterPrompts.length > 0 ? savedIntro : null,
       starterPrompts,
       hasAssociatedApp: false,

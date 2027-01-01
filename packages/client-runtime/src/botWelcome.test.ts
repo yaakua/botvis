@@ -121,6 +121,35 @@ describe("botWelcome", () => {
       "你好，我是拼货台。",
       "选一项，点「继续」，我会一步步带你做。",
     ]);
+
+    // Even when Cloud Store omitted chatIntro, welcome:form + starterPrompts still renders a clean guided form
+    const noIntroStoreState = resolveBotEmptyWelcomeState({
+      bot: {
+        id: "bot-taobao",
+        packInstanceId: "pack-3",
+        tags: ["welcome:form"],
+        chatIntro: null,
+        starterPrompts: [{ label: "导品或复用共享货源", prompt: "导品或复用共享货源" }],
+      },
+      botSystems: [
+        {
+          id: "sys-3",
+          slug: "taobao-desk",
+          name: "淘进店",
+          status: "running",
+          embeddable: true,
+        },
+      ],
+    });
+    expect(noIntroStoreState.showIntroText).toBe(true);
+    const fallbackForm = buildBotWelcomeForm(
+      ["welcome:form"],
+      noIntroStoreState,
+      (_en, zh) => zh,
+      "淘进店",
+    );
+    expect(fallbackForm?.card.title).toBe("今天想先做什么？");
+    expect(fallbackForm?.messages[0]).toBe("你好，我是淘进店。");
   });
 
   it("shows associated app launcher when a Store AI App's system is not yet running", () => {
