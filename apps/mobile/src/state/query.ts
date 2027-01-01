@@ -1,9 +1,8 @@
-import { useAtomRefresh } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 
-import { useAtomValueWhileVisible } from "../features/home/home-route-visibility";
 import { m, type MessageResolver } from "../i18n/messages";
 
 const EMPTY_ASYNC_RESULT_ATOM = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
@@ -36,10 +35,9 @@ export function formatEnvironmentQueryError(
 
 export function useEnvironmentQuery<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
-  options?: { readonly active?: boolean | undefined },
 ): EnvironmentQueryView<A> {
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
-  const result = useAtomValueWhileVisible(selectedAtom, options?.active !== false);
+  const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
   const resolve = useMessages();
   return {

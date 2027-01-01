@@ -3,7 +3,7 @@ import {
   type SavedReplyBookmark,
 } from "@t3tools/client-runtime/state/read-later";
 import * as Haptics from "expo-haptics";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   Modal,
   Platform,
@@ -59,8 +59,17 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
   const [mounted, setMounted] = useState(props.visible);
   const translateY = useSharedValue(360);
   const backdropOpacity = useSharedValue(0);
+  const isClosingShared = useSharedValue(!props.visible);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didNotifyDismissRef = useRef(false);
+
+  const clearCloseFallbackTimer = useCallback(() => {
+    if (closeFallbackTimerRef.current !== null) {
+      clearTimeout(closeFallbackTimerRef.current);
+      closeFallbackTimerRef.current = null;
+    }
+  }, []);
 
   const defaultCategory: QuickSwitchSheetCategory = props.initialCategory
     ? props.initialCategory
@@ -78,6 +87,7 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
   const notifyDismissOnce = () => {
     if (didNotifyDismissRef.current) return;
     didNotifyDismissRef.current = true;
+    clearCloseFallbackTimer();
     if (dismissTimerRef.current !== null) {
       clearTimeout(dismissTimerRef.current);
       dismissTimerRef.current = null;
@@ -87,11 +97,18 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
   };
 
   const notifyDismissEvent = useEffectEvent(notifyDismissOnce);
+  const finalizeCloseEvent = useEffectEvent(() => {
+    clearCloseFallbackTimer();
+    setMounted(false);
+    notifyDismissOnce();
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates sheet entry/exit when visibility toggles
   useEffect(() => {
     if (props.visible) {
       didNotifyDismissRef.current = false;
+      isClosingShared.set(false);
+      clearCloseFallbackTimer();
       if (reduceMotion) {
         translateY.set(0);
         backdropOpacity.set(1);
@@ -103,6 +120,8 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
       }
       return;
     }
+    isClosingShared.set(true);
+    clearCloseFallbackTimer();
     if (props.dismissImmediately) {
       if (Platform.OS === "ios") {
         dismissTimerRef.current = setTimeout(() => {
@@ -118,16 +137,28 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
       notifyDismissEvent();
       return;
     }
+    // Guarantee the transparent Modal unmounts even if the close animation is cancelled.
+    closeFallbackTimerRef.current = setTimeout(() => {
+      finalizeCloseEvent();
+    }, SHEET_CLOSE_MS + 100);
     backdropOpacity.set(withTiming(0, { duration: SHEET_CLOSE_MS }));
     translateY.set(
       withTiming(360, { duration: SHEET_CLOSE_MS, easing: Easing.in(Easing.cubic) }, (done) => {
-        if (done) {
-          runOnJS(setMounted)(false);
-          runOnJS(notifyDismissEvent)();
+        if (done && isClosingShared.get()) {
+          runOnJS(finalizeCloseEvent)();
         }
       }),
     );
-  }, [backdropOpacity, mounted, props.dismissImmediately, props.visible, reduceMotion, translateY]);
+  }, [
+    backdropOpacity,
+    clearCloseFallbackTimer,
+    isClosingShared,
+    mounted,
+    props.dismissImmediately,
+    props.visible,
+    reduceMotion,
+    translateY,
+  ]);
 
   if (props.visible && !mounted) {
     setMounted(true);
@@ -135,15 +166,16 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
     setMounted(false);
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears fallback modal dismiss timer on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears fallback modal dismiss timers on unmount
   useEffect(() => {
     return () => {
+      clearCloseFallbackTimer();
       if (dismissTimerRef.current !== null) {
         clearTimeout(dismissTimerRef.current);
         dismissTimerRef.current = null;
       }
     };
-  }, []);
+  }, [clearCloseFallbackTimer]);
 
   const visibleItems = useMemo(() => {
     if (category === "unread") return props.quickSwitch.unreadItems;
@@ -173,15 +205,19 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
   }, [category, props.visible, readLater.previewByThreadKey, visibleItems]);
 
   const sheetDragGesture = usePanGesture({
+    enabled: props.visible,
     activeOffsetY: 10,
     failOffsetY: -10,
     onUpdate: (event) => {
       "worklet";
+      if (isClosingShared.get()) return;
       translateY.set(Math.max(0, event.translationY));
     },
     onDeactivate: (event) => {
       "worklet";
+      if (isClosingShared.get()) return;
       if (!event.canceled && (event.translationY > 56 || event.velocityY > 420)) {
+        isClosingShared.set(true);
         runOnJS(props.onClose)();
         return;
       }

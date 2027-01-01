@@ -1,12 +1,45 @@
 import { RegistryContext } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { useContext, useRef, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import type { Atom } from "effect/reactivity";
 
 import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
 } from "../../native/v5-workspace-context";
+
+// Match @effect/atom-react's render snapshot guard: reading an atom during render
+// can initialize derived atoms and fire listeners synchronously, so defer those
+// React notifications until after render commits or a microtask.
+let snapshotDepth = 0;
+const deferredNotifications = new Set<() => void>();
+
+function readAtomSnapshot<A>(read: () => A): A {
+  snapshotDepth += 1;
+  try {
+    return read();
+  } finally {
+    snapshotDepth -= 1;
+  }
+}
+
+function flushDeferredNotifications(): void {
+  for (const listener of deferredNotifications) {
+    deferredNotifications.delete(listener);
+    listener();
+  }
+}
+
+function notifyAtomSubscriber(listener: () => void): void {
+  if (snapshotDepth === 0) {
+    listener();
+    return;
+  }
+  if (deferredNotifications.size === 0) {
+    queueMicrotask(flushDeferredNotifications);
+  }
+  deferredNotifications.add(listener);
+}
 
 /**
  * Home stays mounted under a pushed Thread, and native-stack never freezes the
@@ -80,11 +113,21 @@ export function useHomeRouteVisible(): boolean {
 
 export function useAtomValueWhileVisible<A>(atom: Atom.Atom<A>, visible: boolean): A {
   const registry = useContext(RegistryContext);
-  const held = useRef<{ readonly value: A } | null>(null);
-  const subscribe = (onChange: () => void) =>
-    visible ? registry.subscribe(atom, onChange) : () => undefined;
+  const held = useRef<{ readonly atom: Atom.Atom<A>; readonly value: A } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes atom notifications deferred during render snapshot reads
+  useEffect(flushDeferredNotifications);
+  const subscribe = (onChange: () => void) => {
+    if (!visible) return () => undefined;
+    const unsubscribe = registry.subscribe(atom, () => notifyAtomSubscriber(onChange));
+    return () => {
+      deferredNotifications.delete(onChange);
+      unsubscribe();
+    };
+  };
   return useSyncExternalStore(subscribe, () => {
-    if (visible || held.current === null) held.current = { value: registry.get(atom) };
+    if (visible || held.current === null || held.current.atom !== atom) {
+      held.current = { atom, value: readAtomSnapshot(() => registry.get(atom)) };
+    }
     return held.current.value;
   });
 }

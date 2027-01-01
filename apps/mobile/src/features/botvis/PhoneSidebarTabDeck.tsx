@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { I18nManager, View } from "react-native";
 import Reanimated, {
   Easing,
@@ -29,6 +29,17 @@ const PANE_ENTER_OFFSET = 18;
 const PANE_EXIT_OFFSET = 14;
 const PANE_ENTER_OPACITY_MS = 165;
 const PANE_EXIT_DURATION_MS = 120;
+
+const FrozenTabPane = memo(
+  function FrozenTabPane(props: {
+    readonly tab: PhoneSidebarTabId;
+    readonly active: boolean;
+    readonly renderPage: (tab: PhoneSidebarTabId, active: boolean) => ReactNode;
+  }) {
+    return <>{props.renderPage(props.tab, props.active)}</>;
+  },
+  (prev, next) => !prev.active && !next.active && prev.tab === next.tab,
+);
 
 export function PhoneSidebarTabDeck(props: {
   readonly activeTab: PhoneSidebarTabId;
@@ -144,10 +155,10 @@ export function PhoneSidebarTabDeck(props: {
   return (
     <View style={{ flex: 1, position: "relative", overflow: "hidden" }}>
       {PHONE_SIDEBAR_TABS.map((tab) => {
-        if (!visitedTabs.has(tab)) {
+        const isActive = tab === activeTab;
+        if (!isActive && !visitedTabs.has(tab)) {
           return null;
         }
-        const isActive = tab === activeTab;
         return (
           <Reanimated.View
             key={tab}
@@ -166,7 +177,7 @@ export function PhoneSidebarTabDeck(props: {
               stylesByTab[tab],
             ]}
           >
-            {renderPage(tab, isActive)}
+            <FrozenTabPane tab={tab} active={isActive} renderPage={renderPage} />
           </Reanimated.View>
         );
       })}

@@ -411,10 +411,9 @@ export function useMobileSessionCenter(options?: {
   );
   const workspaceEnvs = useAtomValueWhileVisible(workspaceConnections.environmentsAtom, active);
   const hostTasks = useEnvironmentQuery(
-    enabled && primaryEnv.environmentId
+    active && primaryEnv.environmentId
       ? serverEnvironment.scheduledTasksLive({ environmentId: primaryEnv.environmentId, input: {} })
       : null,
-    { active },
   ).data?.tasks;
   const nowIso = useThreadListNow(threads);
   const snapshotNowMs = Date.parse(nowIso);

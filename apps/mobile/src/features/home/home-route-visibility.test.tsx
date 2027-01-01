@@ -136,3 +136,53 @@ it.each([
     expect(home.latest, "the list under a Thread holds its rows").toBe(3);
   },
 );
+
+it("refreshes when the atom identity changes while hidden and defers mid-render writes", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const registry = AtomRegistry.make();
+  const sideEffectTarget = Atom.make("initial").pipe(Atom.keepAlive);
+  const atomA = Atom.make("A").pipe(Atom.keepAlive);
+  const atomB = Atom.readable((get) => {
+    get.set(sideEffectTarget, "updated-during-read");
+    return "B";
+  });
+
+  let observedTarget: string | undefined;
+  let observedDynamic: string | undefined;
+  function Probe(props: { readonly targetAtom: Atom.Atom<string>; readonly visible: boolean }) {
+    const target = useAtomValueWhileVisible(sideEffectTarget, true);
+    const dynamic = useAtomValueWhileVisible(props.targetAtom, props.visible);
+    useLayoutEffect(() => {
+      observedTarget = target;
+      observedDynamic = dynamic;
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  try {
+    act(() => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe targetAtom={atomA} visible={false} />
+        </RegistryContext.Provider>,
+      );
+    });
+    expect(observedDynamic).toBe("A");
+    expect(observedTarget).toBe("initial");
+
+    // Switching to atomB while hidden must not return stale atomA value and must safely flush mid-render writes.
+    act(() => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe targetAtom={atomB} visible={false} />
+        </RegistryContext.Provider>,
+      );
+    });
+    expect(observedDynamic).toBe("B");
+    expect(observedTarget).toBe("updated-during-read");
+  } finally {
+    act(() => root.unmount());
+    registry.dispose();
+  }
+});

@@ -9,6 +9,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { useExternalStoreWhileVisible } from "../../lib/useExternalStoreWhileVisible";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -60,21 +61,38 @@ export function useMobileSavedBookmark(
   threadKey: string | null | undefined,
   active = true,
 ): SavedReplyBookmark | null {
-  const snapshot = useMobileReadLaterSnapshot(active);
-  return threadKey ? (snapshot.bookmarksByThreadKey[threadKey] ?? null) : null;
+  const getSnapshot = useCallback(
+    () =>
+      threadKey
+        ? (mobileReadLaterStore.getSnapshot().bookmarksByThreadKey[threadKey] ?? null)
+        : null,
+    [threadKey],
+  );
+  return useExternalStoreWhileVisible(mobileReadLaterStore.subscribe, getSnapshot, active);
 }
 
 export function useMobileAnchoredSavedView(
   threadKey: string | null | undefined,
 ): AnchoredSavedReplyState | null {
-  const snapshot = useMobileReadLaterSnapshot(true);
-  return threadKey ? (snapshot.anchoredByThreadKey[threadKey] ?? null) : null;
+  const getSnapshot = useCallback(
+    () =>
+      threadKey
+        ? (mobileReadLaterStore.getSnapshot().anchoredByThreadKey[threadKey] ?? null)
+        : null,
+    [threadKey],
+  );
+  return useSyncExternalStore(mobileReadLaterStore.subscribe, getSnapshot, getSnapshot);
 }
 
 export function useMobileIsVisitWatermarkSuppressed(threadKey: string | null | undefined): boolean {
-  const snapshot = useMobileReadLaterSnapshot(true);
-  if (!threadKey) return false;
-  return snapshot.anchoredByThreadKey[threadKey]?.hasNewerReply === true;
+  const getSnapshot = useCallback(
+    () =>
+      threadKey
+        ? mobileReadLaterStore.getSnapshot().anchoredByThreadKey[threadKey]?.hasNewerReply === true
+        : false,
+    [threadKey],
+  );
+  return useSyncExternalStore(mobileReadLaterStore.subscribe, getSnapshot, getSnapshot);
 }
 
 const inFlightPreviews = new Set<string>();

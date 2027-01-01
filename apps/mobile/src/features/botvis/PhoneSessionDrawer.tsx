@@ -50,6 +50,7 @@ export function PhoneSessionDrawer({
   const [active, setActive] = useState(false);
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
+  const closeFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const drawerBackHandlerRef = useRef<(() => boolean) | null>(null);
   const drawerResetRef = useRef<(() => void) | null>(null);
   const drawerOpenSearchRef = useRef<(() => void) | null>(null);
@@ -64,22 +65,34 @@ export function PhoneSessionDrawer({
   const touchDecided = useSharedValue(false);
   const activateOriginX = useSharedValue(0);
 
+  const clearCloseFallbackTimer = useCallback(() => {
+    if (closeFallbackTimerRef.current !== null) {
+      clearTimeout(closeFallbackTimerRef.current);
+      closeFallbackTimerRef.current = null;
+    }
+  }, []);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pre-warm the sidebar after first paint so the very first swipe frame shows layered content with zero pop-in
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
       setWarm(true);
     });
-    return () => cancelAnimationFrame(raf);
-  }, []);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearCloseFallbackTimer();
+    };
+  }, [clearCloseFallbackTimer]);
 
   const beginInteraction = useCallback(() => {
+    clearCloseFallbackTimer();
     Keyboard.dismiss();
     setWarm(true);
     setActive(true);
-  }, []);
+  }, [clearCloseFallbackTimer]);
 
   const finish = useCallback(
     (next: boolean) => {
+      clearCloseFallbackTimer();
       openRef.current = next;
       isOpenShared.set(next);
       setOpen(next);
@@ -88,28 +101,42 @@ export function PhoneSessionDrawer({
         drawerResetRef.current?.();
       }
     },
-    [isOpenShared],
+    [clearCloseFallbackTimer, isOpenShared],
   );
 
+  // Guarantee the full-screen close scrim unmounts even if a close spring callback is cancelled.
+  const scheduleCloseFallback = useCallback(() => {
+    clearCloseFallbackTimer();
+    closeFallbackTimerRef.current = setTimeout(() => {
+      closeFallbackTimerRef.current = null;
+      if (!openRef.current) {
+        progress.set(0);
+        finish(false);
+      }
+    }, 450);
+  }, [clearCloseFallbackTimer, finish, progress]);
+
   const reveal = useCallback(() => {
+    clearCloseFallbackTimer();
     openRef.current = true;
     isOpenShared.set(true);
     beginInteraction();
     setOpen(true);
     progress.set(withSpring(1, DRAWER_SPRING));
-  }, [beginInteraction, isOpenShared, progress]);
+  }, [beginInteraction, clearCloseFallbackTimer, isOpenShared, progress]);
 
   const close = useCallback(() => {
     openRef.current = false;
     isOpenShared.set(false);
     Keyboard.dismiss();
     setOpen(false);
+    scheduleCloseFallback();
     progress.set(
       withSpring(0, DRAWER_SPRING, (done) => {
         if (done) runOnJS(finish)(false);
       }),
     );
-  }, [isOpenShared, progress, finish]);
+  }, [isOpenShared, progress, finish, scheduleCloseFallback]);
 
   const handleBack = useCallback(() => {
     if (!openRef.current) return false;
@@ -255,6 +282,9 @@ export function PhoneSessionDrawer({
           ? event.velocityX > 0
           : progress.get() > (wasOpen ? 0.68 : 0.26);
       isOpenShared.set(next);
+      if (!next) {
+        runOnJS(scheduleCloseFallback)();
+      }
       const velocity = Math.max(-6, Math.min(6, event.velocityX / Math.max(width, 1)));
       progress.set(
         withSpring(next ? 1 : 0, { ...DRAWER_SPRING, velocity }, (done) => {

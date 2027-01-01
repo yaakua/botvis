@@ -939,8 +939,9 @@ export function useBotvisUnifiedSessionsSyncState(options?: {
   } = useCachedBotvisWorkspaceSnapshot(environmentId, active);
   const localReadState = useBotvisMobileLocalReadState(environmentId, active);
   const hostTasks = useEnvironmentQuery(
-    environmentId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
-    { active },
+    active && environmentId
+      ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} })
+      : null,
   ).data?.tasks;
 
   const silentConversationIds = useMemo(

@@ -106,7 +106,7 @@ export function SessionChatBottomDock(props: SessionChatBottomDockProps) {
   };
 
   return (
-    <View className="relative mt-1.5 flex-row items-center justify-between px-3 pb-1">
+    <View className="relative flex-row items-center justify-between px-3 pt-0.5 pb-1">
       {swipeHint !== "idle" ? (
         <View
           pointerEvents="none"

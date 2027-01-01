@@ -189,6 +189,8 @@ const SESSION_CENTER_TAB_BADGE_COLORS: Readonly<Record<SessionCenterTabBadgeTone
   waiting: "#64748b",
 };
 
+const EMPTY_SEARCH_ENV_IDS: ReadonlyArray<EnvironmentId> = [];
+
 const MIN_TOUCH = Platform.OS === "android" ? 48 : 44;
 
 function formatClock(iso: string | null | undefined, locale: "zh" | "en"): string {
@@ -569,8 +571,6 @@ export function SessionCenterScreen(props: {
   const embedded = props.embedded === true;
   const phone = props.phone !== undefined;
   const drawerOpen = props.phone !== "drawer" || props.drawerOpen !== false;
-  const drawerVisible =
-    props.phone !== "drawer" || (props.drawerVisible ?? props.drawerOpen !== false);
   const [bots, setBots] = useState(phone && props.initialGroupingMode === "bot");
   const { startNewTask } = useAdaptiveWorkspaceLayout();
   const selectDetail = useSelectWorkspaceDetail();
@@ -581,7 +581,9 @@ export function SessionCenterScreen(props: {
 
   const barOverlap = useBarOverlap();
   const isTabActive = embedded ? (workspace ? workspace.isTabActive("threads") : true) : true;
-  const isActiveScreen = isFocused && isTabActive && drawerVisible;
+  // Gate drawer subscriptions on drawerOpen (settled open) instead of frame-1 drag visibility
+  // so horizontal drawer swipes stay 100% on the UI thread with zero JS wake-up stutter.
+  const isActiveScreen = isFocused && isTabActive && drawerOpen;
   const t = useBotvisMobileText();
   const locale = useBotvisMobileLocale();
   const insets = useSafeAreaInsets();
@@ -708,7 +710,11 @@ export function SessionCenterScreen(props: {
   const [searchMounted, setSearchMounted] = useState(false);
   const searchQueryForFts =
     searchOpen && filterState.searchQuery.trim().length > 0 ? filterState.searchQuery : "";
-  const threadSearch = useThreadSearch(connectedEnvIds, searchQueryForFts, {});
+  const threadSearch = useThreadSearch(
+    searchOpen ? connectedEnvIds : EMPTY_SEARCH_ENV_IDS,
+    searchQueryForFts,
+    {},
+  );
   const [triageOpen, setTriageOpen] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const searchOpenRef = useRef(false);
@@ -1822,6 +1828,26 @@ export function SessionCenterScreen(props: {
     return () => clearTimeout(timer);
   }, [phoneOverlaySearch, searchOpen, searchMounted]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prefetches up to 6 missing reply excerpts in an effect when Search opens with an empty query
+  useEffect(() => {
+    if (!isActiveScreen || !searchOpen || filterState.searchQuery.trim().length > 0) return;
+    let prefetched = 0;
+    for (const item of recentSections.recentRead) {
+      if (prefetched >= 6) break;
+      if (!item.environmentId || !item.threadId || item.previewText) continue;
+      const key = `${item.environmentId}:${item.threadId}`;
+      if (readLater.previewByThreadKey[key]?.replyText) continue;
+      prefetchMobileThreadReplyPreview(item.environmentId, item.threadId);
+      prefetched += 1;
+    }
+  }, [
+    filterState.searchQuery,
+    isActiveScreen,
+    readLater.previewByThreadKey,
+    recentSections.recentRead,
+    searchOpen,
+  ]);
+
   const searchBackSwipeGesture = usePanGesture({
     enabled: phoneOverlaySearch && searchOpen,
     activeOffsetX: 20,
@@ -2696,13 +2722,23 @@ export function SessionCenterScreen(props: {
             readonly snippet: string;
             readonly messageId: string | null;
           }> = [];
+          const itemByThreadKey = new Map<string, SessionCenterItem>();
+          const itemByConvKey = new Map<string, SessionCenterItem>();
+          for (const item of model.items) {
+            if (!item.environmentId) continue;
+            if (item.threadId) {
+              itemByThreadKey.set(`${item.environmentId}:${item.threadId}`, item);
+            }
+            if (item.conversationId) {
+              itemByConvKey.set(`${item.environmentId}:${item.conversationId}`, item);
+            }
+          }
           for (const entry of readLater.recentlyViewed) {
-            const matched = model.items.find(
-              (item) =>
-                item.environmentId === entry.environmentId &&
-                (item.threadId === entry.threadId ||
-                  (entry.conversationId !== null && item.conversationId === entry.conversationId)),
-            );
+            const matched =
+              itemByThreadKey.get(`${entry.environmentId}:${entry.threadId}`) ??
+              (entry.conversationId !== null
+                ? itemByConvKey.get(`${entry.environmentId}:${entry.conversationId}`)
+                : undefined);
             const synthetic: SessionCenterItem = matched ?? {
               id: `past:${entry.threadKey}`,
               sourceKind: "chat",
@@ -2759,9 +2795,6 @@ export function SessionCenterScreen(props: {
             if (seen.has(key)) continue;
             seen.add(key);
             const preview = readLater.previewByThreadKey[key];
-            if (!preview?.replyText && !item.previewText && item.environmentId && item.threadId) {
-              prefetchMobileThreadReplyPreview(item.environmentId, item.threadId);
-            }
             merged.push({
               item,
               snippet: preview?.replyText || item.previewText || "",
