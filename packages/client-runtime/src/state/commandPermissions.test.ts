@@ -9,6 +9,9 @@ import { vi } from "vite-plus/test";
 import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
+  AuthRelayConfigureScope,
+  AuthStandardClientScopes,
+  AuthAdministrativeClientScopes,
   AuthEnvironmentMaintainScope,
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
@@ -182,6 +185,26 @@ describe("command permissions", () => {
         yield* discovery.authorize(registry, env);
       }
     }),
+  );
+
+  it.effect(
+    "requires relay administration and provider management on the sharing environment",
+    () =>
+      Effect.gen(function* () {
+        const registry = yield* setup;
+        const sharing = createCommandPermissions(runtime, WS_METHODS.providerRemoteAdmin);
+        for (const [permissions, allowed] of [
+          [AuthStandardClientScopes, false],
+          [[AuthRelayConfigureScope], false],
+          [AuthAdministrativeClientScopes, true],
+        ] as const) {
+          registry.set(sessions(env), AsyncResult.success({ ...grant(false), permissions }));
+          expect(registry.get(sharing.permissionAtom(env))).toBe(allowed);
+          expect(
+            yield* Effect.isSuccess(sharing.authorize(registry, env, { action: "list" })),
+          ).toBe(allowed);
+        }
+      }),
   );
 
   it.effect("requires the destination provider grant to remove an incomplete connection", () =>

@@ -1,3 +1,4 @@
+import { RemoteProviderSharing } from "./RemoteProviderSharing";
 import { SettingsGroup } from "./SettingsGroup";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
@@ -3511,6 +3512,10 @@ export function EnvironmentProviderSettings({
             </div>
           </SettingsGroup>
         </SettingsSection>
+
+        {!isProjectScoped && !readOnly ? (
+          <RemoteProviderSharing environmentId={environmentId} />
+        ) : null}
 
         {hasBotvisFeature && !isProjectScoped ? (
           <ChatGptDotIntegrationsSection environmentId={environmentId} readOnly={readOnly} />

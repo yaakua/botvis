@@ -162,6 +162,11 @@ import {
   ProviderUploadFeedbackResult,
 } from "./provider.ts";
 import {
+  RemoteProviderAdminInput,
+  RemoteProviderAdminResult,
+  RemoteProviderAdminError,
+} from "./remoteProvider.ts";
+import {
   ProviderDiscoverLocalAccountsInput,
   ProviderDiscoverLocalAccountsResult,
 } from "./providerDiscovery.ts";
@@ -519,6 +524,7 @@ export const WS_METHODS = {
   providerInstallCancel: "provider.install.cancel",
   providerInstallSubscribe: "provider.install.subscribe",
   providerInstallRemove: "provider.install.remove",
+  providerRemoteAdmin: "provider.remoteAdmin",
   providerDiscoverLocalAccounts: "provider.discoverLocalAccounts",
   providerImportCodexAccounts: "provider.importCodexAccounts",
   providerGetTokenBalance: "provider.gettoken.balance",
@@ -966,6 +972,12 @@ const WsServerDiscoverSourceControlRpc = Rpc.make(WS_METHODS.serverDiscoverSourc
   payload: Schema.Struct({}),
   success: SourceControlDiscoveryResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsProviderRemoteAdminRpc = Rpc.make(WS_METHODS.providerRemoteAdmin, {
+  payload: RemoteProviderAdminInput,
+  success: RemoteProviderAdminResult,
+  error: Schema.Union([RemoteProviderAdminError, EnvironmentAuthorizationError]),
 });
 
 const WsProviderDiscoverLocalAccountsRpc = Rpc.make(WS_METHODS.providerDiscoverLocalAccounts, {
@@ -2466,6 +2478,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,
   WsServerDiscoverSourceControlRpc,
+  WsProviderRemoteAdminRpc,
   WsProviderDiscoverLocalAccountsRpc,
   WsProviderImportCodexAccountsRpc,
   WsProviderGetTokenBalanceRpc,

@@ -1,3 +1,4 @@
+import { RemoteProviderSharing } from "./RemoteProviderSharing";
 import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -555,6 +556,9 @@ function EnvironmentProvidersSection({
           />
         ))
       )}
+      {canManage && projectId === null ? (
+        <RemoteProviderSharing environmentId={environment.environmentId} />
+      ) : null}
     </SettingsSection>
   );
 }
