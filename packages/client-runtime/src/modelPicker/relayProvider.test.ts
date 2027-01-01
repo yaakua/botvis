@@ -620,6 +620,17 @@ describe("relay detection, grouping, labels, and vendor sorting", () => {
       "driver:codex",
     );
 
+    expect(modelPickerGroupKeyForProvider({ driverKind: "remote", instanceId: "mac_codex" })).toBe(
+      "instance:mac_codex",
+    );
+    expect(
+      formatModelPickerSourceLabel({
+        driverKind: "remote",
+        instanceId: "mac_codex",
+        displayName: "Mac · Codex",
+      }),
+    ).toBe("Mac · Codex");
+
     const weights = [
       modelPickerGroupOrderWeight({ relayKind: "botvis" }),
       modelPickerGroupOrderWeight({ relayKind: "gettoken" }),

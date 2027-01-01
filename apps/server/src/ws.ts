@@ -31,6 +31,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  RemoteProviderAdminError,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
   type ScheduledTaskListResult,
@@ -191,6 +192,7 @@ import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.t
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner.ts";
+import { administer } from "./provider/remote/RemoteAdmin.ts";
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import { FetchHttpClient } from "effect/http";
@@ -2913,6 +2915,12 @@ export const layerWsRpc = (
         [WS_METHODS.providerInstallCancel]: (input) => providerInstallation.cancel(input),
         [WS_METHODS.providerInstallSubscribe]: (input) => providerInstallation.subscribe(input),
         [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
+        [WS_METHODS.providerRemoteAdmin]: (input) =>
+          administer(input).pipe(
+            Effect.mapError(
+              () => new RemoteProviderAdminError({ message: "Provider sharing request failed." }),
+            ),
+          ),
         [WS_METHODS.providerDiscoverLocalAccounts]:
           /* Request instrumentation already owns the span; keep this handler thin. */
           Effect.fnUntraced(function* (input) {

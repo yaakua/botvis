@@ -34,6 +34,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { FetchHttpClient } from "effect/http";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
@@ -46,6 +47,8 @@ import {
 } from "./runtime.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { relayPublicUrl } from "../remoteProvider.ts";
+import { executeConnectedEnvironmentJsonRequest } from "./environmentHttpAuth.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
@@ -1526,6 +1529,26 @@ export function createServerEnvironmentAtoms<R, E>(
     logoutProviderAuth: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider:auth-logout",
       tag: WS_METHODS.providerAuthLogout,
+    }),
+    remoteProviderAdmin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:provider:remote-admin",
+      tag: WS_METHODS.providerRemoteAdmin,
+      execute: (input) => {
+        if (input.action !== "invite" || input.baseUrl.trim()) {
+          return requestGuarded(WS_METHODS.providerRemoteAdmin, input);
+        }
+        return executeConnectedEnvironmentJsonRequest({
+          path: "/api/botvis/v1/remote/status",
+          timeoutMs: 3000,
+        }).pipe(
+          Effect.provide(FetchHttpClient.layer),
+          Effect.map(relayPublicUrl),
+          Effect.orElseSucceed(() => ""),
+          Effect.flatMap((baseUrl) =>
+            requestGuarded(WS_METHODS.providerRemoteAdmin, { ...input, baseUrl }),
+          ),
+        );
+      },
     }),
     discoverLocalProviderAccounts: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:provider:discover-local-accounts",

@@ -8,6 +8,7 @@ import {
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
   AuthProvidersManageScope,
+  AuthRelayConfigureScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
@@ -19,6 +20,7 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
+  [WS_METHODS.providerRemoteAdmin]: AuthProvidersManageScope,
   [WS_METHODS.providerDiscoverLocalAccounts]: AuthProvidersManageScope,
   [WS_METHODS.providerImportCodexAccounts]: AuthProvidersManageScope,
   [WS_METHODS.providerGetTokenBalance]: AuthProvidersManageScope,
@@ -126,6 +128,9 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  // Pairing grants another environment access to a provider account.
+  if (method === WS_METHODS.providerRemoteAdmin)
+    return [AuthProvidersManageScope, AuthRelayConfigureScope];
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

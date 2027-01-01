@@ -55,6 +55,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.providerInstallCancel]: "provider",
   [WS_METHODS.providerInstallSubscribe]: "provider",
   [WS_METHODS.providerInstallRemove]: "provider",
+  [WS_METHODS.providerRemoteAdmin]: "provider",
   [WS_METHODS.providerDiscoverLocalAccounts]: "provider",
   [WS_METHODS.providerImportCodexAccounts]: "provider",
   [WS_METHODS.providerGetTokenBalance]: "provider",
@@ -272,6 +273,7 @@ const DEFAULT_RPC_SPAN_ATTRIBUTES = {
   "rpc.system": "effect-rpc",
 } as const;
 const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set([
+  WS_METHODS.providerRemoteAdmin,
   WS_METHODS.serverGetTraceDiagnostics,
   WS_METHODS.serverGetLogs,
   WS_METHODS.serverExportLogs,

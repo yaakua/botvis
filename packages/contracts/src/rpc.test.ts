@@ -41,6 +41,22 @@ describe("WebSocket RPC contracts", () => {
     }
   });
 
+  it("rejects blank provider invitations and empty or implicit source selections", () => {
+    const rpc = WsRpcGroup.requests.get(WS_METHODS.providerRemoteAdmin);
+    if (!rpc) throw new Error("provider.remoteAdmin is not registered");
+    const decode = Schema.decodeUnknownExit(rpc.payloadSchema);
+    const invite = { action: "invite", label: "Office", baseUrl: "" };
+    expect(Exit.isSuccess(decode({ ...invite, sourceIds: ["codex"] }))).toBe(true);
+    for (const payload of [
+      invite,
+      { ...invite, sourceIds: [] },
+      { ...invite, sourceIds: [" "] },
+      { action: "connect", invitation: " ", label: "Mac" },
+    ]) {
+      expect(Exit.isFailure(decode(payload))).toBe(true);
+    }
+  });
+
   it("rejects server-internal commands sent to dispatchCommand", () => {
     const dispatchCommand = WsRpcGroup.requests.get(ORCHESTRATION_V2_WS_METHODS.dispatchCommand);
     if (dispatchCommand === undefined) throw new Error("dispatchCommand is not registered");

@@ -135,6 +135,7 @@ export function modelPickerGroupKeyForProvider(input: {
   readonly isCustomEndpoint?: boolean | undefined;
   readonly acpRegistryAgentId?: string | undefined;
 }): string {
+  if (input.driverKind === "remote") return `instance:${input.instanceId}`;
   if (input.relayProvider === "botvis") {
     return "relay:botvis";
   }

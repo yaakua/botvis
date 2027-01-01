@@ -679,6 +679,10 @@
       "types": "./src/providerClients.ts",
       "default": "./src/providerClients.ts"
     },
+    "./remote-provider": {
+      "types": "./src/remoteProvider.ts",
+      "default": "./src/remoteProvider.ts"
+    },
     "./provider-settings": {
       "types": "./src/providerSettings.ts",
       "default": "./src/providerSettings.ts"

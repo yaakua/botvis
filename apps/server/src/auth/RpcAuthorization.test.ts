@@ -5,6 +5,8 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
+  AuthRelayConfigureScope,
+  AuthStandardClientScopes,
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -159,6 +161,43 @@ describe("RPC scope middleware", () => {
     }),
   );
 });
+
+it.effect.each([
+  { scopes: AuthStandardClientScopes, missing: AuthRelayConfigureScope },
+  { scopes: [AuthRelayConfigureScope], missing: AuthProvidersManageScope },
+])("blocks provider invitations without $missing before issuing a code", ({ scopes, missing }) =>
+  Effect.gen(function* () {
+    const tag = WS_METHODS.providerRemoteAdmin;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (method): method is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof tag> => method !== tag,
+      ),
+    );
+    let handled = false;
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          group.toLayerHandler(tag, () =>
+            Effect.sync(() => {
+              handled = true;
+              return { sources: [], connections: [] };
+            }),
+          ),
+          RpcAuthorization.layer(scopes),
+        ),
+      ),
+    );
+    expect(
+      yield* client[tag]({
+        action: "invite",
+        label: "Mac",
+        baseUrl: "",
+        sourceIds: ["codex"],
+      }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: missing });
+    expect(handled).toBe(false);
+  }),
+);
 
 it.effect("allows issue reads but requires a source-control grant before commenting", () =>
   Effect.gen(function* () {

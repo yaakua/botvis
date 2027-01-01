@@ -16,6 +16,7 @@ export * from "./ipc.ts";
 export * from "./terminal.ts";
 export * from "./provider.ts";
 export * from "./providerInstance.ts";
+export * from "./remoteProvider.ts";
 export * from "./providerDiscovery.ts";
 export * from "./codexAccountImport.ts";
 export * from "./gettokenRelay.ts";
