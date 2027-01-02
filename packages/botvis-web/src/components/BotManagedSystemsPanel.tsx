@@ -36,6 +36,8 @@ import type {
   ManagedSystemUpgradeSession,
 } from "@botvis/contracts";
 
+import { managedAppFailure } from "@t3tools/client-runtime/configuration-repair";
+import { ManagedAppFailure } from "./ManagedAppLauncher.tsx";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -78,6 +80,11 @@ export function BotManagedSystemsPanel({
   const [scopeFilter, setScopeFilter] = useState<"bot" | "all">("bot");
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [launchError, setLaunchError] = useState<{
+    id: string;
+    message: string;
+    updatedAt: string;
+  } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
@@ -231,15 +238,25 @@ export function BotManagedSystemsPanel({
     setBusyId(systemId);
     setErrorMsg(null);
     try {
-      if (action === "start") await api.startManagedSystem(systemId);
-      else if (action === "stop") await api.stopManagedSystem(systemId);
-      else if (action === "restart") await api.restartManagedSystem(systemId);
-      else if (action === "delete") {
+      if (action === "start" || action === "restart") {
+        setLaunchError(null);
+        const result =
+          action === "start"
+            ? await api.startManagedSystem(systemId)
+            : await api.restartManagedSystem(systemId);
+        setSystems((current) => current.map((sys) => (sys.id === systemId ? result : sys)));
+      } else if (action === "stop") await api.stopManagedSystem(systemId);
+      else {
         await api.deleteManagedSystem(systemId, false);
         if (embeddedSystemId === systemId) setEmbeddedSystemId(null);
       }
       await loadData();
     } catch (err) {
+      const system = systems.find((sys) => sys.id === systemId);
+      if (system && (action === "start" || action === "restart")) {
+        setLaunchError({ id: system.id, updatedAt: system.updatedAt, message: String(err) });
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyId(null);
@@ -932,7 +949,15 @@ export function BotManagedSystemsPanel({
         ) : (
           <div className="space-y-2">
             {systems.map((sys) => {
-              const isBusy = busyId === sys.id;
+              const isBusy = busyId === sys.id || sys.status === "starting";
+              const failure = isBusy
+                ? null
+                : managedAppFailure(
+                    launchError?.id === sys.id && launchError.updatedAt === sys.updatedAt
+                      ? { ...sys, status: "error", lastError: launchError.message }
+                      : sys,
+                    t,
+                  );
               return (
                 <div
                   key={sys.id}
@@ -979,11 +1004,7 @@ export function BotManagedSystemsPanel({
                     </div>
                   </div>
 
-                  {sys.lastError ? (
-                    <div className="rounded border border-destructive/30 bg-destructive/8 px-2 py-1 text-[11px] text-destructive">
-                      {sys.lastError}
-                    </div>
-                  ) : null}
+                  {failure ? <ManagedAppFailure failure={failure} /> : null}
 
                   {sys.lanExposed && sys.lanUrls.length > 0 ? (
                     <div className="rounded border border-border/60 bg-muted/30 px-2 py-1 text-[11px]">

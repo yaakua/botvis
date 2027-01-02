@@ -10,6 +10,7 @@ import {
   repairBotUnavailable,
   startConfigurationRepair,
   type McpRepairIssue,
+  type ConfigurationRepair,
 } from "@t3tools/client-runtime/configuration-repair";
 import { Button } from "~/components/ui/button";
 import {
@@ -30,6 +31,28 @@ export function McpRepairButton({
   readonly migration?: boolean;
   readonly disabled?: boolean;
 }) {
+  const m = useMessages();
+  return (
+    <ConfigurationRepairButton
+      request={buildMcpRepair(issues, m, migration)}
+      disabled={disabled}
+      size={migration ? "sm" : "xs"}
+      variant={migration ? "default" : "outline"}
+    />
+  );
+}
+
+export function ConfigurationRepairButton({
+  request,
+  disabled = false,
+  size = "sm",
+  variant = "outline",
+}: {
+  readonly request: ConfigurationRepair;
+  readonly disabled?: boolean;
+  readonly size?: "sm" | "xs";
+  readonly variant?: "default" | "outline";
+}) {
   const api = useBotvisApi();
   const navigate = useNavigate();
   const m = useMessages();
@@ -41,7 +64,7 @@ export function McpRepairButton({
     setPending(true);
     setError(null);
     try {
-      const result = await startConfigurationRepair(api, buildMcpRepair(issues, m, migration));
+      const result = await startConfigurationRepair(api, request);
       if (!result) {
         setError(m(repairBotUnavailable));
         return;
@@ -68,8 +91,9 @@ export function McpRepairButton({
         </span>
       ) : null}
       <Button
-        size={migration ? "sm" : "xs"}
-        variant={migration ? "default" : "outline"}
+        type="button"
+        size={size}
+        variant={variant}
         disabled={pending || disabled}
         aria-busy={pending}
         title={m(repairHint)}

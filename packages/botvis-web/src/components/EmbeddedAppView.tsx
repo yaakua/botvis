@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { ManagedSystem } from "@botvis/contracts";
 
+import { ManagedAppFailure, useManagedAppStart } from "./ManagedAppLauncher.tsx";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { checkManagedAppEntry, managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
@@ -29,7 +30,7 @@ export interface EmbeddedAppViewProps {
 }
 
 export function EmbeddedAppView({
-  system,
+  system: snapshot,
   onBack,
   onSendToAi,
   onSystemChanged,
@@ -41,8 +42,14 @@ export function EmbeddedAppView({
   const isZh = t("en", "zh") === "zh";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [starting, setStarting] = useState(false);
-  const [startError, setStartError] = useState<string | null>(null);
+  const {
+    system,
+    busy,
+    failure,
+    start: startApp,
+    clearAttempt,
+  } = useManagedAppStart(snapshot, onSystemChanged);
+  const [openError, setOpenError] = useState<string | null>(null);
   const [lastBridgeNotice, setLastBridgeNotice] = useState<string | null>(null);
 
   const normalizedBase = botvisBaseUrl.replace(/\/+$/, "");
@@ -106,27 +113,15 @@ export function EmbeddedAppView({
       ? launch
       : null;
   const running = system.status === "running";
-  const busy = starting || system.status === "starting";
   const retry = () => {
-    setStartError(null);
+    clearAttempt();
+    setOpenError(null);
     setReloadNonce((n) => n + 1);
   };
   const start = async () => {
-    setStarting(true);
-    setStartError(null);
-    try {
-      const updated = await api.startManagedSystem(system.id);
-      await onSystemChanged?.();
-      if (updated.status !== "running") {
-        setStartError(updated.lastError || t("App failed to start", "应用启动失败"));
-      } else if (running && updated.startedAt === system.startedAt) {
-        retry();
-      }
-    } catch (error) {
-      setStartError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setStarting(false);
-    }
+    setOpenError(null);
+    const updated = await startApp();
+    if (running && updated?.status === "running" && updated.startedAt === system.startedAt) retry();
   };
   const unauthorized = current?.result === "unauthorized";
   const preferStart = !running || current?.result === "unavailable";
@@ -360,7 +355,7 @@ export function EmbeddedAppView({
             title={t("Open in browser tab", "在新标签页打开")}
             onClick={() => {
               void openManagedApp(botvisBaseUrl, system.proxyBasePath).catch((error: unknown) =>
-                setStartError(String(error)),
+                setOpenError(String(error)),
               );
             }}
           >
@@ -376,11 +371,17 @@ export function EmbeddedAppView({
         </div>
       ) : null}
 
-      {running && !current ? (
+      {failure ? (
+        <div className="flex min-h-0 flex-1 overflow-auto p-4 scrollbar-gutter-both">
+          <div className="m-auto w-full max-w-md rounded-xl border border-border bg-card p-4">
+            <ManagedAppFailure failure={failure} onRetry={() => void start()} />
+          </div>
+        </div>
+      ) : running && !current ? (
         <div role="status" className="m-auto text-xs text-muted-foreground">
           {t("Opening app…", "正在打开应用…")}
         </div>
-      ) : !running || current?.result !== "ready" || startError ? (
+      ) : !running || current?.result !== "ready" || openError ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
           <p role="status" className="font-medium text-foreground">
             {busy
@@ -407,9 +408,9 @@ export function EmbeddedAppView({
               )}
             </p>
           ) : null}
-          {startError || (!running && system.lastError) || current?.result === "failed" ? (
+          {openError || current?.result === "failed" ? (
             <p role="alert" className="max-w-md break-all text-destructive">
-              {startError ?? (running ? current?.error : system.lastError)}
+              {openError ?? current?.error}
             </p>
           ) : null}
           <div className="flex items-center gap-2">

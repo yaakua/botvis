@@ -178,3 +178,69 @@ export function buildMcpRepair(
     ].join("\n"),
   };
 }
+
+interface ManagedAppState {
+  readonly id: string;
+  readonly slug: string;
+  readonly botId: string;
+  readonly status: string;
+  readonly lastError: string | null;
+  readonly port: number | null;
+}
+
+export function managedAppFailure(app: ManagedAppState, t: (en: string, zh: string) => string) {
+  if (app.status === "running" || app.status === "starting") return null;
+  const diagnostic = app.lastError?.trim() ?? "";
+  if (app.status === "stopped" && !diagnostic) return null;
+
+  const reason = (() => {
+    if (/health check failed/i.test(diagnostic) || app.status === "unhealthy") {
+      return app.port
+        ? t(
+            `The app failed its health check on port ${app.port}. Try starting it again.`,
+            `应用未通过健康检查（端口 ${app.port}），服务暂时无法使用。`,
+          )
+        : t(
+            "The app failed its health check. Try starting it again.",
+            "应用未通过健康检查，服务暂时无法使用。",
+          );
+    }
+    if (/process exited/i.test(diagnostic))
+      return t("The app process exited unexpectedly.", "应用进程意外退出了。");
+    if (/EADDRINUSE|port .*in use|no available port/i.test(diagnostic))
+      return t("The app cannot get a free port.", "应用找不到可用端口。");
+    if (/ENOENT|failed to spawn/i.test(diagnostic))
+      return t("The app could not launch its startup command.", "应用无法执行启动命令。");
+    if (/EACCES|EPERM|permission denied/i.test(diagnostic))
+      return t("The app lacks permission to start.", "应用缺少启动所需的权限。");
+    if (/failed to fetch|network|timeout|timed out/i.test(diagnostic))
+      return t(
+        "Could not confirm startup. Check your connection and retry.",
+        "无法确认启动结果，请检查连接后重试。",
+      );
+    return t("Try again or ask AI to check the startup logs.", "请重试，或让 AI 检查启动日志。");
+  })();
+  const slug = identifier(app.slug);
+  const title = t(`Fix startup for ${slug}`, `修复 ${slug} 启动失败`);
+  return {
+    reason,
+    repair: {
+      title,
+      content: [
+        title,
+        t(
+          "Check the current state and startup logs of this Botvis app. Diagnose and fix only this app, preserve data and local changes, then verify startup and health. Report the cause and result. Do not reveal secrets.",
+          "请检查这个 Botvis 应用的当前状态和启动日志，排查并修复启动问题。只处理该应用，保留数据和本地改动。修复后验证启动和健康检查，说明原因和结果。不要输出密钥。",
+        ),
+        JSON.stringify({
+          systemId: identifier(app.id),
+          botId: identifier(app.botId),
+          slug,
+          status: app.status,
+          port: app.port,
+          problem: reason,
+        }),
+      ].join("\n"),
+    },
+  };
+}
