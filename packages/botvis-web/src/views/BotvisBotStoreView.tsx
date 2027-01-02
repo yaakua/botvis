@@ -13,6 +13,7 @@ import {
   CheckIcon,
   CloudIcon,
   CloudUploadIcon,
+  Code2Icon,
   CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
@@ -1118,7 +1119,7 @@ function BotvisBotStoreContent({
             <DownloadIcon className="size-3.5" />
             <span>{t("Package & Export", "脱敏打包")}</span>
           </Button>
-          {canAccessDeveloperCenter(accountState, localStoreLinks) ? (
+          {canAccessDeveloperCenter(accountState, localStoreLinks, cloudListings) ? (
             <Button
               size="xs"
               variant="outline"
@@ -1298,10 +1299,26 @@ function BotvisBotStoreContent({
                       </div>
                     ) : null}
                   </div>
-                  <Button size="xs" variant="outline" onClick={() => openUpdateDialog(listing)}>
-                    <ArrowUpCircleIcon className="size-3" />
-                    <span>{t("Submit Update", "发新版")}</span>
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        void navigate({
+                          to: "/$",
+                          params: { _splat: "developer-center" },
+                          state: { developerListingId: listing.id },
+                        });
+                      }}
+                    >
+                      <Code2Icon className="size-3" />
+                      <span>{t("Dev & Test", "源码与验证")}</span>
+                    </Button>
+                    <Button size="xs" variant="outline" onClick={() => openUpdateDialog(listing)}>
+                      <ArrowUpCircleIcon className="size-3" />
+                      <span>{t("Submit Update", "发新版")}</span>
+                    </Button>
+                  </div>
                 </div>
               );
             })}

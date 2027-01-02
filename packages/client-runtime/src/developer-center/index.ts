@@ -210,17 +210,499 @@ export function resolveReceiptDisplayStatus(
   return "submitted";
 }
 
-export function canAccessDeveloperCenter(
-  accountState:
+export interface DeveloperAccountLike {
+  readonly connected: boolean;
+  readonly role?: string | null | undefined;
+  readonly user?:
     | {
-        readonly connected: boolean;
         readonly role?: string | null | undefined;
+        readonly isAdmin?: boolean | null | undefined;
       }
     | null
-    | undefined,
-  localStoreLinks: ReadonlyArray<{ readonly role: string }>,
+    | undefined;
+}
+
+export interface DeveloperStoreLinkLike {
+  readonly botId?: string | null | undefined;
+  readonly listingId?: string | null | undefined;
+  readonly slug?: string | null | undefined;
+  readonly role: string;
+  readonly publishedVersion?: string | null | undefined;
+}
+
+export interface DeveloperOwnedListingLike {
+  readonly id?: string | null | undefined;
+  readonly listingId?: string | null | undefined;
+  readonly slug: string;
+  readonly name: string;
+  readonly latestVersion?: string | null | undefined;
+  readonly avatar?: string | null | undefined;
+  readonly isOwner?: boolean | null | undefined;
+  readonly status?: string | null | undefined;
+  readonly reviewStatus?: string | null | undefined;
+  readonly unresolvedIssues?: number | null | undefined;
+  readonly activeInstances?: number | null | undefined;
+}
+
+export interface DeveloperWorkspaceLike {
+  readonly slug: string;
+  readonly listingId: string | null;
+  readonly workspaceDir?: string | null | undefined;
+  readonly linkedBotIds: ReadonlyArray<string>;
+  readonly linkedBotNames?: ReadonlyArray<string> | undefined;
+  readonly linked: boolean;
+  readonly latestVersion: string | null;
+  readonly pendingArtifactVersion?: string | null | undefined;
+  readonly git?:
+    | {
+        readonly dirtyFileCount?: number | null | undefined;
+        readonly branch?: string | null | undefined;
+      }
+    | null
+    | undefined;
+}
+
+export interface DeveloperSandboxLike {
+  readonly id: string;
+  readonly profileId: string;
+  readonly label: string;
+  readonly mode: "persistent" | "fresh";
+  readonly status: "stopped" | "starting" | "running" | "error";
+  readonly inheritHostMcp?: boolean | undefined;
+  readonly port?: number | null | undefined;
+  readonly assetHubPort?: number | null | undefined;
+  readonly sideloadedSlugs: ReadonlyArray<string>;
+  readonly lastStartedAt?: string | null | undefined;
+  readonly createdAt?: string | null | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface DeveloperBotLike {
+  readonly id: string;
+  readonly name: string;
+  readonly avatar?: string | null | undefined;
+  readonly appInstallChannel?: string | null | undefined;
+  readonly devSourceSlug?: string | null | undefined;
+  readonly devBuildVersion?: string | null | undefined;
+  readonly packInstanceId?: string | null | undefined;
+  readonly protectionMode?: string | null | undefined;
+  readonly publisherType?: string | null | undefined;
+  readonly tags?: ReadonlyArray<string> | null | undefined;
+}
+
+export interface DeveloperSidebarAppEntry<TBot extends DeveloperBotLike = DeveloperBotLike> {
+  readonly slug: string;
+  readonly listingId: string | null;
+  readonly name: string;
+  readonly latestVersion: string | null;
+  readonly avatar: string | null;
+  readonly reviewStatus: string | null;
+  readonly unresolvedIssues: number;
+  readonly activeInstances: number;
+  readonly linked: boolean;
+  readonly linkedBotId: string | null;
+  readonly linkedBot: TBot | null;
+  readonly dirtyFileCount: number;
+  readonly pendingArtifactVersion: string | null;
+  readonly workspace: DeveloperWorkspaceLike | null;
+}
+
+export interface DeveloperSidebarTestBotEntry<TBot extends DeveloperBotLike = DeveloperBotLike> {
+  readonly bot: TBot;
+  readonly channel: "dev_local" | "store_prod";
+  readonly slug: string | null;
+  readonly versionLabel: string | null;
+}
+
+export interface DeveloperSidebarTree<
+  TBot extends DeveloperBotLike = DeveloperBotLike,
+  TSandbox extends DeveloperSandboxLike = DeveloperSandboxLike,
+> {
+  readonly visible: boolean;
+  readonly devApps: ReadonlyArray<DeveloperSidebarAppEntry<TBot>>;
+  readonly testSandboxes: ReadonlyArray<TSandbox>;
+  readonly testBots: ReadonlyArray<DeveloperSidebarTestBotEntry<TBot>>;
+  readonly linkedDevBotIds: ReadonlySet<string>;
+  readonly testBotIds: ReadonlySet<string>;
+  readonly runningSandboxCount: number;
+}
+
+export function canAccessDeveloperCenter(
+  accountState: DeveloperAccountLike | null | undefined,
+  localStoreLinks: ReadonlyArray<Pick<DeveloperStoreLinkLike, "role">> = [],
+  ownedListings: ReadonlyArray<Pick<DeveloperOwnedListingLike, "isOwner">> = [],
 ): boolean {
   if (!accountState?.connected) return false;
-  if (accountState.role === "developer" || accountState.role === "admin") return true;
-  return localStoreLinks.some((link) => link.role === "published");
+  const effectiveRole = accountState.role ?? accountState.user?.role;
+  if (
+    effectiveRole === "developer" ||
+    effectiveRole === "admin" ||
+    accountState.user?.isAdmin === true
+  ) {
+    return true;
+  }
+  if (localStoreLinks.some((link) => link.role === "published")) {
+    return true;
+  }
+  return ownedListings.some((item) => item.isOwner === true);
+}
+
+function isBotDevLocalChannel(bot: DeveloperBotLike): boolean {
+  if (bot.appInstallChannel === "dev_local") return true;
+  if (typeof bot.packInstanceId === "string" && bot.packInstanceId.trim().startsWith("dev:")) {
+    return true;
+  }
+  if (Array.isArray(bot.tags)) {
+    return bot.tags.some(
+      (tag) => typeof tag === "string" && tag.trim().toLowerCase() === "channel:dev_local",
+    );
+  }
+  return false;
+}
+
+function extractBotStoreSlug(bot: DeveloperBotLike): string | null {
+  if (typeof bot.devSourceSlug === "string" && bot.devSourceSlug.trim()) {
+    return bot.devSourceSlug.trim();
+  }
+  if (typeof bot.packInstanceId === "string") {
+    const trimmed = bot.packInstanceId.trim();
+    if (trimmed.startsWith("dev:") && trimmed.length > 4) {
+      return trimmed.slice(4);
+    }
+    if (trimmed.startsWith("store:") && trimmed.length > 6) {
+      return trimmed.slice(6);
+    }
+  }
+  if (Array.isArray(bot.tags)) {
+    for (const raw of bot.tags) {
+      if (typeof raw !== "string") continue;
+      const normalized = raw.trim();
+      if (normalized.startsWith("store:") && normalized.length > 6) {
+        return normalized.slice(6);
+      }
+    }
+  }
+  return null;
+}
+
+const SANDBOX_STATUS_ORDER: Readonly<Record<DeveloperSandboxLike["status"], number>> = {
+  running: 0,
+  starting: 1,
+  stopped: 2,
+  error: 3,
+};
+
+function sortDeveloperSandboxes<TSandbox extends DeveloperSandboxLike>(
+  sandboxes: ReadonlyArray<TSandbox>,
+): TSandbox[] {
+  return [...sandboxes].sort((a, b) => {
+    const statusDiff = SANDBOX_STATUS_ORDER[a.status] - SANDBOX_STATUS_ORDER[b.status];
+    if (statusDiff !== 0) return statusDiff;
+    if (a.mode !== b.mode) return a.mode === "persistent" ? -1 : 1;
+    const aTime = a.lastStartedAt ?? a.createdAt ?? "";
+    const bTime = b.lastStartedAt ?? b.createdAt ?? "";
+    return bTime.localeCompare(aTime) || a.label.localeCompare(b.label);
+  });
+}
+
+/**
+ * Builds the shared 2-level Developer Apps sidebar tree ("Development" + "Testing")
+ * used by both PC and Mobile Bot lists.
+ */
+export function buildDeveloperSidebarTree<
+  TBot extends DeveloperBotLike,
+  TSandbox extends DeveloperSandboxLike = DeveloperSandboxLike,
+>(params: {
+  readonly accountState: DeveloperAccountLike | null | undefined;
+  readonly overviewApps?: ReadonlyArray<DeveloperOwnedListingLike> | undefined;
+  readonly ownedListings?: ReadonlyArray<DeveloperOwnedListingLike> | undefined;
+  readonly workspaces?: ReadonlyArray<DeveloperWorkspaceLike> | undefined;
+  readonly sandboxes?: ReadonlyArray<TSandbox> | undefined;
+  readonly localStoreLinks?: ReadonlyArray<DeveloperStoreLinkLike> | undefined;
+  readonly bots: ReadonlyArray<TBot>;
+}): DeveloperSidebarTree<TBot, TSandbox> {
+  const localStoreLinks = params.localStoreLinks ?? [];
+  const ownedListings = (params.ownedListings ?? []).filter((item) => item.isOwner !== false);
+  const overviewApps = params.overviewApps ?? [];
+  const workspaces = params.workspaces ?? [];
+  const sandboxes = params.sandboxes ?? [];
+
+  const visible = canAccessDeveloperCenter(params.accountState, localStoreLinks, ownedListings);
+  if (!visible) {
+    return {
+      visible: false,
+      devApps: [],
+      testSandboxes: [],
+      testBots: [],
+      linkedDevBotIds: new Set(),
+      testBotIds: new Set(),
+      runningSandboxCount: 0,
+    };
+  }
+
+  const botById = new Map<string, TBot>();
+  for (const bot of params.bots) {
+    botById.set(bot.id, bot);
+  }
+
+  const workspaceBySlug = new Map<string, DeveloperWorkspaceLike>();
+  const workspaceByListingId = new Map<string, DeveloperWorkspaceLike>();
+  for (const ws of workspaces) {
+    if (ws.slug) workspaceBySlug.set(ws.slug, ws);
+    if (ws.listingId) workspaceByListingId.set(ws.listingId, ws);
+  }
+
+  const publishedLinkBySlug = new Map<string, DeveloperStoreLinkLike>();
+  const publishedLinkByListingId = new Map<string, DeveloperStoreLinkLike>();
+  for (const link of localStoreLinks) {
+    if (link.role !== "published") continue;
+    if (link.slug) publishedLinkBySlug.set(link.slug, link);
+    if (link.listingId) publishedLinkByListingId.set(link.listingId, link);
+  }
+
+  interface MergedRawApp {
+    slug: string;
+    listingId: string | null;
+    name: string;
+    latestVersion: string | null;
+    avatar: string | null;
+    reviewStatus: string | null;
+    unresolvedIssues: number;
+    activeInstances: number;
+  }
+
+  const mergedBySlug = new Map<string, MergedRawApp>();
+  const upsertApp = (incoming: {
+    slug: string;
+    listingId: string | null;
+    name?: string | null;
+    latestVersion?: string | null;
+    avatar?: string | null;
+    reviewStatus?: string | null;
+    unresolvedIssues?: number | null;
+    activeInstances?: number | null;
+  }) => {
+    const slug = incoming.slug.trim();
+    if (!slug) return;
+    const prev = mergedBySlug.get(slug);
+    if (!prev) {
+      mergedBySlug.set(slug, {
+        slug,
+        listingId: incoming.listingId ?? null,
+        name: incoming.name?.trim() || slug,
+        latestVersion: incoming.latestVersion?.trim() || null,
+        avatar: incoming.avatar?.trim() || null,
+        reviewStatus: incoming.reviewStatus?.trim() || null,
+        unresolvedIssues: incoming.unresolvedIssues ?? 0,
+        activeInstances: incoming.activeInstances ?? 0,
+      });
+      return;
+    }
+    if (!prev.listingId && incoming.listingId) prev.listingId = incoming.listingId;
+    if (prev.name === prev.slug && incoming.name?.trim()) prev.name = incoming.name.trim();
+    if (!prev.latestVersion && incoming.latestVersion?.trim()) {
+      prev.latestVersion = incoming.latestVersion.trim();
+    }
+    if (!prev.avatar && incoming.avatar?.trim()) prev.avatar = incoming.avatar.trim();
+    if (!prev.reviewStatus && incoming.reviewStatus?.trim()) {
+      prev.reviewStatus = incoming.reviewStatus.trim();
+    }
+    if (
+      typeof incoming.unresolvedIssues === "number" &&
+      incoming.unresolvedIssues > prev.unresolvedIssues
+    ) {
+      prev.unresolvedIssues = incoming.unresolvedIssues;
+    }
+    if (
+      typeof incoming.activeInstances === "number" &&
+      incoming.activeInstances > prev.activeInstances
+    ) {
+      prev.activeInstances = incoming.activeInstances;
+    }
+  };
+
+  for (const app of overviewApps) {
+    upsertApp({
+      slug: app.slug,
+      listingId: app.listingId ?? app.id ?? null,
+      name: app.name,
+      latestVersion: app.latestVersion ?? null,
+      avatar: app.avatar ?? null,
+      reviewStatus: app.reviewStatus ?? app.status ?? null,
+      unresolvedIssues: app.unresolvedIssues ?? 0,
+      activeInstances: app.activeInstances ?? 0,
+    });
+  }
+
+  for (const listing of ownedListings) {
+    upsertApp({
+      slug: listing.slug,
+      listingId: listing.listingId ?? listing.id ?? null,
+      name: listing.name,
+      latestVersion: listing.latestVersion ?? null,
+      avatar: listing.avatar ?? null,
+      reviewStatus: listing.reviewStatus ?? listing.status ?? null,
+      unresolvedIssues: listing.unresolvedIssues ?? 0,
+      activeInstances: listing.activeInstances ?? 0,
+    });
+  }
+
+  for (const ws of workspaces) {
+    const firstBot = ws.linkedBotIds.map((id) => botById.get(id)).find(Boolean) ?? null;
+    upsertApp({
+      slug: ws.slug,
+      listingId: ws.listingId,
+      name: firstBot?.name ?? ws.linkedBotNames?.[0] ?? ws.slug,
+      latestVersion: ws.latestVersion,
+      avatar: firstBot?.avatar ?? null,
+    });
+  }
+
+  for (const link of localStoreLinks) {
+    if (link.role !== "published" || !link.slug) continue;
+    const bot = link.botId ? (botById.get(link.botId) ?? null) : null;
+    upsertApp({
+      slug: link.slug,
+      listingId: link.listingId ?? null,
+      name: bot?.name ?? link.slug,
+      latestVersion: link.publishedVersion ?? null,
+      avatar: bot?.avatar ?? null,
+    });
+  }
+
+  const linkedDevBotIds = new Set<string>();
+  const devApps: DeveloperSidebarAppEntry<TBot>[] = [];
+  const developerSlugs = new Set<string>();
+
+  for (const raw of mergedBySlug.values()) {
+    developerSlugs.add(raw.slug);
+    const workspace =
+      (raw.listingId ? workspaceByListingId.get(raw.listingId) : undefined) ??
+      workspaceBySlug.get(raw.slug) ??
+      null;
+    const publishedLink =
+      (raw.listingId ? publishedLinkByListingId.get(raw.listingId) : undefined) ??
+      publishedLinkBySlug.get(raw.slug) ??
+      null;
+
+    let linkedBot: TBot | null = null;
+    if (workspace) {
+      for (const candidateId of workspace.linkedBotIds) {
+        const found = botById.get(candidateId);
+        if (found && !isBotDevLocalChannel(found) && found.protectionMode !== "store_protected") {
+          linkedBot = found;
+          break;
+        }
+      }
+    }
+    if (!linkedBot && publishedLink?.botId) {
+      const found = botById.get(publishedLink.botId);
+      if (found && !isBotDevLocalChannel(found) && found.protectionMode !== "store_protected") {
+        linkedBot = found;
+      }
+    }
+
+    if (linkedBot) {
+      linkedDevBotIds.add(linkedBot.id);
+    }
+
+    devApps.push({
+      slug: raw.slug,
+      listingId: raw.listingId ?? workspace?.listingId ?? publishedLink?.listingId ?? null,
+      name: raw.name,
+      latestVersion:
+        raw.latestVersion ?? workspace?.latestVersion ?? publishedLink?.publishedVersion ?? null,
+      avatar: raw.avatar ?? linkedBot?.avatar ?? null,
+      reviewStatus: raw.reviewStatus,
+      unresolvedIssues: raw.unresolvedIssues,
+      activeInstances: raw.activeInstances,
+      linked: linkedBot !== null,
+      linkedBotId: linkedBot?.id ?? null,
+      linkedBot,
+      dirtyFileCount: workspace?.git?.dirtyFileCount ?? 0,
+      pendingArtifactVersion: workspace?.pendingArtifactVersion ?? null,
+      workspace,
+    });
+  }
+
+  devApps.sort((a, b) => {
+    if (a.linked !== b.linked) return a.linked ? -1 : 1;
+    if (b.unresolvedIssues !== a.unresolvedIssues) return b.unresolvedIssues - a.unresolvedIssues;
+    return a.name.localeCompare(b.name);
+  });
+
+  const testBots: DeveloperSidebarTestBotEntry<TBot>[] = [];
+  const testBotIds = new Set<string>();
+  const installedLinkByBotId = new Map<string, DeveloperStoreLinkLike>();
+  for (const link of localStoreLinks) {
+    if (link.role === "installed" && link.botId) {
+      installedLinkByBotId.set(link.botId, link);
+    }
+  }
+
+  for (const bot of params.bots) {
+    if (linkedDevBotIds.has(bot.id)) continue;
+    if (isBotDevLocalChannel(bot)) {
+      testBotIds.add(bot.id);
+      testBots.push({
+        bot,
+        channel: "dev_local",
+        slug: extractBotStoreSlug(bot),
+        versionLabel: bot.devBuildVersion ?? null,
+      });
+      continue;
+    }
+    const installedLink = installedLinkByBotId.get(bot.id);
+    const botSlug = installedLink?.slug ?? extractBotStoreSlug(bot);
+    if (
+      botSlug &&
+      developerSlugs.has(botSlug) &&
+      (bot.protectionMode === "store_protected" || installedLink?.role === "installed")
+    ) {
+      testBotIds.add(bot.id);
+      testBots.push({
+        bot,
+        channel: "store_prod",
+        slug: botSlug,
+        versionLabel: installedLink?.publishedVersion ?? null,
+      });
+    }
+  }
+
+  testBots.sort((a, b) => {
+    if (a.channel !== b.channel) return a.channel === "dev_local" ? -1 : 1;
+    return a.bot.name.localeCompare(b.bot.name);
+  });
+
+  const testSandboxes = sortDeveloperSandboxes(sandboxes);
+  const runningSandboxCount = testSandboxes.filter((sbx) => sbx.status === "running").length;
+
+  return {
+    visible: true,
+    devApps,
+    testSandboxes,
+    testBots,
+    linkedDevBotIds,
+    testBotIds,
+    runningSandboxCount,
+  };
+}
+
+/**
+ * Resolves the developer app metadata associated with a given local editable Bot ID,
+ * so chat headers can show quick Verify / Publish / Developer Center controls.
+ */
+export function resolveDeveloperAppForBot<TBot extends DeveloperBotLike>(params: {
+  readonly botId: string;
+  readonly tree: DeveloperSidebarTree<TBot>;
+}): DeveloperSidebarAppEntry<TBot> | null {
+  for (const app of params.tree.devApps) {
+    if (app.linkedBotId === params.botId) {
+      return app;
+    }
+    if (app.workspace?.linkedBotIds.includes(params.botId)) {
+      return app;
+    }
+  }
+  return null;
 }

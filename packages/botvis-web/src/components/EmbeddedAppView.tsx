@@ -11,7 +11,7 @@ import type { ManagedSystem } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { readLocalApi } from "~/localApi";
+import { managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
 import { useBotvisApi, useBotvisBaseUrl } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { createClientBridgeResponse, validateClientBridgeMessage } from "./botvisBridge.logic.ts";
@@ -57,12 +57,30 @@ export function EmbeddedAppView({
       return window.location.origin;
     }
   })();
-  const iframeSrc = `${resolvedProxyUrl}${reloadNonce > 0 ? `?r=${reloadNonce}` : ""}`;
+  const [launch, setLaunch] = useState<{ url: string; nonce: number; src: string } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints a scoped desktop app launch URL from the local gateway endpoint for the mounted iframe
+  useEffect(() => {
+    if (system.status !== "running") return;
+    let active = true;
+    void managedAppUrl(botvisBaseUrl, system.proxyBasePath)
+      .then((src) => {
+        if (active) setLaunch({ url: resolvedProxyUrl, nonce: reloadNonce, src });
+      })
+      .catch((error: unknown) => {
+        if (active) setLaunch({ url: resolvedProxyUrl, nonce: reloadNonce, src: "" });
+        if (active) setStartError(String(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [botvisBaseUrl, system.proxyBasePath, system.status, resolvedProxyUrl, reloadNonce]);
+  const iframeSrc =
+    launch?.url === resolvedProxyUrl && launch.nonce === reloadNonce ? launch.src : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to same-origin window postMessage events from the mounted iframe (send-to-ai + controlled botvisBridge)
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) {
+      if (!iframeRef.current?.contentWindow || event.source !== iframeRef.current.contentWindow) {
         return;
       }
 
@@ -266,6 +284,7 @@ export function EmbeddedAppView({
                   window.location.origin,
                 );
               }
+              setStartError(null);
               setReloadNonce((n) => n + 1);
             }}
           >
@@ -277,17 +296,9 @@ export function EmbeddedAppView({
             variant="ghost"
             title={t("Open in browser tab", "在新标签页打开")}
             onClick={() => {
-              const targetUrl = /^https?:\/\//i.test(resolvedProxyUrl)
-                ? resolvedProxyUrl
-                : new URL(resolvedProxyUrl, window.location.origin).toString();
-              const shell = readLocalApi()?.shell;
-              if (shell?.openExternal) {
-                void shell.openExternal(targetUrl).catch(() => {
-                  window.open(targetUrl, "_blank", "noopener,noreferrer");
-                });
-                return;
-              }
-              window.open(targetUrl, "_blank", "noopener,noreferrer");
+              void openManagedApp(botvisBaseUrl, system.proxyBasePath).catch((error: unknown) =>
+                setStartError(String(error)),
+              );
             }}
           >
             <ExternalLinkIcon className="size-3.5" />
@@ -342,6 +353,16 @@ export function EmbeddedAppView({
             {starting ? t("Starting...", "正在启动...") : t("Start System", "启动系统")}
           </Button>
         </div>
+      ) : iframeSrc === null ? null : !iframeSrc || startError ? (
+        <button
+          type="button"
+          onClick={() => {
+            setStartError(null);
+            setReloadNonce((n) => n + 1);
+          }}
+        >
+          {startError} · {t("Retry", "重试")}
+        </button>
       ) : (
         <iframe
           ref={iframeRef}

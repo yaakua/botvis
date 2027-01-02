@@ -213,13 +213,27 @@ export function startThreadNotifications(
     )
       return;
     const tag = threadNotificationTag(environmentId, thread.id);
+    const windowsCompletion = kind === "completion" && isWindowsPlatform(navigator.platform);
+    let notificationTitle = title;
+    let body = thread.title;
+    if (windowsCompletion) {
+      const { snapshot } = registry.get(environmentShell.stateValueAtom(environmentId));
+      const project = Option.isSome(snapshot)
+        ? snapshot.value.projects.find((item) => item.id === thread.projectId)?.title
+        : undefined;
+      const name = thread.title.trim().replace(/\s+/g, " ");
+      const context = [project, state.raw.branch].filter(Boolean).join(" · ");
+      notificationTitle = [title, name || context].filter(Boolean).join(" · ");
+      // Windows limits the title to one line. Keep long names readable in the expanded toast.
+      body = name.length > 24 ? [context, name].filter(Boolean).join("\n") : name ? context : "";
+    }
     const notification = showDesktopNotification({
       tag,
-      title,
-      body: thread.title,
+      title: notificationTitle,
+      body,
       silent: true,
       // Windows drops clicks after a toast moves into Notification Center.
-      requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
+      requireInteraction: windowsCompletion,
       onClick: () => {
         pending.delete(tag);
         setNotificationBadge(pending.size);

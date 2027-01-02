@@ -5,7 +5,7 @@ import { useParams } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
@@ -40,6 +40,7 @@ function readSaved(): ComputerChoice | null {
 }
 
 let state: StoreState = { saved: readSaved(), revealedRouteKey: null };
+let currentObservedRouteKey: string | null = null;
 const listeners = new Set<() => void>();
 
 function update(next: StoreState) {
@@ -65,10 +66,15 @@ export function selectSidebarComputer(choice: ComputerChoice) {
   if (choice !== "all") {
     setActiveHostEnvironmentId(choice);
   }
-  if (choice === state.saved) return;
+  // Explicitly picking a computer acknowledges the currently open thread route so
+  // switching back to local while viewing a remote thread does not snap back to remote.
+  const nextRevealedRouteKey = currentObservedRouteKey ?? state.revealedRouteKey;
+  if (choice === state.saved && nextRevealedRouteKey === state.revealedRouteKey) return;
   // A selection made on one computer can hold threads the next one hides.
-  useThreadSelectionStore.getState().clearSelection();
-  update({ ...state, saved: choice });
+  if (choice !== state.saved) {
+    useThreadSelectionStore.getState().clearSelection();
+  }
+  update({ saved: choice, revealedRouteKey: nextRevealedRouteKey });
 }
 
 /** The open thread was followed: later picks hold while it stays open. */
@@ -121,6 +127,11 @@ export function useSidebarComputerSelection(): ComputerSelection & {
           ),
           environmentId: EnvironmentId.make(environmentId),
         };
+  const routeKey = route?.key ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks the latest thread route key so explicit host switches acknowledge it
+  useEffect(() => {
+    currentObservedRouteKey = routeKey;
+  }, [routeKey]);
   const selection = resolveComputerSelection({
     saved,
     computerIds,
@@ -128,7 +139,7 @@ export function useSidebarComputerSelection(): ComputerSelection & {
     route,
     revealedRouteKey,
   });
-  return { ...selection, computerIds, routeKey: route?.key ?? null };
+  return { ...selection, computerIds, routeKey };
 }
 
 const scopeCache = new Map<ComputerChoice, ReadonlySet<EnvironmentId> | null>();

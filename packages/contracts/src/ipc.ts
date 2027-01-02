@@ -1232,6 +1232,15 @@ export interface DesktopApplicationMenuLabels {
   readonly showAll?: string;
   readonly quit?: string;
   readonly file?: string;
+  readonly newWindow?: string;
+  readonly windowChoice?: string;
+  readonly shareWindow?: string;
+  readonly freshWindow?: string;
+  readonly providerChoice?: string;
+  readonly reuseProviders?: string;
+  readonly setupProviders?: string;
+  readonly windowCancel?: string;
+  readonly windowError?: string;
   readonly closeWindow?: string;
   readonly quitShort?: string;
   readonly edit?: string;

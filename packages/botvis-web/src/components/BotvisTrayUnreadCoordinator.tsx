@@ -75,7 +75,7 @@ function BotvisTrayUnreadCoordinatorActive() {
   const claimedThreadKeys = useClaimedSidebarThreadKeys();
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const localRunReadState = useTaskRunReadState();
-  const { schedules, occurrences } = useBotvisSchedulesSnapshot();
+  const { schedules, occurrences } = useBotvisSchedulesSnapshot(activeEnvironmentId);
 
   const hostTasksQuery = useEnvironmentQuery(
     activeEnvironmentId

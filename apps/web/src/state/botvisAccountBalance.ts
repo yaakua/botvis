@@ -78,7 +78,9 @@ function getOrCreateRecord(environmentId: string): EnvironmentBalanceRecord {
   return created;
 }
 
-function getEnvironmentSnapshot(environmentId: EnvironmentId | null): BotvisAccountBalanceSnapshot {
+export function getBotvisAccountBalanceSnapshot(
+  environmentId: EnvironmentId | null,
+): BotvisAccountBalanceSnapshot {
   if (!environmentId) return EMPTY_SNAPSHOT;
   return records.get(environmentId)?.snapshot ?? EMPTY_SNAPSHOT;
 }
@@ -117,6 +119,7 @@ function extractAccountFromPayload(json: unknown): BotvisAccountBalanceSummary |
   if (!rec.account || typeof rec.account !== "object" || Array.isArray(rec.account)) {
     return null;
   }
+  if (!("connected" in rec.account) || typeof rec.account.connected !== "boolean") return null;
   return rec.account as BotvisAccountBalanceSummary;
 }
 
@@ -139,7 +142,7 @@ export function publishBotvisAccountBalance(
   account: BotvisAccountBalanceSummary | null,
 ): void {
   if (!environmentId) return;
-  const prev = getEnvironmentSnapshot(environmentId);
+  const prev = getBotvisAccountBalanceSnapshot(environmentId);
   updateRecordSnapshot(environmentId, {
     account,
     loaded: account !== null ? true : prev.loaded,
@@ -165,38 +168,26 @@ export async function syncBotvisAccountBalance(
 
   const run = async (): Promise<BotvisAccountBalanceSummary | null> => {
     const fetcher = createEnvironmentFetch(environmentId);
+    const baseUrl = httpBaseUrl.replace(/\/+$/, "");
     let currentAccount = record.snapshot.account;
 
-    // 1. Read local state first unless we already know the user is connected and are doing a forced live sync.
-    const shouldFetchState = !options.force || !currentAccount?.connected;
-    if (shouldFetchState) {
+    if (!options.force || !currentAccount?.connected) {
+      let parsed: BotvisAccountBalanceSummary | null = null;
       try {
-        const res = await fetcher(`${httpBaseUrl}${BOTVIS_ACCOUNT_STATE_PATH}`, {
+        const res = await fetcher(`${baseUrl}${BOTVIS_ACCOUNT_STATE_PATH}`, {
           method: "GET",
           headers: { Accept: "application/json" },
         });
-        if (res.ok) {
-          const parsed = extractAccountFromPayload(await res.json().catch(() => null));
-          if (parsed) {
-            currentAccount = parsed;
-            updateRecordSnapshot(environmentId, {
-              account: parsed,
-              loaded: true,
-            });
-          } else {
-            updateRecordSnapshot(environmentId, { loaded: true });
-          }
-        } else {
-          updateRecordSnapshot(environmentId, { loaded: true });
-        }
+        if (res.ok) parsed = extractAccountFromPayload(await res.json());
       } catch {
-        // Ignore transient errors and keep existing cached snapshot, but mark initial load finished
-        // so UI surfaces can show an unavailable/retry state instead of hiding silently.
-        updateRecordSnapshot(environmentId, { loaded: true });
+        // Keep the last confirmed account when the host is unreachable.
       }
+      // A login or logout published while the request was pending takes precedence.
+      if (record.snapshot.account !== currentAccount) return record.snapshot.account;
+      currentAccount = parsed ?? currentAccount;
+      updateRecordSnapshot(environmentId, { account: currentAccount, loaded: true });
     }
 
-    // 2. Refresh live cloud wallet balance when connected and stale, missing, or forced.
     const needsLiveRefresh = shouldTriggerLiveWalletRefresh({
       account: currentAccount,
       lastWalletRefreshAt: record.snapshot.lastWalletRefreshAt,
@@ -208,21 +199,20 @@ export async function syncBotvisAccountBalance(
     if (needsLiveRefresh) {
       updateRecordSnapshot(environmentId, { refreshing: true });
       try {
-        const res = await fetcher(`${httpBaseUrl}${BOTVIS_ACCOUNT_WALLET_REFRESH_PATH}`, {
+        const res = await fetcher(`${baseUrl}${BOTVIS_ACCOUNT_WALLET_REFRESH_PATH}`, {
           method: "POST",
           headers: { Accept: "application/json" },
         });
         if (res.ok) {
           const refreshed = extractAccountFromPayload(await res.json().catch(() => null));
+          if (record.snapshot.account !== currentAccount) return record.snapshot.account;
           if (refreshed) {
-            currentAccount = refreshed;
             updateRecordSnapshot(environmentId, {
               account: refreshed,
               loaded: true,
               refreshing: false,
               lastWalletRefreshAt: Date.now(),
             });
-            return currentAccount;
           }
         }
       } catch {
@@ -232,7 +222,7 @@ export async function syncBotvisAccountBalance(
       }
     }
 
-    return currentAccount;
+    return record.snapshot.account;
   };
 
   const promise = run().finally(() => {
@@ -265,7 +255,7 @@ export function useBotvisAccountBalance(
 
   const snapshot = useSyncExternalStore(
     subscribeStore,
-    () => getEnvironmentSnapshot(environmentId),
+    () => getBotvisAccountBalanceSnapshot(environmentId),
     () => EMPTY_SNAPSHOT,
   );
 

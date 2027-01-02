@@ -26,6 +26,7 @@ import {
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
   computeSessionCenterCounts,
+  filterSessionCenterEntitiesForEnvironment,
   filterSessionCenterItems,
   formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
@@ -197,6 +198,7 @@ const SESSION_CENTER_TAB_BADGE_COLORS: Readonly<Record<SessionCenterTabBadgeTone
 };
 
 const EMPTY_SEARCH_ENV_IDS: ReadonlyArray<EnvironmentId> = [];
+const EMPTY_RETAINED_LABELS: ReadonlyMap<string, SessionCenterStickyLabel> = new Map();
 
 const MIN_TOUCH = Platform.OS === "android" ? 48 : 44;
 
@@ -614,9 +616,25 @@ export function SessionCenterScreen(props: {
     subscribeSnapshot: props.phone === "home",
   });
   const readLater = useMobileReadLaterSnapshot(isActiveScreen);
+  const scopedBookmarks = useMemo(
+    () =>
+      filterSessionCenterEntitiesForEnvironment(
+        readLater.bookmarks,
+        model.primaryEnv.environmentId,
+      ),
+    [model.primaryEnv.environmentId, readLater.bookmarks],
+  );
+  const scopedRecentlyViewed = useMemo(
+    () =>
+      filterSessionCenterEntitiesForEnvironment(
+        readLater.recentlyViewed,
+        model.primaryEnv.environmentId,
+      ),
+    [model.primaryEnv.environmentId, readLater.recentlyViewed],
+  );
   const savedThreadKeys = useMemo(
-    () => new Set(readLater.bookmarks.map((bookmark) => bookmark.threadKey)),
-    [readLater.bookmarks],
+    () => new Set(scopedBookmarks.map((bookmark) => bookmark.threadKey)),
+    [scopedBookmarks],
   );
   const [viewingSavedLater, setViewingSavedLater] = useState(false);
   const [quickSheetVisible, setQuickSheetVisible] = useState(false);
@@ -628,16 +646,22 @@ export function SessionCenterScreen(props: {
   const current = use(CurrentDrawerThread);
   const quickSwitch = useMobileSessionQuickSwitch({
     environmentId: model.primaryEnv.environmentId,
-    allEnvironments: true,
+    allEnvironments: false,
     currentThreadId: current?.threadId ? ThreadId.make(current.threadId) : null,
     enabled: isActiveScreen && quickSheetVisible,
   });
   const connectedEnvIds = useMemo(
     () =>
       model.primaryEnv.environments
-        .filter((env) => env.isEnabled && env.connectionState === "connected")
+        .filter(
+          (env) =>
+            env.isEnabled &&
+            env.connectionState === "connected" &&
+            (!model.primaryEnv.environmentId ||
+              env.environmentId === model.primaryEnv.environmentId),
+        )
         .map((env) => env.environmentId),
-    [model.primaryEnv.environments],
+    [model.primaryEnv.environmentId, model.primaryEnv.environments],
   );
   const { refreshOnReturn, refreshOnDrawerOpen } = model;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resume only the initial unlinked launch once the workspace index has loaded
@@ -732,12 +756,41 @@ export function SessionCenterScreen(props: {
   const viewingTasks = !filterState.historyMode && activeGroupingMode === "tasks";
   const searching = searchOpen || filterState.searchQuery.length > 0;
   const phoneOverlaySearch = phone && !filterState.historyMode;
-  const [retainedLabels, setRetainedLabels] = useState<
-    ReadonlyMap<string, SessionCenterStickyLabel>
-  >(() => new Map());
+  const [retainedLabelsState, setRetainedLabelsState] = useState<{
+    readonly envId: EnvironmentId | null;
+    readonly labels: ReadonlyMap<string, SessionCenterStickyLabel>;
+  }>(() => ({
+    envId: model.primaryEnv.environmentId,
+    labels: EMPTY_RETAINED_LABELS,
+  }));
+  const retainedLabels =
+    retainedLabelsState.envId === model.primaryEnv.environmentId
+      ? retainedLabelsState.labels
+      : EMPTY_RETAINED_LABELS;
+  const updateRetainedLabels = useCallback(
+    (
+      updater: (
+        prev: ReadonlyMap<string, SessionCenterStickyLabel>,
+      ) => ReadonlyMap<string, SessionCenterStickyLabel>,
+    ) => {
+      const targetEnvId = model.primaryEnv.environmentId;
+      setRetainedLabelsState((prev) => {
+        const base = prev.envId === targetEnvId ? prev.labels : EMPTY_RETAINED_LABELS;
+        const next = updater(base);
+        if (prev.envId === targetEnvId && next === prev.labels) return prev;
+        return { envId: targetEnvId, labels: next };
+      });
+    },
+    [model.primaryEnv.environmentId],
+  );
   const clearRetainedLabels = useCallback(() => {
-    setRetainedLabels((prev) => (prev.size === 0 ? prev : new Map()));
-  }, []);
+    const targetEnvId = model.primaryEnv.environmentId;
+    setRetainedLabelsState((prev) =>
+      prev.envId === targetEnvId && prev.labels.size === 0
+        ? prev
+        : { envId: targetEnvId, labels: EMPTY_RETAINED_LABELS },
+    );
+  }, [model.primaryEnv.environmentId]);
   const handleManualRefresh = useCallback(() => {
     setManualRefreshing(true);
     clearRetainedLabels();
@@ -1386,14 +1439,14 @@ export function SessionCenterScreen(props: {
     const openReadPlan = buildSessionCenterOpenItemReadPlan(item);
     const retainIfTracked = () => {
       if (item.status === "unread") {
-        setRetainedLabels((prev) => {
+        updateRetainedLabels((prev) => {
           if (prev.get(item.id) === "read") return prev;
           const next = new Map(prev);
           next.set(item.id, "read");
           return next;
         });
       } else if (item.status === "running") {
-        setRetainedLabels((prev) => {
+        updateRetainedLabels((prev) => {
           if (prev.get(item.id) === "completed") return prev;
           const next = new Map(prev);
           next.set(item.id, "completed");
@@ -1545,7 +1598,7 @@ export function SessionCenterScreen(props: {
     }));
     const count = plan.itemIds.length;
     void Haptics.selectionAsync().catch(() => {});
-    setRetainedLabels((prev) => {
+    updateRetainedLabels((prev) => {
       const next = new Map(prev);
       for (const id of plan.itemIds) {
         next.set(id, "read");
@@ -1558,7 +1611,7 @@ export function SessionCenterScreen(props: {
       tone: "success",
       actionLabel: t("Undo", "撤销"),
       onAction: () => {
-        setRetainedLabels((prev) => {
+        updateRetainedLabels((prev) => {
           const next = new Map(prev);
           for (const id of plan.itemIds) next.delete(id);
           return next;
@@ -2790,7 +2843,7 @@ export function SessionCenterScreen(props: {
               itemByConvKey.set(`${item.environmentId}:${item.conversationId}`, item);
             }
           }
-          for (const entry of readLater.recentlyViewed) {
+          for (const entry of scopedRecentlyViewed) {
             const matched =
               itemByThreadKey.get(`${entry.environmentId}:${entry.threadId}`) ??
               (entry.conversationId !== null
@@ -3763,7 +3816,7 @@ export function SessionCenterScreen(props: {
                 <SymbolView name="chevron.left" size={18} tintColorClassName="accent-icon" />
               </Pressable>
               <Text textRole="headline" className="flex-1 font-t3-semibold text-foreground">
-                {t("Read later", "稍后看")} {readLater.bookmarks.length}
+                {t("Read later", "稍后看")} {scopedBookmarks.length}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -3779,7 +3832,7 @@ export function SessionCenterScreen(props: {
               contentContainerStyle={pageScrollContentStyle}
               keyboardShouldPersistTaps="handled"
             >
-              {readLater.bookmarks.length === 0 ? (
+              {scopedBookmarks.length === 0 ? (
                 <View className="items-center gap-2 px-4 py-12">
                   <SymbolView name="bookmark" size={24} tintColorClassName="accent-icon-muted" />
                   <Text className="text-center text-sm font-t3-medium text-foreground">
@@ -3793,7 +3846,7 @@ export function SessionCenterScreen(props: {
                   </Text>
                 </View>
               ) : (
-                readLater.bookmarks.map((bookmark) => {
+                scopedBookmarks.map((bookmark) => {
                   const matched = model.items.find(
                     (item) =>
                       item.environmentId === bookmark.environmentId &&
@@ -3972,22 +4025,22 @@ export function SessionCenterScreen(props: {
                       className="min-h-[44px] flex-1 flex-row items-center justify-end gap-1.5 px-2 active:opacity-70"
                     >
                       <SymbolView
-                        name={readLater.bookmarks.length > 0 ? "bookmark.fill" : "bookmark"}
+                        name={scopedBookmarks.length > 0 ? "bookmark.fill" : "bookmark"}
                         size={15}
                         tintColorClassName={
-                          readLater.bookmarks.length > 0 ? "accent-primary" : "accent-icon"
+                          scopedBookmarks.length > 0 ? "accent-primary" : "accent-icon"
                         }
                       />
                       <Text
                         textRole="footnote"
                         className={cn(
-                          readLater.bookmarks.length > 0
+                          scopedBookmarks.length > 0
                             ? "font-t3-semibold text-primary"
                             : "text-foreground",
                         )}
                       >
                         {t("Read later", "稍后看")}
-                        {readLater.bookmarks.length > 0 ? ` ${readLater.bookmarks.length}` : ""}
+                        {scopedBookmarks.length > 0 ? ` ${scopedBookmarks.length}` : ""}
                       </Text>
                     </Pressable>
                   </View>

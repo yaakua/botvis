@@ -22,7 +22,6 @@ import { Button } from "~/components/ui/button";
 import {
   bumpBotvisEventVersion,
   openBotvisWelcomeOnboarding,
-  syncBotvisAccountSummary,
   useBotvisApi,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
@@ -41,7 +40,7 @@ import {
 
 export interface CreditTopupPanelProps {
   readonly account: BotvisAccountState | null;
-  readonly onAccountUpdated?: ((next: BotvisAccountState) => void) | undefined;
+  readonly onAccountUpdated: (next: BotvisAccountState) => void;
   readonly compact?: boolean | undefined;
   /** Set false on the Account page where the top account card already renders balance stats. */
   readonly showWalletSummary?: boolean | undefined;
@@ -116,8 +115,7 @@ export function CreditTopupPanel({
         const res = await api.getBillingOrderStatus(orderId);
         dispatchFlow({ type: "poll_tick", orderStatus: res.order });
         if (res.order.status === "paid") {
-          syncBotvisAccountSummary(res.account);
-          onAccountUpdated?.(res.account);
+          onAccountUpdated(res.account);
           bumpBotvisEventVersion();
         }
       } catch {

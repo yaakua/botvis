@@ -360,6 +360,7 @@ export interface ManagedSystemRuntimeProcessState {
   healthPath: string;
   mcpPath: string;
   rootDir: string;
+  gatewayProxyUrl?: string | null | undefined;
   startedAt: string;
   updatedAt: string;
 }

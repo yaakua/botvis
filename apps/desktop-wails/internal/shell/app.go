@@ -158,7 +158,12 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	appVersion := opts.AssetHandler.AppVersion()
 	appTitle := fmt.Sprintf("Botvis (%s)", stageLabel)
 
-	var mainWin *application.WebviewWindow
+	startURL, webviewPath, applicationID := desktopWindowStorage(opts.Cfg)
+	isProfile := webviewPath != ""
+	if isProfile {
+		appTitle += " · " + os.Getenv("BOTVIS_DESKTOP_WINDOW_ID")[:6]
+	}
+	var windowNumber atomic.Uint64
 	var tray *application.SystemTray
 	trayMenuCtrl := &trayMenuController{}
 	var trayMu sync.Mutex
@@ -192,6 +197,28 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	}
 
 	var app *application.App
+	currentWindow := func() *application.WebviewWindow {
+		if win, ok := app.Window.Current().(*application.WebviewWindow); ok {
+			return win
+		}
+		if win, ok := app.Window.GetByName("main"); ok {
+			return win.(*application.WebviewWindow)
+		}
+		for _, win := range app.Window.GetAll() {
+			if w, ok := win.(*application.WebviewWindow); ok {
+				return w
+			}
+		}
+		return nil
+	}
+	requestWindow := func(name string) *application.WebviewWindow {
+		if name == "" {
+			return currentWindow()
+		}
+		window, _ := app.Window.GetByName(name)
+		win, _ := window.(*application.WebviewWindow)
+		return win
+	}
 	app = application.New(application.Options{
 		Name:        "Botvis",
 		Description: fmt.Sprintf("Version %s (%s)\nBot-first multi-agent project management console", appVersion, stageLabel),
@@ -199,13 +226,14 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		Logger:      logger,
 		Mac: application.MacOptions{
 			ActivationPolicy: application.ActivationPolicyRegular,
-			ApplicationShouldTerminateAfterLastWindowClosed: false,
+			ApplicationShouldTerminateAfterLastWindowClosed: isProfile,
 		},
 		Windows: application.WindowsOptions{
+			WebviewUserDataPath:           webviewPath,
 			DisableQuitOnLastWindowClosed: false,
 		},
 		Linux: application.LinuxOptions{
-			ApplicationID:                 "dev.botvis.desktop",
+			ApplicationID:                 applicationID,
 			ProgramName:                   "botvis",
 			DisableQuitOnLastWindowClosed: false,
 		},
@@ -231,8 +259,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 				dlg := app.Dialog.Question().
 					SetTitle(prompt.Title).
 					SetMessage(prompt.Message)
-				if mainWin != nil && mainWin.IsVisible() {
-					dlg.AttachToWindow(mainWin)
+				if win := currentWindow(); win != nil && win.IsVisible() {
+					dlg.AttachToWindow(win)
 				}
 				cancelBtn := dlg.AddButton(prompt.Cancel).OnClick(func() {
 					quitDialogOpen.Store(false)
@@ -255,61 +283,66 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	})
 
 	emitMenuAction := func(action string) {
-		if mainWin == nil {
+		win := currentWindow()
+		if win == nil {
 			return
 		}
 		encoded, err := json.Marshal(action)
 		if err != nil {
 			return
 		}
-		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitMenuAction(%s);", string(encoded)))
+		win.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitMenuAction(%s);", string(encoded)))
 	}
 
-	showMainWindow := func() {
-		if mainWin == nil {
+	showCurrentWindow := func() {
+		win := currentWindow()
+		if win == nil {
 			return
 		}
 		// Wails v3 (*macosApp).show calls AppKit directly without main-thread dispatch,
 		// which triggers SIGTRAP on macOS when invoked from event/callback goroutines.
 		revealMainWindow(runtime.GOOS, func() {
 			application.InvokeSync(app.Show)
-		}, mainWin)
+		}, win)
 	}
 
 	nativeNotifications = newNativeNotificationManager(ctx, nil, logger, func(id string) {
-		showMainWindow()
-		if mainWin == nil {
+		showCurrentWindow()
+		win := currentWindow()
+		if win == nil {
 			return
 		}
 		encoded, err := json.Marshal(id)
 		if err != nil {
 			return
 		}
-		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitNotificationClick(%s);", string(encoded)))
+		win.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitNotificationClick(%s);", string(encoded)))
 	})
 
 	openTrayUnreadItem := func(item TrayUnreadItem) {
-		showMainWindow()
-		if mainWin == nil {
+		showCurrentWindow()
+		win := currentWindow()
+		if win == nil {
 			return
 		}
 		encoded, err := json.Marshal(item)
 		if err != nil {
 			return
 		}
-		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.openTrayUnreadItem(%s);", string(encoded)))
+		win.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.openTrayUnreadItem(%s);", string(encoded)))
 	}
 
 	navigateRoute := func(routePath string) {
-		if mainWin == nil {
+		win := currentWindow()
+		if win == nil {
 			return
 		}
-		showMainWindow()
+		showCurrentWindow()
 		encoded, err := json.Marshal(routePath)
 		if err != nil {
 			return
 		}
-		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.navigate(%s);", string(encoded)))
+		win.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.navigate(%s);", string(encoded)))
 	}
 
 	handleIncomingDeepLink := func(rawURL string) {
@@ -318,7 +351,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			return
 		}
 		logger.Info("handling botvis deep link", "url", rawURL, "route", routePath)
-		if windowRuntimeReady.Load() && mainWin != nil {
+		if windowRuntimeReady.Load() && currentWindow() != nil {
 			navigateRoute(routePath)
 			return
 		}
@@ -332,8 +365,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			dlg := app.Dialog.Info().
 				SetTitle(title).
 				SetMessage(message)
-			if mainWin != nil && mainWin.IsVisible() {
-				dlg.AttachToWindow(mainWin)
+			if win := currentWindow(); win != nil && win.IsVisible() {
+				dlg.AttachToWindow(win)
 			}
 			dlg.Show()
 		}()
@@ -344,8 +377,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		if eventName == "" {
 			return
 		}
-		if mainWin != nil {
-			showMainWindow()
+		if currentWindow() != nil {
+			showCurrentWindow()
 			emitMenuAction(eventName)
 			return
 		}
@@ -363,7 +396,38 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		}
 	}
 
+	newWindow := func(name string) *application.WebviewWindow {
+		win := app.Window.NewWithOptions(application.WebviewWindowOptions{
+			Name:               name,
+			Title:              appTitle,
+			Width:              1440,
+			Height:             920,
+			MinWidth:           960,
+			MinHeight:          640,
+			URL:                startURL,
+			DevToolsEnabled:    true,
+			ZoomControlEnabled: true,
+			EnableFileDrop:     true,
+			BackgroundType:     application.BackgroundTypeSolid,
+			BackgroundColour:   application.NewRGB(24, 24, 27),
+			Mac: application.MacWindow{
+				TitleBar:   application.MacTitleBarHiddenInsetUnified,
+				Appearance: application.DefaultAppearance,
+				Backdrop:   application.MacBackdropNormal,
+			},
+		})
+
+		bindDesktopWindow(win, opts.AssetHandler, logger)
+		return win
+	}
+
 	menuCallbacks := applicationMenuCallbacks{
+		NewWindow: func(labels resolvedApplicationMenu) {
+			showNewWindowDialog(app, currentWindow(), labels, func() {
+				win := newWindow(fmt.Sprintf("shared-%d", windowNumber.Add(1)))
+				win.Focus()
+			}, opts.Cfg, logger)
+		},
 		EmitMenuAction: emitMenuAction,
 		NavigateRoute:  navigateRoute,
 		ShowAbout:      showAboutDialog,
@@ -389,8 +453,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 					dlg.SetDirectory(initialPath)
 				}
 			}
-			if mainWin != nil {
-				dlg.AttachToWindow(mainWin)
+			if win := currentWindow(); win != nil {
+				dlg.AttachToWindow(win)
 			}
 			return dlg.PromptForSingleSelection()
 		},
@@ -403,8 +467,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			if initialPath != "" {
 				dlg.SetDirectory(initialPath)
 			}
-			if mainWin != nil {
-				dlg.AttachToWindow(mainWin)
+			if win := currentWindow(); win != nil {
+				dlg.AttachToWindow(win)
 			}
 			return dlg.PromptForSingleSelection()
 		},
@@ -414,8 +478,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 				CanChooseDirectories(false).
 				CanChooseFiles(true).
 				AddFilter("Theme JSON", "*.json")
-			if mainWin != nil {
-				dlg.AttachToWindow(mainWin)
+			if win := currentWindow(); win != nil {
+				dlg.AttachToWindow(win)
 			}
 			return dlg.PromptForMultipleSelection()
 		},
@@ -431,31 +495,32 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 					dlg.SetDirectory(defaultDirectory)
 				}
 			}
-			if mainWin != nil {
-				dlg.AttachToWindow(mainWin)
+			if win := currentWindow(); win != nil {
+				dlg.AttachToWindow(win)
 			}
 			return dlg.PromptForSingleSelection()
 		},
 		RevealWindow: func() {
-			showMainWindow()
+			showCurrentWindow()
 		},
-		ToggleWindowMaximise: func() {
-			if mainWin != nil && !mainWin.IsFullscreen() {
-				mainWin.ToggleMaximise()
+		ToggleWindowMaximise: func(name string) {
+			if win := requestWindow(name); win != nil && !win.IsFullscreen() {
+				win.ToggleMaximise()
 			}
 		},
-		SetTheme: func(theme string) {
-			if mainWin == nil {
+		SetTheme: func(name, theme string) {
+			win := requestWindow(name)
+			if win == nil {
 				return
 			}
 			switch theme {
 			case "light":
-				mainWin.SetBackgroundColour(application.NewRGB(255, 255, 255))
+				win.SetBackgroundColour(application.NewRGB(255, 255, 255))
 			case "dark":
-				mainWin.SetBackgroundColour(application.NewRGB(24, 24, 27))
+				win.SetBackgroundColour(application.NewRGB(24, 24, 27))
 			default:
 				// Follow system appearance; dark neutral fallback avoids bright white flashes.
-				mainWin.SetBackgroundColour(application.NewRGB(24, 24, 27))
+				win.SetBackgroundColour(application.NewRGB(24, 24, 27))
 			}
 		},
 		GetNotificationPermission: func() string {
@@ -504,7 +569,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			prevStatus := lastTrayStatus
 			menuState := currentMenuState
 			trayMu.Unlock()
-			nextStatus := trayMenuCtrl.ApplyUnreadState(app, currentTray, state, currentTrayUpdateSection(menuState), showMainWindow, openTrayUnreadItem, app.Quit)
+			nextStatus := trayMenuCtrl.ApplyUnreadState(app, currentTray, state, currentTrayUpdateSection(menuState), showCurrentWindow, openTrayUnreadItem, app.Quit)
 			if currentTray != nil && nextStatus != prevStatus {
 				trayMu.Lock()
 				lastTrayStatus = nextStatus
@@ -520,10 +585,10 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			trayState := currentTrayState
 			trayMu.Unlock()
 			if state != prevMenuState {
-				app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, state, appVersion, stageLabel, menuCallbacks))
+				app.Menu.SetApplicationMenu(buildApplicationMenu(app, currentWindow, state, appVersion, stageLabel, menuCallbacks))
 			}
 			if currentTray != nil {
-				trayMenuCtrl.SyncMenu(app, currentTray, trayState, currentTrayUpdateSection(state), showMainWindow, openTrayUnreadItem, app.Quit)
+				trayMenuCtrl.SyncMenu(app, currentTray, trayState, currentTrayUpdateSection(state), showCurrentWindow, openTrayUnreadItem, app.Quit)
 			}
 		},
 		SetRunningTasksState: func(state RunningTasksState) {
@@ -537,17 +602,11 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		OpenExternal: func(targetURL string) error {
 			return app.Browser.OpenURL(targetURL)
 		},
-		GetWindowFullscreen: func() bool {
-			return mainWin != nil && mainWin.IsFullscreen()
-		},
-		GetWindowZoom: func() float64 {
-			if mainWin == nil {
-				return 1
+		GetWindowState: func(name string) (bool, float64) {
+			if win := requestWindow(name); win != nil {
+				return win.IsFullscreen(), win.GetZoom()
 			}
-			if z := mainWin.GetZoom(); z > 0 {
-				return z
-			}
-			return 1
+			return false, 1
 		},
 		RequestQuitForUpdate: func() {
 			state := snapshotRunningTasks()
@@ -561,41 +620,20 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		},
 	})
 
-	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:               "main",
-		Title:              appTitle,
-		Width:              1440,
-		Height:             920,
-		MinWidth:           960,
-		MinHeight:          640,
-		URL:                "/",
-		DevToolsEnabled:    true,
-		ZoomControlEnabled: true,
-		EnableFileDrop:     true,
-		BackgroundType:     application.BackgroundTypeSolid,
-		BackgroundColour:   application.NewRGB(24, 24, 27),
-		Mac: application.MacWindow{
-			TitleBar:   application.MacTitleBarHiddenInsetUnified,
-			Appearance: application.DefaultAppearance,
-			Backdrop:   application.MacBackdropNormal,
-		},
-	})
-
-	mainWin.RegisterHook(events.Common.WindowClosing, func(evt *application.WindowEvent) {
-		if mainWin == nil {
-			return
-		}
-		handleMainWindowClosing(runtime.GOOS, quitConfirmed.Load(), evt, mainWin)
-	})
+	mainWin := newWindow("main")
+	if !isProfile {
+		mainWin.RegisterHook(events.Common.WindowClosing, func(evt *application.WindowEvent) {
+			handleMainWindowClosing(runtime.GOOS, quitConfirmed.Load(), evt, mainWin)
+		})
+	}
 	emitUpdateState := func(st DesktopUpdateState) {
-		if mainWin == nil {
-			return
-		}
 		encoded, err := json.Marshal(st)
 		if err != nil {
 			return
 		}
-		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitUpdateState(%s);", string(encoded)))
+		for _, win := range app.Window.GetAll() {
+			win.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitUpdateState(%s);", string(encoded)))
+		}
 	}
 	if mgr := opts.AssetHandler.Updater(); mgr != nil {
 		subCh, unsub := mgr.Subscribe()
@@ -613,50 +651,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 				}
 			}
 		}()
-		mainWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
-			emitUpdateState(mgr.State())
-		})
 	}
-	mainWin.OnWindowEvent(events.Common.WindowFullscreen, func(_ *application.WindowEvent) {
-		mainWin.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(true);")
-	})
-	mainWin.OnWindowEvent(events.Common.WindowUnFullscreen, func(_ *application.WindowEvent) {
-		mainWin.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(false);")
-	})
-	mainWin.OnWindowEvent(events.Common.WindowFilesDropped, func(evt *application.WindowEvent) {
-		if evt == nil || opts.AssetHandler == nil {
-			return
-		}
-		droppedPaths := evt.Context().DroppedFiles()
-		if len(droppedPaths) == 0 {
-			return
-		}
-		dropID, entries := opts.AssetHandler.RegisterDroppedFiles(droppedPaths)
-		if dropID == "" || len(entries) == 0 {
-			return
-		}
-		var x, y int
-		if details := evt.Context().DropTargetDetails(); details != nil {
-			x = details.X
-			y = details.Y
-		}
-		payload, err := json.Marshal(struct {
-			DropID  string             `json:"dropId"`
-			X       int                `json:"x"`
-			Y       int                `json:"y"`
-			Entries []DroppedFileEntry `json:"entries"`
-		}{
-			DropID:  dropID,
-			X:       x,
-			Y:       y,
-			Entries: entries,
-		})
-		if err != nil {
-			logger.Warn("failed to marshal native file drop payload", "error", err)
-			return
-		}
-		mainWin.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.handleNativeFileDrop(%s);", string(payload)))
-	})
 	mainWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
 		windowRuntimeReady.Store(true)
 		deepLinkMu.Lock()
@@ -674,11 +669,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		handleIncomingDeepLink(evt.Context().URL())
 	})
 	if runtime.GOOS == "darwin" {
-		mainWin.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
-			enableMacOSWebViewPictureInPicture()
-		})
 		app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
-			showMainWindow()
+			showCurrentWindow()
 		})
 		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
 			enableMacOSWebViewPictureInPicture()
@@ -694,7 +686,9 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	app.Event.OnApplicationEvent(events.Common.ThemeChanged, func(evt *application.ApplicationEvent) {
 		// Re-evaluate system theme background on OS dark/light change if user preference is system.
 		if opts.AssetHandler.loadDesktopSettings().Theme == "system" {
-			mainWin.SetBackgroundColour(application.NewRGB(24, 24, 27))
+			for _, win := range app.Window.GetAll() {
+				win.SetBackgroundColour(application.NewRGB(24, 24, 27))
+			}
 		}
 		if runtime.GOOS == "darwin" {
 			trayMu.Lock()
@@ -707,8 +701,8 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		}
 	})
 
-	tray = setupSystemTray(app, trayMenuCtrl, currentTrayUpdateSection(currentMenuState), showMainWindow, openTrayUnreadItem)
-	app.Menu.SetApplicationMenu(buildApplicationMenu(app, mainWin, currentMenuState, appVersion, stageLabel, menuCallbacks))
+	tray = setupSystemTray(app, trayMenuCtrl, currentTrayUpdateSection(currentMenuState), showCurrentWindow, openTrayUnreadItem)
+	app.Menu.SetApplicationMenu(buildApplicationMenu(app, currentWindow, currentMenuState, appVersion, stageLabel, menuCallbacks))
 
 	go func() {
 		<-ctx.Done()
@@ -836,4 +830,59 @@ func resolveQuitPromptDialog(state RunningTasksState) (quitPromptDialogConfig, b
 		}
 	}
 	return cfg, true
+}
+
+func bindDesktopWindow(win *application.WebviewWindow, handler *AssetHandler, logger *slog.Logger) {
+	win.OnWindowEvent(events.Common.WindowFullscreen, func(_ *application.WindowEvent) {
+		win.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(true);")
+	})
+	win.OnWindowEvent(events.Common.WindowUnFullscreen, func(_ *application.WindowEvent) {
+		win.ExecJS("window.__BOTVIS_WAILS__?.setFullscreenState(false);")
+	})
+	win.OnWindowEvent(events.Common.WindowFilesDropped, func(evt *application.WindowEvent) {
+		if evt == nil || handler == nil {
+			return
+		}
+		droppedPaths := evt.Context().DroppedFiles()
+		if len(droppedPaths) == 0 {
+			return
+		}
+		dropID, entries := handler.RegisterDroppedFiles(droppedPaths)
+		if dropID == "" || len(entries) == 0 {
+			return
+		}
+		var x, y int
+		if details := evt.Context().DropTargetDetails(); details != nil {
+			x = details.X
+			y = details.Y
+		}
+		payload, err := json.Marshal(struct {
+			DropID  string             `json:"dropId"`
+			X       int                `json:"x"`
+			Y       int                `json:"y"`
+			Entries []DroppedFileEntry `json:"entries"`
+		}{
+			DropID:  dropID,
+			X:       x,
+			Y:       y,
+			Entries: entries,
+		})
+		if err != nil {
+			logger.Warn("failed to marshal native file drop payload", "error", err)
+			return
+		}
+		win.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.handleNativeFileDrop(%s);", string(payload)))
+	})
+	if mgr := handler.Updater(); mgr != nil {
+		win.OnWindowEvent(events.Common.WindowRuntimeReady, func(_ *application.WindowEvent) {
+			if encoded, err := json.Marshal(mgr.State()); err == nil {
+				win.ExecJS(fmt.Sprintf("window.__BOTVIS_WAILS__?.emitUpdateState(%s);", string(encoded)))
+			}
+		})
+	}
+	if runtime.GOOS == "darwin" {
+		win.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+			enableMacOSWebViewPictureInPicture()
+		})
+	}
 }

@@ -5,6 +5,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useNavigation } from "@react-navigation/native";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import * as Haptics from "expo-haptics";
+import { useGT } from "gt-react-native";
 import { useEffect, useMemo, useState } from "react";
 import {
   Animated,
@@ -275,6 +276,7 @@ function QuickSettingsDrawerContent(props: {
   const { progress, onDismissForNavigation, onOpenDeveloperCenter, onOpenAppPrivacy } = props;
   const navigation = useNavigation();
   const t = useBotvisMobileText();
+  const gt = useGT();
   const { width: windowWidth } = useWindowDimensions();
   const drawerWidth = Math.min(Math.round(windowWidth * 0.82), 320);
 
@@ -627,15 +629,19 @@ function QuickSettingsDrawerContent(props: {
                           numberOfLines={1}
                           className="tabular-nums text-foreground-muted"
                         >
-                          {accountBalance.connected && accountBalance.balanceCredits !== null
+                          {!accountBalance.connected
                             ? t(
-                                `${Math.round(accountBalance.balanceCredits).toLocaleString()} credits · Today ${Math.round(accountBalance.spentTodayCredits).toLocaleString()}`,
-                                `可用 ${Math.round(accountBalance.balanceCredits).toLocaleString()} 积分 · 今日 ${Math.round(accountBalance.spentTodayCredits).toLocaleString()}`,
-                              )
-                            : t(
                                 "Sign in on host desktop to sync credits",
                                 "在主机端登录可同步积分与云端能力",
-                              )}
+                              )
+                            : accountBalance.balanceCredits === null
+                              ? refreshingCredits
+                                ? gt("Syncing…")
+                                : gt("Unavailable")
+                              : t(
+                                  `${Math.round(accountBalance.balanceCredits).toLocaleString()} credits · Today ${Math.round(accountBalance.spentTodayCredits).toLocaleString()}`,
+                                  `可用 ${Math.round(accountBalance.balanceCredits).toLocaleString()} 积分 · 今日 ${Math.round(accountBalance.spentTodayCredits).toLocaleString()}`,
+                                )}
                         </Text>
                       </View>
                       {accountBalance.connected ? (

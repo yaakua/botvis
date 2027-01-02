@@ -68,6 +68,19 @@ describe("resolveComputerSelection", () => {
     );
     expect(resolveComputerSelection({ ...base, route: route(mini) }).choice).toBe(mac);
   });
+
+  it("keeps an explicit switch back to local when a remote thread route is open", () => {
+    // Switching back to This Mac while viewing a remote thread acknowledges the current route
+    // so Session Center's project list does not snap back to the remote host.
+    const currentRoute = route(studio, "remote-thread-9");
+    const selection = resolveComputerSelection({
+      ...base,
+      saved: mac,
+      route: currentRoute,
+      revealedRouteKey: currentRoute.key,
+    });
+    expect(selection).toEqual({ shown: true, choice: mac, revealsRoute: false });
+  });
 });
 
 function shell(

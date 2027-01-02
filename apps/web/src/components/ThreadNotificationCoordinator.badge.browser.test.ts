@@ -182,6 +182,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
   return {
     status: "live",
     snapshot: Option.some({
+      projects: [{ id: "project", title: "Botvis" }],
       threads: [overrides, ...others].map((override) =>
         toV2ThreadShell({ ...thread, ...override }),
       ),
@@ -190,7 +191,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 }
 // The mocked modules read `state` and the focus flags, so every test resets them before
 // starting the service.
-function setup() {
+function setup(platform = "MacIntel") {
   vi.clearAllMocks();
   const stack = new AsyncDisposableStack();
   registry = AtomRegistry.make();
@@ -207,6 +208,7 @@ function setup() {
   TestNotification.permission = "granted";
   TestNotification.sent = [];
   stack.use(stubGlobal("Notification", TestNotification));
+  stack.use(vi.spyOn(navigator, "platform", "get").mockReturnValue(platform));
   stack.use(vi.spyOn(window, "focus").mockImplementation(() => undefined));
   stack.use(vi.spyOn(document, "hasFocus").mockImplementation(() => focused));
   stack.use(
@@ -292,6 +294,31 @@ it("presents completion notifications and sound as soon as the shell completes",
   expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
   expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
 });
+
+it.each([
+  ["Test thread", "Botvis"],
+  [
+    "Investigate missing Windows notifications",
+    "Botvis\nInvestigate missing Windows notifications",
+  ],
+])(
+  "identifies the completed thread in a collapsed Windows notification (%s)",
+  async (title, body) => {
+    await using app = setup("Win32");
+    app.start();
+    state.shells.set(
+      "one",
+      shell({
+        title,
+        latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
+      }),
+    );
+    expect(TestNotification.sent[0]).toMatchObject({
+      title: `Thread completed · ${title}`,
+      options: { body, requireInteraction: true },
+    });
+  },
+);
 
 it.each([false, true])(
   "presents one completion when a monitor ends with a final wake (disconnected: %s)",

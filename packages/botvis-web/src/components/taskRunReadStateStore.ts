@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type { Schedule, ScheduleOccurrence } from "@botvis/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
 
 import {
   TASKS_SIDEBAR_READ_STATE_STORAGE_KEY,
@@ -7,10 +8,18 @@ import {
 } from "./BotvisTasksSidebarSection.logic.ts";
 
 export interface BotvisSchedulesSnapshot {
+  readonly environmentId: EnvironmentId | null;
   readonly schedules: ReadonlyArray<Schedule>;
   readonly occurrences: ReadonlyArray<ScheduleOccurrence>;
   readonly loaded: boolean;
 }
+
+const EMPTY_SCHEDULES_SNAPSHOT: BotvisSchedulesSnapshot = {
+  environmentId: null,
+  schedules: [],
+  occurrences: [],
+  loaded: false,
+};
 
 const readStateListeners = new Set<() => void>();
 const schedulesListeners = new Set<() => void>();
@@ -60,11 +69,7 @@ function writeStoredRunReadState(state: Readonly<Record<string, TaskRunLocalRead
 }
 
 let currentReadState: Readonly<Record<string, TaskRunLocalReadOverride>> = readStoredRunReadState();
-let currentSchedulesSnapshot: BotvisSchedulesSnapshot = {
-  schedules: [],
-  occurrences: [],
-  loaded: false,
-};
+let currentSchedulesSnapshot: BotvisSchedulesSnapshot = EMPTY_SCHEDULES_SNAPSHOT;
 
 function emitReadState(): void {
   for (const listener of readStateListeners) {
@@ -168,18 +173,43 @@ export function useTaskRunReadState(): Readonly<Record<string, TaskRunLocalReadO
   return useSyncExternalStore(subscribeTaskRunReadState, getTaskRunReadState, () => ({}));
 }
 
-export function getBotvisSchedulesSnapshot(): BotvisSchedulesSnapshot {
+export function getBotvisSchedulesSnapshot(
+  environmentId?: EnvironmentId | null,
+): BotvisSchedulesSnapshot {
+  if (environmentId !== undefined && currentSchedulesSnapshot.environmentId !== environmentId) {
+    return EMPTY_SCHEDULES_SNAPSHOT;
+  }
   return currentSchedulesSnapshot;
 }
 
 export function setBotvisSchedulesSnapshot(next: {
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly schedules: ReadonlyArray<Schedule>;
   readonly occurrences: ReadonlyArray<ScheduleOccurrence>;
 }): void {
   currentSchedulesSnapshot = {
+    environmentId: next.environmentId ?? null,
     schedules: next.schedules,
     occurrences: next.occurrences,
     loaded: true,
+  };
+  emitSchedules();
+}
+
+export function resetBotvisSchedulesSnapshot(nextEnvironmentId: EnvironmentId | null = null): void {
+  if (
+    currentSchedulesSnapshot.environmentId === nextEnvironmentId &&
+    currentSchedulesSnapshot.schedules.length === 0 &&
+    currentSchedulesSnapshot.occurrences.length === 0 &&
+    !currentSchedulesSnapshot.loaded
+  ) {
+    return;
+  }
+  currentSchedulesSnapshot = {
+    environmentId: nextEnvironmentId,
+    schedules: [],
+    occurrences: [],
+    loaded: false,
   };
   emitSchedules();
 }
@@ -229,10 +259,9 @@ function subscribeSchedules(listener: () => void): () => void {
   };
 }
 
-export function useBotvisSchedulesSnapshot(): BotvisSchedulesSnapshot {
-  return useSyncExternalStore(subscribeSchedules, getBotvisSchedulesSnapshot, () => ({
-    schedules: [],
-    occurrences: [],
-    loaded: false,
-  }));
+export function useBotvisSchedulesSnapshot(
+  environmentId?: EnvironmentId | null,
+): BotvisSchedulesSnapshot {
+  const getSnapshot = useCallback(() => getBotvisSchedulesSnapshot(environmentId), [environmentId]);
+  return useSyncExternalStore(subscribeSchedules, getSnapshot, () => EMPTY_SCHEDULES_SNAPSHOT);
 }

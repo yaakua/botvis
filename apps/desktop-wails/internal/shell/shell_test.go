@@ -1055,13 +1055,17 @@ func TestToggleWindowMaximiseIPC(t *testing.T) {
 	}
 	var toggled atomic.Int32
 	h.SetNativeHooks(NativeShellHooks{
-		ToggleWindowMaximise: func() {
+		ToggleWindowMaximise: func(name string) {
+			if name != "shared-1" {
+				t.Errorf("unexpected window %q", name)
+			}
 			toggled.Add(1)
 		},
 	})
 
 	req := httptest.NewRequest(http.MethodPost, IPCPrefix+"toggleWindowMaximise", strings.NewReader("{}"))
 	req.Header.Set(BridgeNonceHeader, "nonce-toggle-max")
+	req.Header.Set("X-Wails-Window-Name", "shared-1")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 

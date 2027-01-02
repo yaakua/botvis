@@ -124,6 +124,7 @@ import {
   syncBotvisBots,
   syncBotvisSidebarLayout,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -134,9 +135,11 @@ import {
   subscribeSilentScheduleTargets,
 } from "@t3tools/client-runtime/state/task-run-badges";
 import { resolveActiveConversationForBot } from "./botLiveStatus.logic.ts";
+import { DeveloperAppsSidebarDirectory } from "./DeveloperAppsSidebarDirectory.tsx";
 import { SessionCenterCompactButton, SessionCenterMenu } from "./SessionCenterMenu.tsx";
 import { handlePrimaryBotSwitched } from "./sessionCenterStore.ts";
 import { BreathingStatusDot, SidebarStatusPill } from "./StatusBadges.tsx";
+import { useDeveloperAppsDirectory } from "./useDeveloperAppsDirectory.ts";
 import { useLiveBotRoster } from "./useLiveBotRoster.ts";
 
 const DEFAULT_BOT_ID = "bot-default";
@@ -249,6 +252,7 @@ export function BotvisSidebarSection() {
 
 function BotvisBotsSidebarSection() {
   const api = useBotvisApi();
+  const activeEnvironmentId = useBotvisEnvironmentId();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const compact = useSidebarCompact();
@@ -261,6 +265,7 @@ function BotvisBotsSidebarSection() {
     workspaceMode,
   } = useBotvisStore();
   const { bots, conversations, threads } = useLiveBotRoster();
+  const devDirectory = useDeveloperAppsDirectory(bots);
   const sidebarBotLayout = useClientSettings((settings) => settings.sidebarBotLayout);
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const silentConversationIds = useSyncExternalStore(
@@ -702,7 +707,10 @@ function BotvisBotsSidebarSection() {
           botOrder: prev.botOrder.filter((id) => id !== target.id),
         };
       });
-      syncBotvisBots(bots.filter((entry) => entry.id !== target.id));
+      syncBotvisBots(
+        bots.filter((entry) => entry.id !== target.id),
+        activeEnvironmentId,
+      );
       bumpBotvisEventVersion();
       setConfirmDeleteBot(null);
     } catch (err) {
@@ -983,12 +991,24 @@ function BotvisBotsSidebarSection() {
         } else {
           grouped.set(assigned, [bot]);
         }
+      } else if (
+        devDirectory.tree.visible &&
+        (devDirectory.tree.linkedDevBotIds.has(bot.id) || devDirectory.tree.testBotIds.has(bot.id))
+      ) {
+        // Shown inside the auto-generated Developer Apps directory (Development / Testing)
       } else {
         ungrouped.push(bot);
       }
     }
     return { botsByGroupId: grouped, ungroupedBots: ungrouped };
-  }, [layout.botGroupById, layout.groups, listBots]);
+  }, [
+    devDirectory.tree.linkedDevBotIds,
+    devDirectory.tree.testBotIds,
+    devDirectory.tree.visible,
+    layout.botGroupById,
+    layout.groups,
+    listBots,
+  ]);
 
   const hasCustomBots = useMemo(() => bots.some((bot) => bot.id !== DEFAULT_BOT_ID), [bots]);
   const hasMacTrafficLights =
@@ -1128,6 +1148,20 @@ function BotvisBotsSidebarSection() {
               <div className="grid grid-cols-2 gap-1" data-botvis-compact-list="">
                 {listBots.map((bot) => renderCompactBotTile(bot, false))}
               </div>
+            ) : null}
+
+            {devDirectory.tree.visible ? (
+              <SidebarCompactTooltip label={t("Developer Apps", "开发者应用")}>
+                <button
+                  type="button"
+                  aria-label={t("Developer Apps", "开发者应用")}
+                  data-track="nav.botvis.developer_directory"
+                  onClick={expandCompactSidebar}
+                  className="mt-1.5 inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg border border-sidebar-border/75 bg-sidebar-row-hover/35 text-primary transition-[background-color,border-color,color,transform] duration-150 outline-none hover:border-primary/40 hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:scale-95"
+                >
+                  <Code2Icon className="size-3.5" />
+                </button>
+              </SidebarCompactTooltip>
             ) : null}
 
             <SidebarCompactTooltip label={t("New Bot", "新建 Bot")}>
@@ -1964,6 +1998,19 @@ function BotvisBotsSidebarSection() {
                 renderBotCard(bot, { isPinned: true, groupId: null, showPinBadge: true }),
               )}
             </div>
+          ) : null}
+
+          {/* Auto-generated Developer Apps 2-level directory (Development + Testing) for developers/admins */}
+          {devDirectory.tree.visible ? (
+            <DeveloperAppsSidebarDirectory
+              tree={devDirectory.tree}
+              allBots={bots}
+              activeBotId={selectedBotId}
+              isOnBotWorkspace={isOnBotWorkspace}
+              unreadCountByBotId={unreadCountByBotId}
+              onOpenBot={openBot}
+              onRefresh={devDirectory.refresh}
+            />
           ) : null}
 
           {/* Groups (up to 2 levels; empty by default) */}

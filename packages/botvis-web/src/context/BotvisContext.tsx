@@ -34,6 +34,7 @@ import {
   type BotvisSseStatus,
 } from "../api.ts";
 import type { SessionBackgroundTaskItem } from "../components/sessionBackgroundTasks.logic.ts";
+import { resetBotvisSchedulesSnapshot } from "../components/taskRunReadStateStore.ts";
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotvisAllSessionsPreset } from "../views/allSessionsRoute.ts";
 import { countPendingInboxDecisions } from "../views/botvisInbox.logic.ts";
@@ -619,6 +620,10 @@ function releaseEventStream(envKey: string) {
 }
 
 export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId | null) {
+  if (storeState.activeEnvironmentId === nextEnvironmentId) {
+    return;
+  }
+  resetBotvisSchedulesSnapshot(nextEnvironmentId);
   setStoreState((prev) => {
     if (prev.activeEnvironmentId === nextEnvironmentId) {
       return prev;
@@ -626,6 +631,9 @@ export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId
     return {
       ...prev,
       activeEnvironmentId: nextEnvironmentId,
+      accountSummary: null,
+      onboardingState: null,
+      welcomeOnboardingOpen: false,
       sseStatus: "connecting",
       lastEvent: null,
       bots: [],
@@ -1131,12 +1139,18 @@ function countUnreadFeedbackItems(items: ReadonlyArray<BotvisFeedbackItem>): num
   return count;
 }
 
-export function syncBotvisInboxSnapshot(input: {
-  readonly inboxTasks?: ReadonlyArray<InboxTask> | undefined;
-  readonly pendingApprovals?: ReadonlyArray<ApprovalRequest> | undefined;
-  readonly feedbackItems?: ReadonlyArray<BotvisFeedbackItem> | undefined;
-  readonly unreadFeedbackReplies?: number | undefined;
-}) {
+export function syncBotvisInboxSnapshot(
+  input: {
+    readonly inboxTasks?: ReadonlyArray<InboxTask> | undefined;
+    readonly pendingApprovals?: ReadonlyArray<ApprovalRequest> | undefined;
+    readonly feedbackItems?: ReadonlyArray<BotvisFeedbackItem> | undefined;
+    readonly unreadFeedbackReplies?: number | undefined;
+  },
+  environmentId?: EnvironmentId | null,
+) {
+  if (environmentId !== undefined && environmentId !== storeState.activeEnvironmentId) {
+    return;
+  }
   setStoreState((prev) => {
     const nextTasks = input.inboxTasks ? [...input.inboxTasks] : prev.inboxTasks;
     const nextApprovals = input.pendingApprovals
@@ -1312,16 +1326,27 @@ export function closeBotvisConnectorsModal() {
   );
 }
 
-export function syncBotvisAccountSummary(account: BotvisAccountState | null) {
-  setStoreState((prev) => ({ ...prev, accountSummary: account }));
-  publishBotvisAccountBalance(storeState.activeEnvironmentId, account);
+export function syncBotvisAccountSummary(
+  account: BotvisAccountState,
+  environmentId: EnvironmentId | null,
+) {
+  publishBotvisAccountBalance(environmentId, account);
+  if (environmentId === storeState.activeEnvironmentId) {
+    setStoreState((prev) => ({ ...prev, accountSummary: account }));
+  }
 }
 
 export function syncBotvisOnboardingState(onboarding: BotvisOnboardingState | null) {
   setStoreState((prev) => ({ ...prev, onboardingState: onboarding }));
 }
 
-export function syncBotvisBots(bots: ReadonlyArray<BotRosterItem>) {
+export function syncBotvisBots(
+  bots: ReadonlyArray<BotRosterItem>,
+  environmentId?: EnvironmentId | null,
+) {
+  if (environmentId !== undefined && environmentId !== storeState.activeEnvironmentId) {
+    return;
+  }
   const sorted = sortBotsByCreatedAt(bots);
   setStoreState((prev) => {
     const keepCurrent =
@@ -1368,14 +1393,26 @@ export function syncBotvisBots(bots: ReadonlyArray<BotRosterItem>) {
   });
 }
 
-export function syncBotvisConversations(conversations: ReadonlyArray<Conversation>) {
+export function syncBotvisConversations(
+  conversations: ReadonlyArray<Conversation>,
+  environmentId?: EnvironmentId | null,
+) {
+  if (environmentId !== undefined && environmentId !== storeState.activeEnvironmentId) {
+    return;
+  }
   setStoreState((prev) => ({
     ...prev,
     conversations: [...conversations],
   }));
 }
 
-export function upsertBotvisConversation(conversation: Conversation) {
+export function upsertBotvisConversation(
+  conversation: Conversation,
+  environmentId?: EnvironmentId | null,
+) {
+  if (environmentId !== undefined && environmentId !== storeState.activeEnvironmentId) {
+    return;
+  }
   setStoreState((prev) => {
     const index = prev.conversations.findIndex((entry) => entry.id === conversation.id);
     if (index === -1) {
@@ -1398,7 +1435,13 @@ export function bumpBotvisEventVersion(environmentId?: EnvironmentId | null) {
   emitRefresh(environmentId ? String(environmentId) : null, MANUAL_REFRESH_BATCH);
 }
 
-export function updateBotvisBadges(partial: Partial<BotvisBadgeCounts>) {
+export function updateBotvisBadges(
+  partial: Partial<BotvisBadgeCounts>,
+  environmentId?: EnvironmentId | null,
+) {
+  if (environmentId !== undefined && environmentId !== storeState.activeEnvironmentId) {
+    return;
+  }
   setStoreState((prev) => ({
     ...prev,
     badges: {
@@ -1437,7 +1480,7 @@ export function useBotvisBaseUrl(environmentId?: EnvironmentId | null): string {
   return httpBaseUrl ?? "";
 }
 
-function resolveDesktopBootstrapMediaToken(baseUrl: string): string | null {
+export function resolveDesktopBootstrapMediaToken(baseUrl: string): string | null {
   if (typeof window === "undefined") return null;
   const bootstraps = window.desktopBridge?.getLocalEnvironmentBootstraps?.();
   if (!Array.isArray(bootstraps) || bootstraps.length === 0) return null;
@@ -1672,48 +1715,54 @@ function startBadgeSync(api: BotvisApiClient, environmentId: EnvironmentId | nul
       const botRunning = bots ? bots.reduce((sum, bot) => sum + Math.max(0, bot.running), 0) : 0;
       const hasRunningSource = inbox !== null || bots !== null;
       if (bots !== null) {
-        syncBotvisBots(bots);
+        syncBotvisBots(bots, environmentId);
       }
       if (conversations !== null) {
-        syncBotvisConversations(conversations.conversations);
+        syncBotvisConversations(conversations.conversations, environmentId);
       }
       const nextUnreadFeedbackReplies =
         feedbackResult !== null
           ? countUnreadFeedbackItems(feedbackResult.items)
           : getStoreSnapshot().badges.unreadFeedbackReplies;
       if (inbox !== null || approvals !== null || feedbackResult !== null) {
-        syncBotvisInboxSnapshot({
-          ...(inbox !== null ? { inboxTasks: inbox } : {}),
-          ...(approvals !== null ? { pendingApprovals: approvals } : {}),
-          ...(feedbackResult !== null
-            ? {
-                feedbackItems: feedbackResult.items,
-                unreadFeedbackReplies: nextUnreadFeedbackReplies,
-              }
-            : {}),
-        });
+        syncBotvisInboxSnapshot(
+          {
+            ...(inbox !== null ? { inboxTasks: inbox } : {}),
+            ...(approvals !== null ? { pendingApprovals: approvals } : {}),
+            ...(feedbackResult !== null
+              ? {
+                  feedbackItems: feedbackResult.items,
+                  unreadFeedbackReplies: nextUnreadFeedbackReplies,
+                }
+              : {}),
+          },
+          environmentId,
+        );
       }
       const nextTasksForBadges = inbox ?? getStoreSnapshot().inboxTasks;
       const nextApprovalsForBadges = approvals ?? getStoreSnapshot().pendingApprovalsList;
-      updateBotvisBadges({
-        ...(inbox
-          ? {
-              unreadTasks: inbox.filter((task) => !task.isRead).length,
-              needsActionTasks: inbox.filter((task) => task.needsAction).length,
-            }
-          : {}),
-        ...(approvals
-          ? {
-              pendingApprovals: approvals.filter((item) => item.status === "pending").length,
-            }
-          : {}),
-        unreadFeedbackReplies: nextUnreadFeedbackReplies,
-        pendingInboxDecisions:
-          countPendingInboxDecisions(nextTasksForBadges, nextApprovalsForBadges) +
-          nextUnreadFeedbackReplies,
-        ...(rootGroups ? { pendingCandidates } : {}),
-        ...(hasRunningSource ? { runningTasks: Math.max(inboxRunning, botRunning) } : {}),
-      });
+      updateBotvisBadges(
+        {
+          ...(inbox
+            ? {
+                unreadTasks: inbox.filter((task) => !task.isRead).length,
+                needsActionTasks: inbox.filter((task) => task.needsAction).length,
+              }
+            : {}),
+          ...(approvals
+            ? {
+                pendingApprovals: approvals.filter((item) => item.status === "pending").length,
+              }
+            : {}),
+          unreadFeedbackReplies: nextUnreadFeedbackReplies,
+          pendingInboxDecisions:
+            countPendingInboxDecisions(nextTasksForBadges, nextApprovalsForBadges) +
+            nextUnreadFeedbackReplies,
+          ...(rootGroups ? { pendingCandidates } : {}),
+          ...(hasRunningSource ? { runningTasks: Math.max(inboxRunning, botRunning) } : {}),
+        },
+        environmentId,
+      );
     } catch {
       // Control plane may still be booting.
     }

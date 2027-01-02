@@ -101,8 +101,8 @@ type NativeShellHooks struct {
 	PickThemeFiles                func(ctx context.Context) ([]string, error)
 	SaveFile                      func(ctx context.Context, defaultFilename string, defaultDirectory string) (string, error)
 	RevealWindow                  func()
-	ToggleWindowMaximise          func()
-	SetTheme                      func(theme string)
+	ToggleWindowMaximise          func(windowName string)
+	SetTheme                      func(windowName, theme string)
 	GetNotificationPermission     func() string
 	RequestNotificationPermission func() string
 	ShowNotification              func(input NativeNotificationInput) (bool, error)
@@ -114,8 +114,7 @@ type NativeShellHooks struct {
 	PasteAsText                   func()
 	OpenExternal                  func(url string) error
 	ShowContextMenu               func(ctx context.Context, items []ContextMenuItem, position *ContextMenuPosition, source string) (string, bool, error)
-	GetWindowFullscreen           func() bool
-	GetWindowZoom                 func() float64
+	GetWindowState                func(windowName string) (fullscreen bool, zoom float64)
 	RequestQuitForUpdate          func()
 	OnLocalEnvChanged             func(enabled bool)
 	OnClientSettingsSaved         func(raw json.RawMessage)
@@ -195,6 +194,15 @@ type ApplicationMenuLabels struct {
 	ShowAll              string `json:"showAll,omitempty"`
 	Quit                 string `json:"quit,omitempty"`
 	File                 string `json:"file,omitempty"`
+	NewWindow            string `json:"newWindow,omitempty"`
+	WindowChoice         string `json:"windowChoice,omitempty"`
+	ShareWindow          string `json:"shareWindow,omitempty"`
+	FreshWindow          string `json:"freshWindow,omitempty"`
+	ProviderChoice       string `json:"providerChoice,omitempty"`
+	ReuseProviders       string `json:"reuseProviders,omitempty"`
+	SetupProviders       string `json:"setupProviders,omitempty"`
+	WindowCancel         string `json:"windowCancel,omitempty"`
+	WindowError          string `json:"windowError,omitempty"`
 	CloseWindow          string `json:"closeWindow,omitempty"`
 	QuitShort            string `json:"quitShort,omitempty"`
 	Edit                 string `json:"edit,omitempty"`
@@ -980,7 +988,7 @@ func (h *AssetHandler) serveBridgeJS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	initPayload := h.buildInitPayload()
+	initPayload := h.buildInitPayload(r.Header.Get("X-Wails-Window-Name"))
 	encoded, err := json.Marshal(initPayload)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "encode bridge init payload")
@@ -1002,7 +1010,7 @@ func (h *AssetHandler) serveBridgeJS(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-func (h *AssetHandler) buildInitPayload() desktopBridgeInitPayload {
+func (h *AssetHandler) buildInitPayload(windowName string) desktopBridgeInitPayload {
 	h.mu.RLock()
 	hooks := h.nativeUI
 	gwHTTP := h.gatewayHTTPURL
@@ -1018,14 +1026,11 @@ func (h *AssetHandler) buildInitPayload() desktopBridgeInitPayload {
 
 	locale := detectSystemLocale()
 	preferredLanguages := detectPreferredSystemLanguages()
-	fullscreen := false
-	if hooks.GetWindowFullscreen != nil {
-		fullscreen = hooks.GetWindowFullscreen()
-	}
-	zoomFactor := 1.0
-	if hooks.GetWindowZoom != nil {
-		if z := hooks.GetWindowZoom(); z > 0 {
-			zoomFactor = z
+	fullscreen, zoomFactor := false, 1.0
+	if hooks.GetWindowState != nil {
+		fullscreen, zoomFactor = hooks.GetWindowState(windowName)
+		if zoomFactor <= 0 {
+			zoomFactor = 1
 		}
 	}
 
@@ -1343,7 +1348,7 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 
 	case "toggleWindowMaximise":
 		if hooks.ToggleWindowMaximise != nil {
-			hooks.ToggleWindowMaximise()
+			hooks.ToggleWindowMaximise(r.Header.Get("X-Wails-Window-Name"))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
@@ -1365,7 +1370,7 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		settings.Theme = req.Theme
 		_ = h.saveDesktopSettings(settings)
 		if hooks.SetTheme != nil {
-			hooks.SetTheme(req.Theme)
+			hooks.SetTheme(r.Header.Get("X-Wails-Window-Name"), req.Theme)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 

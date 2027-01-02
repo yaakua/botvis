@@ -258,3 +258,45 @@ export interface MobileDeveloperIssuePatchInput {
   readonly resolvedVersionId?: string | undefined;
   readonly resolutionCode?: string | undefined;
 }
+
+export interface MobileDeveloperAccountState {
+  readonly connected: boolean;
+  readonly role?: string | null | undefined;
+  readonly user?:
+    | {
+        readonly role?: string | null | undefined;
+        readonly isAdmin?: boolean | null | undefined;
+      }
+    | null
+    | undefined;
+}
+
+export interface MobileDeveloperWorkspaceStatus {
+  readonly slug: string;
+  readonly listingId: string | null;
+  readonly workspaceDir: string;
+  readonly linkedBotIds: ReadonlyArray<string>;
+  readonly linkedBotNames: ReadonlyArray<string>;
+  readonly linked: boolean;
+  readonly latestVersion: string | null;
+  readonly pendingArtifactVersion: string | null;
+  readonly git: {
+    readonly dirtyFileCount: number;
+    readonly branch: string | null;
+  };
+}
+
+export interface MobileSandboxEnvironmentInstance {
+  readonly id: string;
+  readonly profileId: string;
+  readonly label: string;
+  readonly mode: "persistent" | "fresh";
+  readonly status: "stopped" | "starting" | "running" | "error";
+  readonly inheritHostMcp: boolean;
+  readonly port: number | null;
+  readonly assetHubPort: number | null;
+  readonly sideloadedSlugs: ReadonlyArray<string>;
+  readonly createdAt: string;
+  readonly lastStartedAt: string | null;
+  readonly error?: string | undefined;
+}

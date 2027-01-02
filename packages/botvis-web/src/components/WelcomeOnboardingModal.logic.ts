@@ -103,9 +103,8 @@ export function resolveZeroSdkLoginMethods(
 export function resolveOnboardingStep(input: {
   readonly accountConnected: boolean;
   readonly authorizing: boolean;
-  readonly showSuccessStep: boolean;
 }): OnboardingModalStep {
-  if (input.accountConnected || input.showSuccessStep) {
+  if (input.accountConnected) {
     return "success_setup";
   }
   if (input.authorizing) {

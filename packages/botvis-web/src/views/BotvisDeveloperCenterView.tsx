@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import type {
   AppAnalyticsRange,
   AppErrorSource,
@@ -111,13 +111,37 @@ function MetricCard({
 export default function BotvisDeveloperCenterView() {
   const api = useBotvisApi();
   const navigate = useNavigate();
+  const requestedListingId = useLocation({
+    select: (location) => {
+      const fromState = (location.state as { developerListingId?: string } | undefined)
+        ?.developerListingId;
+      if (typeof fromState === "string" && fromState.trim()) return fromState.trim();
+      const searchStr = typeof location.searchStr === "string" ? location.searchStr : "";
+      if (searchStr) {
+        const params = new URLSearchParams(searchStr);
+        const fromQuery = params.get("listingId")?.trim();
+        if (fromQuery) return fromQuery;
+      }
+      return null;
+    },
+  });
   const locale = useBotvisLocale();
   const t = useBotvisText();
   const lang: "zh" | "en" = locale === "zh" ? "zh" : "en";
   const emptyText = t("No data", "暂无数据");
 
   const [range, setRange] = useState<AppAnalyticsRange>("30d");
-  const [selectedListingId, setSelectedListingId] = useState<string>("all");
+  const [manualSelection, setManualSelection] = useState<{
+    readonly baseRequestedId: string | null;
+    readonly listingId: string;
+  } | null>(null);
+  const selectedListingId =
+    manualSelection && manualSelection.baseRequestedId === requestedListingId
+      ? manualSelection.listingId
+      : (requestedListingId ?? "all");
+  const setSelectedListingId = (nextId: string) => {
+    setManualSelection({ baseRequestedId: requestedListingId, listingId: nextId });
+  };
   const [activeTab, setActiveTab] = useState<DeveloperCenterTab>("overview");
   const [overview, setOverview] = useState<DeveloperOverviewResponse | null>(null);
   const [analytics, setAnalytics] = useState<DeveloperAppAnalyticsResponse | null>(null);
@@ -756,6 +780,113 @@ export default function BotvisDeveloperCenterView() {
             <AlertCircleIcon className="size-4 shrink-0" />
             <span>{error}</span>
           </div>
+        ) : null}
+
+        {/* Always-accessible Local Verification Sandbox bar when not inside a specific app's full workbench */}
+        {!analytics ? (
+          <section
+            data-testid="developer-global-sandbox-section"
+            className="space-y-3 rounded-xl border border-border bg-card p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <FlaskConicalIcon className="size-4 text-primary" />
+                  <h2 className="text-sm font-semibold text-foreground">
+                    {t(
+                      "Local Verification Sandboxes (Dev & Live Test)",
+                      "本机验证测试环境（开发版 & 线上版验证）",
+                    )}
+                  </h2>
+                  <Badge variant="secondary" size="sm">
+                    {sandboxes.length}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {t(
+                    "Launch an isolated Persistent or Fresh sandbox to verify local DEV builds alongside live Store versions.",
+                    "启动独立的复用或全新空白沙盒环境，同时验证本机开发版（DEV）与商店线上正式版。点击下方具体应用可管理源码与一键热更新。",
+                  )}
+                </p>
+              </div>
+              <Button
+                size="xs"
+                variant="default"
+                disabled={workbenchBusy !== null}
+                onClick={openLaunchDialog}
+              >
+                <FlaskConicalIcon className="size-3.5" />
+                <span>{t("Launch Sandbox", "启动本机验证环境")}</span>
+              </Button>
+            </div>
+
+            {workbenchError ? (
+              <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <AlertCircleIcon className="size-3.5 shrink-0" />
+                <span>{workbenchError}</span>
+              </div>
+            ) : null}
+            {workbenchNotice ? (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+                {workbenchNotice}
+              </div>
+            ) : null}
+
+            {sandboxes.length > 0 ? (
+              <div className="space-y-2">
+                {sandboxes.map((sbx) => {
+                  const isSbxRunning = sbx.status === "running";
+                  const isSbxStarting = sbx.status === "starting";
+                  return (
+                    <div
+                      key={sbx.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium text-foreground">{sbx.label}</span>
+                          <Badge variant="outline" size="sm">
+                            {sandboxModeLabel(sbx.mode, lang)}
+                          </Badge>
+                          <Badge variant={isSbxRunning ? "default" : "secondary"} size="sm">
+                            {sandboxStatusLabel(sbx.status, lang)}
+                          </Badge>
+                          {sbx.sideloadedSlugs.length > 0 ? (
+                            <span className="text-[11px] text-muted-foreground">
+                              · DEV: {sbx.sideloadedSlugs.join(", ")}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isSbxRunning ? (
+                          <Button
+                            size="xs"
+                            disabled={workbenchBusy !== null}
+                            onClick={() => void handleOpenSandbox(sbx.id)}
+                          >
+                            <ExternalLinkIcon className="size-3" />
+                            <span>{t("Open Sandbox", "打开验证环境")}</span>
+                          </Button>
+                        ) : null}
+                        {isSbxRunning || isSbxStarting ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={workbenchBusy !== null}
+                            onClick={() => void handleSandboxAction(sbx.id, "stop")}
+                          >
+                            <SquareIcon className="size-3" />
+                            <span>{t("Stop", "停止")}</span>
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </section>
         ) : null}
 
         {loading && !overview ? (

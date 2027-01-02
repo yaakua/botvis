@@ -27,6 +27,13 @@ export function resolveSessionIdentity<Bot, Project>(
   };
 }
 
+export function filterSessionCenterEntitiesForEnvironment<
+  T extends { readonly environmentId?: string | null | undefined },
+>(entries: ReadonlyArray<T>, activeEnvironmentId: string | null | undefined): ReadonlyArray<T> {
+  if (!activeEnvironmentId) return entries;
+  return entries.filter((entry) => entry.environmentId === activeEnvironmentId);
+}
+
 export type SessionCenterSourceFilter = "all" | "chat" | "task" | "schedule";
 export type SessionCenterStatusKind = "attention" | "running" | "waiting" | "unread" | "idle";
 export type SessionCenterOwnerKind = "bot" | "project" | "task" | "schedule";

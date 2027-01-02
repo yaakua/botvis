@@ -125,7 +125,7 @@ describe("syncBotvisAccountBalance", () => {
       return new Response("not found", { status: 404 });
     });
 
-    const first = await syncBotvisAccountBalance(envId, baseUrl);
+    const first = await syncBotvisAccountBalance(envId, `${baseUrl}/`);
     expect(first?.wallet?.balanceCredits).toBe(1840);
     expect(calls).toEqual([
       `GET ${baseUrl}${BOTVIS_ACCOUNT_STATE_PATH}`,
@@ -171,6 +171,24 @@ describe("syncBotvisAccountBalance", () => {
     // Cooldown was updated by publishBotvisAccountBalance, so an immediate forced refresh uses the new state if server fails.
     const afterPublish = await syncBotvisAccountBalance(envId, baseUrl, { force: true });
     expect(afterPublish?.wallet?.balanceCredits).toBe(1420);
+  });
+
+  it("keeps sign-in and sign-out changes when earlier requests finish late", async () => {
+    const signedOut = makeAccount({ connected: false, user: null, wallet: null });
+    const signedIn = makeAccount({ wallet: { balanceCredits: -4 } });
+    const state = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(state.promise);
+    const loading = syncBotvisAccountBalance(envId, baseUrl);
+    publishBotvisAccountBalance(envId, signedIn);
+    state.resolve(jsonResponse({ account: signedOut }));
+    expect(await loading).toEqual(signedIn);
+
+    const wallet = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(wallet.promise);
+    const refreshing = syncBotvisAccountBalance(envId, baseUrl, { force: true });
+    publishBotvisAccountBalance(envId, signedOut);
+    wallet.resolve(jsonResponse({ account: signedIn }));
+    expect(await refreshing).toEqual(signedOut);
   });
 
   it("marks snapshot loaded when initial account state fetch fails so UI can show unavailable state", async () => {

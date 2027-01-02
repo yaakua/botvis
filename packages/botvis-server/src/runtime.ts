@@ -84,9 +84,13 @@ import {
 } from "@botvis/execution";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import { HttpServer } from "effect/http";
 import * as Layer from "effect/Layer";
 import { ServerConfig } from "../../../apps/server/src/config.ts";
-import { registerExternalBotSyncListener } from "../../../apps/server/src/extensionApi.ts";
+import {
+  forkParked,
+  registerExternalBotSyncListener,
+} from "../../../apps/server/src/extensionApi.ts";
 import { hasBotResponsibilityPatchChanged } from "./botChatProfile.ts";
 import { listInstalledBotPacks } from "./botPackEngine.ts";
 import { isStoreProtectedBot, sanitizeBotForClient } from "./botPackProtection.ts";
@@ -192,6 +196,7 @@ export interface BotvisControlPlaneOptions {
   readonly codexAudioGenDeps?: CodexAudioGenServiceDeps | undefined;
   readonly managedSystemsPortPoolMin?: number | undefined;
   readonly managedSystemsPortPoolMax?: number | undefined;
+  readonly serverPort?: number | undefined;
 }
 
 export class BotvisControlPlane {
@@ -455,6 +460,7 @@ export class BotvisControlPlane {
       stateDir: this.dataDirLayout.managedSystemsStateDir,
       portPoolMin: options.managedSystemsPortPoolMin,
       portPoolMax: options.managedSystemsPortPoolMax,
+      serverPort: options.serverPort,
       now: options.now,
       getDataHubEnv: () => {
         try {
@@ -2822,19 +2828,50 @@ export const BotvisControlPlaneLive = Layer.effect(
   Effect.acquireRelease(
     Effect.gen(function* () {
       const serverConfig = yield* Effect.serviceOption(ServerConfig);
+      const httpServer = yield* Effect.serviceOption(HttpServer.HttpServer);
       const dataDir = resolveBotvisControlPlaneDataDir(
         serverConfig._tag === "Some" ? serverConfig.value : undefined,
       );
-      const cp = new BotvisControlPlane(dataDir ? { dataDir } : {});
+      const resolveListeningPort = (): number | undefined => {
+        if (
+          httpServer._tag === "Some" &&
+          typeof httpServer.value.address !== "string" &&
+          "port" in httpServer.value.address &&
+          Number.isInteger(httpServer.value.address.port) &&
+          httpServer.value.address.port > 0
+        ) {
+          return httpServer.value.address.port;
+        }
+        if (
+          serverConfig._tag === "Some" &&
+          Number.isInteger(serverConfig.value.port) &&
+          serverConfig.value.port > 0
+        ) {
+          return serverConfig.value.port;
+        }
+        return undefined;
+      };
+      const initialPort = resolveListeningPort();
+      const cp = new BotvisControlPlane({
+        ...(dataDir ? { dataDir } : {}),
+        ...(initialPort !== undefined ? { serverPort: initialPort } : {}),
+      });
       yield* registerExternalBotSyncListener((externalBots) => {
         syncExternalBotsToBotvis(cp, externalBots);
       });
       yield* Effect.forkDetach(reconcileStaleBotvisChatMessages(cp).pipe(Effect.ignore));
       yield* Effect.forkDetach(watchBotvisRestartContinuations(cp).pipe(Effect.ignore));
-      yield* Effect.forkDetach(
+      yield* forkParked(
         Effect.tryPromise({
-          try: () =>
-            cp.managedSystems.reattachSurvivingProcesses({ startAutoStart: !IS_VITEST_RUNTIME }),
+          try: () => {
+            const livePort = resolveListeningPort();
+            if (livePort !== undefined) {
+              cp.managedSystems.setServerPort(livePort);
+            }
+            return cp.managedSystems.reattachSurvivingProcesses({
+              startAutoStart: !IS_VITEST_RUNTIME,
+            });
+          },
           catch: () => undefined,
         }).pipe(Effect.ignore),
       );

@@ -20,6 +20,9 @@ it("shares the tray and sidebar refresh and ignores a late result from the previ
   await refreshBotvisSchedules(api, EnvironmentId.make("remote"));
   const current = getBotvisSchedulesSnapshot();
   expect(current.loaded).toBe(true);
+  expect(current.environmentId).toBe(EnvironmentId.make("remote"));
+  expect(getBotvisSchedulesSnapshot(env).loaded).toBe(false);
+  expect(getBotvisSchedulesSnapshot(env).schedules).toEqual([]);
   first.resolve([]);
   await Promise.all([tray, sidebar]);
   expect(getBotvisSchedulesSnapshot()).toBe(current);

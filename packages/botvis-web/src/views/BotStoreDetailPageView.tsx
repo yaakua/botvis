@@ -764,7 +764,11 @@ export function BotStoreDetailPageView({
                 variant="outline"
                 className="shrink-0 border-amber-500/40 bg-background/80"
                 onClick={() => {
-                  void navigate({ to: "/$", params: { _splat: "developer-center" } });
+                  void navigate({
+                    to: "/$",
+                    params: { _splat: "developer-center" },
+                    state: { developerListingId: detailListing.id },
+                  });
                 }}
               >
                 <span>{t("Open Developer Center", "前往开发者中心")}</span>

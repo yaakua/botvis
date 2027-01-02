@@ -88,6 +88,10 @@ import { applyCreatedBotGroupSelection } from "./createBot.logic";
 import { DemoConversationModal } from "./DemoConversationModal";
 import { DemoFirstUseHero } from "./DemoFirstUseHero";
 import { DemoModeBanner } from "./DemoModeBanner";
+import {
+  MobileDeveloperAppsDirectorySection,
+  useMobileDeveloperAppsDirectory,
+} from "./DeveloperAppsDirectorySection";
 import { HostConnectionState } from "./HostConnectionState";
 import { useAfterModalDismiss } from "./useAfterModalDismiss";
 import {
@@ -1747,10 +1751,35 @@ export function BotsTabScreen(
     });
   }, [botEntries, searchQuery]);
 
-  const partitioned = useMemo(
-    () => partitionBotsForSidebar(filteredEntries, sidebarPreferences, showGroups),
-    [filteredEntries, sidebarPreferences, showGroups],
-  );
+  const devDirectory = useMobileDeveloperAppsDirectory({
+    environmentId: primaryEnv.environmentId,
+    isConnected: primaryEnv.isConnected,
+    isActive,
+    bots: liveBotState.mergedBots,
+  });
+
+  const partitioned = useMemo(() => {
+    const raw = partitionBotsForSidebar(filteredEntries, sidebarPreferences, showGroups);
+    if (!devDirectory.tree.visible || searchQuery.trim().length > 0) {
+      return raw;
+    }
+    return {
+      ...raw,
+      ungroupedEntries: raw.ungroupedEntries.filter(
+        (entry) =>
+          !devDirectory.tree.linkedDevBotIds.has(entry.bot.id) &&
+          !devDirectory.tree.testBotIds.has(entry.bot.id),
+      ),
+    };
+  }, [
+    devDirectory.tree.linkedDevBotIds,
+    devDirectory.tree.testBotIds,
+    devDirectory.tree.visible,
+    filteredEntries,
+    searchQuery,
+    sidebarPreferences,
+    showGroups,
+  ]);
 
   const pinnedIdSet = useMemo(
     () => new Set(normalizePinnedBotIds(sidebarPreferences.pinnedBotIds)),
@@ -2510,6 +2539,18 @@ export function BotsTabScreen(
 
                     return (
                       <>
+                        {!isFiltered && devDirectory.tree.visible ? (
+                          <MobileDeveloperAppsDirectorySection
+                            environmentId={primaryEnv.environmentId}
+                            tree={devDirectory.tree}
+                            onOpenBot={(bot) => void handleOpenLatest(bot)}
+                            onRefresh={devDirectory.refresh}
+                            onRefreshBots={async () => {
+                              await silentRefresh({ maxAgeMs: 0 });
+                            }}
+                          />
+                        ) : null}
+
                         {renderedGroups.length > 0 ? (
                           <View className="mx-3.5 mb-2 overflow-hidden rounded-[18px] border border-border-subtle">
                             {renderedGroups}

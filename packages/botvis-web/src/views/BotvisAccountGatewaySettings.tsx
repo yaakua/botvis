@@ -17,6 +17,7 @@ import type {
   BotvisModelPricingTable,
 } from "@botvis/contracts";
 
+import { getBotvisAccountBalanceSnapshot } from "~/state/botvisAccountBalance";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -27,6 +28,7 @@ import {
   openBotvisWelcomeOnboarding,
   syncBotvisAccountSummary,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
 import { CreditPricingGuideCard } from "../components/CreditPricingGuideCard.tsx";
@@ -48,7 +50,8 @@ function resolveInitialAccountTab(): AccountCenterTab {
 }
 
 export function BotvisAccountGatewaySettingsPage() {
-  const api = useBotvisApi();
+  const environmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(environmentId);
   const t = useBotvisText();
 
   const [activeTab, setActiveTab] = useState<AccountCenterTab>(resolveInitialAccountTab);
@@ -72,8 +75,17 @@ export function BotvisAccountGatewaySettingsPage() {
       const refreshCatalog = options?.refreshCatalog === true;
       setLoading(true);
       try {
-        const [acct, catRes, pricingRes] = await Promise.all([
-          api.getAccountState(),
+        const previous = getBotvisAccountBalanceSnapshot(environmentId).account;
+        const [, catRes, pricingRes] = await Promise.all([
+          api.getAccountState().then((acct) => {
+            const latest = getBotvisAccountBalanceSnapshot(environmentId).account;
+            if (latest === previous) {
+              syncBotvisAccountSummary(acct, environmentId);
+            } else if (latest?.connected !== acct.connected || latest.user?.id !== acct.user?.id) {
+              return;
+            }
+            setAccount(acct);
+          }),
           api.getCapabilitiesCatalog({ refresh: refreshCatalog }),
           api.getModelPricingTable?.({ refresh: refreshCatalog }).catch(() => null) ??
             Promise.resolve(null),
@@ -81,8 +93,6 @@ export function BotvisAccountGatewaySettingsPage() {
         if (pricingRes) {
           setModelPricing(pricingRes);
         }
-        setAccount(acct);
-        syncBotvisAccountSummary(acct);
         setCatalog(catRes.catalog);
       } catch (err) {
         setNotice({
@@ -93,7 +103,7 @@ export function BotvisAccountGatewaySettingsPage() {
         setLoading(false);
       }
     },
-    [api],
+    [api, environmentId],
   );
 
   const loadCached = useCallback(() => loadAll(), [loadAll]);
@@ -129,13 +139,13 @@ export function BotvisAccountGatewaySettingsPage() {
         .then((fresh) => {
           if (fresh.connected) {
             setAccount(fresh);
-            syncBotvisAccountSummary(fresh);
+            syncBotvisAccountSummary(fresh, environmentId);
             setPendingOAuthState(null);
             setNotice({
               kind: "ok",
               text: t(
-                "Signed in successfully! Your 500 trial credits are synced and the official engine is ready.",
-                "登录成功！已同步您的 500 体验积分，官方智能引擎已为您自动就绪。",
+                "Signed in. Setting up the official engine.",
+                "登录成功，正在配置官方智能引擎。",
               ),
             });
             void api.setupOfficialCodex({ autoInstall: true }).catch(() => {});
@@ -144,7 +154,7 @@ export function BotvisAccountGatewaySettingsPage() {
         .catch(() => {});
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [api, pendingOAuthState, t]);
+  }, [api, environmentId, pendingOAuthState, t]);
 
   const handleStartOAuth = async () => {
     setBusyAction("oauth");
@@ -177,15 +187,12 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.completeDesktopOAuth({ callbackUrl: manualCallbackUrl.trim() });
       setAccount(next);
-      syncBotvisAccountSummary(next);
+      syncBotvisAccountSummary(next, environmentId);
       setPendingOAuthState(null);
       setManualCallbackUrl("");
       setNotice({
         kind: "ok",
-        text: t(
-          "Signed in successfully! Your 500 trial credits are synced and the official engine is ready.",
-          "登录成功！您的账号凭证已加密保存，500 体验积分已同步并正在开启官方智能引擎。",
-        ),
+        text: t("Signed in. Setting up the official engine.", "登录成功，正在配置官方智能引擎。"),
       });
       void api.setupOfficialCodex({ autoInstall: true }).catch(() => {});
     } catch (err) {
@@ -205,6 +212,7 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.connectAccountApiKey(personalApiKey.trim());
       setAccount(next);
+      syncBotvisAccountSummary(next, environmentId);
       setPersonalApiKey("");
       setShowApiKeyBox(false);
       setNotice({
@@ -227,7 +235,7 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.refreshAccountWallet();
       setAccount(next);
-      syncBotvisAccountSummary(next);
+      syncBotvisAccountSummary(next, environmentId);
       setNotice({
         kind: "ok",
         text: t("Wallet balance synced.", "积分余额已同步。"),
@@ -248,7 +256,7 @@ export function BotvisAccountGatewaySettingsPage() {
     try {
       const next = await api.logoutAccount();
       setAccount(next);
-      syncBotvisAccountSummary(next);
+      syncBotvisAccountSummary(next, environmentId);
       bumpBotvisEventVersion();
       setNotice({
         kind: "ok",
@@ -263,6 +271,23 @@ export function BotvisAccountGatewaySettingsPage() {
       setBusyAction(null);
     }
   };
+
+  if (!account) {
+    return (
+      <div className="flex items-center gap-3 p-6 text-sm">
+        <span role="status">
+          {loading
+            ? t("Syncing your account...", "正在同步账号…")
+            : (notice?.text ?? t("Account unavailable", "暂时无法获取账号信息"))}
+        </span>
+        {!loading ? (
+          <Button size="sm" variant="outline" onClick={() => void loadAll()}>
+            {t("Retry", "重试")}
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-6">
@@ -648,7 +673,7 @@ export function BotvisAccountGatewaySettingsPage() {
             refreshTrigger={billingRefreshTrigger}
             onAccountUpdated={(next) => {
               setAccount(next);
-              syncBotvisAccountSummary(next);
+              syncBotvisAccountSummary(next, environmentId);
             }}
           />
         </section>

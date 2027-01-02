@@ -5,13 +5,15 @@ import {
   closeBotvisCreditTopupModal,
   syncBotvisAccountSummary,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { CreditTopupPanel } from "./CreditTopupPanel.tsx";
 
 export function CreditTopupModal() {
-  const api = useBotvisApi();
+  const environmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(environmentId);
   const t = useBotvisText();
   const {
     creditTopupModalOpen,
@@ -31,7 +33,7 @@ export function CreditTopupModal() {
       .getAccountState()
       .then((acct) => {
         if (!cancelled) {
-          syncBotvisAccountSummary(acct);
+          syncBotvisAccountSummary(acct, environmentId);
         }
       })
       .catch(() => {
@@ -40,7 +42,7 @@ export function CreditTopupModal() {
     return () => {
       cancelled = true;
     };
-  }, [api, creditTopupModalOpen]);
+  }, [api, creditTopupModalOpen, environmentId]);
 
   const handleRetryAfterTopup = creditTopupModalOptions?.onRetryAfterTopup
     ? () => {
@@ -77,7 +79,7 @@ export function CreditTopupModal() {
 
         <CreditTopupPanel
           account={accountSummary}
-          onAccountUpdated={(next) => syncBotvisAccountSummary(next)}
+          onAccountUpdated={(next) => syncBotvisAccountSummary(next, environmentId)}
           onRetryAfterTopup={handleRetryAfterTopup}
           refreshTrigger={creditTopupModalOpenCount}
           compact

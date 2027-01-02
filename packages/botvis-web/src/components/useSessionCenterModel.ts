@@ -22,6 +22,7 @@ import {
   buildSessionCenterMarkReadPlan,
   buildSessionCenterOpenItemReadPlan,
   computeSessionCenterCounts,
+  filterSessionCenterEntitiesForEnvironment,
   isSessionCenterBotConversationUnread,
   resolveSessionIdentity,
   type SessionCenterItem,
@@ -43,7 +44,7 @@ import { requestLocateThreadMessage } from "~/components/chat/threadMessageLocat
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useClaimedSidebarThreadKeys } from "~/product/sidebarThreadClaims";
 import { useConnectedEnvironmentIds, useEnvironments } from "~/state/environments";
-import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
+import { useProjects, useServerConfigs } from "~/state/entities";
 import { closeQuickPreview, type QuickPreviewTarget } from "~/state/quickPreviewStore";
 import { webReadLaterStore } from "~/state/readLaterStore";
 import { useEnvironmentQuery } from "~/state/query";
@@ -203,13 +204,16 @@ export function useSessionCenterModel() {
   } = useBotvisStore();
   const { bots, threads: activeEnvThreads, livePreviewByThreadKey } = useLiveBotRoster();
   const sharedSnapshot = useBotvisSharedSnapshot(activeEnvironmentId);
-  const rawProjects = useProjects();
-  const allThreads = useThreadShells(true);
+  const allProjects = useProjects();
+  const rawProjects = useMemo(
+    () => filterSessionCenterEntitiesForEnvironment(allProjects, activeEnvironmentId),
+    [activeEnvironmentId, allProjects],
+  );
   const claimedThreadKeys = useClaimedSidebarThreadKeys();
   const threadLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const projectOrder = useUiStateStore((state) => state.projectOrder);
   const localRunReadState = useTaskRunReadState();
-  const { schedules, occurrences } = useBotvisSchedulesSnapshot();
+  const { schedules, occurrences } = useBotvisSchedulesSnapshot(activeEnvironmentId);
   const hostTasksQuery = useEnvironmentQuery(
     activeEnvironmentId
       ? serverEnvironment.scheduledTasksLive({ environmentId: activeEnvironmentId, input: {} })
@@ -344,7 +348,7 @@ export function useSessionCenterModel() {
     return map;
   }, [normalizedProjects]);
 
-  const liveThreads = allThreads.length > 0 ? allThreads : activeEnvThreads;
+  const liveThreads = activeEnvThreads;
 
   const taskRunsModel = useMemo(
     () =>
@@ -1021,7 +1025,7 @@ export function useSessionCenterModel() {
             const ensured = await api.ensureScheduleOccurrenceSession(item.occurrenceId);
             retainIfTracked();
             applySessionReadPlan(openReadPlan);
-            upsertBotvisConversation(ensured.conversation);
+            upsertBotvisConversation(ensured.conversation, activeEnvironmentId);
             bumpBotvisEventVersion();
             setBotvisSettingsOpen(false);
             setBotvisWorkspaceMode("bot");
@@ -1099,7 +1103,7 @@ export function useSessionCenterModel() {
         return false;
       }
     },
-    [api, applySessionReadPlan, navigate, pathname, runByOccurrenceKey, t],
+    [activeEnvironmentId, api, applySessionReadPlan, navigate, pathname, runByOccurrenceKey, t],
   );
 
   const markAllUnreadRead = useCallback((): number => {
@@ -1366,6 +1370,7 @@ export function useSessionCenterModel() {
   }, [items]);
 
   return {
+    activeEnvironmentId,
     items,
     itemsById,
     identityFor,

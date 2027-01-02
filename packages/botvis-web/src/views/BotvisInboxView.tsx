@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   getSilentScheduleOccurrenceIds,
@@ -165,7 +165,11 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
   const [newPriority, setNewPriority] = useState<InboxTaskPriority>("normal");
   const [creating, setCreating] = useState(false);
 
+  const loadInboxSeqRef = useRef(0);
+
   const loadInbox = useCallback(async () => {
+    const seq = ++loadInboxSeqRef.current;
+    const targetEnvId = activeEnvironmentId;
     setLoading(true);
     setError(null);
     try {
@@ -181,6 +185,7 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
           api.listFeedback({ sync: true }).catch(() => null),
           api.listAllMemoryProposals({ status: "pending" }).catch(() => [] as MemoryProposal[]),
         ]);
+      if (seq !== loadInboxSeqRef.current) return;
       const sorted = sortInboxTasks(inboxList);
       setTasks(sorted);
       setApprovals(approvalList);
@@ -190,26 +195,32 @@ export function BotvisInboxContent({ embedded = true }: { readonly embedded?: bo
         setFeedbackItems(feedbackResult.items);
       }
       if (viewTab === "decision") {
-        syncBotvisInboxSnapshot({
-          inboxTasks: sorted,
-          pendingApprovals: approvalList,
-          ...(feedbackResult
-            ? {
-                feedbackItems: feedbackResult.items,
-                unreadFeedbackReplies: feedbackResult.items.filter((item) => item.hasUnreadReply)
-                  .length,
-              }
-            : {}),
-        });
+        syncBotvisInboxSnapshot(
+          {
+            inboxTasks: sorted,
+            pendingApprovals: approvalList,
+            ...(feedbackResult
+              ? {
+                  feedbackItems: feedbackResult.items,
+                  unreadFeedbackReplies: feedbackResult.items.filter((item) => item.hasUnreadReply)
+                    .length,
+                }
+              : {}),
+          },
+          targetEnvId,
+        );
       }
     } catch (err) {
+      if (seq !== loadInboxSeqRef.current) return;
       setError(
         err instanceof Error ? err.message : t("Failed to load Inbox", "加载决策收件箱失败"),
       );
     } finally {
-      setLoading(false);
+      if (seq === loadInboxSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [api, searchQuery, statusFilter, t, viewTab]);
+  }, [activeEnvironmentId, api, searchQuery, statusFilter, t, viewTab]);
 
   useBotvisRefreshEffect(loadInbox);
 

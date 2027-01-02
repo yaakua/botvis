@@ -421,3 +421,52 @@ func TestAuthMiddlewareScopePolicies(t *testing.T) {
 		t.Fatalf("GET non-media route with query token must remain 401, got %d", got)
 	}
 }
+
+func TestScopedAppLaunch(t *testing.T) {
+	_, s := openTestAuthService(t, "app-launch-test")
+	h := s.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, appProxyPath+"pinhuo-desk/") || !strings.HasPrefix(r.Header.Get(mountHeader), appMount) || r.Header.Get("Cookie") != "" {
+			t.Fatal("bad app forwarding")
+		}
+		w.WriteHeader(204)
+	}))
+	call := func(method, url string, auth, local bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, url, nil)
+		if local {
+			r.RemoteAddr = "127.0.0.1:40000"
+		}
+		if auth {
+			r.Header.Set(HeaderBootstrapToken, s.CurrentBootstrapToken())
+		}
+		r.Header.Set("Cookie", "unrelated=test")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	launch := appLaunchPath + "pinhuo-desk"
+	if call("POST", launch, false, true).Code != 401 || call("POST", launch, true, false).Code != 403 {
+		t.Fatal("unauthorized launch")
+	}
+	w := call("POST", launch, true, true)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	mount := appMount + w.Body.String()
+	root := mount + appProxyPath + "pinhuo-desk/"
+	for _, p := range []string{root, root + "ui.js", root + "image?src=x"} {
+		if call("GET", p, false, true).Code != 204 {
+			t.Fatal("asset")
+		}
+	}
+	if call("POST", root+"api", false, true).Code != 204 {
+		t.Fatal("api")
+	}
+	for _, p := range []string{mount + appProxyPath + "other/", mount + "/api/tasks", root + "../other/", root + "%2e%2e/other/", appProxyPath + "pinhuo-desk/"} {
+		if call("GET", p, false, true).Code != 401 {
+			t.Fatal("scope")
+		}
+	}
+	if call("GET", root, false, false).Code != 401 {
+		t.Fatal("remote")
+	}
+}

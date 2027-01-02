@@ -34,6 +34,15 @@ type resolvedApplicationMenu struct {
 	ShowAll              string
 	Quit                 string
 	File                 string
+	NewWindow            string
+	WindowChoice         string
+	ShareWindow          string
+	FreshWindow          string
+	ProviderChoice       string
+	ReuseProviders       string
+	SetupProviders       string
+	WindowCancel         string
+	WindowError          string
 	CloseWindow          string
 	QuitShort            string
 	Edit                 string
@@ -70,6 +79,7 @@ type resolvedApplicationMenu struct {
 }
 
 type applicationMenuCallbacks struct {
+	NewWindow      func(resolvedApplicationMenu)
 	EmitMenuAction func(string)
 	NavigateRoute  func(string)
 	ShowAbout      func(title string, message string)
@@ -169,6 +179,15 @@ func resolveApplicationMenuLabels(
 		ShowAll:              "Show All",
 		Quit:                 "Quit Botvis",
 		File:                 "File",
+		NewWindow:            "New Window",
+		WindowChoice:         "Share the current Botvis account and projects, or start fresh to sign in with another account.",
+		ShareWindow:          "Use Current Login",
+		FreshWindow:          "Fresh Window",
+		ProviderChoice:       "Reuse local AI providers and CLI sign-ins? Changes to shared CLI sign-ins affect both windows. The Botvis account and projects stay separate.",
+		ReuseProviders:       "Reuse Providers",
+		SetupProviders:       "Set Up Manually",
+		WindowCancel:         "Cancel",
+		WindowError:          "Could not open a new window",
 		CloseWindow:          "Close Window",
 		QuitShort:            "Quit",
 		Edit:                 "Edit",
@@ -227,6 +246,15 @@ func resolveApplicationMenuLabels(
 	override(&resolved.ShowAll, l.ShowAll)
 	override(&resolved.Quit, l.Quit)
 	override(&resolved.File, l.File)
+	override(&resolved.NewWindow, l.NewWindow)
+	override(&resolved.WindowChoice, l.WindowChoice)
+	override(&resolved.ShareWindow, l.ShareWindow)
+	override(&resolved.FreshWindow, l.FreshWindow)
+	override(&resolved.ProviderChoice, l.ProviderChoice)
+	override(&resolved.ReuseProviders, l.ReuseProviders)
+	override(&resolved.SetupProviders, l.SetupProviders)
+	override(&resolved.WindowCancel, l.WindowCancel)
+	override(&resolved.WindowError, l.WindowError)
 	override(&resolved.CloseWindow, l.CloseWindow)
 	override(&resolved.QuitShort, l.QuitShort)
 	override(&resolved.Edit, l.Edit)
@@ -298,7 +326,7 @@ func buildTrayUpdateMenuSection(
 
 func buildApplicationMenu(
 	app *application.App,
-	win *application.WebviewWindow,
+	currentWindow func() *application.WebviewWindow,
 	state ApplicationMenuState,
 	appVersion string,
 	stageLabel string,
@@ -375,8 +403,11 @@ func buildApplicationMenu(
 			})
 		fileMenu.AddSeparator()
 	}
+	fileMenu.Add(resolved.NewWindow + "…").OnClick(func(_ *application.Context) {
+		callbacks.NewWindow(resolved)
+	})
 	fileMenu.Add(resolved.CloseWindow).OnClick(func(_ *application.Context) {
-		if win != nil {
+		if win := currentWindow(); win != nil {
 			win.Close()
 		}
 	})
@@ -414,14 +445,14 @@ func buildApplicationMenu(
 	viewMenu.Add(resolved.Reload).
 		SetAccelerator("CmdOrCtrl+r").
 		OnClick(func(_ *application.Context) {
-			if win != nil {
+			if win := currentWindow(); win != nil {
 				win.Reload()
 			}
 		})
 	viewMenu.Add(resolved.ForceReload).
 		SetAccelerator("CmdOrCtrl+Shift+r").
 		OnClick(func(_ *application.Context) {
-			if win != nil {
+			if win := currentWindow(); win != nil {
 				win.ForceReload()
 			}
 		})
@@ -432,7 +463,7 @@ func buildApplicationMenu(
 	viewMenu.Add(resolved.ToggleDeveloperTools).
 		SetAccelerator(devToolsAccel).
 		OnClick(func(_ *application.Context) {
-			if win != nil {
+			if win := currentWindow(); win != nil {
 				win.OpenDevTools()
 			}
 		})
@@ -440,21 +471,21 @@ func buildApplicationMenu(
 	viewMenu.Add(resolved.ActualSize).
 		SetAccelerator("CmdOrCtrl+0").
 		OnClick(func(_ *application.Context) {
-			if win != nil {
+			if win := currentWindow(); win != nil {
 				win.ZoomReset()
 			}
 		})
 	viewMenu.Add(resolved.ZoomIn).
 		SetAccelerator("CmdOrCtrl+plus").
 		OnClick(func(_ *application.Context) {
-			if win != nil {
+			if win := currentWindow(); win != nil {
 				win.ZoomIn()
 			}
 		})
 	viewMenu.Add(resolved.ZoomOut).
 		SetAccelerator("CmdOrCtrl+-").
 		OnClick(func(_ *application.Context) {
-			if win != nil {
+			if win := currentWindow(); win != nil {
 				win.ZoomOut()
 			}
 		})

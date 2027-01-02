@@ -80,6 +80,7 @@ import type {
   MobileAppDiagnosticPreviewSnapshot,
   MobileAppDiagnosticReceiptRecord,
   MobileAppTelemetryPrivacyState,
+  MobileDeveloperAccountState,
   MobileDeveloperAppAnalyticsResponse,
   MobileDeveloperErrorReportSample,
   MobileDeveloperIssueDetailResponse,
@@ -87,6 +88,8 @@ import type {
   MobileDeveloperIssuesListResponse,
   MobileDeveloperIssueSummary,
   MobileDeveloperOverviewResponse,
+  MobileDeveloperWorkspaceStatus,
+  MobileSandboxEnvironmentInstance,
 } from "./developerCenter.types";
 import type {
   BotApprovalRequest,
@@ -2520,6 +2523,115 @@ export const botvisMobileApi = {
       },
     );
     return raw.sample;
+  },
+
+  async getAccountDeveloperState(
+    environmentId: EnvironmentId,
+  ): Promise<MobileDeveloperAccountState | null> {
+    if (isBotvisDemoEnvironmentId(environmentId)) {
+      return null;
+    }
+    try {
+      const raw = await requestEnvironmentJson<unknown>(environmentId, {
+        path: `${BOTVIS_HTTP_BASE_PATH}/account/state`,
+        method: "GET",
+      });
+      const root = asRecord(raw);
+      const account = asRecord(root.account);
+      if (typeof account.connected !== "boolean") return null;
+      const user = asRecord(account.user);
+      return {
+        connected: account.connected,
+        role: typeof account.role === "string" ? account.role : null,
+        user: {
+          role: typeof user.role === "string" ? user.role : null,
+          isAdmin: typeof user.isAdmin === "boolean" ? user.isAdmin : null,
+        },
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async listDeveloperWorkspaces(
+    environmentId: EnvironmentId,
+  ): Promise<ReadonlyArray<MobileDeveloperWorkspaceStatus>> {
+    if (isBotvisDemoEnvironmentId(environmentId)) return [];
+    const raw = await requestEnvironmentJson<{ workspaces?: MobileDeveloperWorkspaceStatus[] }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces`,
+        method: "GET",
+      },
+    );
+    return Array.isArray(raw.workspaces) ? raw.workspaces : [];
+  },
+
+  async listDeveloperSandboxes(
+    environmentId: EnvironmentId,
+  ): Promise<ReadonlyArray<MobileSandboxEnvironmentInstance>> {
+    if (isBotvisDemoEnvironmentId(environmentId)) return [];
+    const raw = await requestEnvironmentJson<{ sandboxes?: MobileSandboxEnvironmentInstance[] }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes`,
+        method: "GET",
+      },
+    );
+    return Array.isArray(raw.sandboxes) ? raw.sandboxes : [];
+  },
+
+  async startDeveloperSandbox(
+    environmentId: EnvironmentId,
+    input: {
+      readonly mode: "persistent" | "fresh";
+      readonly profileId?: string | undefined;
+      readonly label?: string | undefined;
+      readonly inheritHostMcp?: boolean | undefined;
+      readonly autoSideloadSlug?: string | undefined;
+    },
+  ): Promise<MobileSandboxEnvironmentInstance> {
+    const raw = await requestEnvironmentJson<{ sandbox: MobileSandboxEnvironmentInstance }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes`,
+        method: "POST",
+        body: input,
+      },
+    );
+    return raw.sandbox;
+  },
+
+  async stopDeveloperSandbox(
+    environmentId: EnvironmentId,
+    sandboxId: string,
+  ): Promise<MobileSandboxEnvironmentInstance> {
+    const raw = await requestEnvironmentJson<{ sandbox: MobileSandboxEnvironmentInstance }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/${encodeURIComponent(sandboxId)}/stop`,
+        method: "POST",
+      },
+    );
+    return raw.sandbox;
+  },
+
+  async checkoutDeveloperWorkspace(
+    environmentId: EnvironmentId,
+    slug: string,
+    input: { readonly listingId: string; readonly slug: string; readonly version?: string },
+  ): Promise<{ readonly restoredBotIds: ReadonlyArray<string> }> {
+    const raw = await requestEnvironmentJson<{ restoredBotIds?: ReadonlyArray<string> }>(
+      environmentId,
+      {
+        path: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/${encodeURIComponent(slug)}/checkout`,
+        method: "POST",
+        body: input,
+      },
+    );
+    return {
+      restoredBotIds: Array.isArray(raw.restoredBotIds) ? raw.restoredBotIds : [],
+    };
   },
 };
 

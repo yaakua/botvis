@@ -411,7 +411,7 @@ export async function ensureBotvisSnapshotSynced(
         syncedRefreshVersion: targetRefreshVersion,
       });
       if (bots !== null && environmentId === resolveSnapshotEnvironmentId()) {
-        syncBotvisBots(bots);
+        syncBotvisBots(bots, environmentId);
       }
       notifySnapshotListeners();
     } catch {
@@ -1215,7 +1215,7 @@ export function BotModeSidebarStatusPanel(props: {
   const handleConnectorsChanged = useCallback(async () => {
     const refreshedBots = await readWorkspaceBots(api, props.environmentId).catch(() => null);
     if (refreshedBots) {
-      syncBotvisBots(refreshedBots);
+      syncBotvisBots(refreshedBots, props.environmentId);
     }
     await Promise.all([loadBotConnectorStatus(), onRefreshContext()]);
   }, [api, loadBotConnectorStatus, onRefreshContext, props.environmentId]);

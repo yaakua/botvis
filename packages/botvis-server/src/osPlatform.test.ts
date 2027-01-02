@@ -47,10 +47,20 @@ function createTempDir(prefix: string): string {
   return dir;
 }
 
-function createTestControlPlane(dataDir: string): BotvisControlPlane {
+function createTestControlPlane(
+  dataDir: string,
+  extra: {
+    readonly serverPort?: number;
+    readonly managedSystemsPortPoolMin?: number;
+    readonly managedSystemsPortPoolMax?: number;
+  } = {},
+): BotvisControlPlane {
   const cp = new BotvisControlPlane({
     dataDir,
     disableAssetHubServer: true,
+    managedSystemsPortPoolMin: extra.managedSystemsPortPoolMin ?? 46_000,
+    managedSystemsPortPoolMax: extra.managedSystemsPortPoolMax ?? 46_999,
+    ...(extra.serverPort !== undefined ? { serverPort: extra.serverPort } : {}),
   });
   activeControlPlanes.push(cp);
   return cp;
@@ -300,6 +310,7 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
   it("P2-1: enforces Multi-Schema DB isolation, Secret Vault injection, backups with retention, and single-schema restore", () => {
     const dir = createTempDir("botvis-os-p21-");
     const cp = createTestControlPlane(dir);
+    let backupClockMs = Date.parse("2026-12-23T02:00:00.000Z");
     const dbService = new BusinessDatabaseService({
       store: cp.store,
       vault: cp.vault,
@@ -307,6 +318,10 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
       backupsDir: NodePath.join(dir, "backups", "business-db"),
       retentionCount: 2,
       autoBackupEnabled: false,
+      now: () => {
+        backupClockMs += 1_000;
+        return new Date(backupClockMs);
+      },
     });
 
     // Verify strict PostgreSQL Multi-Schema DDL contract
@@ -543,8 +558,11 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
 
     // Release must fail syntax gate without killing running service
     await expect(cp.managedSystems.releaseSystem(sys.id)).rejects.toThrow(/Syntax check failed/i);
-    const healthWhileBroken = await fetch(`http://127.0.0.1:${sys.port}/health`);
+    const healthWhileBroken = await fetch(`http://127.0.0.1:${sys.port}/health`, {
+      headers: { connection: "close" },
+    });
     expect(healthWhileBroken.ok).toBe(true);
+    await healthWhileBroken.text();
 
     // 2. Write valid v2 change in repo/ -> getRepoDiff -> releaseSystem (blue-green probe + atomic cutover)
     const v2Boot = originalBoot.replace(
@@ -566,7 +584,9 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
     expect(detectBotDirtySystemsReleaseCard(cp, bot.id)).toBeNull();
 
     const healthV2 = (await (
-      await fetch(`http://127.0.0.1:${released.system.port}/health`)
+      await fetch(`http://127.0.0.1:${released.system.port}/health`, {
+        headers: { connection: "close" },
+      })
     ).json()) as { versionTag?: string };
     expect(healthV2.versionTag).toBe("v2-released");
 
@@ -574,7 +594,9 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
     const rolledBack = await cp.managedSystems.rollbackRelease(sys.id);
     expect(rolledBack.release.releaseId).toBe(sys.activeReleaseId);
     const healthV1 = (await (
-      await fetch(`http://127.0.0.1:${rolledBack.system.port}/health`)
+      await fetch(`http://127.0.0.1:${rolledBack.system.port}/health`, {
+        headers: { connection: "close" },
+      })
     ).json()) as { versionTag?: string };
     expect(healthV1.versionTag).toBeUndefined();
 
@@ -587,13 +609,21 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
 
   it("P1-3 + P2-3 + P2-4: boots real Golden App on auto port pool, proxies with LAN passcode, runs cross-Bot MCP calls, and reattaches detached process across Core Server restart", async () => {
     const dir = createTempDir("botvis-os-e2e-");
-    const cp1 = createTestControlPlane(dir);
+
+    // Occupy the pool's first port to verify port pool skips busy ports automatically
+    const blocker = NodeNet.createServer();
+    await new Promise<void>((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", () => resolve());
+    });
+    const blockedPort = (blocker.address() as NodeNet.AddressInfo).port;
+    const poolBounds = {
+      managedSystemsPortPoolMin: blockedPort,
+      managedSystemsPortPoolMax: Math.min(65_535, blockedPort + 50),
+    };
+    const cp1 = createTestControlPlane(dir, poolBounds);
     const botAlpha = cp1.createBot({ name: "Bot Alpha", role: "worker" });
     const botBeta = cp1.createBot({ name: "Bot Beta", role: "worker" });
-
-    // Occupy port 18000 to verify port pool skips busy ports automatically
-    const blocker = NodeNet.createServer();
-    await new Promise<void>((resolve) => blocker.listen(18000, "127.0.0.1", () => resolve()));
 
     try {
       const created = await cp1.managedSystems.createSystem({
@@ -609,8 +639,8 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
       const sys = created.system;
       expect(sys.status).toBe("running");
       expect(sys.pid).toBeGreaterThan(0);
-      expect(sys.port).toBeGreaterThanOrEqual(18001);
-      expect(sys.port).toBeLessThanOrEqual(18999);
+      expect(sys.port).toBeGreaterThanOrEqual(blockedPort + 1);
+      expect(sys.port).toBeLessThanOrEqual(poolBounds.managedSystemsPortPoolMax);
       expect(sys.discoveredTools.map((t) => t.qualifiedName)).toContain(
         "app_crm_live__records_upsert",
       );
@@ -677,6 +707,20 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
       );
       expect(Buffer.from(localUiRes.body).toString("utf8")).toContain("CRM Live");
 
+      const mount = "/_botvis_app/" + "a".repeat(48);
+      const scopedUi = await cp1.managedSystems.proxyRequest({
+        appSlug: "crm-live",
+        method: "GET",
+        subpath: "/",
+        search: "",
+        headers: { "x-botvis-app-mount": mount },
+        remoteAddress: "127.0.0.1",
+      });
+      expect(scopedUi.status).toBe(200);
+      expect(scopedUi.headers["referrer-policy"]).toBe("no-referrer");
+      expect(scopedUi.headers["content-length"]).toBeUndefined();
+      expect(Buffer.from(scopedUi.body).toString("utf8")).toContain(mount + sys.proxyBasePath);
+
       const lanNoPass = await cp1.managedSystems.proxyRequest({
         appSlug: "crm-live",
         method: "GET",
@@ -705,7 +749,7 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
       expect(isProcessAlive(originalPid)).toBe(true);
 
       // Start fresh Core Server instance against same dataDir and Reattach!
-      const cp2 = createTestControlPlane(dir);
+      const cp2 = createTestControlPlane(dir, poolBounds);
       const reattachResult = await cp2.managedSystems.reattachSurvivingProcesses();
       expect(reattachResult.reattachedIds).toContain(sys.id);
 
@@ -723,5 +767,82 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
     } finally {
       await new Promise<void>((resolve) => blocker.close(() => resolve()));
     }
+  });
+
+  it("restarts surviving managed apps on reattach when Core Server rotates to a new port or pid state lacks gatewayProxyUrl", async () => {
+    const dir = createTempDir("botvis-os-gateway-port-");
+    const cp1 = createTestControlPlane(dir, { serverPort: 59083 });
+    const bot = cp1.createBot({ name: "Gateway Bot" });
+
+    const created = await cp1.managedSystems.createSystem({
+      botId: bot.id,
+      slug: "gateway-rotate",
+      name: "Gateway Rotate",
+      stack: "botvis-golden-v1",
+      autoStart: true,
+      autoStartNow: true,
+    });
+    const sys = created.system;
+    const pid1 = sys.pid!;
+    const appPort = sys.port!;
+    const pidFile = NodePath.join(dir, "state", "managed-systems", "gateway-rotate.pid.json");
+
+    const state1 = JSON.parse(NodeFS.readFileSync(pidFile, "utf8")) as {
+      pid: number;
+      gatewayProxyUrl?: string;
+    };
+    expect(state1.pid).toBe(pid1);
+    expect(state1.gatewayProxyUrl).toBe(
+      "http://127.0.0.1:59083/api/extensions/botvis.core/apps-gateway",
+    );
+
+    // Simulate Core Server restart on a NEW ephemeral port (59083 -> 53025)
+    cp1.close();
+    expect(isProcessAlive(pid1)).toBe(true);
+
+    const cp2 = createTestControlPlane(dir, { serverPort: 53025 });
+    const res2 = await cp2.managedSystems.reattachSurvivingProcesses();
+    expect(res2.restartedIds).toContain(sys.id);
+    expect(res2.reattachedIds).not.toContain(sys.id);
+
+    const afterRotate = cp2.managedSystems.getSystem(sys.id)!;
+    expect(afterRotate.status).toBe("running");
+    expect(afterRotate.pid).toBeTruthy();
+    expect(afterRotate.pid).not.toBe(pid1);
+    expect(afterRotate.port).toBe(appPort);
+    expect(isProcessAlive(pid1)).toBe(false);
+
+    const state2 = JSON.parse(NodeFS.readFileSync(pidFile, "utf8")) as {
+      pid: number;
+      gatewayProxyUrl?: string;
+    };
+    expect(state2.pid).toBe(afterRotate.pid);
+    expect(state2.gatewayProxyUrl).toBe(
+      "http://127.0.0.1:53025/api/extensions/botvis.core/apps-gateway",
+    );
+
+    // Simulate legacy pid file without gatewayProxyUrl (e.g. upgrading from 27.102.1)
+    const pid2 = afterRotate.pid!;
+    const legacyState = { ...state2 };
+    delete legacyState.gatewayProxyUrl;
+    NodeFS.writeFileSync(pidFile, `${JSON.stringify(legacyState, null, 2)}\n`, "utf8");
+    cp2.close();
+
+    const cp3 = createTestControlPlane(dir, { serverPort: 53025 });
+    const res3 = await cp3.managedSystems.reattachSurvivingProcesses();
+    expect(res3.restartedIds).toContain(sys.id);
+    const afterLegacy = cp3.managedSystems.getSystem(sys.id)!;
+    expect(afterLegacy.status).toBe("running");
+    expect(afterLegacy.pid).not.toBe(pid2);
+    expect(isProcessAlive(pid2)).toBe(false);
+
+    const state3 = JSON.parse(NodeFS.readFileSync(pidFile, "utf8")) as {
+      gatewayProxyUrl?: string;
+    };
+    expect(state3.gatewayProxyUrl).toBe(
+      "http://127.0.0.1:53025/api/extensions/botvis.core/apps-gateway",
+    );
+
+    await cp3.managedSystems.stopSystem(sys.id);
   });
 });

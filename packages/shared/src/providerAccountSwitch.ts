@@ -74,9 +74,13 @@ const KNOWN_BOTVIS_RELAY_INSTANCE_IDS = new Set<string>([
 ]);
 
 export function isBotvisRelay(provider: Pick<ServerProvider, "instanceId" | "auth">): boolean {
-  const host = parseEndpointHostname(provider.auth?.endpoint);
+  return isBotvisRelayEndpoint(provider.instanceId, provider.auth?.endpoint);
+}
+
+export function isBotvisRelayEndpoint(instanceId: string, endpoint?: unknown): boolean {
+  const host = parseEndpointHostname(endpoint);
   return (
-    KNOWN_BOTVIS_RELAY_INSTANCE_IDS.has(provider.instanceId) ||
+    KNOWN_BOTVIS_RELAY_INSTANCE_IDS.has(instanceId) ||
     host === "tokenapi.youidian.com" ||
     host === "gateway.botvis.dev" ||
     host === "api.botvis.dev"

@@ -335,16 +335,38 @@ function BotvisHubViewContent() {
   const [settingsRefreshNonce, setSettingsRefreshNonce] = useState(0);
   const [lastInlineSavedKey, setLastInlineSavedKey] = useState<string | null>(null);
   const pendingManualRefreshRef = useRef(false);
+  const loadHubSeqRef = useRef(0);
+  const lastHubEnvRef = useRef(activeEnvironmentId);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears previous host's local hub lists immediately when active environment changes
+  useEffect(() => {
+    if (lastHubEnvRef.current === activeEnvironmentId) return;
+    lastHubEnvRef.current = activeEnvironmentId;
+    loadHubSeqRef.current += 1;
+    attemptedWorkspaceSyncRef.current.clear();
+    setBots([]);
+    setConversations([]);
+    setProjects([]);
+    setRootGroups([]);
+    setTasks([]);
+    setArchivedCountByBot({});
+    setBotsLoaded(false);
+    setLoading(true);
+    setError(null);
+  }, [activeEnvironmentId]);
 
   const loadHub = useCallback(async () => {
+    const seq = ++loadHubSeqRef.current;
+    const targetEnvId = activeEnvironmentId;
     setLoading(true);
     setError(null);
     try {
       const [lists, templateList, projectList] = await Promise.all([
-        loadBotvisWorkspaceLists(api, activeEnvironmentId),
+        loadBotvisWorkspaceLists(api, targetEnvId),
         api.listBotTemplates().catch(() => null),
-        readWorkspaceProjects(api, activeEnvironmentId).catch(() => null),
+        readWorkspaceProjects(api, targetEnvId).catch(() => null),
       ]);
+      if (seq !== loadHubSeqRef.current) return;
       const {
         bots: botList,
         rootGroups: rootGroupList,
@@ -355,7 +377,7 @@ function BotvisHubViewContent() {
       if (botList !== null) {
         const sortedBots = sortBots(botList);
         setBots(sortedBots);
-        syncBotvisBots(sortedBots);
+        syncBotvisBots(sortedBots, targetEnvId);
         setBotsLoaded(true);
       }
       if (pendingManualRefreshRef.current) {
@@ -377,6 +399,7 @@ function BotvisHubViewContent() {
             attemptedWorkspaceSyncRef.current.add(normalizeProjectRootPath(item.path));
           }
           const synced = await api.syncWorkspaceProjects(needingSync).catch(() => null);
+          if (seq !== loadHubSeqRef.current) return;
           if (synced && synced.projects.length > 0) {
             nextProjects = synced.projects;
           }
@@ -387,15 +410,18 @@ function BotvisHubViewContent() {
       if (convRes !== null) {
         setConversations(convRes.conversations);
         setArchivedCountByBot(convRes.archivedCountByBot);
-        syncBotvisConversations(convRes.conversations);
+        syncBotvisConversations(convRes.conversations, targetEnvId);
       }
       if (inboxList !== null) setTasks(inboxList);
     } catch (err) {
+      if (seq !== loadHubSeqRef.current) return;
       setError(
         err instanceof Error ? err.message : t("Failed to load Bot workspace", "加载工作台失败"),
       );
     } finally {
-      setLoading(false);
+      if (seq === loadHubSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeEnvironmentId, api, t, workspaceSyncCandidates]);
 

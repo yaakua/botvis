@@ -102,7 +102,18 @@ func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
 
 // Middleware enforces authentication and scope-based route authorization.
 func (s *Service) Middleware(next http.Handler) http.Handler {
+	launches := appLaunches{grants: make(map[string]appGrant)}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del(mountHeader)
+		local := isLoopbackRequest(r) && r.Header.Get(HeaderRelayForwarded) == ""
+		if strings.HasPrefix(r.URL.Path, appMount) {
+			if !local || !launches.resolve(r) {
+				writeAuthJSONError(w, 401, "UNAUTHORIZED", "App session expired. Reopen the app.")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if isPublicRoute(r.Method, r.URL.Path) || isUpstreamTicketRoute(r) || isUpstreamSignedRoute(r) || isProviderShareUpgrade(r) {
 			next.ServeHTTP(w, r)
 			return
@@ -125,6 +136,14 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
+		if slug, launch := strings.CutPrefix(r.URL.Path, appLaunchPath); launch {
+			if !local || principal.Method != "desktop-bootstrap" || r.Method != "POST" || !appSlugPattern.MatchString(slug) || r.Header.Get(HeaderBootstrapToken) == "" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			launches.issue(w, slug)
+			return
+		}
 		if principal.SessionID != "" && principal.Method == "bearer-access-token" {
 			_ = s.TouchDeviceSession(r.Context(), principal.SessionID)
 		}

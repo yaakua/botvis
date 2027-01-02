@@ -351,9 +351,10 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
   );
 
   // Lazily load archived Bot conversations when the user asks to include or inspect archived sessions.
-  const [archivedConversations, setArchivedConversations] = useState<ReadonlyArray<Conversation>>(
-    [],
-  );
+  const [archivedConversationsState, setArchivedConversationsState] = useState<{
+    readonly envId: string | null;
+    readonly conversations: ReadonlyArray<Conversation>;
+  } | null>(null);
   const [settledArchiveKey, setSettledArchiveKey] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const archiveRequestKey =
@@ -365,11 +366,15 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
   useEffect(() => {
     if (archiveRequestKey === null) return;
     let cancelled = false;
+    const targetEnvId = activeEnvironmentId ?? null;
     void api
       .listConversations({ includeArchived: true })
       .then((list) => {
         if (!cancelled) {
-          setArchivedConversations(list.filter((conv) => Boolean(conv.archivedAt)));
+          setArchivedConversationsState({
+            envId: targetEnvId,
+            conversations: list.filter((conv) => Boolean(conv.archivedAt)),
+          });
         }
       })
       .catch(() => {
@@ -381,7 +386,14 @@ export function BotvisAllSessionsContent({ embedded = false }: { readonly embedd
     return () => {
       cancelled = true;
     };
-  }, [api, archiveRequestKey]);
+  }, [activeEnvironmentId, api, archiveRequestKey]);
+  const archivedConversations = useMemo(
+    () =>
+      archivedConversationsState?.envId === (activeEnvironmentId ?? null)
+        ? archivedConversationsState.conversations
+        : [],
+    [activeEnvironmentId, archivedConversationsState],
+  );
   const loadingArchived = archiveRequestKey !== null && settledArchiveKey !== archiveRequestKey;
 
   // Fetch older server-persisted project thread shells via `orchestration.queryThreadSessions`.

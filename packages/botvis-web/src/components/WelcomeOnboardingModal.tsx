@@ -22,6 +22,10 @@ import type {
   BotvisWechatQrStartResponse,
 } from "@botvis/contracts";
 
+import {
+  getBotvisAccountBalanceSnapshot,
+  useBotvisAccountBalance,
+} from "~/state/botvisAccountBalance";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Dialog, DialogPopup } from "~/components/ui/dialog";
@@ -30,10 +34,12 @@ import { Input } from "~/components/ui/input";
 import {
   bumpBotvisEventVersion,
   closeBotvisWelcomeOnboarding,
+  getBotvisStoreSnapshot,
   openBotvisWelcomeOnboarding,
   syncBotvisAccountSummary,
   syncBotvisOnboardingState,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
@@ -88,17 +94,26 @@ function GoogleGlyph({ className = "size-4" }: { readonly className?: string }) 
 }
 
 export function WelcomeOnboardingModal() {
-  const api = useBotvisApi();
+  const environmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(environmentId);
   const navigate = useNavigate();
   const locale = useBotvisLocale();
   const t = useBotvisText();
-  const { welcomeOnboardingOpen, accountSummary, onboardingState } = useBotvisStore();
+  const { welcomeOnboardingOpen, onboardingState } = useBotvisStore();
+  const {
+    account: accountSummary,
+    refreshing,
+    loaded,
+    refresh,
+  } = useBotvisAccountBalance(environmentId, {
+    enabled: welcomeOnboardingOpen,
+    pollIntervalMs: 0,
+  });
 
   const [dismissedInSession, setDismissedInSession] = useState(false);
   const [authorizingMethod, setAuthorizingMethod] = useState<ZeroSdkLoginMethodId | null>(null);
   const [pendingOAuthState, setPendingOAuthState] = useState<string | null>(null);
   const [manualCallbackUrl, setManualCallbackUrl] = useState("");
-  const [showSuccessStep, setShowSuccessStep] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [codexStatus, setCodexStatus] = useState<BotvisOfficialCodexStatus | null>(null);
@@ -120,12 +135,20 @@ export function WelcomeOnboardingModal() {
   const immediatePollTriggerRef = useRef<(() => void) | null>(null);
 
   const loadAccountAndOnboarding = useCallback(async () => {
+    if (!environmentId) return;
+    const previous = getBotvisAccountBalanceSnapshot(environmentId).account;
     try {
       const [acct, ob] = await Promise.all([
         api.getAccountState(),
         api.getOnboardingState().catch(() => null),
       ]);
-      syncBotvisAccountSummary(acct);
+      if (environmentId !== getBotvisStoreSnapshot().activeEnvironmentId) return;
+      const latest = getBotvisAccountBalanceSnapshot(environmentId).account;
+      if (latest === previous) {
+        syncBotvisAccountSummary(acct, environmentId);
+      } else if (latest?.connected !== acct.connected) {
+        return;
+      }
       if (ob) {
         syncBotvisOnboardingState(ob);
       }
@@ -142,7 +165,7 @@ export function WelcomeOnboardingModal() {
     } catch {
       // Ignore while server is still booting.
     }
-  }, [api, dismissedInSession]);
+  }, [api, dismissedInSession, environmentId]);
 
   useBotvisRefreshEffect(loadAccountAndOnboarding);
 
@@ -197,13 +220,13 @@ export function WelcomeOnboardingModal() {
 
   const handleLoginCompleted = useCallback(
     async (account: BotvisAccountState) => {
-      syncBotvisAccountSummary(account);
+      syncBotvisAccountSummary(account, environmentId);
+      if (environmentId !== getBotvisStoreSnapshot().activeEnvironmentId) return;
       writeLocalOnboardingSkipped(false);
       setPendingOAuthState(null);
       setAuthorizingMethod(null);
       setQrSession(null);
       setShowInlineWechatQr(false);
-      setShowSuccessStep(true);
       bumpBotvisEventVersion();
       const ob = await api.getOnboardingState().catch(() => null);
       if (ob) syncBotvisOnboardingState(ob);
@@ -213,17 +236,19 @@ export function WelcomeOnboardingModal() {
         void runClaudeAutoSetup({ autoInstall: true });
       }
     },
-    [api, runClaudeAutoSetup, runCodexAutoSetup],
+    [api, environmentId, runClaudeAutoSetup, runCodexAutoSetup],
   );
 
   const step = resolveOnboardingStep({
     accountConnected: Boolean(accountSummary?.connected),
     authorizing: pendingOAuthState !== null,
-    showSuccessStep,
   });
 
   const shouldMountWechatQr =
-    welcomeOnboardingOpen && step === "welcome" && (locale === "zh" || showInlineWechatQr);
+    welcomeOnboardingOpen &&
+    accountSummary?.connected === false &&
+    step === "welcome" &&
+    (locale === "zh" || showInlineWechatQr);
 
   const requestWechatQr = useCallback(async () => {
     const reqId = ++qrRequestIdRef.current;
@@ -559,7 +584,7 @@ export function WelcomeOnboardingModal() {
   const featuredMethod = loginMethods[0]!;
   const otherMethods = loginMethods.slice(1);
   const trialCredits = onboardingState?.trialBonusCredits ?? 500;
-  const currentBalance = accountSummary?.wallet?.balanceCredits ?? trialCredits;
+  const currentBalance = accountSummary?.wallet?.balanceCredits ?? null;
   const installPercent = codexStatus
     ? computeCodexInstallProgressPercent(
         codexStatus.installDownloadedBytes,
@@ -726,6 +751,33 @@ export function WelcomeOnboardingModal() {
     </div>
   );
 
+  if (!accountSummary) {
+    return (
+      <Dialog
+        open={welcomeOnboardingOpen}
+        onOpenChange={(open) => {
+          if (!open) closeBotvisWelcomeOnboarding();
+        }}
+      >
+        <DialogPopup className="max-w-sm p-6">
+          <div className="flex items-center gap-3 pr-6 text-sm">
+            <BotvisBrandMark size="sm" />
+            <span role="status">
+              {environmentId && !loaded
+                ? t("Syncing your account...", "正在同步账号…")
+                : t("Account unavailable", "暂时无法获取账号信息")}
+            </span>
+            {environmentId && loaded ? (
+              <Button size="sm" variant="outline" onClick={() => void refresh()}>
+                {t("Retry", "重试")}
+              </Button>
+            ) : null}
+          </div>
+        </DialogPopup>
+      </Dialog>
+    );
+  }
+
   return (
     <Dialog
       open={welcomeOnboardingOpen}
@@ -743,33 +795,37 @@ export function WelcomeOnboardingModal() {
       <DialogPopup
         className={`${
           step === "welcome" && locale === "zh" ? "max-w-2xl" : "max-w-xl"
-        } overflow-hidden border-border/80 p-0 shadow-sm`}
+        } overflow-y-auto border-border/80 p-0 shadow-sm`}
         data-testid="botvis-welcome-onboarding-modal"
       >
         {/* Top Header */}
         <div className="relative border-b border-border/70 bg-background px-6 pt-5 pb-4 pr-12">
           <div className="flex items-center gap-2">
             <BotvisBrandMark size="sm" />
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-primary/8 px-2 py-0.5 text-[11px] font-medium tabular-nums text-primary">
-              <GiftIcon className="size-3.5 shrink-0" />
-              {step === "success_setup"
-                ? t(
-                    `500 Credits Active (¥5 value · Never expires)`,
-                    `已赠 ${trialCredits} 体验积分（价值 ¥5 · 永久有效）`,
-                  )
-                : t(
-                    `Free ${trialCredits} Credits (¥5 value · Never expires)`,
-                    `登录即赠 ${trialCredits} 体验积分（价值 ¥5 · 永久有效）`,
-                  )}
-            </span>
+            {step === "success_setup" ? (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <CheckCircle2Icon className="size-3.5" />
+                {t("Signed in", "已登录")}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/25 bg-primary/8 px-2 py-0.5 text-[11px] font-medium tabular-nums text-primary">
+                <GiftIcon className="size-3.5 shrink-0" />
+                {t(
+                  `Free ${trialCredits} Credits (¥5 value · Never expires)`,
+                  `登录即赠 ${trialCredits} 体验积分（价值 ¥5 · 永久有效）`,
+                )}
+              </span>
+            )}
           </div>
 
-          <h2 className="mt-3 text-lg font-semibold tracking-tight text-foreground">
+          <h2 className="mt-3 text-lg font-semibold tracking-tight break-words text-foreground">
             {step === "success_setup"
-              ? t(
-                  `Welcome, ${accountSummary?.user?.name ?? "Creator"}! Your ${trialCredits} credits are ready`,
-                  `欢迎回来，${accountSummary?.user?.name ?? "创造者"}！已到账 ${currentBalance.toLocaleString()} 积分`,
-                )
+              ? accountSummary.user?.name
+                ? t(
+                    `Welcome back, ${accountSummary.user.name}!`,
+                    `欢迎回来，${accountSummary.user.name}！`,
+                  )
+                : t("Welcome back!", "欢迎回来！")
               : t(
                   "Sign in to Claim 500 Permanent Credits",
                   "登录 Botvis，免费领 500 体验积分直接开始",
@@ -778,8 +834,8 @@ export function WelcomeOnboardingModal() {
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
             {step === "success_setup"
               ? t(
-                  "Your account and permanent credits are synced for AI chat, image & video generation, voice cloning, text-to-speech, and short-video extraction.",
-                  "账号积分已实时同步，默认永久有效，可用于智能对话、生图、生视频、语音克隆、文本转语音与短视频提取。",
+                  "Use credits for AI chat, image and video generation, voice cloning, text-to-speech, and short-video extraction.",
+                  "积分可用于智能对话、生图、生视频、语音克隆、文本转语音与短视频提取。",
                 )
               : t(
                   "Use credits for AI chat, image & video tools, and voice synthesis. Sign-in is optional: you can always connect your own agents and APIs.",
@@ -1070,28 +1126,24 @@ export function WelcomeOnboardingModal() {
 
           {step === "success_setup" ? (
             <div className="space-y-4">
-              {/* 500 Trial Credits Credited Feedback */}
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3">
-                <div className="flex items-center gap-3">
-                  <CheckCircle2Icon className="size-5 shrink-0 text-emerald-500" />
-                  <div>
-                    <div className="text-xs font-semibold text-foreground">
-                      {t(
-                        `Credited ${trialCredits} Trial Credits (Never expires)`,
-                        `已到账 ${trialCredits} 体验积分（永久有效）`,
-                      )}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-muted-foreground">
-                      {t(
-                        `Current available balance: ${currentBalance.toLocaleString()} credits · Synced with web`,
-                        `当前账户总可用余额：${currentBalance.toLocaleString()} 积分 · 与官网实时同步`,
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <Badge variant="success" size="sm" className="font-mono tabular-nums">
-                  {currentBalance.toLocaleString()} {t("pts", "积分")}
-                </Badge>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/35 px-4 py-3 text-xs">
+                <span className="inline-flex items-center gap-2 text-muted-foreground">
+                  <CoinsIcon className="size-4 shrink-0" />
+                  {t("Available credits", "可用积分")}
+                </span>
+                {currentBalance !== null ? (
+                  <span
+                    className={`text-sm font-semibold tabular-nums ${currentBalance <= 0 ? "text-destructive" : "text-foreground"}`}
+                  >
+                    {currentBalance.toLocaleString()}
+                  </span>
+                ) : refreshing ? (
+                  <span role="status">{t("Syncing…", "同步中…")}</span>
+                ) : (
+                  <Button size="xs" variant="outline" onClick={() => void refresh()}>
+                    {t("Refresh credits", "刷新积分")}
+                  </Button>
+                )}
               </div>
 
               {/* Automatic Official Engines (Codex + Claude Code) Detection & Isolated Assembly */}

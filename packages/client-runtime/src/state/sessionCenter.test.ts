@@ -12,6 +12,7 @@ import {
   compressBreadcrumbPath,
   computeSessionCenterCounts,
   computeSessionCenterTabCounts,
+  filterSessionCenterEntitiesForEnvironment,
   filterSessionCenterItems,
   foldScheduleRunsForHistory,
   formatSessionCenterCountsSummary,
@@ -1881,5 +1882,22 @@ describe("sessionCenter", () => {
         hasActiveFilter: false,
       }),
     ).toBe(false);
+  });
+
+  it("scopes projects, threads, and read-later entries strictly to the active environment", () => {
+    const entries = [
+      { id: "local-1", environmentId: "env-local" },
+      { id: "remote-1", environmentId: "env-remote" },
+      { id: "local-2", environmentId: "env-local" },
+    ];
+    expect(
+      filterSessionCenterEntitiesForEnvironment(entries, "env-local").map((entry) => entry.id),
+    ).toEqual(["local-1", "local-2"]);
+    expect(
+      filterSessionCenterEntitiesForEnvironment(entries, "env-remote").map((entry) => entry.id),
+    ).toEqual(["remote-1"]);
+    expect(
+      filterSessionCenterEntitiesForEnvironment(entries, null).map((entry) => entry.id),
+    ).toEqual(["local-1", "remote-1", "local-2"]);
   });
 });

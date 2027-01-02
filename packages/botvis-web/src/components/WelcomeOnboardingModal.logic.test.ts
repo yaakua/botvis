@@ -100,15 +100,14 @@ describe("WelcomeOnboardingModal non-blocking state machine", () => {
       resolveOnboardingStep({
         accountConnected: false,
         authorizing: false,
-        showSuccessStep: false,
       }),
     ).toBe("welcome");
-    expect(
-      resolveOnboardingStep({ accountConnected: false, authorizing: true, showSuccessStep: false }),
-    ).toBe("authorizing");
-    expect(
-      resolveOnboardingStep({ accountConnected: true, authorizing: false, showSuccessStep: false }),
-    ).toBe("success_setup");
+    expect(resolveOnboardingStep({ accountConnected: false, authorizing: true })).toBe(
+      "authorizing",
+    );
+    expect(resolveOnboardingStep({ accountConnected: true, authorizing: false })).toBe(
+      "success_setup",
+    );
 
     expect(computeCodexInstallProgressPercent(50 * 1024 * 1024, 200 * 1024 * 1024)).toBe(25);
     expect(computeCodexInstallProgressPercent(100, null)).toBeNull();

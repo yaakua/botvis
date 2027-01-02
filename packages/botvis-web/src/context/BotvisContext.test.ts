@@ -1,5 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { getBotvisAccountBalanceSnapshot } from "~/state/botvisAccountBalance";
 
 import {
   clearBotvisChatReturnTarget,
@@ -20,6 +21,8 @@ import {
   openBotvisCreditTopupModal,
   openBotvisScheduleDrawer,
   openBotvisTaskDrawer,
+  openBotvisWelcomeOnboarding,
+  resetBotvisForEnvironmentSwitch,
   resetBotvisNavigationStateForTest,
   selectBotvisBot,
   selectBotvisConversation,
@@ -29,8 +32,17 @@ import {
   retainBotvisEventStream,
   subscribeProactiveNotifications,
   startBotvisNewChatWithPromptDraft,
+  syncBotvisAccountSummary,
   syncBotvisBots,
+  syncBotvisConversations,
+  syncBotvisInboxSnapshot,
+  updateBotvisBadges,
+  upsertBotvisConversation,
 } from "./BotvisContext.tsx";
+import {
+  getBotvisSchedulesSnapshot,
+  setBotvisSchedulesSnapshot,
+} from "../components/taskRunReadStateStore.ts";
 import { sortBotsByCreatedAt } from "../sorting.ts";
 
 describe("BotvisContext navigation return target", () => {
@@ -200,6 +212,168 @@ describe("BotvisContext navigation return target", () => {
     closeBotvisCreditTopupModal();
     expect(getBotvisStoreSnapshot().creditTopupModalOpen).toBe(false);
     expect(getBotvisStoreSnapshot().creditTopupModalOptions).toBeNull();
+  });
+
+  it("isolates late account updates from the previous host after switching", () => {
+    const local = EnvironmentId.make("account-local");
+    const remote = EnvironmentId.make("account-remote");
+    const signedOut = {
+      connected: false,
+      authType: null,
+      webUrl: "https://botvis.dev",
+      gatewayUrl: "https://gateway.botvis.dev",
+      sessionId: null,
+      expiresAt: null,
+      user: null,
+      wallet: null,
+      lastSyncedAt: null,
+      lastError: null,
+      rechargeUrl: "https://botvis.dev/credits",
+      sessionsManageUrl: "https://botvis.dev/account",
+    };
+    const signedIn = { ...signedOut, connected: true, authType: "desktop_oauth" as const };
+    resetBotvisForEnvironmentSwitch(local);
+    syncBotvisAccountSummary(signedOut, local);
+    openBotvisWelcomeOnboarding();
+    resetBotvisForEnvironmentSwitch(remote);
+    expect(getBotvisStoreSnapshot().welcomeOnboardingOpen).toBe(false);
+    expect(getBotvisStoreSnapshot().accountSummary).toBeNull();
+
+    syncBotvisAccountSummary(signedIn, remote);
+    syncBotvisAccountSummary(signedOut, local);
+    expect(getBotvisStoreSnapshot().accountSummary).toBe(signedIn);
+    expect(getBotvisAccountBalanceSnapshot(remote).account).toBe(signedIn);
+    expect(getBotvisAccountBalanceSnapshot(local).account).toBe(signedOut);
+    resetBotvisForEnvironmentSwitch(null);
+  });
+
+  it("ignores late bots, conversations, inbox, and schedules from the previous host after switching back to local", () => {
+    const local = EnvironmentId.make("host-local");
+    const remote = EnvironmentId.make("host-remote");
+
+    try {
+      resetBotvisForEnvironmentSwitch(remote);
+      setBotvisSchedulesSnapshot({
+        environmentId: remote,
+        schedules: [
+          {
+            id: "sched-remote",
+            botId: "bot-remote",
+            name: "Remote Nightly",
+            promptTemplate: "run",
+            enabled: true,
+            cron: "0 0 * * *",
+            timezone: "UTC",
+            targetScope: "global",
+            projectScopeMode: "inherit_bot",
+            targetProjectIds: [],
+            concurrencyPolicy: "skip",
+            misfirePolicy: "skip",
+            maxActiveOccurrences: 1,
+            notifyPolicy: "always",
+            nextRunAt: null,
+            lastRunAt: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+        occurrences: [],
+      });
+      expect(getBotvisSchedulesSnapshot(remote).schedules).toHaveLength(1);
+
+      // Switch back to local: remote schedules must be cleared immediately.
+      resetBotvisForEnvironmentSwitch(local);
+      expect(getBotvisSchedulesSnapshot(local).schedules).toEqual([]);
+      expect(getBotvisSchedulesSnapshot(local).loaded).toBe(false);
+
+      // Local loads its own bot & conversation.
+      syncBotvisBots(
+        [
+          {
+            id: "bot-local",
+            name: "Local Bot",
+            role: "General",
+            avatar: "🤖",
+            enabled: true,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            running: 0,
+            pendingConfirmations: 0,
+            hasUnreadCompletion: false,
+            lastCompletedAt: null,
+            lastReadAt: null,
+          } as never,
+        ],
+        local,
+      );
+      syncBotvisConversations(
+        [
+          {
+            id: "conv-local",
+            botId: "bot-local",
+            title: "Local chat",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          } as never,
+        ],
+        local,
+      );
+      updateBotvisBadges({ unreadTasks: 1 }, local);
+
+      // Late in-flight responses from the previous remote host must NOT overwrite local state.
+      syncBotvisBots(
+        [
+          {
+            id: "bot-remote",
+            name: "Remote Bot",
+            role: "General",
+            avatar: "🛰️",
+            enabled: true,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+            running: 0,
+            pendingConfirmations: 0,
+            hasUnreadCompletion: false,
+            lastCompletedAt: null,
+            lastReadAt: null,
+          } as never,
+        ],
+        remote,
+      );
+      syncBotvisConversations(
+        [
+          {
+            id: "conv-remote",
+            botId: "bot-remote",
+            title: "Remote chat",
+            createdAt: "2026-01-02T00:00:00.000Z",
+            updatedAt: "2026-01-02T00:00:00.000Z",
+          } as never,
+        ],
+        remote,
+      );
+      upsertBotvisConversation(
+        {
+          id: "conv-remote-2",
+          botId: "bot-remote",
+          title: "Remote chat 2",
+          createdAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2026-01-02T00:00:00.000Z",
+        } as never,
+        remote,
+      );
+      syncBotvisInboxSnapshot({ inboxTasks: [{ id: "task-remote" } as never] }, remote);
+      updateBotvisBadges({ unreadTasks: 99 }, remote);
+
+      const snap = getBotvisStoreSnapshot();
+      expect(snap.activeEnvironmentId).toBe(local);
+      expect(snap.bots.map((b) => b.id)).toEqual(["bot-local"]);
+      expect(snap.conversations.map((c) => c.id)).toEqual(["conv-local"]);
+      expect(snap.inboxTasks).toEqual([]);
+      expect(snap.badges.unreadTasks).toBe(1);
+    } finally {
+      resetBotvisForEnvironmentSwitch(null);
+    }
   });
 
   it("tracks connectors modal unavailable server names and clears them when closed", () => {

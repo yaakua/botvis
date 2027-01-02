@@ -386,7 +386,11 @@ export function BotvisTasksSidebarSection({ embedded = false }: { embedded?: boo
 
   const [listMode, setListMode] = useState<TasksSidebarListMode>(() => readStoredTasksListMode());
   const localRunReadState = useTaskRunReadState();
-  const { schedules, occurrences, loaded: schedulesLoaded } = useBotvisSchedulesSnapshot();
+  const {
+    schedules,
+    occurrences,
+    loaded: schedulesLoaded,
+  } = useBotvisSchedulesSnapshot(activeEnvironmentId);
   const [statusFilter, setStatusFilter] = useState<TasksSidebarStatusFilter>("all");
   const [botIdFilter, setBotIdFilter] = useState<string | null>(null);
   const [creatingSchedule, setCreatingSchedule] = useState(false);

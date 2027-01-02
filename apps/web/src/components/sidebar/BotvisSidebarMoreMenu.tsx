@@ -27,7 +27,7 @@ import {
   BOTVIS_BALANCE_POLL_INTERVAL_MS,
   useBotvisAccountBalance,
 } from "~/state/botvisAccountBalance";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useBotvisEnvironmentId } from "@botvis/web";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -87,9 +87,9 @@ export function BotvisSidebarMoreMenu({
 }: BotvisSidebarMoreMenuProps) {
   const gt = useGT();
   const [storeHidden, setStoreHidden] = useBotStoreShortcutHidden();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentId = useBotvisEnvironmentId();
   const unreadFeedbackCount = useSidebarFeedbackUnreadCount();
-  const { account, refreshing, refresh } = useBotvisAccountBalance(primaryEnvironmentId, {
+  const { account, loaded, refreshing, refresh } = useBotvisAccountBalance(environmentId, {
     pollIntervalMs: BOTVIS_BALANCE_POLL_INTERVAL_MS,
   });
 
@@ -104,7 +104,29 @@ export function BotvisSidebarMoreMenu({
   return (
     <div data-botvis-sidebar-more-menu="" className="flex flex-col gap-2.5 py-0.5">
       {/* 1. User Account & Credits Summary Card */}
-      {account?.connected ? (
+      {account === null ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/35 p-3 text-xs">
+          <span className="font-medium">{gt("Botvis Account")}</span>
+          {environmentId && !loaded ? (
+            <span role="status" className="text-muted-foreground">
+              <T>Syncing…</T>
+            </span>
+          ) : (
+            <div className="flex items-center gap-2 text-muted-foreground">
+              <span role="status">{gt("Unavailable")}</span>
+              {environmentId ? (
+                <button
+                  type="button"
+                  onClick={() => void refresh()}
+                  className="cursor-pointer font-medium text-primary hover:underline"
+                >
+                  {gt("Retry")}
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ) : account.connected ? (
         <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/35 transition-colors hover:border-primary/35">
           <button
             type="button"
@@ -133,7 +155,7 @@ export function BotvisSidebarMoreMenu({
                 {account.user?.name ?? gt("Botvis Account")}
               </div>
               <p className="mt-0.5 truncate text-2xs text-muted-foreground">
-                {account.user?.email ?? gt("Official credits ready")}
+                {account.user?.email ?? gt("Signed in")}
               </p>
             </div>
             <ChevronRightIcon
@@ -177,7 +199,7 @@ export function BotvisSidebarMoreMenu({
                 </span>
               ) : (
                 <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
-                  <T>Syncing…</T>
+                  {refreshing ? <T>Syncing…</T> : gt("Unavailable")}
                 </span>
               )}
             </button>

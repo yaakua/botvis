@@ -60,7 +60,7 @@ import { environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { webReadLaterStore } from "~/state/readLaterStore";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { readLocalApi } from "~/localApi";
+import { openManagedApp } from "./managedAppLaunch.ts";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useUiStateStore } from "~/uiStateStore";
 
@@ -97,6 +97,7 @@ import {
   buildOneOffScriptOnboardingPrompt,
 } from "./BotSystemOnboardingCard.tsx";
 import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
+import { DeveloperBotWorkbenchBar } from "./DeveloperBotWorkbenchBar.tsx";
 import { ChatGptDotConversationBar } from "./ChatGptDotSettings.tsx";
 import {
   convertChatGptDotMessagesToTimelineEntries,
@@ -179,23 +180,6 @@ export function BotvisBotChatView({
   const navigate = useNavigate();
   const primaryEnvId = useBotvisEnvironmentId();
 
-  const openManagedSystemExternal = useCallback(
-    (proxyBasePath: string) => {
-      const normalizedBase = botvisBaseUrl.replace(/\/+$/, "");
-      const targetUrl = normalizedBase
-        ? `${normalizedBase}${proxyBasePath}/`
-        : new URL(`${proxyBasePath}/`, window.location.origin).toString();
-      const shell = readLocalApi()?.shell;
-      if (shell?.openExternal) {
-        void shell.openExternal(targetUrl).catch(() => {
-          window.open(targetUrl, "_blank", "noopener,noreferrer");
-        });
-        return;
-      }
-      window.open(targetUrl, "_blank", "noopener,noreferrer");
-    },
-    [botvisBaseUrl],
-  );
   const [creatingSchedule, setCreatingSchedule] = useState(false);
   const executorCtx = useScheduleExecutorContext();
   const { accountSummary } = useBotvisStore();
@@ -236,6 +220,15 @@ export function BotvisBotChatView({
   const [botSystems, setBotSystems] = useState<ManagedSystem[]>([]);
   const [startingEmptySystemId, setStartingEmptySystemId] = useState<string | null>(null);
   const [emptySystemStartError, setEmptySystemStartError] = useState<string | null>(null);
+  const openManagedSystemExternal = useCallback(
+    (proxyBasePath: string) => {
+      setEmptySystemStartError(null);
+      void openManagedApp(botvisBaseUrl, proxyBasePath).catch((error: unknown) =>
+        setEmptySystemStartError(String(error)),
+      );
+    },
+    [botvisBaseUrl],
+  );
   const [systemsBarBusy, setSystemsBarBusy] = useState<string | null>(null);
   const [systemsBarDiff, setSystemsBarDiff] = useState<ManagedSystemRepoDiff | null>(null);
   const [systemsBarNotice, setSystemsBarNotice] = useState<string | null>(null);
@@ -368,7 +361,7 @@ export function BotvisBotChatView({
       .then((acct) => {
         if (!cancelled) {
           accountProbeAttemptedRef.current = true;
-          syncBotvisAccountSummary(acct);
+          syncBotvisAccountSummary(acct, primaryEnvId);
         }
       })
       .catch(() => {
@@ -379,7 +372,7 @@ export function BotvisBotChatView({
     return () => {
       cancelled = true;
     };
-  }, [accountSummary, api, isBuiltInDefaultBot]);
+  }, [accountSummary, api, isBuiltInDefaultBot, primaryEnvId]);
 
   const defaultBotProviderStatus = useMemo(() => {
     const providers = executorCtx.serverProviders;
@@ -492,7 +485,7 @@ export function BotvisBotChatView({
       .openFeature(scopeThreadRef(primaryEnvId, targetThreadId), BOT_SYSTEMS_SURFACE_ID);
   }, [activeThreadId, draftThreadId, isDraft, primaryEnvId]);
   const { occurrences: scheduleOccurrences, loaded: schedulesLoaded } =
-    useBotvisSchedulesSnapshot();
+    useBotvisSchedulesSnapshot(primaryEnvId);
   const visitThreadMutation = useAtomCommand(threadEnvironment.visit, {
     reportFailure: false,
   });
@@ -1518,7 +1511,13 @@ export function BotvisBotChatView({
               ) : null}
             </div>
           </div>
-        ) : null}
+        ) : (
+          <DeveloperBotWorkbenchBar
+            activeBot={activeBot}
+            allBots={bots ?? [activeBot]}
+            onTriggerPublishPrompt={applyStarterPrompt}
+          />
+        )}
         <BotConnectorGapBanner
           bot={activeBot}
           onOpenConnectorsPanel={() => {

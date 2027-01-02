@@ -5,6 +5,7 @@ import {
   ALL_SESSIONS_DEFAULT_PAGE_SIZE,
   buildLatestBotConversationIdMap,
   computeSessionCenterCounts,
+  filterSessionCenterEntitiesForEnvironment,
   isSessionCenterBotConversationUnread,
   resolveSessionIdentity,
   type AllSessionsArchiveMode,
@@ -499,6 +500,11 @@ export function useMobileSessionCenter(options?: {
     return map;
   }, [envLabelSignature]);
 
+  const envProjects = useMemo(
+    () => filterSessionCenterEntitiesForEnvironment(rawProjects, primaryEnv.environmentId),
+    [primaryEnv.environmentId, rawProjects],
+  );
+
   const normalizedProjects = useMemo<MobileSessionCenterProjectEntry[]>(() => {
     const botvisById = new Map<string, ProjectInstance>();
     const botvisByPath = new Map<string, ProjectInstance>();
@@ -512,7 +518,7 @@ export function useMobileSessionCenter(options?: {
     }
 
     const entries: MobileSessionCenterProjectEntry[] = [];
-    for (const proj of rawProjects) {
+    for (const proj of envProjects) {
       if (isScratchProject(proj, undefined)) continue;
       if (
         isInternalBotvisChatProject({
@@ -557,9 +563,9 @@ export function useMobileSessionCenter(options?: {
     });
   }, [
     envLabelById,
+    envProjects,
     primaryEnv.environmentId,
     primaryEnv.isConnected,
-    rawProjects,
     snapshot.projects,
   ]);
 
@@ -615,11 +621,12 @@ export function useMobileSessionCenter(options?: {
     const nowMs = snapshotNowMs;
     const botById = new Map(snapshot.bots.map((bot) => [bot.id, bot] as const));
     const conversationIdSet = new Set(snapshot.conversations.map((conv) => conv.id));
-    const lookupProjects = buildProjectLookup(rawProjects);
+    const lookupProjects = buildProjectLookup(envProjects);
 
+    const envThreads = filterSessionCenterEntitiesForEnvironment(threads, primaryEnv.environmentId);
     const bestThreadByConvId = new Map<string, (typeof threads)[number]>();
     const botThreadKeys = new Set<string>();
-    for (const thread of threads) {
+    for (const thread of envThreads) {
       if (thread.deletedAt !== null) continue;
       const convId = extractConvIdFromThreadId(String(thread.id));
       if (!convId) continue;
@@ -629,10 +636,6 @@ export function useMobileSessionCenter(options?: {
         bestThreadByConvId.set(convId, thread);
       }
     }
-
-    const envThreads = primaryEnv.environmentId
-      ? threads.filter((thread) => thread.environmentId === primaryEnv.environmentId)
-      : threads;
     const unifiedSchedules = primaryEnv.environmentId
       ? [
           ...snapshot.schedules.map((schedule) =>
@@ -829,7 +832,7 @@ export function useMobileSessionCenter(options?: {
     }
 
     // 2. Direct project threads.
-    for (const thread of threads) {
+    for (const thread of envThreads) {
       if (thread.deletedAt !== null || thread.sidebarHidden === true || !isListedThread(thread)) {
         continue;
       }
@@ -1153,6 +1156,7 @@ export function useMobileSessionCenter(options?: {
   }, [
     enabled,
     envLabelById,
+    envProjects,
     hostTasks,
     inboxTasks,
     localReadState,

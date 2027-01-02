@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  buildDeveloperSidebarTree,
   canAccessDeveloperCenter,
   formatMetricPercent,
   formatMetricRatio,
   getAvailableIssueTransitions,
   getControlledIssueTitle,
+  resolveDeveloperAppForBot,
   resolveReceiptDisplayStatus,
 } from "./index.ts";
 
@@ -57,14 +59,126 @@ describe("client-runtime developer-center helpers", () => {
     ).toBe("resolved_update_available");
   });
 
-  it("gates developer center access by account role or published links", () => {
+  it("gates developer center access by account role, nested user role, or owned listings", () => {
     expect(canAccessDeveloperCenter(null, [])).toBe(false);
     expect(canAccessDeveloperCenter({ connected: false, role: "developer" }, [])).toBe(false);
     expect(canAccessDeveloperCenter({ connected: true, role: "user" }, [])).toBe(false);
     expect(canAccessDeveloperCenter({ connected: true, role: "developer" }, [])).toBe(true);
     expect(canAccessDeveloperCenter({ connected: true, role: "admin" }, [])).toBe(true);
+    expect(canAccessDeveloperCenter({ connected: true, user: { role: "developer" } }, [])).toBe(
+      true,
+    );
+    expect(canAccessDeveloperCenter({ connected: true, user: { isAdmin: true } }, [])).toBe(true);
     expect(
       canAccessDeveloperCenter({ connected: true, role: "user" }, [{ role: "published" }]),
     ).toBe(true);
+    expect(
+      canAccessDeveloperCenter({ connected: true, role: "user" }, [], [{ isOwner: true }]),
+    ).toBe(true);
+  });
+
+  it("builds a 2-level developer sidebar tree separating development apps and test environments", () => {
+    const bots = [
+      { id: "bot-default", name: "Botvis" },
+      { id: "bot-dev-alpha", name: "Alpha Source", avatar: "alpha.png" },
+      {
+        id: "dev_alpha_main",
+        name: "Alpha (DEV)",
+        appInstallChannel: "dev_local",
+        devSourceSlug: "alpha-app",
+        devBuildVersion: "1.2.0-dev",
+      },
+      {
+        id: "bot-store-alpha",
+        name: "Alpha Store",
+        protectionMode: "store_protected",
+        packInstanceId: "store:alpha-app",
+      },
+      { id: "bot-personal", name: "Personal Helper" },
+    ];
+
+    const tree = buildDeveloperSidebarTree({
+      accountState: { connected: true, role: "developer" },
+      overviewApps: [
+        {
+          listingId: "lst-alpha",
+          slug: "alpha-app",
+          name: "Alpha Studio",
+          latestVersion: "1.1.0",
+          unresolvedIssues: 2,
+          activeInstances: 10,
+        },
+        {
+          listingId: "lst-beta",
+          slug: "beta-app",
+          name: "Beta Cloud Only",
+          latestVersion: "0.9.0",
+          unresolvedIssues: 0,
+        },
+      ],
+      workspaces: [
+        {
+          slug: "alpha-app",
+          listingId: "lst-alpha",
+          linked: true,
+          linkedBotIds: ["bot-dev-alpha"],
+          latestVersion: "1.1.0",
+          git: { dirtyFileCount: 3, branch: "main" },
+        },
+      ],
+      sandboxes: [
+        {
+          id: "sbx-fresh",
+          profileId: "fresh-1",
+          label: "Fresh Sandbox",
+          mode: "fresh",
+          status: "stopped",
+          sideloadedSlugs: [],
+        },
+        {
+          id: "sbx-persist",
+          profileId: "persistent-default",
+          label: "Persistent Sandbox",
+          mode: "persistent",
+          status: "running",
+          sideloadedSlugs: ["alpha-app"],
+        },
+      ],
+      localStoreLinks: [
+        { botId: "bot-store-alpha", listingId: "lst-alpha", slug: "alpha-app", role: "installed" },
+      ],
+      bots,
+    });
+
+    expect(tree.visible).toBe(true);
+    expect(tree.devApps.map((app) => [app.slug, app.linked, app.linkedBotId])).toEqual([
+      ["alpha-app", true, "bot-dev-alpha"],
+      ["beta-app", false, null],
+    ]);
+    expect(tree.devApps[0]?.dirtyFileCount).toBe(3);
+    expect(tree.linkedDevBotIds.has("bot-dev-alpha")).toBe(true);
+    expect(tree.linkedDevBotIds.has("bot-personal")).toBe(false);
+
+    expect(tree.testSandboxes.map((s) => s.id)).toEqual(["sbx-persist", "sbx-fresh"]);
+    expect(tree.runningSandboxCount).toBe(1);
+
+    expect(tree.testBots.map((entry) => [entry.bot.id, entry.channel, entry.slug])).toEqual([
+      ["dev_alpha_main", "dev_local", "alpha-app"],
+      ["bot-store-alpha", "store_prod", "alpha-app"],
+    ]);
+
+    const resolved = resolveDeveloperAppForBot({ botId: "bot-dev-alpha", tree });
+    expect(resolved?.slug).toBe("alpha-app");
+    expect(resolved?.listingId).toBe("lst-alpha");
+    expect(resolveDeveloperAppForBot({ botId: "bot-personal", tree })).toBeNull();
+  });
+
+  it("hides the developer directory for non-developer users", () => {
+    const tree = buildDeveloperSidebarTree({
+      accountState: { connected: true, role: "user" },
+      bots: [{ id: "bot-default", name: "Botvis" }],
+    });
+    expect(tree.visible).toBe(false);
+    expect(tree.devApps).toEqual([]);
   });
 });

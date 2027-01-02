@@ -29,6 +29,7 @@ import {
   withIdleCompaction,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { isBotvisRelayEndpoint } from "@t3tools/shared/providerAccountSwitch";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as BackgroundNotices from "./background/BackgroundNotices.ts";
 import * as Cache from "effect/Cache";
@@ -939,8 +940,68 @@ function foldLegacyProjectSettings(
   };
 }
 
+const decodeDesktopProviders = Schema.decodeUnknownOption(
+  fromLenientJson(
+    Schema.Struct({
+      providerInstances: ServerSettings.fields.providerInstances,
+      defaultModelSelection: ServerSettings.fields.defaultModelSelection,
+    }),
+  ),
+);
+
+const readDesktopProviders = Effect.fn("serverSettings.readDesktopProviders")(function* () {
+  const env = yield* HostProcess.Environment;
+  const source = env.BOTVIS_DESKTOP_PROVIDER_SOURCE;
+  if (!source || env.BOTVIS_SANDBOX_MODE !== "1") return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const state = path.join(source, "userdata");
+  const raw = yield* fs.readFileString(path.join(state, "settings.json")).pipe(Effect.option);
+  const decoded = Option.flatMap(raw, decodeDesktopProviders);
+  if (Option.isNone(decoded)) return;
+
+  const { defaultModelSelection, providerInstances } = decoded.value;
+  const local = Object.fromEntries(
+    Object.entries(providerInstances).filter(([id, { config }]) => {
+      const fields = typeof config === "object" && config !== null ? config : {};
+      return (
+        !("relayProvider" in fields && fields.relayProvider === "botvis") &&
+        !isBotvisRelayEndpoint(id, "apiBaseUrl" in fields ? fields.apiBaseUrl : undefined)
+      );
+    }),
+  );
+  // Keep borrowed credentials in memory. Only the new profile owns subsequent writes.
+  const secrets = new Map<string, string>();
+  const pending = new Set<string>();
+  const sanitized = mapSettingsSecrets(
+    { ...DEFAULT_SERVER_SETTINGS, providerInstances: local },
+    (secret) => {
+      if (!secret.sensitive || !secret.secretName.startsWith("provider-")) return secret;
+      if (secret.redacted) pending.add(secret.secretName);
+      else if (secret.value) secrets.set(secret.secretName, secret.value);
+      return { value: "", redacted: secret.redacted || !!secret.value };
+    },
+  );
+  for (const name of pending) {
+    const value = yield* fs
+      .readFileString(path.join(state, "secrets", name + ".bin"))
+      .pipe(Effect.option);
+    if (Option.isSome(value)) secrets.set(name, value.value);
+  }
+  return {
+    secrets,
+    settings: {
+      providerInstances: sanitized.providerInstances,
+      ...(defaultModelSelection && Object.hasOwn(local, defaultModelSelection.instanceId)
+        ? { defaultModelSelection }
+        : {}),
+    },
+  };
+});
+
 const make = Effect.gen(function* () {
   const { settingsPath, stateDir } = yield* ServerConfig.ServerConfig;
+  const borrowed = yield* readDesktopProviders();
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1061,7 +1122,11 @@ const make = Effect.gen(function* () {
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
 
-    if (yield* readConfigExists) {
+    const hasSettings = yield* readConfigExists;
+    if (!hasSettings && borrowed) {
+      settings = { ...managed.defaults, ...borrowed.settings };
+    }
+    if (hasSettings) {
       const raw = yield* readRawConfig;
       const parsed = decodeSettingsFileJsonExit(raw);
       const decoded = Exit.isFailure(parsed)
@@ -1222,6 +1287,7 @@ const make = Effect.gen(function* () {
         ? dedupedGetToken
         : secretsMigrated;
     if (
+      (!hasSettings && borrowed !== undefined) ||
       migrated !== loaded ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
       hasLegacySourceControl
@@ -1269,7 +1335,9 @@ const make = Effect.gen(function* () {
         );
         storedSecrets.set(
           secret.secretName,
-          Option.isSome(value) ? textDecoder.decode(value.value) : "",
+          Option.isSome(value)
+            ? textDecoder.decode(value.value)
+            : (borrowed?.secrets.get(secret.secretName) ?? ""),
         );
       }
       return mapSettingsSecrets(settings, (secret) => ({

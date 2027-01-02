@@ -260,6 +260,7 @@ const mockApi = {
 
 vi.mock("@botvis/web/context", () => ({
   useBotvisApi: () => mockApi,
+  useBotvisEnvironmentId: () => null,
   useBotvisRefreshEffect: (fn: () => void) => {
     useEffect(() => {
       fn();

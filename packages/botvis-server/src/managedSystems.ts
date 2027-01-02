@@ -259,7 +259,8 @@ export class ManagedSystemService {
   readonly runtimeStateDir: string;
   private readonly portPoolMin: number;
   private readonly portPoolMax: number;
-  private readonly serverPort: number;
+  private serverPort: number;
+  private boundServerPort: number | null;
   private readonly now: () => Date;
   private readonly onEvent?:
     | ((type: string, systemId: string, payload: Record<string, unknown>) => void)
@@ -278,6 +279,7 @@ export class ManagedSystemService {
   private readonly restartAttempts = new Map<string, number[]>();
   private readonly intentionalStops = new Set<string>();
   private readonly restartTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private reconcileQueue: Promise<unknown> = Promise.resolve();
   private disposed = false;
 
   constructor(options: ManagedSystemServiceOptions) {
@@ -288,7 +290,14 @@ export class ManagedSystemService {
     this.runtimeStateDir = NodePath.resolve(options.stateDir);
     this.portPoolMin = options.portPoolMin ?? DEFAULT_PORT_POOL_MIN;
     this.portPoolMax = options.portPoolMax ?? DEFAULT_PORT_POOL_MAX;
-    this.serverPort = options.serverPort ?? Number(process.env.T3CODE_PORT || 3773);
+    const explicitPort =
+      typeof options.serverPort === "number" &&
+      Number.isInteger(options.serverPort) &&
+      options.serverPort > 0
+        ? options.serverPort
+        : null;
+    this.boundServerPort = explicitPort;
+    this.serverPort = explicitPort ?? (Number(process.env.T3CODE_PORT) || 3773);
     this.now = options.now ?? (() => new Date());
     this.onEvent = options.onEvent;
     this.onStartAttempt = options.onStartAttempt;
@@ -321,29 +330,54 @@ export class ManagedSystemService {
     return NodePath.join(this.runtimeStateDir, `${normalizeAppSlug(slug)}.log`);
   }
 
+  setServerPort(port: number): void {
+    if (!Number.isInteger(port) || port <= 0) return;
+    this.serverPort = port;
+    this.boundServerPort = port;
+  }
+
   private resolveGatewayProxyUrl(): string {
+    if (this.boundServerPort !== null) {
+      return `http://127.0.0.1:${this.boundServerPort}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+    }
     const botvisRoot = NodePath.dirname(this.appsBaseDir);
     try {
       const runtimeFile = NodePath.join(botvisRoot, "userdata", "server-runtime.json");
       if (NodeFS.existsSync(runtimeFile)) {
         const parsed = JSON.parse(NodeFS.readFileSync(runtimeFile, "utf8")) as {
+          pid?: unknown;
           origin?: unknown;
           port?: unknown;
         };
-        if (
-          typeof parsed.origin === "string" &&
-          /^http:\/\/127\.0\.0\.1:\d+$/u.test(parsed.origin.trim())
-        ) {
-          return `${parsed.origin.trim()}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
-        }
-        if (typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0) {
-          return `http://127.0.0.1:${parsed.port}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+        const pidAlive =
+          typeof parsed.pid !== "number" ||
+          parsed.pid === process.pid ||
+          isProcessAlive(parsed.pid);
+        if (pidAlive) {
+          if (
+            typeof parsed.origin === "string" &&
+            /^http:\/\/127\.0\.0\.1:\d+$/u.test(parsed.origin.trim())
+          ) {
+            return `${parsed.origin.trim()}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+          }
+          if (typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port > 0) {
+            return `http://127.0.0.1:${parsed.port}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+          }
         }
       }
     } catch {
       // Fall back to configured serverPort.
     }
     return `http://127.0.0.1:${this.serverPort}${BOTVIS_HTTP_BASE_PATH}/apps-gateway`;
+  }
+
+  private runSerializedReconcile<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.reconcileQueue.then(task, task);
+    this.reconcileQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   private writeRuntimePidState(state: ManagedSystemRuntimeProcessState): void {
@@ -798,6 +832,7 @@ export class ManagedSystemService {
       healthPath: existing.healthPath,
       mcpPath: existing.mcpPath,
       rootDir: existing.rootDir,
+      gatewayProxyUrl,
       startedAt,
       updatedAt: startedAt,
     });
@@ -1759,67 +1794,94 @@ export class ManagedSystemService {
   }
 
   /**
-   * P1-3 / P2-3 Startup Reattach:
-   * Probes all persisted PID/Port state files after Core Server starts up and reclaims
-   * surviving detached business apps without restarting or interrupting them!
+   * Reattach surviving detached business apps on startup, restarting any whose
+   * recorded gateway proxy URL is missing or no longer matches the live Core Server.
    */
-  async reattachSurvivingProcesses(options?: { readonly startAutoStart?: boolean }): Promise<{
+  async reattachSurvivingProcesses(options?: {
+    readonly startAutoStart?: boolean;
+    readonly restartOnStaleGatewayProxy?: boolean;
+  }): Promise<{
     readonly reattachedIds: string[];
+    readonly restartedIds: string[];
     readonly stoppedIds: string[];
   }> {
-    const reattachedIds: string[] = [];
-    const stoppedIds: string[] = [];
-    const systems = this.store.osPlatform.listManagedSystems();
+    return this.runSerializedReconcile(async () => {
+      const reattachedIds: string[] = [];
+      const restartedIds: string[] = [];
+      const stoppedIds: string[] = [];
+      const systems = this.store.osPlatform.listManagedSystems();
+      const currentGatewayProxyUrl = this.resolveGatewayProxyUrl();
 
-    for (const sys of systems) {
-      const pidState = this.readRuntimePidState(sys.slug);
-      const pid = pidState?.pid ?? sys.pid;
-      const port = pidState?.port ?? sys.port;
-      if (pid && port && isProcessAlive(pid)) {
-        const healthy = await this.probeHealth(port, sys.healthPath, 1500);
-        if (healthy) {
-          this.reservedPorts.add(port);
-          const nowIso = this.now().toISOString();
+      for (const sys of systems) {
+        const pidState = this.readRuntimePidState(sys.slug);
+        const pid = pidState?.pid ?? sys.pid;
+        const port = pidState?.port ?? sys.port;
+        if (pid && port && isProcessAlive(pid)) {
+          const healthy = await this.probeHealth(port, sys.healthPath, 1500);
+          if (healthy) {
+            const recordedGatewayProxyUrl = pidState?.gatewayProxyUrl?.trim() || null;
+            const gatewayProxyStale =
+              options?.restartOnStaleGatewayProxy !== false &&
+              Boolean(currentGatewayProxyUrl) &&
+              recordedGatewayProxyUrl !== currentGatewayProxyUrl;
+            if (gatewayProxyStale) {
+              // Ensure stopSystem targets the live PID and allocatePort preserves the app's port.
+              this.store.osPlatform.saveManagedSystem({
+                ...sys,
+                pid,
+                port,
+              });
+              try {
+                await this.restartSystem(sys.id);
+                restartedIds.push(sys.id);
+              } catch {
+                // Recorded on system.lastError.
+              }
+              continue;
+            }
+            this.reservedPorts.add(port);
+            const nowIso = this.now().toISOString();
+            this.store.osPlatform.saveManagedSystem({
+              ...sys,
+              pid,
+              port,
+              status: "running",
+              reattached: true,
+              lastHealthAt: nowIso,
+              lastError: null,
+            });
+            try {
+              await this.discoverSystemMcpTools(sys.id);
+            } catch {
+              // Best-effort tool refresh on reattach.
+            }
+            reattachedIds.push(sys.id);
+            continue;
+          }
+        }
+
+        this.removeRuntimePidState(sys.slug);
+        if (sys.status !== "stopped") {
           this.store.osPlatform.saveManagedSystem({
             ...sys,
-            pid,
-            port,
-            status: "running",
-            reattached: true,
-            lastHealthAt: nowIso,
-            lastError: null,
+            pid: null,
+            status: "stopped",
+            reattached: false,
           });
+          stoppedIds.push(sys.id);
+        }
+
+        if (options?.startAutoStart && sys.autoStart) {
           try {
-            await this.discoverSystemMcpTools(sys.id);
+            await this.startSystem(sys.id);
           } catch {
-            // Best-effort tool refresh on reattach.
+            // Recorded on system.lastError.
           }
-          reattachedIds.push(sys.id);
-          continue;
         }
       }
 
-      this.removeRuntimePidState(sys.slug);
-      if (sys.status !== "stopped") {
-        this.store.osPlatform.saveManagedSystem({
-          ...sys,
-          pid: null,
-          status: "stopped",
-          reattached: false,
-        });
-        stoppedIds.push(sys.id);
-      }
-
-      if (options?.startAutoStart && sys.autoStart) {
-        try {
-          await this.startSystem(sys.id);
-        } catch {
-          // Recorded on system.lastError.
-        }
-      }
-    }
-
-    return { reattachedIds, stoppedIds };
+      return { reattachedIds, restartedIds, stoppedIds };
+    });
   }
 
   readLogs(systemId: string, tail = 200): ManagedSystemLogEntry[] {
@@ -2109,11 +2171,23 @@ export class ManagedSystemService {
 
     const cleanSubpath = input.subpath.startsWith("/") ? input.subpath : `/${input.subpath}`;
     const targetUrl = `http://127.0.0.1:${row.port}${cleanSubpath}${input.search}`;
+    const mount = input.headers["x-botvis-app-mount"];
+    const scoped = mount !== undefined && /^\/_botvis_app\/[a-f0-9]{48}$/.test(mount);
     const forwardHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(input.headers)) {
       if (!v) continue;
       const lower = k.toLowerCase();
       if (
+        lower === "x-botvis-app-mount" ||
+        (scoped &&
+          [
+            "authorization",
+            "cookie",
+            "referer",
+            "x-botvis-bootstrap-token",
+            "x-desktop-bootstrap-token",
+            "x-botvis-local-secret",
+          ].includes(lower)) ||
         lower === "host" ||
         lower === "connection" ||
         lower === "content-length" ||
@@ -2155,6 +2229,24 @@ export class ManagedSystemService {
         "frame-ancestors 'self' wails: http://wails.localhost http://wails.localhost:* http://127.0.0.1:* http://localhost:*";
     }
 
+    // Keep the upstream's configured base path intact. Only the browser-facing
+    // document needs the scoped gateway prefix for module, stylesheet and API URLs.
+    if (scoped) {
+      respHeaders["referrer-policy"] = "no-referrer";
+      respHeaders["cache-control"] = "no-store";
+      delete respHeaders["set-cookie"];
+      if (respHeaders["content-type"]?.toLowerCase().startsWith("text/html")) {
+        const html = await upstream.text();
+        delete respHeaders["content-length"];
+        delete respHeaders["content-encoding"];
+        delete respHeaders.etag;
+        return {
+          status: upstream.status,
+          headers: respHeaders,
+          body: Buffer.from(html.replaceAll(row.proxyBasePath, mount + row.proxyBasePath)),
+        };
+      }
+    }
     const arrBuf = await upstream.arrayBuffer();
     return {
       status: upstream.status,

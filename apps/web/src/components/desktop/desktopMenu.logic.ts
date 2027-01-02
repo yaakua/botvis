@@ -143,6 +143,23 @@ export function buildDesktopApplicationMenuState({
       showAll: resolve(msg("Show All")),
       quit: resolve(msg("Quit {appName}", { appName })),
       file: resolve(msg("File")),
+      newWindow: resolve(msg("New Window")),
+      windowChoice: resolve(
+        msg(
+          "Share the current Botvis account and projects, or start fresh to sign in with another account.",
+        ),
+      ),
+      shareWindow: resolve(msg("Use Current Login")),
+      freshWindow: resolve(msg("Fresh Window")),
+      providerChoice: resolve(
+        msg(
+          "Reuse local AI providers and CLI sign-ins? Changes to shared CLI sign-ins affect both windows. The Botvis account and projects stay separate.",
+        ),
+      ),
+      reuseProviders: resolve(msg("Reuse Providers")),
+      setupProviders: resolve(msg("Set Up Manually")),
+      windowCancel: resolve(msg("Cancel")),
+      windowError: resolve(msg("Could not open a new window")),
       closeWindow: resolve(msg("Close Window")),
       quitShort: resolve(msg("Quit")),
       edit: resolve(msg("Edit")),

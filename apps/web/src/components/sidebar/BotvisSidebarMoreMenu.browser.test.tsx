@@ -32,17 +32,20 @@ let fetchHandler: (url: string, init?: RequestInit) => Response | Promise<Respon
   );
 
 vi.mock("@botvis/web", () => ({
-  useBotvisEnvironmentId: () => null,
-  useBotvisApi: () => ({}),
+  useBotvisEnvironmentId: () => envId,
+  useBotvisApi: () => ({
+    listCloudBotStoreListings: async () => [],
+    listInstalledBotPacks: async () => [],
+  }),
 }));
 
 vi.mock("~/state/environments", () => ({
-  usePrimaryEnvironmentId: () => envId,
   useEnvironmentHttpBaseUrl: () => "http://127.0.0.1:3773",
 }));
 
 vi.mock("~/state/environmentFetch", () => ({
-  createEnvironmentFetch: () => (input: RequestInfo | URL, init?: RequestInit) => {
+  createEnvironmentFetch: (id: EnvironmentId) => (input: RequestInfo | URL, init?: RequestInit) => {
+    if (id !== envId) throw new Error("Unexpected environment");
     const url = typeof input === "string" ? input : input.toString();
     return Promise.resolve(fetchHandler(url, init));
   },
@@ -71,7 +74,8 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
       rechargeUrl: "https://botvis.dev/credits",
     },
   };
-  setup(() => jsonResponse(accountPayload));
+  const request = Promise.withResolvers<Response>();
+  setup(() => request.promise);
 
   const close = vi.fn();
   const onNavigateAccount = vi.fn();
@@ -104,6 +108,12 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
     />,
   );
 
+  expect(screen.container.querySelector("[data-botvis-more-signin-card]")).toBeNull();
+  request.resolve(jsonResponse({}, 503));
+  await expect.element(screen.getByText("Unavailable")).toBeVisible();
+  expect(screen.container.querySelector("[data-botvis-more-signin-card]")).toBeNull();
+  fetchHandler = () => jsonResponse(accountPayload);
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   await expect.element(screen.getByText("YangKui")).toBeVisible();
   await expect.element(screen.getByText("Available credits")).toBeVisible();
   await expect.element(screen.getByText("2,450")).toBeVisible();

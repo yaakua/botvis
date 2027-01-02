@@ -23,7 +23,9 @@ export const refreshBotvisSchedules = batchBotvisReads(async (api: ScheduleApi, 
   const occurrences = await api
     .listAllScheduleOccurrences({ limit: 400, fallbackSchedules: schedules })
     .catch(() => []);
-  if (current === generation) setBotvisSchedulesSnapshot({ schedules, occurrences });
+  if (current === generation) {
+    setBotvisSchedulesSnapshot({ environmentId, schedules, occurrences });
+  }
 });
 
 export function useBotvisScheduleRefresh(api: ScheduleApi, environmentId: EnvironmentId | null) {
@@ -31,6 +33,6 @@ export function useBotvisScheduleRefresh(api: ScheduleApi, environmentId: Enviro
     () => refreshBotvisSchedules(api, environmentId),
     [api, environmentId],
   );
-  useBotvisRefreshEffect(refresh);
+  useBotvisRefreshEffect(refresh, environmentId);
   return refresh;
 }

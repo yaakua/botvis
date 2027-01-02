@@ -18,6 +18,7 @@ import {
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
   computeSessionCenterCounts,
+  filterSessionCenterEntitiesForEnvironment,
   filterSessionCenterItems,
   formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
@@ -88,6 +89,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { useConnectedEnvironmentIds } from "~/state/environments";
 import { useThreadSearch } from "~/state/queries";
 import {
+  closeQuickPreview,
   getQuickPreviewState,
   syncQuickPreviewQueue,
   toggleQuickPreview,
@@ -622,11 +624,32 @@ export function SessionCenterSidebar() {
   const readLater = useReadLaterSnapshot();
   const quickPreview = useQuickPreviewState();
   const connectedEnvIds = useConnectedEnvironmentIds();
+  const searchEnvIds = useMemo(
+    () =>
+      model.activeEnvironmentId
+        ? connectedEnvIds.filter((id) => id === model.activeEnvironmentId)
+        : connectedEnvIds,
+    [connectedEnvIds, model.activeEnvironmentId],
+  );
   const threadSearch = useThreadSearch(
-    connectedEnvIds,
+    searchEnvIds,
     state.searchQuery.trim().length > 0 ? state.searchQuery : "",
     {},
   );
+
+  // Dismiss Quick Preview if the user switched to a different host environment.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes stale cross-environment quick preview when switching active host
+  useEffect(() => {
+    const activeTarget = getQuickPreviewState().target;
+    if (
+      activeTarget &&
+      model.activeEnvironmentId &&
+      activeTarget.environmentId &&
+      activeTarget.environmentId !== model.activeEnvironmentId
+    ) {
+      closeQuickPreview();
+    }
+  }, [model.activeEnvironmentId]);
   const recentBadge = resolveSessionCenterTabBadgeDisplay(model.counts);
   const viewportWidth = useSyncExternalStore(
     subscribeViewport,
@@ -932,8 +955,21 @@ export function SessionCenterSidebar() {
   const searchQueryLower = state.searchQuery.trim().toLowerCase();
   const isSearchMode = state.activeShelf === null && searchQueryLower.length > 0;
 
+  const scopedBookmarks = useMemo(
+    () => filterSessionCenterEntitiesForEnvironment(readLater.bookmarks, model.activeEnvironmentId),
+    [model.activeEnvironmentId, readLater.bookmarks],
+  );
+  const scopedRecentlyViewed = useMemo(
+    () =>
+      filterSessionCenterEntitiesForEnvironment(
+        readLater.recentlyViewed,
+        model.activeEnvironmentId,
+      ),
+    [model.activeEnvironmentId, readLater.recentlyViewed],
+  );
+
   const savedEntries = useMemo(() => {
-    return readLater.bookmarks.map((bookmark) => {
+    return scopedBookmarks.map((bookmark) => {
       const matchedItem = model.items.find(
         (item) =>
           item.environmentId === bookmark.environmentId &&
@@ -991,7 +1027,7 @@ export function SessionCenterSidebar() {
           };
       return { bookmark, item: synthetic, hasNewer, matchedItem };
     });
-  }, [model.items, readLater.bookmarks]);
+  }, [model.items, scopedBookmarks]);
 
   const pastEntries = useMemo(() => {
     const out: Array<{
@@ -1000,7 +1036,7 @@ export function SessionCenterSidebar() {
       readonly messageId: string | null;
     }> = [];
     const seenKeys = new Set<string>();
-    for (const entry of readLater.recentlyViewed) {
+    for (const entry of scopedRecentlyViewed) {
       const matched = model.items.find(
         (item) =>
           item.environmentId === entry.environmentId &&
@@ -1072,12 +1108,7 @@ export function SessionCenterSidebar() {
       });
     }
     return out;
-  }, [
-    model.items,
-    readLater.previewByThreadKey,
-    readLater.recentlyViewed,
-    recentSections.recentRead,
-  ]);
+  }, [model.items, readLater.previewByThreadKey, recentSections.recentRead, scopedRecentlyViewed]);
 
   const searchEntries = useMemo(() => {
     if (!isSearchMode) return [];
@@ -2086,14 +2117,11 @@ export function SessionCenterSidebar() {
                 )}
               >
                 <BookmarkIcon
-                  className={cn(
-                    "size-3.5 shrink-0",
-                    readLater.bookmarks.length > 0 && "text-primary",
-                  )}
+                  className={cn("size-3.5 shrink-0", scopedBookmarks.length > 0 && "text-primary")}
                 />
                 <span>{t("Read later", "稍后看")}</span>
                 <span className="font-mono text-[10.5px] tabular-nums opacity-80">
-                  {readLater.bookmarks.length}
+                  {scopedBookmarks.length}
                 </span>
               </button>
               <button

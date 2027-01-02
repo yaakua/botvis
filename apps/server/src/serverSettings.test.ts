@@ -1380,6 +1380,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("borrows only local providers for a fresh desktop profile", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const source = yield* fs.makeTempDirectoryScoped();
+      const path = yield* Path.Path;
+      const state = path.join(source, "userdata");
+      yield* fs.makeDirectory(path.join(state, "secrets"), { recursive: true });
+      const provider = ProviderInstanceId.make("work");
+      const official = ProviderInstanceId.make("codex_botvis_official");
+      const original = JSON.stringify({
+        customInstructions: "private",
+        providerInstances: {
+          [provider]: {
+            driver: "codex",
+            config: { homePath: "~/.codex-work" },
+            environment: [{ name: "API_KEY", sensitive: true, value: "", valueRedacted: true }],
+          },
+          [official]: { driver: "codex", config: {} },
+          claudeAgent_botvis: { driver: "claudeAgent", config: {} },
+          alias: { driver: "codex", config: { relayProvider: "botvis" } },
+          legacy: { driver: "codex", config: { apiBaseUrl: "https://gateway.botvis.dev/v1" } },
+        },
+      });
+      const key = path.join(state, "secrets", "provider-env-d29yaw-QVBJX0tFWQ.bin");
+      yield* fs.writeFileString(key, "example");
+      yield* fs.writeFileString(path.join(state, "settings.json"), original);
+      yield* Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const settings = yield* service.getSettings;
+        assert.equal(settings.providerInstances[provider]?.environment?.[0]?.value, "example");
+        assert.deepEqual(Object.keys(settings.providerInstances), [provider]);
+        assert.notEqual(settings.customInstructions, "private");
+        yield* service.updateSettings({ customInstructions: "local" });
+        assert.isFalse(yield* fs.exists(path.join(config.secretsDir, path.basename(key))));
+        assert.notInclude(yield* fs.readFileString(config.settingsPath), "example");
+        assert.equal(yield* fs.readFileString(path.join(state, "settings.json")), original);
+        assert.equal(yield* fs.readFileString(key), "example");
+      }).pipe(
+        Effect.provide(layerServerSettings()),
+        Effect.provideService(HostProcess.Environment, {
+          BOTVIS_SANDBOX_MODE: "1",
+          BOTVIS_DESKTOP_PROVIDER_SOURCE: source,
+        }),
+      );
+    }),
+  );
+
   it.effect("reads settings secrets once per settings change", () => {
     let reads = 0;
     const layerSecret = Layer.effect(
