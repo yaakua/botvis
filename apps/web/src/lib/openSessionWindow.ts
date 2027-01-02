@@ -10,6 +10,7 @@ type SessionWindowTarget =
       readonly environmentId: ScopedThreadRef["environmentId"];
       readonly botId: string;
       readonly conversationId: string | null;
+      readonly surface?: "workspace_app" | "chat" | undefined;
     };
 
 function sessionWindowRoute(target: SessionWindowTarget) {
@@ -19,6 +20,9 @@ function sessionWindowRoute(target: SessionWindowTarget) {
       botId: target.botId,
       conversationId: target.conversationId ?? "",
     });
+    if (target.surface) {
+      params.set("surface", target.surface);
+    }
     return "/botvis?" + params.toString();
   }
   if (target.draftId) return "/draft/" + encodeURIComponent(target.draftId);

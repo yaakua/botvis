@@ -41,10 +41,13 @@ import { ManagedAppFailure } from "./ManagedAppLauncher.tsx";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { openSessionWindow } from "~/lib/openSessionWindow";
 import {
   openBotvisAppDiagnosticModal,
   useBotvisApi,
+  useBotvisEnvironmentId,
   useBotvisRefreshEffect,
+  useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { BotPackInstallConfirmCard } from "./BotPackInstallConfirmCard.tsx";
@@ -74,6 +77,8 @@ export function BotManagedSystemsPanel({
 }: BotManagedSystemsPanelProps) {
   const t = useBotvisText();
   const api = useBotvisApi();
+  const primaryEnvId = useBotvisEnvironmentId();
+  const { selectedConversationByBot } = useBotvisStore();
 
   const [systems, setSystems] = useState<ManagedSystem[]>([]);
   const [dbStatus, setDbStatus] = useState<BusinessDatabaseStatus | null>(null);
@@ -584,6 +589,18 @@ export function BotManagedSystemsPanel({
       <EmbeddedAppView
         system={embeddedSystem}
         onBack={() => setEmbeddedSystemId(null)}
+        onOpenNewWindow={
+          primaryEnvId
+            ? () => {
+                void openSessionWindow({
+                  environmentId: primaryEnvId,
+                  botId,
+                  conversationId: selectedConversationByBot[botId] ?? null,
+                  surface: "workspace_app",
+                });
+              }
+            : undefined
+        }
         onSystemChanged={loadData}
         onSendToAi={(prompt, autoSend) => {
           if (autoSend && onSendPrompt) onSendPrompt(prompt);

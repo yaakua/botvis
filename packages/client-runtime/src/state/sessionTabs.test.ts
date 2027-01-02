@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { createSessionTabs, type SessionTab } from "./sessionTabs.ts";
 
@@ -24,7 +24,10 @@ describe("open session tabs", () => {
     tabs.visit(b);
     tabs.visit(project("a", "remote"));
     tabs.visit({ ...a, title: "Updated" });
-    tabs.visit(bot);
+    tabs.visit({ ...bot, avatar: "custom" });
+    tabs.visit({ ...a, title: "Updated", ownerProjectId: ProjectId.make("project-a") });
+    expect(tabs.getSnapshot()[0]).toMatchObject({ avatar: "custom" });
+    expect(tabs.getSnapshot()[1]).toMatchObject({ ownerProjectId: "project-a" });
     expect(tabs.getSnapshot().map((tab) => tab.title)).toEqual(["conv", "Updated", "b", "a"]);
     expect(tabs.close(b, bot)).toBeNull();
     expect(tabs.close(bot, bot)).toMatchObject({ ...a, title: "Updated" });

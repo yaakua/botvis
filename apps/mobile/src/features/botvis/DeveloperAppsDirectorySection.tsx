@@ -1,12 +1,15 @@
 import {
   buildDeveloperSidebarTree,
+  devInstallProgress,
+  loadInstalledDevBot,
+  type DevInstallStep,
   canAccessDeveloperCenter,
   type DeveloperSidebarAppEntry,
   type DeveloperSidebarTree,
 } from "@t3tools/client-runtime/developer-center";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Modal, Pressable, View } from "react-native";
+import { Modal, Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -132,7 +135,7 @@ export function useMobileDeveloperAppsDirectory(params: {
 export interface MobileDeveloperAppsDirectorySectionProps {
   readonly environmentId: EnvironmentId | null;
   readonly tree: DeveloperSidebarTree<BotRosterItem, MobileSandboxEnvironmentInstance>;
-  readonly onOpenBot: (bot: BotRosterItem) => void;
+  readonly onOpenBot: (bot: BotRosterItem) => Promise<boolean>;
   readonly onRefresh: () => Promise<void>;
   readonly onRefreshBots: () => Promise<void>;
 }
@@ -152,6 +155,8 @@ export function MobileDeveloperAppsDirectorySection({
   const [error, setError] = useState<string | null>(null);
   const [checkoutTarget, setCheckoutTarget] =
     useState<DeveloperSidebarAppEntry<BotRosterItem> | null>(null);
+  const [installStep, setInstallStep] = useState<DevInstallStep>("install");
+  const progress = devInstallProgress(installStep, t);
   const [installPickerOpen, setInstallPickerOpen] = useState(false);
 
   const linkedDevApps = useMemo(() => tree.devApps.filter((app) => app.linked), [tree.devApps]);
@@ -182,20 +187,45 @@ export function MobileDeveloperAppsDirectorySection({
     setBusyKey(null);
   };
 
-  const handleInstallDevApp = async (slug: string, botIds?: ReadonlyArray<string>) => {
+  const handleInstallDevApp = async (
+    slug: string,
+    botIds?: ReadonlyArray<string>,
+    openAfter = true,
+  ) => {
     if (!environmentId || busyKey) return;
+    setInstallStep("install");
+    if (openAfter) setInstallPickerOpen(true);
+    let installed = false;
     setBusyKey(`install-dev:${slug}`);
     setError(null);
     const payload =
       botIds && botIds.length > 0 ? { botIds, autoStartSystems: true } : { autoStartSystems: true };
     try {
-      await botvisMobileApi.installDeveloperWorkspaceDevApp(environmentId, slug, payload);
-      setInstallPickerOpen(false);
-      await Promise.all([onRefreshBots(), onRefresh()]);
+      const result = await botvisMobileApi.installDeveloperWorkspaceDevApp(
+        environmentId,
+        slug,
+        payload,
+      );
+      installed = true;
+      setInstallStep("sync");
+      void Promise.allSettled([onRefreshBots(), onRefresh()]);
+      if (!openAfter) return;
+      const target = await loadInstalledDevBot(result.primaryBotId, () =>
+        botvisMobileApi.listBots(environmentId),
+      );
+      if (!target) throw new Error(t("Bot unavailable in Testing.", "测试环境中暂未找到该 Bot。"));
+      setInstallStep("open");
+      if (await onOpenBot(target.bot)) setInstallPickerOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const detail = err instanceof Error ? err.message : String(err);
+      setError(
+        installed
+          ? t(`Installed, but could not open. ${detail}`, `已安装，但打开失败。${detail}`)
+          : detail,
+      );
+    } finally {
+      setBusyKey(null);
     }
-    setBusyKey(null);
   };
 
   const handleUninstallDevApp = async (slug: string) => {
@@ -439,7 +469,7 @@ export function MobileDeveloperAppsDirectorySection({
                               tone="secondary"
                               disabled={busyKey !== null}
                               label={t("Reload", "热更新")}
-                              onPress={() => void handleInstallDevApp(entrySlug)}
+                              onPress={() => void handleInstallDevApp(entrySlug, undefined, false)}
                             />
                             <Button
                               size="compact"
@@ -534,52 +564,78 @@ export function MobileDeveloperAppsDirectorySection({
                 "直接将开发版装入「测试环境」（带 DEV 角标、独立数据空间），像普通应用一样点开对话验证与热更新。",
               )}
             </Text>
-            <View className="gap-2">
+            {error ? (
+              <Text textRole="footnote" className="text-red-500">
+                {error}
+              </Text>
+            ) : null}
+            <ScrollView className="max-h-96" contentContainerClassName="gap-2">
               {linkedDevApps.map((app) => {
+                const installing = busyKey === `install-dev:${app.slug}`;
                 const alreadyInstalled = devTestSlugs.has(app.slug);
                 return (
                   <View
                     key={app.slug}
-                    className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 py-2"
+                    className="gap-2 rounded-xl border border-border-subtle bg-screen px-3 py-2"
                   >
-                    <View className="min-w-0 flex-1">
-                      <Text
-                        textRole="footnote"
-                        numberOfLines={1}
-                        className="font-t3-medium text-foreground"
-                      >
-                        {app.name}
-                      </Text>
-                      <Text textRole="micro" className="font-mono text-foreground-muted">
-                        {app.latestVersion ? `v${app.latestVersion}` : app.slug}
-                      </Text>
+                    <View className="flex-row items-center justify-between gap-2">
+                      <View className="min-w-0 flex-1">
+                        <Text
+                          textRole="footnote"
+                          numberOfLines={1}
+                          className="font-t3-medium text-foreground"
+                        >
+                          {app.name}
+                        </Text>
+                        <Text textRole="micro" className="font-mono text-foreground-muted">
+                          {app.latestVersion ? `v${app.latestVersion}` : app.slug}
+                        </Text>
+                      </View>
+                      <Button
+                        size="compact"
+                        tone={alreadyInstalled ? "secondary" : "primary"}
+                        disabled={busyKey !== null}
+                        label={
+                          installing
+                            ? progress.label
+                            : alreadyInstalled
+                              ? t("Reload & Open", "热更新并打开")
+                              : t("Install & Open", "安装并打开")
+                        }
+                        onPress={() =>
+                          void handleInstallDevApp(
+                            app.slug,
+                            app.workspace?.linkedBotIds.length
+                              ? app.workspace.linkedBotIds
+                              : app.linkedBotId
+                                ? [app.linkedBotId]
+                                : undefined,
+                          )
+                        }
+                      />
                     </View>
-                    <Button
-                      size="compact"
-                      tone={alreadyInstalled ? "secondary" : "primary"}
-                      disabled={busyKey !== null}
-                      label={
-                        busyKey === `install-dev:${app.slug}`
-                          ? t("Installing...", "安装中...")
-                          : alreadyInstalled
-                            ? t("Reload", "热更新")
-                            : t("Install", "安装")
-                      }
-                      onPress={() =>
-                        void handleInstallDevApp(
-                          app.slug,
-                          app.workspace?.linkedBotIds.length
-                            ? app.workspace.linkedBotIds
-                            : app.linkedBotId
-                              ? [app.linkedBotId]
-                              : undefined,
-                        )
-                      }
-                    />
+                    {installing ? (
+                      <View
+                        accessibilityRole="progressbar"
+                        accessibilityLabel={app.name}
+                        accessibilityValue={{
+                          min: 0,
+                          max: 3,
+                          now: progress.value,
+                          text: progress.label,
+                        }}
+                        className="h-1 overflow-hidden rounded-full bg-border-subtle"
+                      >
+                        <View
+                          className="h-full bg-foreground"
+                          style={{ width: `${(progress.value * 100) / 3}%` }}
+                        />
+                      </View>
+                    ) : null}
                   </View>
                 );
               })}
-            </View>
+            </ScrollView>
             <View className="flex-row justify-end">
               <Button
                 size="compact"

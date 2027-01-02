@@ -18,7 +18,6 @@ import {
   capSessionCenterBucketItems,
   compressBreadcrumbPath,
   computeSessionCenterCounts,
-  filterSessionCenterEntitiesForEnvironment,
   filterSessionCenterItems,
   formatSessionCenterCountsSummary,
   groupActiveTasksWithParents,
@@ -43,22 +42,18 @@ import {
 } from "@t3tools/client-runtime/state/session-center";
 import {
   clipSearchMatchSnippet,
-  hasNewerReplyThanBookmark,
   normalizeReplyExcerptText,
-  type SavedReplyBookmark,
-} from "@t3tools/client-runtime/state/read-later";
+} from "@t3tools/client-runtime/state/reply-excerpt";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
-  BookmarkIcon,
   BotIcon,
   CalendarClockIcon,
   CheckCheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
-  EyeIcon,
   FolderCogIcon,
   FolderIcon,
   FolderPlusIcon,
@@ -88,15 +83,6 @@ import { registerSessionCenterProjectLocateHandler } from "~/sidebarViewMode/sid
 import { useClientSettings } from "~/hooks/useSettings";
 import { useConnectedEnvironmentIds } from "~/state/environments";
 import { useThreadSearch } from "~/state/queries";
-import {
-  closeQuickPreview,
-  getQuickPreviewState,
-  syncQuickPreviewQueue,
-  toggleQuickPreview,
-  useQuickPreviewState,
-  type QuickPreviewTarget,
-} from "~/state/quickPreviewStore";
-import { useReadLaterSnapshot } from "~/state/readLaterStore";
 import { registerSessionCenterFilterOpener } from "~/state/sessionCenterBridge";
 import { resolveSidebarViewModePlacement } from "~/sidebarViewMode/sidebarViewVisibility";
 
@@ -112,7 +98,6 @@ import {
   MAX_SESSION_CENTER_WIDTH,
   MIN_SESSION_CENTER_WIDTH,
   openSessionCenter,
-  setSessionCenterActiveShelf,
   setSessionCenterExpandedRead,
   setSessionCenterGroupingMode,
   setSessionCenterOnlyCurrentBot,
@@ -127,7 +112,6 @@ import {
   toggleSessionCenterProjectExpanded,
   useSessionCenterState,
 } from "./sessionCenterStore.ts";
-import { SessionQuickPreviewPane } from "./SessionQuickPreviewPane.tsx";
 import {
   BreathingStatusDot,
   SESSION_CENTER_TAB_BADGE_TONE_CLASS,
@@ -176,36 +160,6 @@ function resolveItemThreadKey(item: SessionCenterItem): string {
   return item.id;
 }
 
-function itemToQuickPreviewTarget(
-  item: SessionCenterItem,
-  options?: {
-    readonly savedBookmark?: SavedReplyBookmark | null | undefined;
-    readonly searchQuery?: string | undefined;
-    readonly fallbackSubtitle?: string | null | undefined;
-  },
-): QuickPreviewTarget {
-  return {
-    itemId: item.id,
-    threadKey: resolveItemThreadKey(item),
-    environmentId: item.environmentId,
-    threadId: item.threadId,
-    conversationId: item.conversationId,
-    taskId: item.taskId,
-    scheduleId: item.scheduleId,
-    occurrenceId: item.occurrenceId,
-    title: item.title,
-    botId: item.botId,
-    botName: item.botName,
-    projectId: item.projectId,
-    projectName: item.projectName,
-    status: item.status,
-    subtitle: options?.fallbackSubtitle ?? item.previewText ?? item.subtitle ?? null,
-    lastActivityAt: item.lastActivityAt,
-    savedBookmark: options?.savedBookmark ?? null,
-    searchQuery: options?.searchQuery,
-  };
-}
-
 function HighlightedSnippet({
   text,
   query,
@@ -251,28 +205,20 @@ function SessionRowItem({
   locale,
   t,
   onSelect,
-  onTogglePreview,
   compact = false,
-  isSaved = false,
-  isPeeked = false,
   snippetOverride,
   twoLineSnippet = false,
   searchQuery = "",
-  extraTag,
 }: {
   readonly item: SessionCenterItem;
   readonly identityFor: ReturnType<typeof useSessionCenterModel>["identityFor"];
   readonly locale: "en" | "zh";
   readonly t: (en: string, zh: string) => string;
   readonly onSelect: (item: SessionCenterItem) => void;
-  readonly onTogglePreview?: (item: SessionCenterItem) => void;
   readonly compact?: boolean | undefined;
-  readonly isSaved?: boolean | undefined;
-  readonly isPeeked?: boolean | undefined;
   readonly snippetOverride?: string | null | undefined;
   readonly twoLineSnippet?: boolean | undefined;
   readonly searchQuery?: string | undefined;
-  readonly extraTag?: string | null | undefined;
 }) {
   const startClock = item.sourceKind === "schedule" ? formatStartClock(item.startedAt, locale) : "";
   const timeText = formatLocalizedRelativeTime(item.lastActivityAt, locale);
@@ -362,21 +308,15 @@ function SessionRowItem({
     snippetOverride ?? item.previewText ?? item.subtitle ?? "",
     240,
   );
-  const canPreview = Boolean(
-    onTogglePreview && item.environmentId && (item.threadId || item.conversationId),
-  );
 
   return (
     <div
       data-session-center-row={item.id}
-      data-peeked={isPeeked ? "true" : undefined}
       className={cn(
-        "group/sc-row relative flex w-full items-center gap-0.5 rounded-lg pr-0.5 transition-colors",
-        isPeeked
-          ? "bg-primary/10 text-sidebar-foreground ring-1 ring-inset ring-primary/40"
-          : item.isCurrent
-            ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
-            : "hover:bg-sidebar-row-hover",
+        "relative flex w-full items-center rounded-lg transition-colors",
+        item.isCurrent
+          ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
+          : "hover:bg-sidebar-row-hover",
       )}
     >
       <button
@@ -387,13 +327,7 @@ function SessionRowItem({
         aria-current={item.isCurrent ? "page" : undefined}
         onClick={() => onSelect(item)}
         onKeyDown={(event) => {
-          if (event.key === " " && canPreview && !event.repeat) {
-            event.preventDefault();
-            onTogglePreview?.(item);
-            return;
-          }
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            if (getQuickPreviewState().target !== null) return;
             event.preventDefault();
             moveSidebarRowFocus(event.currentTarget, event.key === "ArrowDown" ? 1 : -1);
           }
@@ -472,15 +406,7 @@ function SessionRowItem({
             >
               <HighlightedSnippet text={item.title} query={searchQuery} />
             </span>
-            <span className="flex shrink-0 items-center gap-1">
-              {isSaved ? (
-                <BookmarkIcon
-                  aria-label={t("Saved for later", "稍后看")}
-                  className="size-3 fill-primary/20 text-primary"
-                />
-              ) : null}
-              {badge}
-            </span>
+            <span className="flex shrink-0 items-center gap-1">{badge}</span>
           </span>
           {snippetText ? (
             <span
@@ -496,50 +422,13 @@ function SessionRowItem({
               />
             </span>
           ) : null}
-          {(!compact && metaParts.length > 0) || extraTag ? (
+          {!compact && metaParts.length > 0 ? (
             <span className="mt-0.5 block truncate text-[10.5px] text-sidebar-muted-foreground">
-              {extraTag ? <span className="font-medium text-primary">{extraTag}</span> : null}
-              {extraTag && !compact && metaParts.length > 0 ? " · " : null}
-              {!compact ? metaParts.join(" · ") : null}
+              {metaParts.join(" · ")}
             </span>
           ) : null}
         </span>
       </button>
-      {canPreview ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                data-testid={`session-center-preview-${item.id}`}
-                aria-label={
-                  isPeeked
-                    ? t(`Close preview for ${item.title}`, `关闭预览 · ${item.title}`)
-                    : t(`Quick preview ${item.title}`, `预览 · ${item.title}`)
-                }
-                aria-pressed={isPeeked}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onTogglePreview?.(item);
-                }}
-                className={cn(
-                  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-opacity",
-                  isPeeked
-                    ? "bg-primary/15 text-primary opacity-100"
-                    : "text-sidebar-muted-foreground/75 opacity-60 hover:bg-foreground/10 hover:text-primary hover:opacity-100 group-hover/sc-row:opacity-100 group-focus-within/sc-row:opacity-100",
-                )}
-              >
-                <EyeIcon className="size-3.5" />
-              </button>
-            }
-          />
-          <TooltipPopup side="right">
-            {isPeeked
-              ? t("Close preview (Space)", "关闭预览（空格）")
-              : t("Quick preview (Space)", "快速预览（空格）")}
-          </TooltipPopup>
-        </Tooltip>
-      ) : null}
     </div>
   );
 }
@@ -613,16 +502,12 @@ export function SessionCenterSidebar() {
   const labels = sessionCenterLabels(t);
   const usesDirectProjectList = !isMobile && primaryView === "bots" && !state.focusedProjectKey;
   const showProjectList =
-    state.activeShelf === null &&
     state.searchQuery.trim().length === 0 &&
     state.groupingMode === "project" &&
     usesDirectProjectList;
-  const showTasks = state.activeShelf === null && state.groupingMode === "tasks";
-  const showFilters =
-    state.groupingMode !== "recent" && !showProjectList && !showTasks && state.activeShelf === null;
+  const showTasks = state.groupingMode === "tasks";
+  const showFilters = state.groupingMode !== "recent" && !showProjectList && !showTasks;
   const model = useSessionCenterModel();
-  const readLater = useReadLaterSnapshot();
-  const quickPreview = useQuickPreviewState();
   const connectedEnvIds = useConnectedEnvironmentIds();
   const searchEnvIds = useMemo(
     () =>
@@ -637,19 +522,6 @@ export function SessionCenterSidebar() {
     {},
   );
 
-  // Dismiss Quick Preview if the user switched to a different host environment.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes stale cross-environment quick preview when switching active host
-  useEffect(() => {
-    const activeTarget = getQuickPreviewState().target;
-    if (
-      activeTarget &&
-      model.activeEnvironmentId &&
-      activeTarget.environmentId &&
-      activeTarget.environmentId !== model.activeEnvironmentId
-    ) {
-      closeQuickPreview();
-    }
-  }, [model.activeEnvironmentId]);
   const recentBadge = resolveSessionCenterTabBadgeDisplay(model.counts);
   const viewportWidth = useSyncExternalStore(
     subscribeViewport,
@@ -698,29 +570,21 @@ export function SessionCenterSidebar() {
       openSessionCenter({
         groupingMode: "recent",
         statusFilter: filter,
-        activeShelf: null,
       });
     });
   }, []);
 
-  // Escape lets Quick Preview dismiss first, then clears search/shelf, then closes an unpinned panel.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles Escape dismissal for the Session Center panel
   useEffect(() => {
     if (!state.open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (getQuickPreviewState().target !== null) return;
       if (document.querySelector('[role="dialog"][data-open], [role="alertdialog"][data-open]')) {
         return;
       }
       if (state.searchQuery.trim().length > 0) {
         event.preventDefault();
         setSessionCenterSearchQuery("");
-        return;
-      }
-      if (state.activeShelf !== null) {
-        event.preventDefault();
-        setSessionCenterActiveShelf(null);
         return;
       }
       if (!state.pinned) {
@@ -730,7 +594,7 @@ export function SessionCenterSidebar() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.activeShelf, state.open, state.pinned, state.searchQuery]);
+  }, [state.open, state.pinned, state.searchQuery]);
 
   // Restore scroll position & scroll focused project into view.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved scroll offset and scrolls focused project into view
@@ -951,164 +815,8 @@ export function SessionCenterSidebar() {
     [isOverlayMode, state.pinned],
   );
 
-  // Build synthetic items for saved bookmarks, recently viewed replies, and merged search results.
   const searchQueryLower = state.searchQuery.trim().toLowerCase();
-  const isSearchMode = state.activeShelf === null && searchQueryLower.length > 0;
-
-  const scopedBookmarks = useMemo(
-    () => filterSessionCenterEntitiesForEnvironment(readLater.bookmarks, model.activeEnvironmentId),
-    [model.activeEnvironmentId, readLater.bookmarks],
-  );
-  const scopedRecentlyViewed = useMemo(
-    () =>
-      filterSessionCenterEntitiesForEnvironment(
-        readLater.recentlyViewed,
-        model.activeEnvironmentId,
-      ),
-    [model.activeEnvironmentId, readLater.recentlyViewed],
-  );
-
-  const savedEntries = useMemo(() => {
-    return scopedBookmarks.map((bookmark) => {
-      const matchedItem = model.items.find(
-        (item) =>
-          item.environmentId === bookmark.environmentId &&
-          (item.threadId === bookmark.threadId ||
-            (bookmark.conversationId !== null && item.conversationId === bookmark.conversationId)),
-      );
-      const hasNewer = hasNewerReplyThanBookmark(bookmark, {
-        lastCompletedAt: matchedItem?.lastActivityAt ?? null,
-      });
-      const synthetic: SessionCenterItem = matchedItem
-        ? {
-            ...matchedItem,
-            id: matchedItem.id,
-            title: bookmark.title || matchedItem.title,
-            previewText: bookmark.replyText,
-          }
-        : {
-            id: `saved:${bookmark.threadKey}`,
-            sourceKind: bookmark.conversationId ? "chat" : "chat",
-            ownerKind: bookmark.botId ? "bot" : "project",
-            title: bookmark.title,
-            subtitle: bookmark.replyText,
-            status: "idle",
-            pendingActionCount: 0,
-            hasChatSession: true,
-            environmentId: bookmark.environmentId,
-            environmentLabel: null,
-            projectId: bookmark.projectId,
-            projectKey:
-              bookmark.projectId && bookmark.environmentId
-                ? `${bookmark.environmentId}:${bookmark.projectId}`
-                : null,
-            projectName: bookmark.projectName,
-            projectPath: null,
-            linkedProjectKeys: [],
-            isCrossProject: false,
-            botId: bookmark.botId,
-            botName: bookmark.botName,
-            conversationId: bookmark.conversationId,
-            threadId: bookmark.threadId,
-            taskId: null,
-            parentTaskId: null,
-            scheduleId: null,
-            scheduleName: null,
-            occurrenceId: null,
-            startedAt: null,
-            scheduledAt: null,
-            lastActivityAt: bookmark.savedAt,
-            lastVisitedAt: null,
-            isCurrent: false,
-            isSilent: false,
-            isArchived: false,
-            isOffline: false,
-            previewText: bookmark.replyText,
-          };
-      return { bookmark, item: synthetic, hasNewer, matchedItem };
-    });
-  }, [model.items, scopedBookmarks]);
-
-  const pastEntries = useMemo(() => {
-    const out: Array<{
-      readonly item: SessionCenterItem;
-      readonly snippet: string;
-      readonly messageId: string | null;
-    }> = [];
-    const seenKeys = new Set<string>();
-    for (const entry of scopedRecentlyViewed) {
-      const matched = model.items.find(
-        (item) =>
-          item.environmentId === entry.environmentId &&
-          (item.threadId === entry.threadId ||
-            (entry.conversationId !== null && item.conversationId === entry.conversationId)),
-      );
-      const item: SessionCenterItem = matched
-        ? {
-            ...matched,
-            previewText: entry.replyText || matched.previewText,
-          }
-        : {
-            id: `past:${entry.threadKey}`,
-            sourceKind: "chat",
-            ownerKind: entry.botId ? "bot" : "project",
-            title: entry.title,
-            subtitle: entry.replyText,
-            status: "idle",
-            pendingActionCount: 0,
-            hasChatSession: true,
-            environmentId: entry.environmentId,
-            environmentLabel: null,
-            projectId: entry.projectId,
-            projectKey:
-              entry.projectId && entry.environmentId
-                ? `${entry.environmentId}:${entry.projectId}`
-                : null,
-            projectName: entry.projectName,
-            projectPath: null,
-            linkedProjectKeys: [],
-            isCrossProject: false,
-            botId: entry.botId,
-            botName: entry.botName,
-            conversationId: entry.conversationId,
-            threadId: entry.threadId,
-            taskId: null,
-            parentTaskId: null,
-            scheduleId: null,
-            scheduleName: null,
-            occurrenceId: null,
-            startedAt: null,
-            scheduledAt: null,
-            lastActivityAt: entry.viewedAt,
-            lastVisitedAt: entry.viewedAt,
-            isCurrent: false,
-            isSilent: false,
-            isArchived: false,
-            isOffline: false,
-            previewText: entry.replyText,
-          };
-      const key = resolveItemThreadKey(item);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      out.push({
-        item,
-        snippet: entry.replyText || matched?.previewText || "",
-        messageId: entry.messageId,
-      });
-    }
-    for (const item of recentSections.recentRead) {
-      const key = resolveItemThreadKey(item);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      const cached = readLater.previewByThreadKey[key];
-      out.push({
-        item,
-        snippet: cached?.replyText || item.previewText || "",
-        messageId: cached?.messageId ?? null,
-      });
-    }
-    return out;
-  }, [model.items, readLater.previewByThreadKey, recentSections.recentRead, scopedRecentlyViewed]);
+  const isSearchMode = searchQueryLower.length > 0;
 
   const searchEntries = useMemo(() => {
     if (!isSearchMode) return [];
@@ -1138,139 +846,30 @@ export function SessionCenterSidebar() {
       });
     }
 
-    // 2. Local matching across metadata, cached reply excerpts, bookmarks, and recently viewed.
     for (const item of model.items) {
       const key = resolveItemThreadKey(item);
       if (seenKeys.has(key)) continue;
-      const cached = readLater.previewByThreadKey[key];
-      const viewed = readLater.recentlyViewedByThreadKey[key];
-      const bookmark = readLater.bookmarksByThreadKey[key];
-      const candidateReply =
-        cached?.replyText || viewed?.replyText || bookmark?.replyText || item.previewText || "";
+      const candidateReply = item.previewText ?? "";
       if (
         matchesText(item.title) ||
         matchesText(item.botName) ||
         matchesText(item.projectName) ||
-        matchesText(candidateReply) ||
-        matchesText(bookmark?.replyText) ||
-        matchesText(viewed?.replyText)
+        matchesText(candidateReply)
       ) {
         seenKeys.add(key);
         results.push({
           item,
-          snippet:
-            matchesText(bookmark?.replyText) && bookmark ? bookmark.replyText : candidateReply,
-          messageId:
-            matchesText(bookmark?.replyText) && bookmark?.messageId
-              ? bookmark.messageId
-              : (viewed?.messageId ?? cached?.messageId ?? null),
+          snippet: candidateReply,
+          messageId: null,
         });
       }
     }
 
     return results;
-  }, [
-    isSearchMode,
-    model.items,
-    readLater.bookmarksByThreadKey,
-    readLater.previewByThreadKey,
-    readLater.recentlyViewedByThreadKey,
-    searchQueryLower,
-    threadSearch.matches,
-  ]);
-
-  const visiblePreviewTargets = useMemo<ReadonlyArray<QuickPreviewTarget>>(() => {
-    if (state.activeShelf === "saved") {
-      return savedEntries.map(({ item, bookmark }) =>
-        itemToQuickPreviewTarget(item, { savedBookmark: bookmark }),
-      );
-    }
-    if (state.activeShelf === "past") {
-      return pastEntries.map(({ item, snippet }) =>
-        itemToQuickPreviewTarget(item, { fallbackSubtitle: snippet }),
-      );
-    }
-    if (isSearchMode) {
-      return searchEntries.map(({ item, snippet }) =>
-        itemToQuickPreviewTarget(item, {
-          fallbackSubtitle: snippet,
-          searchQuery: state.searchQuery,
-        }),
-      );
-    }
-    return [
-      ...recentSections.attention,
-      ...recentSections.running,
-      ...recentSections.unread,
-      ...recentSections.waiting,
-      ...recentSections.recentRead,
-    ].map((item) => {
-      const key = resolveItemThreadKey(item);
-      const cached = readLater.previewByThreadKey[key];
-      return itemToQuickPreviewTarget(item, {
-        fallbackSubtitle: cached?.replyText || item.previewText || item.subtitle || null,
-      });
-    });
-  }, [
-    isSearchMode,
-    pastEntries,
-    readLater.previewByThreadKey,
-    recentSections.attention,
-    recentSections.recentRead,
-    recentSections.running,
-    recentSections.unread,
-    recentSections.waiting,
-    savedEntries,
-    searchEntries,
-    state.activeShelf,
-    state.searchQuery,
-  ]);
-
-  // Keep Quick Preview's ↑/↓ queue aligned with the visible list.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs keyboard step queue with rendered sidebar rows
-  useEffect(() => {
-    syncQuickPreviewQueue(visiblePreviewTargets);
-  }, [visiblePreviewTargets]);
-
-  const handleTogglePreview = useCallback(
-    (
-      item: SessionCenterItem,
-      extra?: {
-        readonly savedBookmark?: SavedReplyBookmark | null;
-        readonly searchQuery?: string;
-        readonly fallbackSubtitle?: string | null;
-      },
-    ) => {
-      const key = resolveItemThreadKey(item);
-      const cached = readLater.previewByThreadKey[key];
-      const target = itemToQuickPreviewTarget(item, {
-        savedBookmark: extra?.savedBookmark ?? null,
-        searchQuery: extra?.searchQuery,
-        fallbackSubtitle: extra?.fallbackSubtitle ?? cached?.replyText ?? item.previewText ?? null,
-      });
-      toggleQuickPreview(target, visiblePreviewTargets);
-    },
-    [readLater.previewByThreadKey, visiblePreviewTargets],
-  );
-
-  const restoreFocusToRow = useCallback((itemId: string) => {
-    requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLElement>(
-        `[data-session-center-item="${CSS.escape(itemId)}"]`,
-      );
-      el?.focus({ preventScroll: true });
-    });
-  }, []);
-
-  const quickPreviewElement = (
-    <SessionQuickPreviewPane
-      onOpenTarget={(target) => void model.openQuickPreviewTarget(target)}
-      onRestoreFocusToRow={restoreFocusToRow}
-    />
-  );
+  }, [isSearchMode, model.items, searchQueryLower, threadSearch.matches]);
 
   if (!state.open) {
-    return quickPreview.target ? quickPreviewElement : null;
+    return null;
   }
   const activeBotName = model.selectedBotId
     ? (model.bots.find((b) => b.id === model.selectedBotId)?.name ?? null)
@@ -1493,7 +1092,6 @@ export function SessionCenterSidebar() {
               </div>
             ) : (
               capped.visibleItems.map((item) => {
-                const key = resolveItemThreadKey(item);
                 return (
                   <SessionRowItem
                     identityFor={model.identityFor}
@@ -1502,11 +1100,7 @@ export function SessionCenterSidebar() {
                     locale={locale}
                     t={t}
                     compact
-                    isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                    isPeeked={quickPreview.target?.itemId === item.id}
-                    snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                     onSelect={(target) => void model.selectItem(target)}
-                    onTogglePreview={(target) => handleTogglePreview(target)}
                   />
                 );
               })
@@ -1623,7 +1217,6 @@ export function SessionCenterSidebar() {
                         {t("Direct sessions", "直接会话")}
                       </div>
                       {cappedDirect.visibleItems.map((item) => {
-                        const key = resolveItemThreadKey(item);
                         return (
                           <SessionRowItem
                             identityFor={model.identityFor}
@@ -1632,11 +1225,7 @@ export function SessionCenterSidebar() {
                             locale={locale}
                             t={t}
                             compact
-                            isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                            isPeeked={quickPreview.target?.itemId === item.id}
-                            snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                             onSelect={(target) => void model.selectItem(target)}
-                            onTogglePreview={(target) => handleTogglePreview(target)}
                           />
                         );
                       })}
@@ -1672,7 +1261,6 @@ export function SessionCenterSidebar() {
                         {t("Cross-project", "跨项目")}
                       </div>
                       {cappedCross.visibleItems.map((item) => {
-                        const key = resolveItemThreadKey(item);
                         return (
                           <SessionRowItem
                             identityFor={model.identityFor}
@@ -1681,11 +1269,7 @@ export function SessionCenterSidebar() {
                             locale={locale}
                             t={t}
                             compact
-                            isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                            isPeeked={quickPreview.target?.itemId === item.id}
-                            snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                             onSelect={(target) => void model.selectItem(target)}
-                            onTogglePreview={(target) => handleTogglePreview(target)}
                           />
                         );
                       })}
@@ -1780,7 +1364,6 @@ export function SessionCenterSidebar() {
         <div className="space-y-0.5">
           {grouped.map((entry) => {
             if (entry.kind === "item") {
-              const key = resolveItemThreadKey(entry.item);
               return (
                 <SessionRowItem
                   identityFor={model.identityFor}
@@ -1788,11 +1371,7 @@ export function SessionCenterSidebar() {
                   item={entry.item}
                   locale={locale}
                   t={t}
-                  isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                  isPeeked={quickPreview.target?.itemId === entry.item.id}
-                  snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                   onSelect={(target) => void model.selectItem(target)}
-                  onTogglePreview={(target) => handleTogglePreview(target)}
                 />
               );
             }
@@ -1827,23 +1406,10 @@ export function SessionCenterSidebar() {
                     item={entry.independentParentItem}
                     locale={locale}
                     t={t}
-                    isSaved={Boolean(
-                      readLater.bookmarksByThreadKey[
-                        resolveItemThreadKey(entry.independentParentItem)
-                      ],
-                    )}
-                    isPeeked={quickPreview.target?.itemId === entry.independentParentItem.id}
-                    snippetOverride={
-                      readLater.previewByThreadKey[
-                        resolveItemThreadKey(entry.independentParentItem)
-                      ]?.replyText
-                    }
                     onSelect={(target) => void model.selectItem(target)}
-                    onTogglePreview={(target) => handleTogglePreview(target)}
                   />
                 ) : null}
                 {entry.children.map((child) => {
-                  const key = resolveItemThreadKey(child);
                   return (
                     <SessionRowItem
                       identityFor={model.identityFor}
@@ -1851,11 +1417,7 @@ export function SessionCenterSidebar() {
                       item={child}
                       locale={locale}
                       t={t}
-                      isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                      isPeeked={quickPreview.target?.itemId === child.id}
-                      snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                       onSelect={(target) => void model.selectItem(target)}
-                      onTogglePreview={(target) => handleTogglePreview(target)}
                     />
                   );
                 })}
@@ -2080,9 +1642,6 @@ export function SessionCenterSidebar() {
                   data-testid="session-center-search-input"
                   value={state.searchQuery}
                   onChange={(event) => {
-                    if (state.activeShelf !== null && event.target.value.length > 0) {
-                      setSessionCenterActiveShelf(null);
-                    }
                     setSessionCenterSearchQuery(event.target.value);
                   }}
                   placeholder={t("Search sessions or reply text", "搜会话或回复原文")}
@@ -2101,48 +1660,6 @@ export function SessionCenterSidebar() {
                 ) : null}
               </div>
             ) : null}
-            {/* Read Later & Recently Viewed shelves */}
-            <div className="grid grid-cols-2 gap-1">
-              <button
-                type="button"
-                aria-pressed={state.activeShelf === "saved"}
-                data-testid="session-center-shelf-saved"
-                onClick={() =>
-                  setSessionCenterActiveShelf(state.activeShelf === "saved" ? null : "saved")
-                }
-                className={cn(
-                  "inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium transition-colors",
-                  state.activeShelf === "saved"
-                    ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/30"
-                    : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                )}
-              >
-                <BookmarkIcon
-                  className={cn("size-3.5 shrink-0", scopedBookmarks.length > 0 && "text-primary")}
-                />
-                <span>{t("Read later", "稍后看")}</span>
-                <span className="font-mono text-[10.5px] tabular-nums opacity-80">
-                  {scopedBookmarks.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={state.activeShelf === "past"}
-                data-testid="session-center-shelf-past"
-                onClick={() =>
-                  setSessionCenterActiveShelf(state.activeShelf === "past" ? null : "past")
-                }
-                className={cn(
-                  "inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium transition-colors",
-                  state.activeShelf === "past"
-                    ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/30"
-                    : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-                )}
-              >
-                <HistoryIcon className="size-3.5 shrink-0" />
-                <span>{t("Recently viewed", "最近看过")}</span>
-              </button>
-            </div>
           </div>
         ) : null}
 
@@ -2249,121 +1766,7 @@ export function SessionCenterSidebar() {
             onScroll={(event) => setSessionCenterScrollTop(event.currentTarget.scrollTop)}
             className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2 py-2"
           >
-            {state.activeShelf === "saved" ? (
-              <section className="space-y-1" data-testid="session-center-saved-list">
-                <div className="flex items-center justify-between px-2 pt-1 text-[11px] font-semibold text-sidebar-muted-foreground">
-                  <span className="flex items-center gap-1.5">
-                    <BookmarkIcon className="size-3.5 text-primary" />
-                    <span>{t("Read later", "稍后看")}</span>
-                    <span className="font-mono text-[10px] tabular-nums">
-                      {savedEntries.length}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSessionCenterActiveShelf(null)}
-                    className="cursor-pointer text-[11px] font-medium text-primary hover:underline"
-                  >
-                    {t("Back", "返回")}
-                  </button>
-                </div>
-                {savedEntries.length === 0 ? (
-                  <div className="space-y-2 px-3 py-8 text-center text-xs text-sidebar-muted-foreground">
-                    <p>{t("No saved replies yet.", "没有待回看的回复。")}</p>
-                    <p>
-                      {t("Click Read later in preview or chat.", "在预览或聊天里点「稍后看」。")}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-0.5">
-                    {savedEntries.map(({ bookmark, item, hasNewer, matchedItem }) => (
-                      <SessionRowItem
-                        key={bookmark.id}
-                        identityFor={model.identityFor}
-                        item={item}
-                        locale={locale}
-                        t={t}
-                        isSaved
-                        isPeeked={quickPreview.target?.itemId === item.id}
-                        snippetOverride={bookmark.replyText}
-                        twoLineSnippet
-                        extraTag={
-                          hasNewer
-                            ? matchedItem?.status === "unread"
-                              ? t("New reply available", "另有新回复")
-                              : t("Earlier reply", "之前的回复")
-                            : null
-                        }
-                        onSelect={() => void model.selectSavedBookmark(bookmark)}
-                        onTogglePreview={() =>
-                          handleTogglePreview(item, {
-                            savedBookmark: bookmark,
-                            fallbackSubtitle: bookmark.replyText,
-                          })
-                        }
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
-            ) : state.activeShelf === "past" ? (
-              <section className="space-y-1" data-testid="session-center-past-list">
-                <div className="flex items-center justify-between px-2 pt-1 text-[11px] font-semibold text-sidebar-muted-foreground">
-                  <span className="flex items-center gap-1.5">
-                    <HistoryIcon className="size-3.5" />
-                    <span>{t("Recently viewed", "最近看过")}</span>
-                    <span className="font-mono text-[10px] tabular-nums">{pastEntries.length}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSessionCenterActiveShelf(null)}
-                    className="cursor-pointer text-[11px] font-medium text-primary hover:underline"
-                  >
-                    {t("Back", "返回")}
-                  </button>
-                </div>
-                {pastEntries.length === 0 ? (
-                  <div className="px-3 py-8 text-center text-xs text-sidebar-muted-foreground">
-                    {t("No recently viewed replies yet.", "暂时没有浏览记录。")}
-                  </div>
-                ) : (
-                  <div className="space-y-0.5">
-                    {pastEntries.map(({ item, snippet, messageId }) => {
-                      const key = resolveItemThreadKey(item);
-                      return (
-                        <SessionRowItem
-                          key={item.id}
-                          identityFor={model.identityFor}
-                          item={item}
-                          locale={locale}
-                          t={t}
-                          isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                          isPeeked={quickPreview.target?.itemId === item.id}
-                          snippetOverride={snippet}
-                          twoLineSnippet
-                          onSelect={() => {
-                            void model.selectItem(item).then((ok) => {
-                              if (ok && messageId && item.environmentId && item.threadId) {
-                                requestLocateThreadMessage(
-                                  {
-                                    environmentId: EnvironmentId.make(item.environmentId),
-                                    threadId: ThreadId.make(item.threadId),
-                                  },
-                                  messageId,
-                                );
-                              }
-                            });
-                          }}
-                          onTogglePreview={() =>
-                            handleTogglePreview(item, { fallbackSubtitle: snippet })
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            ) : isSearchMode ? (
+            {isSearchMode ? (
               <section className="space-y-1" data-testid="session-center-search-results">
                 <div className="flex items-center justify-between px-2 pt-1 text-[11px] font-semibold text-sidebar-muted-foreground">
                   <span className="flex items-center gap-1.5">
@@ -2392,7 +1795,6 @@ export function SessionCenterSidebar() {
                 ) : (
                   <div className="space-y-0.5">
                     {searchEntries.map(({ item, snippet, messageId }) => {
-                      const key = resolveItemThreadKey(item);
                       return (
                         <SessionRowItem
                           key={item.id}
@@ -2400,8 +1802,6 @@ export function SessionCenterSidebar() {
                           item={item}
                           locale={locale}
                           t={t}
-                          isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                          isPeeked={quickPreview.target?.itemId === item.id}
                           snippetOverride={snippet}
                           twoLineSnippet
                           searchQuery={state.searchQuery}
@@ -2418,12 +1818,6 @@ export function SessionCenterSidebar() {
                               }
                             });
                           }}
-                          onTogglePreview={() =>
-                            handleTogglePreview(item, {
-                              fallbackSubtitle: snippet,
-                              searchQuery: state.searchQuery,
-                            })
-                          }
                         />
                       );
                     })}
@@ -2468,7 +1862,7 @@ export function SessionCenterSidebar() {
                 )}
                 {renderRecentGroup(
                   "read",
-                  t("Recently viewed", "最近看过"),
+                  t("Read", "已读"),
                   "bg-muted-foreground/50",
                   recentSections.recentRead,
                   recentSections.hiddenReadCount > 0 ? (
@@ -2527,7 +1921,6 @@ export function SessionCenterSidebar() {
                             {projectGrouping.crossProjectItems.length}
                           </div>
                           {cappedCross.visibleItems.map((item) => {
-                            const key = resolveItemThreadKey(item);
                             return (
                               <SessionRowItem
                                 identityFor={model.identityFor}
@@ -2535,11 +1928,7 @@ export function SessionCenterSidebar() {
                                 item={item}
                                 locale={locale}
                                 t={t}
-                                isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                                isPeeked={quickPreview.target?.itemId === item.id}
-                                snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                                 onSelect={(target) => void model.selectItem(target)}
-                                onTogglePreview={(target) => handleTogglePreview(target)}
                               />
                             );
                           })}
@@ -2576,7 +1965,6 @@ export function SessionCenterSidebar() {
                             {projectGrouping.noProjectItems.length}
                           </div>
                           {cappedNoProj.visibleItems.map((item) => {
-                            const key = resolveItemThreadKey(item);
                             return (
                               <SessionRowItem
                                 identityFor={model.identityFor}
@@ -2584,11 +1972,7 @@ export function SessionCenterSidebar() {
                                 item={item}
                                 locale={locale}
                                 t={t}
-                                isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                                isPeeked={quickPreview.target?.itemId === item.id}
-                                snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                                 onSelect={(target) => void model.selectItem(target)}
-                                onTogglePreview={(target) => handleTogglePreview(target)}
                               />
                             );
                           })}
@@ -2708,7 +2092,6 @@ export function SessionCenterSidebar() {
                             return (
                               <div key="direct:no-project" className="space-y-0.5">
                                 {cappedDirectNoProj.visibleItems.map((item) => {
-                                  const key = resolveItemThreadKey(item);
                                   return (
                                     <SessionRowItem
                                       identityFor={model.identityFor}
@@ -2716,11 +2099,7 @@ export function SessionCenterSidebar() {
                                       item={item}
                                       locale={locale}
                                       t={t}
-                                      isSaved={Boolean(readLater.bookmarksByThreadKey[key])}
-                                      isPeeked={quickPreview.target?.itemId === item.id}
-                                      snippetOverride={readLater.previewByThreadKey[key]?.replyText}
                                       onSelect={(target) => void model.selectItem(target)}
-                                      onTogglePreview={(target) => handleTogglePreview(target)}
                                     />
                                   );
                                 })}
@@ -2862,15 +2241,9 @@ export function SessionCenterSidebar() {
           className="fixed inset-0 z-30 bg-black/25"
         />
         {panelBody}
-        {quickPreviewElement}
       </>
     );
   }
 
-  return (
-    <>
-      {panelBody}
-      {quickPreviewElement}
-    </>
-  );
+  return panelBody;
 }

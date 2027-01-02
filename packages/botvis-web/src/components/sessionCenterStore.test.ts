@@ -8,7 +8,6 @@ import {
   resetSessionCenterStoreForTest,
   retainJustReadSession,
   retainJustReadSessions,
-  setSessionCenterActiveShelf,
   setSessionCenterGroupingMode,
   setSessionCenterSearchQuery,
   setSessionCenterSourceFilter,
@@ -59,7 +58,7 @@ describe("sessionCenterStore", () => {
     expect(getSessionCenterState().expandedProjectKeys).toContain("env-mac:proj-c");
   });
 
-  it("retains clicked sessions in default recent view and clears on tab switch, shelf switch, or reopen", () => {
+  it("retains clicked sessions in default recent view and clears on tab switch or reopen", () => {
     resetSessionCenterStoreForTest();
     openSessionCenter({ groupingMode: "recent", statusFilter: "all" });
 
@@ -83,11 +82,6 @@ describe("sessionCenterStore", () => {
     unretainJustReadSessions(["conv:a"]);
     expect(getSessionCenterState().retainedLabels).toEqual({ "conv:b": "read" });
 
-    setSessionCenterActiveShelf("saved");
-    expect(getSessionCenterState().retainedLabels).toEqual({});
-
-    // Returning from shelf and closing/reopening clears retained items.
-    setSessionCenterActiveShelf(null);
     retainJustReadSession("conv:c", "read");
     closeSessionCenter();
     expect(getSessionCenterState().retainedLabels).toEqual({});

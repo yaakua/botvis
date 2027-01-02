@@ -18,20 +18,6 @@ const MAX_CACHED_CONVERSATIONS = 150;
 const MAX_CACHED_OCCURRENCES = 100;
 const MAX_RECORD_BYTES = 2 * 1024 * 1024;
 const SAVE_DEBOUNCE_MS = 600;
-const GLOBAL_CACHE_ENV_ID = "__global__" as EnvironmentId;
-
-export interface PersistedBotvisReadLaterCache {
-  readonly schemaVersion: 1;
-  readonly savedAt: number;
-  readonly doc: unknown;
-}
-
-function isReadLaterCacheRecord(raw: unknown): raw is PersistedBotvisReadLaterCache {
-  if (!raw || typeof raw !== "object") return false;
-  const candidate = raw as Record<string, unknown>;
-  return candidate.schemaVersion === 1 && typeof candidate.savedAt === "number";
-}
-
 export interface PersistedBotvisWorkspaceCore {
   readonly schemaVersion: 1;
   readonly savedAt: number;
@@ -269,17 +255,4 @@ export function savePersistedBotManagedProjects(
     projects,
   };
   scheduleWrite(environmentId, `bot-projects:${botId}`, record);
-}
-
-export function loadPersistedBotvisReadLater(): Promise<PersistedBotvisReadLaterCache | null> {
-  return readRecord(GLOBAL_CACHE_ENV_ID, "read-later-v1", isReadLaterCacheRecord);
-}
-
-export function savePersistedBotvisReadLater(doc: unknown): void {
-  const record: PersistedBotvisReadLaterCache = {
-    schemaVersion: 1,
-    savedAt: Date.now(),
-    doc,
-  };
-  scheduleWrite(GLOBAL_CACHE_ENV_ID, "read-later-v1", record);
 }

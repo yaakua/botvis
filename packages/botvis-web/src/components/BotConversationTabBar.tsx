@@ -14,7 +14,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   HistoryIcon,
-  MessageSquareIcon,
   PlusIcon,
   XIcon,
 } from "lucide-react";
@@ -34,6 +33,7 @@ import {
 import { useBotvisText } from "../i18n.ts";
 import type { BotSidebarStatusKind } from "./BotvisSidebarSection.logic.ts";
 import { isActiveConversationStatus } from "./botLiveStatus.logic.ts";
+import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { BreathingStatusDot } from "./StatusBadges.tsx";
 import {
   buildConversationTabContextMenuItems,
@@ -119,6 +119,7 @@ function parseCreatedMs(createdAt: string): number {
 }
 
 interface BotConversationTabBarProps {
+  readonly bot?: { readonly id: string; readonly avatar?: string | null | undefined };
   readonly onOpenWindow?: (conversationId: string | null) => void;
   readonly sessionStrip?: ReactNode;
   readonly conversations: ReadonlyArray<Conversation>;
@@ -147,6 +148,7 @@ interface BotConversationTabBarProps {
 }
 
 export function BotConversationTabBar({
+  bot,
   onOpenWindow,
   sessionStrip,
   conversations,
@@ -189,11 +191,31 @@ export function BotConversationTabBar({
             ? t("New completed reply", "有新的已完成结果")
             : null;
 
+  const renderIcon = (botId: string | null, child: boolean, status: BotSidebarStatusKind) => {
+    const label = resolveStatusLabel(status);
+    return (
+      <span className="relative inline-flex size-4 shrink-0">
+        <BotvisBotAvatar
+          botId={bot?.id ?? botId ?? ""}
+          avatar={bot?.avatar}
+          size={16}
+          state="idle"
+          decorative
+        />
+        {status !== "idle" && label ? (
+          <span className="absolute -right-1 -bottom-1 flex">
+            <ConversationTabStatusDot status={status} label={label} />
+          </span>
+        ) : child ? (
+          <CalendarClockIcon className="absolute -right-1 -bottom-1 size-3 rounded-sm bg-background text-foreground" />
+        ) : null}
+      </span>
+    );
+  };
+
   const allTabs = conversations.map((conv) => {
     const child = isScheduleChildConversationId(conv.id);
     const status = conversationStatusById.get(conv.id) ?? "idle";
-    const label = resolveStatusLabel(status);
-    const Icon = child ? CalendarClockIcon : MessageSquareIcon;
     const active = !isDraftConversation && conv.id === selectedConversationId;
     const canClose = !isActiveConversationStatus(status);
     return {
@@ -205,12 +227,7 @@ export function BotConversationTabBar({
       priority: active || status !== "idle",
       activityMs: resolveConversationActivityMs(conv, latestActivityAtByConversationId),
       createdMs: parseCreatedMs(conv.createdAt),
-      icon:
-        status !== "idle" && label ? (
-          <ConversationTabStatusDot status={status} label={label} />
-        ) : (
-          <Icon className="size-3 shrink-0 opacity-70" />
-        ),
+      icon: renderIcon(conv.botId, child, status),
       select: () => onSelectConversation(conv.id),
       close: canClose ? () => onCloseConversation(conv.id) : undefined,
       closeLabel: gt("Close tab {title}", { title: conv.title }),
@@ -226,7 +243,7 @@ export function BotConversationTabBar({
       priority: true,
       activityMs: Number.POSITIVE_INFINITY,
       createdMs: Number.POSITIVE_INFINITY,
-      icon: <MessageSquareIcon className="size-3 shrink-0 opacity-70" />,
+      icon: renderIcon(bot?.id ?? conversations[0]?.botId ?? "", false, "idle"),
       select: onOpenNewChat,
       close: selectedConversationId ? onCloseNewChat : undefined,
       closeLabel: gt("Close new chat tab"),
@@ -354,19 +371,12 @@ export function BotConversationTabBar({
   const hiddenEntries = partitionedHidden.visibleHidden.map((conv) => {
     const child = isScheduleChildConversationId(conv.id);
     const status = conversationStatusById.get(conv.id) ?? "idle";
-    const label = resolveStatusLabel(status);
-    const Icon = child ? CalendarClockIcon : MessageSquareIcon;
     const canArchive = Boolean(onArchiveConversation) && !isActiveConversationStatus(status);
     return {
       id: conv.id,
       title: conv.title,
       status,
-      icon:
-        status !== "idle" && label ? (
-          <ConversationTabStatusDot status={status} label={label} />
-        ) : (
-          <Icon className="size-3 shrink-0 opacity-70" />
-        ),
+      icon: renderIcon(conv.botId, child, status),
       select: () => onSelectConversation(conv.id),
       archive: canArchive ? () => onArchiveConversation?.(conv.id) : undefined,
     };
@@ -574,7 +584,7 @@ export function BotConversationTabBar({
                   tab.close ? "pr-1" : "pr-2.5"
                 }`}
               >
-                <span className="size-3 shrink-0" />
+                <span className="size-4 shrink-0" />
                 <span className="truncate">{tab.title}</span>
               </span>
               {tab.close ? (

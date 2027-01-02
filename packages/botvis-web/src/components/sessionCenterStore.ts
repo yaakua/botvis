@@ -20,8 +20,6 @@ export const DEFAULT_SESSION_CENTER_WIDTH = 312;
 export const MIN_SESSION_CENTER_WIDTH = 260;
 export const MAX_SESSION_CENTER_WIDTH = 480;
 
-export type SessionCenterShelf = "saved" | "past" | null;
-
 export interface SessionCenterState {
   readonly open: boolean;
   readonly pinned: boolean;
@@ -31,7 +29,6 @@ export interface SessionCenterState {
   readonly sourceFilter: SessionCenterSourceFilter;
   readonly groupingMode: SessionCenterGroupingMode;
   readonly lastGroupingMode: SessionCenterGroupingMode;
-  readonly activeShelf: SessionCenterShelf;
   readonly searchQuery: string;
   readonly onlyCurrentBot: boolean;
   readonly showEmptyProjects: boolean;
@@ -196,7 +193,6 @@ let state: SessionCenterState = {
   sourceFilter: "all",
   groupingMode: initialLastGrouping,
   lastGroupingMode: initialLastGrouping,
-  activeShelf: null,
   searchQuery: "",
   onlyCurrentBot: false,
   showEmptyProjects: false,
@@ -283,7 +279,6 @@ export interface OpenSessionCenterOptions {
   readonly statusFilter?: SessionCenterStatusFilter | undefined;
   readonly groupingMode?: SessionCenterGroupingMode | undefined;
   readonly projectKey?: string | undefined;
-  readonly activeShelf?: SessionCenterShelf | undefined;
   readonly focusSearch?: boolean | undefined;
 }
 
@@ -293,7 +288,6 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
     options.statusFilter === undefined &&
     options.groupingMode === undefined &&
     options.projectKey === undefined &&
-    options.activeShelf === undefined &&
     options.focusSearch === undefined
   ) {
     updateState((prev) => {
@@ -340,7 +334,6 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
       open: true,
       groupingMode: nextGrouping,
       lastGroupingMode: options.groupingMode ? nextGrouping : prev.lastGroupingMode,
-      activeShelf: options.activeShelf !== undefined ? options.activeShelf : null,
       ...(options.statusFilter !== undefined
         ? resolveSessionCenterStatusFilterUpdate(prev, options.statusFilter)
         : {}),
@@ -419,28 +412,12 @@ export function setSessionCenterSourceFilter(sourceFilter: SessionCenterSourceFi
   }));
 }
 
-export function setSessionCenterActiveShelf(activeShelf: SessionCenterShelf): void {
-  updateState(
-    (prev) =>
-      prev.activeShelf === activeShelf
-        ? prev
-        : {
-            ...prev,
-            activeShelf,
-            ...(activeShelf !== null ? { searchQuery: "" } : {}),
-            retainedLabels: {},
-          },
-    { persistEnv: false },
-  );
-}
-
 export function setSessionCenterGroupingMode(groupingMode: SessionCenterGroupingMode): void {
   writeLocalItem(SESSION_CENTER_LAST_GROUPING_STORAGE_KEY, groupingMode);
   updateState((prev) => ({
     ...prev,
     groupingMode,
     lastGroupingMode: groupingMode,
-    activeShelf: null,
     ...(groupingMode === "recent"
       ? {
           statusFilter: "all" as const,
@@ -610,7 +587,6 @@ export function resetSessionCenterStoreForTest(): void {
     sourceFilter: "all",
     groupingMode: "recent",
     lastGroupingMode: "recent",
-    activeShelf: null,
     searchQuery: "",
     onlyCurrentBot: false,
     showEmptyProjects: false,

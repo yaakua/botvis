@@ -1978,20 +1978,21 @@ export function BotsTabScreen(
         markBotvisMobileBotReadOptimistic(primaryEnv.environmentId, bot.id, bot.lastCompletedAt);
       }
       openDemoBotConversation(bot);
-      return;
+      return true;
     }
     const fallbackMessage = t("Request failed", "请求失败");
     try {
       void Haptics.selectionAsync();
       const res = await openLatestOrCreateBotConversation(bot);
-      if (res) {
-        navigateToThread(res.environmentId, String(res.threadId));
-      }
+      if (!res) throw new Error(fallbackMessage);
+      navigateToThread(res.environmentId, String(res.threadId));
+      return true;
     } catch (error) {
       Dialog.alert(
         t("Could not open conversation", "无法打开对话"),
         resolveErrorMessage(error, fallbackMessage),
       );
+      return false;
     }
   };
 
@@ -2616,7 +2617,7 @@ export function BotsTabScreen(
                           <MobileDeveloperAppsDirectorySection
                             environmentId={primaryEnv.environmentId}
                             tree={devDirectory.tree}
-                            onOpenBot={(bot) => void handleOpenLatest(bot)}
+                            onOpenBot={handleOpenLatest}
                             onRefresh={devDirectory.refresh}
                             onRefreshBots={async () => {
                               await silentRefresh({ maxAgeMs: 0 });

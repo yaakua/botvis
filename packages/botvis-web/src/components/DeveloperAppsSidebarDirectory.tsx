@@ -1,9 +1,12 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import type { SandboxEnvironmentInstance } from "@botvis/contracts";
-import type {
-  DeveloperSidebarAppEntry,
-  DeveloperSidebarTree,
+import {
+  devInstallProgress,
+  loadInstalledDevBot,
+  type DevInstallStep,
+  type DeveloperSidebarAppEntry,
+  type DeveloperSidebarTree,
 } from "@t3tools/client-runtime/developer-center";
 import {
   AlertCircleIcon,
@@ -35,7 +38,15 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 
 import type { BotRosterItem } from "../api.ts";
-import { bumpBotvisEventVersion, useBotvisApi } from "../context/BotvisContext.tsx";
+import {
+  bumpBotvisEventVersion,
+  useBotvisApi,
+  useBotvisEnvironmentId,
+  getBotvisStoreSnapshot,
+  readWorkspaceBots,
+  syncBotvisBots,
+  setBotvisDraftConversation,
+} from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { filterRelinkableBots } from "../views/developerCenter.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
@@ -87,7 +98,7 @@ export interface DeveloperAppsSidebarDirectoryProps {
   readonly activeBotId: string | null;
   readonly isOnBotWorkspace: boolean;
   readonly unreadCountByBotId: ReadonlyMap<string, number>;
-  readonly onOpenBot: (botId: string) => void;
+  readonly onOpenBot: (botId: string) => void | Promise<void>;
   readonly onRefresh: () => Promise<void>;
 }
 
@@ -101,6 +112,7 @@ export function DeveloperAppsSidebarDirectory({
   onRefresh,
 }: DeveloperAppsSidebarDirectoryProps) {
   const api = useBotvisApi();
+  const environmentId = useBotvisEnvironmentId();
   const navigate = useNavigate();
   const t = useBotvisText();
 
@@ -116,6 +128,8 @@ export function DeveloperAppsSidebarDirectory({
   const [relinkMode, setRelinkMode] = useState(false);
 
   // Install / hot-reload DEV test app picker dialog
+  const [installStep, setInstallStep] = useState<DevInstallStep>("install");
+  const progress = devInstallProgress(installStep, t);
   const [installDialogOpen, setInstallDialogOpen] = useState(false);
 
   const relinkableBots = useMemo(() => filterRelinkableBots(allBots), [allBots]);
@@ -207,6 +221,9 @@ export function DeveloperAppsSidebarDirectory({
     options?: { readonly botIds?: ReadonlyArray<string> | undefined; readonly openAfter?: boolean },
   ) => {
     if (busyKey) return;
+    setInstallStep("install");
+    if (options?.openAfter !== false) setInstallDialogOpen(true);
+    let installed = false;
     setBusyKey(`install-dev:${slug}`);
     setActionError(null);
     try {
@@ -214,17 +231,29 @@ export function DeveloperAppsSidebarDirectory({
         ...(options?.botIds && options.botIds.length > 0 ? { botIds: options.botIds } : {}),
         autoStartSystems: true,
       });
-      setInstallDialogOpen(false);
-      bumpBotvisEventVersion();
-      await onRefresh();
-      if (options?.openAfter !== false && result.primaryBotId) {
-        onOpenBot(result.primaryBotId);
+      installed = true;
+      setInstallStep("sync");
+      bumpBotvisEventVersion(environmentId);
+      if (options?.openAfter === false) return;
+      const target = await loadInstalledDevBot(result.primaryBotId, () =>
+        readWorkspaceBots(api, environmentId),
+      );
+      if (getBotvisStoreSnapshot().activeEnvironmentId !== environmentId) {
+        setInstallDialogOpen(false);
+        return;
       }
+      if (!target) throw new Error(t("Bot unavailable in Testing.", "测试环境中暂未找到该 Bot。"));
+      syncBotvisBots(target.bots, environmentId);
+      setInstallStep("open");
+      if (!result.updated) setBotvisDraftConversation(target.bot.id, true);
+      await onOpenBot(target.bot.id);
+      setInstallDialogOpen(false);
     } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
       setActionError(
-        err instanceof Error
-          ? err.message
-          : t("Failed to install DEV test app", "安装开发版测试应用失败"),
+        installed
+          ? t(`Installed, but could not open. ${detail}`, `已安装，但打开失败。${detail}`)
+          : detail,
       );
     } finally {
       setBusyKey(null);
@@ -841,9 +870,9 @@ export function DeveloperAppsSidebarDirectory({
                   return (
                     <div
                       key={app.slug}
-                      className="flex items-center justify-between gap-2.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         <BotvisBotAvatar
                           avatar={app.linkedBot?.avatar ?? app.avatar}
                           botId={app.linkedBot?.id ?? `dev-app:${app.slug}`}
@@ -884,12 +913,28 @@ export function DeveloperAppsSidebarDirectory({
                         )}
                         <span>
                           {isInstalling
-                            ? t("Installing...", "安装中...")
+                            ? progress.label
                             : existingDev
                               ? t("Hot-Reload & Open", "热更新并打开")
                               : t("Install & Open", "安装并打开")}
                         </span>
                       </Button>
+                      {isInstalling ? (
+                        <div
+                          role="progressbar"
+                          aria-label={app.name}
+                          aria-valuetext={progress.label}
+                          aria-valuenow={progress.value}
+                          aria-valuemin={0}
+                          aria-valuemax={3}
+                          className="h-1 w-full overflow-hidden rounded-full bg-muted"
+                        >
+                          <div
+                            className="h-full bg-primary transition-[width] motion-reduce:transition-none"
+                            style={{ width: `${(progress.value * 100) / 3}%` }}
+                          />
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })}

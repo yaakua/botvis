@@ -425,7 +425,12 @@ func TestAuthMiddlewareScopePolicies(t *testing.T) {
 func TestScopedAppLaunch(t *testing.T) {
 	_, s := openTestAuthService(t, "app-launch-test")
 	h := s.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, appProxyPath+"pinhuo-desk/") || !strings.HasPrefix(r.Header.Get(mountHeader), appMount) || r.Header.Get("Cookie") != "" {
+		if !strings.HasPrefix(r.URL.Path, appProxyPath+"pinhuo-desk/") ||
+			!strings.HasPrefix(r.Header.Get(mountHeader), appMount) ||
+			r.Header.Get("Cookie") != "" ||
+			r.Header.Get("Authorization") != "" ||
+			r.Header.Get(HeaderBootstrapToken) != "" ||
+			r.Header.Get(HeaderLocalSecret) != "" {
 			t.Fatal("bad app forwarding")
 		}
 		w.WriteHeader(204)
@@ -437,6 +442,8 @@ func TestScopedAppLaunch(t *testing.T) {
 		}
 		if auth {
 			r.Header.Set(HeaderBootstrapToken, s.CurrentBootstrapToken())
+		} else {
+			r.Header.Set("Authorization", "Bearer leaked-session")
 		}
 		r.Header.Set("Cookie", "unrelated=test")
 		w := httptest.NewRecorder()
@@ -447,23 +454,46 @@ func TestScopedAppLaunch(t *testing.T) {
 	if call("POST", launch, false, true).Code != 401 || call("POST", launch, true, false).Code != 403 {
 		t.Fatal("unauthorized launch")
 	}
+	// Loopback authenticated local-secret callers (e.g. Wails webview / local browser) can also mint grants.
+	localSecretReq := httptest.NewRequest(http.MethodPost, launch, nil)
+	localSecretReq.RemoteAddr = "127.0.0.1:40000"
+	localSecretReq.Header.Set(HeaderLocalSecret, s.BootstrapSecret())
+	localSecretRec := httptest.NewRecorder()
+	h.ServeHTTP(localSecretRec, localSecretReq)
+	if localSecretRec.Code != 200 || len(localSecretRec.Body.String()) != 48 {
+		t.Fatalf("expected loopback local-secret launch to succeed, got %d (%q)", localSecretRec.Code, localSecretRec.Body.String())
+	}
+
 	w := call("POST", launch, true, true)
 	if w.Code != 200 {
 		t.Fatal(w.Code)
 	}
 	mount := appMount + w.Body.String()
 	root := mount + appProxyPath + "pinhuo-desk/"
-	for _, p := range []string{root, root + "ui.js", root + "image?src=x"} {
+	for _, p := range []string{
+		root,
+		root + "ui.js",
+		root + "image?src=x",
+		root + "files/%E5%95%86%E5%93%81%201.png",
+	} {
 		if call("GET", p, false, true).Code != 204 {
-			t.Fatal("asset")
+			t.Fatalf("asset failed for %s", p)
 		}
 	}
 	if call("POST", root+"api", false, true).Code != 204 {
 		t.Fatal("api")
 	}
-	for _, p := range []string{mount + appProxyPath + "other/", mount + "/api/tasks", root + "../other/", root + "%2e%2e/other/", appProxyPath + "pinhuo-desk/"} {
+	for _, p := range []string{
+		mount + appProxyPath + "other/",
+		mount + "/api/tasks",
+		root + "../other/",
+		root + "%2e%2e/other/",
+		root + "%2fother",
+		root + "%5cother",
+		appProxyPath + "pinhuo-desk/",
+	} {
 		if call("GET", p, false, true).Code != 401 {
-			t.Fatal("scope")
+			t.Fatalf("expected 401 for out-of-scope path %s", p)
 		}
 	}
 	if call("GET", root, false, false).Code != 401 {

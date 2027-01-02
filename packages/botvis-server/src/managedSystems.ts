@@ -156,6 +156,85 @@ export function proxyBasePathForSlug(slug: string): string {
   return `${BOTVIS_HTTP_BASE_PATH}/apps/${normalizeAppSlug(slug)}`;
 }
 
+const SCOPED_TEXT_REWRITE_TYPES = new Set([
+  "text/html",
+  "text/javascript",
+  "application/javascript",
+  "application/x-javascript",
+  "text/css",
+  "application/manifest+json",
+]);
+
+function isScopedTextRewriteContentType(contentType: string | undefined): boolean {
+  if (!contentType) return false;
+  const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return SCOPED_TEXT_REWRITE_TYPES.has(mediaType);
+}
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function rewriteScopedProxyText(text: string, proxyBasePath: string, mount: string): string {
+  if (!proxyBasePath || !mount || !text.includes(proxyBasePath)) return text;
+  const escapedBase = escapeRegExpLiteral(proxyBasePath);
+  const pattern = new RegExp(
+    `(${escapeRegExpLiteral(mount)})?${escapedBase}(?=$|[/?#"'\`),\\s\\\\])`,
+    "g",
+  );
+  return text.replace(pattern, (match, existingMount: string | undefined) =>
+    existingMount ? match : `${mount}${proxyBasePath}`,
+  );
+}
+
+export function rewriteScopedLocationHeader(
+  location: string,
+  proxyBasePath: string,
+  mount: string,
+): string {
+  const trimmed = location.trim();
+  if (!trimmed || !proxyBasePath || !mount) return location;
+  const mountedBase = `${mount}${proxyBasePath}`;
+  if (
+    trimmed === mountedBase ||
+    trimmed.startsWith(`${mountedBase}/`) ||
+    trimmed.startsWith(`${mountedBase}?`)
+  ) {
+    return trimmed;
+  }
+  if (
+    trimmed === proxyBasePath ||
+    trimmed.startsWith(`${proxyBasePath}/`) ||
+    trimmed.startsWith(`${proxyBasePath}?`)
+  ) {
+    return `${mount}${trimmed}`;
+  }
+  return location;
+}
+
+export function injectScopedProxyRuntimeShim(
+  html: string,
+  proxyBasePath: string,
+  mount: string,
+): string {
+  if (!proxyBasePath || !mount) return html;
+  const script = `<script data-botvis-app-mount-shim="">(function(){var m=${JSON.stringify(mount)},b=${JSON.stringify(proxyBasePath)},mb=m+b;function rw(u){if(typeof u!=="string"||!u)return u;try{var p=new URL(u,location.href);if(p.origin!==location.origin)return u;if(p.pathname===mb||p.pathname.indexOf(mb+"/")===0)return u;if(p.pathname===b||p.pathname.indexOf(b+"/")===0){return m+p.pathname+p.search+p.hash;}}catch(_){}return u;}if(typeof window.fetch==="function"){var of=window.fetch.bind(window);window.fetch=function(i,n){if(typeof i==="string")return of(rw(i),n);if(i instanceof URL)return of(rw(i.href),n);if(typeof Request!=="undefined"&&i instanceof Request){var nu=rw(i.url);if(nu!==i.url)return of(new Request(nu,i),n);}return of(i,n);};}if(typeof XMLHttpRequest!=="undefined"&&XMLHttpRequest.prototype){var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(md,u){var a=Array.prototype.slice.call(arguments);if(typeof u==="string")a[1]=rw(u);else if(u instanceof URL)a[1]=rw(u.href);return xo.apply(this,a);};}if(typeof window.EventSource==="function"){var OE=window.EventSource;window.EventSource=function(u,c){return new OE(typeof u==="string"?rw(u):u instanceof URL?rw(u.href):u,c);};window.EventSource.prototype=OE.prototype;}})();</script>`;
+  const headMatch = /<head\b[^>]*>/i.exec(html);
+  if (headMatch && headMatch.index !== undefined) {
+    const insertAt = headMatch.index + headMatch[0].length;
+    return `${html.slice(0, insertAt)}${script}${html.slice(insertAt)}`;
+  }
+  return `${script}${html}`;
+}
+
+function stripBotvisSessionCookie(cookieHeader: string): string | null {
+  const kept = cookieHeader
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !/^botvis_session=/i.test(part));
+  return kept.length > 0 ? kept.join("; ") : null;
+}
+
 export function qualifiedMcpToolName(slug: string, toolName: string): string {
   return `app_${toSqlIdentifierSlug(slug)}__${toolName}`;
 }
@@ -2179,20 +2258,21 @@ export class ManagedSystemService {
       const lower = k.toLowerCase();
       if (
         lower === "x-botvis-app-mount" ||
-        (scoped &&
-          [
-            "authorization",
-            "cookie",
-            "referer",
-            "x-botvis-bootstrap-token",
-            "x-desktop-bootstrap-token",
-            "x-botvis-local-secret",
-          ].includes(lower)) ||
+        lower === "x-botvis-bootstrap-token" ||
+        lower === "x-desktop-bootstrap-token" ||
+        lower === "x-botvis-local-secret" ||
+        lower === "accept-encoding" ||
+        (scoped && ["authorization", "cookie", "referer"].includes(lower)) ||
         lower === "host" ||
         lower === "connection" ||
         lower === "content-length" ||
         lower === "x-botvis-app-passcode"
       ) {
+        continue;
+      }
+      if (lower === "cookie") {
+        const sanitizedCookie = stripBotvisSessionCookie(v);
+        if (sanitizedCookie) forwardHeaders[lower] = sanitizedCookie;
         continue;
       }
       forwardHeaders[lower] = v;
@@ -2210,6 +2290,7 @@ export class ManagedSystemService {
     const upstream = await this.fetchImpl(targetUrl, {
       method: input.method,
       headers: forwardHeaders,
+      redirect: "manual",
       ...(hasBody
         ? { body: typeof input.body === "string" ? input.body : Buffer.from(input.body!) }
         : {}),
@@ -2229,21 +2310,33 @@ export class ManagedSystemService {
         "frame-ancestors 'self' wails: http://wails.localhost http://wails.localhost:* http://127.0.0.1:* http://localhost:*";
     }
 
-    // Keep the upstream's configured base path intact. Only the browser-facing
-    // document needs the scoped gateway prefix for module, stylesheet and API URLs.
+    // Keep the upstream's configured base path intact. Only browser-facing HTML/JS/CSS/manifest
+    // responses and redirect headers need the scoped gateway prefix so sub-requests stay authorized.
     if (scoped) {
       respHeaders["referrer-policy"] = "no-referrer";
       respHeaders["cache-control"] = "no-store";
       delete respHeaders["set-cookie"];
-      if (respHeaders["content-type"]?.toLowerCase().startsWith("text/html")) {
-        const html = await upstream.text();
+      if (respHeaders["location"]) {
+        respHeaders["location"] = rewriteScopedLocationHeader(
+          respHeaders["location"],
+          row.proxyBasePath,
+          mount,
+        );
+      }
+      const contentType = respHeaders["content-type"];
+      if (isScopedTextRewriteContentType(contentType)) {
+        const rawText = await upstream.text();
         delete respHeaders["content-length"];
         delete respHeaders["content-encoding"];
         delete respHeaders.etag;
+        const rewritten = rewriteScopedProxyText(rawText, row.proxyBasePath, mount);
+        const finalText = contentType?.toLowerCase().startsWith("text/html")
+          ? injectScopedProxyRuntimeShim(rewritten, row.proxyBasePath, mount)
+          : rewritten;
         return {
           status: upstream.status,
           headers: respHeaders,
-          body: Buffer.from(html.replaceAll(row.proxyBasePath, mount + row.proxyBasePath)),
+          body: Buffer.from(finalText),
         };
       }
     }

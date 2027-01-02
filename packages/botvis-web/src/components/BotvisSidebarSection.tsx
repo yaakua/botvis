@@ -490,7 +490,7 @@ function BotvisBotsSidebarSection() {
     void api.markBotRead(bot.id, { unread: true }).catch(() => {});
   };
 
-  const openBot = (botId: string) => {
+  const openBot = async (botId: string) => {
     handlePrimaryBotSwitched();
     const clickedBot = bots.find((entry) => entry.id === botId);
     const currentConvId = selectedConversationByBot[botId] ?? null;
@@ -528,7 +528,7 @@ function BotvisBotsSidebarSection() {
     }
     selectBotvisBot(botId);
     if (pathname !== "/botvis") {
-      void navigate({ to: "/$", params: { _splat: "botvis" } });
+      await navigate({ to: "/$", params: { _splat: "botvis" } });
     }
   };
 

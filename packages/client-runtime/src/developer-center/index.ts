@@ -840,3 +840,30 @@ export function resolveVisibleSidebarGroupsForDeveloperDirectory<
     visibleGroups: params.groups.filter((group) => !hiddenGroupIds.has(group.id)),
   };
 }
+
+export async function loadInstalledDevBot<Bot extends { readonly id: string }>(
+  primaryBotId: string,
+  listBots: () => Promise<ReadonlyArray<Bot>>,
+) {
+  if (!primaryBotId) return null;
+  // A roster request shared with an in-flight refresh can predate the install.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const bots = await listBots();
+    const bot = bots.find((candidate) => candidate.id === primaryBotId);
+    if (bot) return { bot, bots };
+  }
+  return null;
+}
+
+export type DevInstallStep = "install" | "sync" | "open";
+
+export function devInstallProgress(step: DevInstallStep, t: (en: string, zh: string) => string) {
+  switch (step) {
+    case "install":
+      return { value: 1, label: t("Installing…", "正在安装…") };
+    case "sync":
+      return { value: 2, label: t("Syncing Bots…", "正在同步 Bot…") };
+    case "open":
+      return { value: 3, label: t("Opening…", "正在打开…") };
+  }
+}

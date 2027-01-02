@@ -1,7 +1,12 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { sessionTabs, type SessionTab } from "@t3tools/client-runtime/state/session-tabs";
 import { useNavigate } from "@tanstack/react-router";
-import { BotIcon, FolderGit2Icon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
+import { useProject } from "~/state/entities";
+import { ProjectFavicon } from "~/components/ProjectFavicon";
+import { ProjectMonogram } from "~/components/ProjectMonogram";
+import { deriveProjectIdentity } from "~/projectIdentity";
+import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { useGT } from "gt-react";
 import {
   useEffect,
@@ -12,6 +17,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+  WorkspaceBreadcrumbText,
+} from "~/components/WorkspaceBreadcrumb";
 import { openSessionWindow } from "~/lib/openSessionWindow";
 import { readLocalApi } from "~/localApi";
 import { DraftId } from "~/composerDraftStore";
@@ -120,6 +131,23 @@ export function useSessionTabs(current: SessionTab | null) {
   };
 }
 
+export function BotSessionTitle({ owner, title }: { owner: string; title: string }) {
+  const gt = useGT();
+  return (
+    <WorkspaceBreadcrumb ariaLabel={gt("Thread breadcrumb")} className="flex-1 overflow-hidden">
+      <WorkspaceBreadcrumbItem className="max-w-[40%]">
+        <WorkspaceBreadcrumbText title={owner}>{owner}</WorkspaceBreadcrumbText>
+      </WorkspaceBreadcrumbItem>
+      <WorkspaceBreadcrumbSeparator>
+        <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+      </WorkspaceBreadcrumbSeparator>
+      <WorkspaceBreadcrumbItem current className="flex-1">
+        <WorkspaceBreadcrumbText title={title}>{title}</WorkspaceBreadcrumbText>
+      </WorkspaceBreadcrumbItem>
+    </WorkspaceBreadcrumb>
+  );
+}
+
 export function ProjectSessionTabs(props: ExperimentalWebChatTopBannerProps) {
   const route = useThreadRouteTarget();
   const gt = useGT();
@@ -133,6 +161,7 @@ export function ProjectSessionTabs(props: ExperimentalWebChatTopBannerProps) {
             threadId: props.threadId,
             kind: "project",
             draftId,
+            ownerProjectId: props.projectId,
             owner: props.projectName ?? "",
             title: props.threadTitle?.trim() || gt("New Chat"),
           }
@@ -142,6 +171,7 @@ export function ProjectSessionTabs(props: ExperimentalWebChatTopBannerProps) {
       draftId,
       props.environmentId,
       props.threadId,
+      props.projectId,
       props.projectName,
       props.threadTitle,
       gt,
@@ -153,6 +183,29 @@ export function ProjectSessionTabs(props: ExperimentalWebChatTopBannerProps) {
       {tabs.strip}
     </div>
   ) : null;
+}
+
+function SessionTabIcon({ tab }: { tab: SessionTab }) {
+  const project = useProject(
+    tab.kind === "project" && tab.ownerProjectId
+      ? { environmentId: tab.environmentId, projectId: tab.ownerProjectId }
+      : null,
+  );
+  if (tab.kind === "bot") {
+    return (
+      <BotvisBotAvatar
+        avatar={tab.avatar}
+        botId={tab.botId}
+        state="idle"
+        size={16}
+        className="shrink-0"
+        decorative
+      />
+    );
+  }
+  if (project) return <ProjectFavicon project={project} className="size-4" />;
+  const identity = deriveProjectIdentity(tab.owner || tab.title);
+  return <ProjectMonogram text={identity.monogram} color={identity.color} />;
 }
 
 function SessionTabStrip({
@@ -203,7 +256,6 @@ function SessionTabStrip({
       {tabs.map((tab) => {
         const key = scopedThreadKey(tab);
         const active = activeKey === key;
-        const Icon = tab.kind === "bot" ? BotIcon : FolderGit2Icon;
         const owner = tab.owner !== tab.title ? tab.owner : "";
         const label = owner ? owner + " · " + tab.title : tab.title;
         return (
@@ -242,7 +294,7 @@ function SessionTabStrip({
                   />
                 }
               >
-                <Icon aria-hidden className="size-3.5 shrink-0" />
+                <SessionTabIcon tab={tab} />
                 {owner ? (
                   <span className="max-w-20 shrink-0 truncate text-muted-foreground">
                     {owner} ·

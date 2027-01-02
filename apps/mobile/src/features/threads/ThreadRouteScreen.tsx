@@ -195,23 +195,13 @@ import type {
   BotProjectExecutionMode,
   BotQuickCommandProposal,
 } from "../botvis/types";
-import {
-  hasNewerReplyThanBookmark,
-  type ExtractedReplyInfo,
-  type SavedReplyBookmark,
-} from "@t3tools/client-runtime/state/read-later";
-import { showMobileActionToast } from "../botvis/MobileActionToast";
-import {
-  mobileReadLaterStore,
-  useMobileAnchoredSavedView,
-  useMobileSavedBookmark,
-} from "../botvis/readLaterStore";
+
 import { SessionChatBottomDock } from "../botvis/SessionChatBottomDock";
 import {
   SessionQuickSwitchSheet,
   type QuickSwitchSheetCategory,
 } from "../botvis/SessionQuickSwitchSheet";
-import { requestThreadMessageJump } from "./threadMessageJump";
+
 import { useAfterModalDismiss } from "../botvis/useAfterModalDismiss";
 import { useBotvisThreadContext } from "../botvis/useBotvisThreadContext";
 import {
@@ -708,7 +698,6 @@ function ThreadRouteContent(
   );
   const [projectSessionsVisible, setProjectSessionsVisible] = useState(false);
   const [projectSessionsFastClose, setProjectSessionsFastClose] = useState(false);
-  const [latestReplyForDock, setLatestReplyForDock] = useState<ExtractedReplyInfo | null>(null);
   const [projectDrawerInitialScope, setProjectDrawerInitialScope] = useState<"global" | "current">(
     "current",
   );
@@ -773,12 +762,10 @@ function ThreadRouteContent(
     if (!navigation.isFocused()) return;
     if (selectedThread) {
       const currentKey = scopedThreadKey(selectedThread.environmentId, selectedThread.id);
-      if (!mobileReadLaterStore.isVisitWatermarkSuppressed(currentKey)) {
-        const visitedAt = resolveThreadMarkVisitedTimestamp(selectedThread);
-        markMobileThreadVisited(selectedThread.environmentId, selectedThread.id, visitedAt);
-        if (isBotThread && activeBot) {
-          markBotvisMobileBotReadOptimistic(selectedThread.environmentId, activeBot.id, visitedAt);
-        }
+      const visitedAt = resolveThreadMarkVisitedTimestamp(selectedThread);
+      markMobileThreadVisited(selectedThread.environmentId, selectedThread.id, visitedAt);
+      if (isBotThread && activeBot) {
+        markBotvisMobileBotReadOptimistic(selectedThread.environmentId, activeBot.id, visitedAt);
       }
       if (shouldSkipThreadOnQuickSwitch(selectedThread)) {
         markQuickSwitchThreadSkipped(currentKey, resolveQuickSwitchActivityAtMs(selectedThread));
@@ -1929,6 +1916,8 @@ function ThreadRouteContent(
         ? { environmentId: selectedThread.environmentId, threadId: selectedThread.id }
         : null,
     title: conversationTitle || selectedThread?.title || gt("Thread"),
+    projectId: selectedThreadProject?.id,
+    avatar: activeBot?.avatar,
     owner: botConversationId ? (activeBot?.name ?? "") : (selectedThreadProject?.title ?? ""),
     conversationId: botConversationId,
     botId: activeBot?.id,
@@ -2049,60 +2038,13 @@ function ThreadRouteContent(
               sessionStrip
             )
           }
-          onLatestReplyChange={setLatestReplyForDock}
           bottomQuickDock={
             props.inspectorPresentation ? undefined : (
               <SessionChatBottomDockHost
                 environmentId={selectedThread.environmentId}
                 currentThreadId={selectedThread.id}
-                title={selectedThread.title}
-                conversationId={botConversationId}
-                botId={activeBot?.id ?? null}
-                botName={activeBot?.name ?? null}
-                projectId={selectedThreadProject ? String(selectedThreadProject.id) : null}
-                projectName={selectedThreadProject?.title ?? null}
-                latestRunCompletedAt={selectedThread.latestRun?.completedAt ?? null}
-                latestReply={latestReplyForDock}
                 ready={threadReadyForBackgroundWorkspaceRefresh}
                 onSelectGlobalSession={handleQuickSwitchToGlobalSession}
-                onSelectSavedBookmark={(bookmark) => {
-                  const targetThreadKey = scopedThreadKey(
-                    EnvironmentId.make(bookmark.environmentId),
-                    ThreadId.make(bookmark.threadId),
-                  );
-                  const hasNewer =
-                    bookmark.threadKey ===
-                    scopedThreadKey(selectedThread.environmentId, selectedThread.id)
-                      ? hasNewerReplyThanBookmark(bookmark, {
-                          messageId: latestReplyForDock?.messageId,
-                          replyAt: latestReplyForDock?.replyAt,
-                          lastCompletedAt: selectedThread.latestRun?.completedAt ?? null,
-                        })
-                      : true;
-                  if (hasNewer) {
-                    mobileReadLaterStore.enterAnchoredSavedView(bookmark, true);
-                  } else {
-                    mobileReadLaterStore.exitAnchoredSavedView(targetThreadKey);
-                  }
-                  if (bookmark.messageId) {
-                    requestThreadMessageJump(targetThreadKey, MessageId.make(bookmark.messageId));
-                  }
-                  if (
-                    bookmark.environmentId !== String(selectedThread.environmentId) ||
-                    bookmark.threadId !== String(selectedThread.id)
-                  ) {
-                    startOpeningEnvironmentThread(
-                      bookmark.environmentId as EnvironmentId,
-                      bookmark.threadId as ThreadId,
-                    );
-                    navigation.dispatch(
-                      StackActions.replace("Thread", {
-                        environmentId: bookmark.environmentId,
-                        threadId: bookmark.threadId,
-                      }),
-                    );
-                  }
-                }}
               />
             )
           }
@@ -2514,19 +2456,9 @@ function ThreadInspectorPreviewWhileVisible(props: Parameters<typeof ThreadInspe
 function SessionChatBottomDockHost(props: {
   readonly environmentId: EnvironmentId;
   readonly currentThreadId: ThreadId;
-  readonly title: string;
-  readonly conversationId: string | null;
-  readonly botId: string | null;
-  readonly botName: string | null;
-  readonly projectId: string | null;
-  readonly projectName: string | null;
-  readonly latestRunCompletedAt: string | null;
-  readonly latestReply: ExtractedReplyInfo | null;
   readonly ready: boolean;
   readonly onSelectGlobalSession: (item: MobileQuickSwitchItem) => void;
-  readonly onSelectSavedBookmark: (bookmark: SavedReplyBookmark) => void;
 }) {
-  const t = useBotvisMobileText();
   const targetKey = scopedThreadKey(props.environmentId, props.currentThreadId);
   const [activatedKey, setActivatedKey] = useState<string | null>(null);
   const [sheetVisible, setSheetVisible] = useState(false);
@@ -2553,75 +2485,16 @@ function SessionChatBottomDockHost(props: {
     subscribeLiveTasks: props.ready && activatedKey === targetKey,
   });
 
-  const savedBookmark = useMobileSavedBookmark(targetKey);
-  const anchoredView = useMobileAnchoredSavedView(targetKey);
-  const hasOlderWithNewer = savedBookmark
-    ? hasNewerReplyThanBookmark(savedBookmark, {
-        messageId: props.latestReply?.messageId,
-        replyAt: props.latestReply?.replyAt,
-        lastCompletedAt: props.latestRunCompletedAt,
-      })
-    : false;
-
-  const handleToggleSave = () => {
-    if (savedBookmark) {
-      const undo = mobileReadLaterStore.markDone(targetKey, { hasNewerReply: hasOlderWithNewer });
-      if (undo) {
-        showMobileActionToast({
-          message: t("Removed from Read Later", "已移出「稍后看」"),
-          tone: "success",
-          actionLabel: t("Undo", "撤销"),
-          onAction: () => {
-            mobileReadLaterStore.restoreBookmark(undo);
-          },
-        });
-      }
-      return;
-    }
-    if (!props.latestReply) return;
-    mobileReadLaterStore.saveForLater({
-      threadKey: targetKey,
-      environmentId: String(props.environmentId),
-      threadId: String(props.currentThreadId),
-      conversationId: props.conversationId,
-      botId: props.botId,
-      botName: props.botName,
-      projectId: props.projectId,
-      projectName: props.projectName,
-      title: props.title,
-      messageId: props.latestReply.messageId,
-      turnId: props.latestReply.turnId,
-      replyAt: props.latestReply.replyAt,
-      promptText: props.latestReply.promptText,
-      replyText: props.latestReply.replyText,
-    });
-    showMobileActionToast({
-      message: t("Saved for later", "已加入「稍后看」"),
-      tone: "success",
-    });
-  };
-
   return (
     <>
       <SessionChatBottomDock
         unreadCount={quickSwitch.unreadItems.length}
         runningCount={quickSwitch.runningItems.length}
         pendingApprovalCount={quickSwitch.pendingApprovalItems.length}
-        isSaved={savedBookmark !== null}
-        hasOlderBookmarkWithNewerReply={hasOlderWithNewer}
-        isViewingOlderBookmark={anchoredView !== null}
-        canSaveReply={props.latestReply !== null}
         onOpenSwitcher={(category) => {
           setSheetCategory(category);
           setSheetFastClose(false);
           setSheetVisible(true);
-        }}
-        onToggleSave={handleToggleSave}
-        onJumpToBookmark={() => {
-          if (savedBookmark && savedBookmark.messageId) {
-            mobileReadLaterStore.enterAnchoredSavedView(savedBookmark, true);
-            requestThreadMessageJump(targetKey, MessageId.make(savedBookmark.messageId));
-          }
         }}
       />
       <SessionQuickSwitchSheet
@@ -2639,13 +2512,6 @@ function SessionChatBottomDockHost(props: {
           setSheetVisible(false);
           sheetDismiss.schedule(() => {
             props.onSelectGlobalSession(item);
-          });
-        }}
-        onSelectSavedBookmark={(bookmark) => {
-          setSheetFastClose(true);
-          setSheetVisible(false);
-          sheetDismiss.schedule(() => {
-            props.onSelectSavedBookmark(bookmark);
           });
         }}
       />

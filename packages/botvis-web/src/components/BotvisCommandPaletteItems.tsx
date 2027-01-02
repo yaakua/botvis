@@ -2,7 +2,6 @@ import type { Conversation, Schedule } from "@botvis/contracts";
 import {
   ArrowUpCircleIcon,
   BarChart3Icon,
-  BookmarkIcon,
   BrainCircuitIcon,
   CalendarClockIcon,
   CheckCheckIcon,
@@ -11,7 +10,6 @@ import {
   FolderArchiveIcon,
   FolderKanbanIcon,
   GiftIcon,
-  HistoryIcon,
   InboxIcon,
   KeyRoundIcon,
   MessageSquareHeartIcon,
@@ -538,36 +536,6 @@ export function buildBotvisCommandPaletteItems(
         setSidebarViewMode("bots");
         setBotvisWorkspaceMode("bot");
         await navigate({ to: "/$", params: { _splat: "botvis" } });
-      },
-    },
-    {
-      id: "botvis:session-center:saved",
-      groupId: "botvis:features",
-      groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Open Read Later shelf", "打开稍后看"),
-      description: t(
-        "View replies you saved to read in detail later",
-        "查看手动标记并留待细看的 AI 回复",
-      ),
-      searchTerms: ["read later", "saved", "bookmark", "稍后看", "待读", "收藏", "标记"],
-      icon: <BookmarkIcon className={ICON_CLASS} />,
-      run: async () => {
-        openSessionCenter({ groupingMode: "recent", activeShelf: "saved" });
-      },
-    },
-    {
-      id: "botvis:session-center:past",
-      groupId: "botvis:features",
-      groupLabel: t("Botvis", "Botvis 功能"),
-      title: t("Open Recently Viewed replies", "打开最近看过"),
-      description: t(
-        "Find replies you glanced at earlier by snippet",
-        "按查看时间与回复原文找回刚才看过的会话",
-      ),
-      searchTerms: ["recently viewed", "history", "past", "最近看过", "刚才看过", "回看"],
-      icon: <HistoryIcon className={ICON_CLASS} />,
-      run: async () => {
-        openSessionCenter({ groupingMode: "recent", activeShelf: "past" });
       },
     },
     {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AppWindowIcon,
   ArrowLeftIcon,
   ExternalLinkIcon,
   PlayIcon,
@@ -13,7 +14,12 @@ import { ManagedAppFailure, useManagedAppStart } from "./ManagedAppLauncher.tsx"
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { checkManagedAppEntry, managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
-import { useBotvisApi, useBotvisBaseUrl, useBotvisStore } from "../context/BotvisContext.tsx";
+import {
+  useBotvisApi,
+  useBotvisBaseUrl,
+  useBotvisEnvironmentFetch,
+  useBotvisStore,
+} from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { createClientBridgeResponse, validateClientBridgeMessage } from "./botvisBridge.logic.ts";
 import {
@@ -25,6 +31,7 @@ import {
 export interface EmbeddedAppViewProps {
   readonly system: ManagedSystem;
   readonly onBack?: (() => void) | undefined;
+  readonly onOpenNewWindow?: (() => void) | undefined;
   readonly onSendToAi?: ((prompt: string, autoSend: boolean) => void) | undefined;
   readonly onSystemChanged?: (() => void) | undefined;
 }
@@ -32,6 +39,7 @@ export interface EmbeddedAppViewProps {
 export function EmbeddedAppView({
   system: snapshot,
   onBack,
+  onOpenNewWindow,
   onSendToAi,
   onSystemChanged,
 }: EmbeddedAppViewProps) {
@@ -39,6 +47,7 @@ export function EmbeddedAppView({
   const api = useBotvisApi();
   const { lastEvent } = useBotvisStore();
   const botvisBaseUrl = useBotvisBaseUrl();
+  const environmentFetch = useBotvisEnvironmentFetch();
   const isZh = t("en", "zh") === "zh";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -56,13 +65,6 @@ export function EmbeddedAppView({
   const resolvedProxyUrl = normalizedBase
     ? `${normalizedBase}${system.proxyBasePath}/`
     : `${system.proxyBasePath}/`;
-  const expectedIframeOrigin = (() => {
-    try {
-      return new URL(resolvedProxyUrl, window.location.origin).origin;
-    } catch {
-      return window.location.origin;
-    }
-  })();
   const [launch, setLaunch] = useState<{
     url: string;
     nonce: number;
@@ -79,7 +81,9 @@ export function EmbeddedAppView({
     const open = async () => {
       const request = { url: resolvedProxyUrl, nonce: reloadNonce, startedAt: system.startedAt };
       try {
-        const src = await managedAppUrl(botvisBaseUrl, system.proxyBasePath);
+        const src = await managedAppUrl(botvisBaseUrl, system.proxyBasePath, {
+          fetchImpl: environmentFetch,
+        });
         if (signal.aborted) return;
         const result = await checkManagedAppEntry(src, signal);
         if (!signal.aborted) setLaunch({ ...request, result, src });
@@ -99,6 +103,7 @@ export function EmbeddedAppView({
     return () => controller.abort();
   }, [
     botvisBaseUrl,
+    environmentFetch,
     system.proxyBasePath,
     system.status,
     system.startedAt,
@@ -112,6 +117,13 @@ export function EmbeddedAppView({
     launch.nonce === reloadNonce
       ? launch
       : null;
+  const expectedIframeOrigin = (() => {
+    try {
+      return new URL(current?.src ?? resolvedProxyUrl, window.location.origin).origin;
+    } catch {
+      return window.location.origin;
+    }
+  })();
   const running = system.status === "running";
   const retry = () => {
     clearAttempt();
@@ -347,19 +359,34 @@ export function EmbeddedAppView({
           >
             <RefreshCwIcon className="size-3.5" />
           </Button>
+          {onOpenNewWindow ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!running || busy}
+              title={t("Open in new window", "在新窗口打开")}
+              onClick={onOpenNewWindow}
+            >
+              <AppWindowIcon className="size-3" />
+              <span>{t("New Window", "新开窗口")}</span>
+            </Button>
+          ) : null}
           <Button
             type="button"
-            size="icon-xs"
-            variant="ghost"
+            size="xs"
+            variant="outline"
             disabled={!running || busy}
-            title={t("Open in browser tab", "在新标签页打开")}
+            title={t("Open in browser", "在浏览器打开")}
             onClick={() => {
-              void openManagedApp(botvisBaseUrl, system.proxyBasePath).catch((error: unknown) =>
-                setOpenError(String(error)),
-              );
+              setOpenError(null);
+              void openManagedApp(botvisBaseUrl, system.proxyBasePath, {
+                fetchImpl: environmentFetch,
+              }).catch((error: unknown) => setOpenError(String(error)));
             }}
           >
-            <ExternalLinkIcon className="size-3.5" />
+            <ExternalLinkIcon className="size-3" />
+            <span>{t("Open in Browser", "在浏览器打开")}</span>
           </Button>
         </div>
       </div>

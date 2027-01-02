@@ -860,12 +860,15 @@ func (h *AssetHandler) buildGatewayProxy(target *url.URL) *httputil.ReverseProxy
 			pr.Out.Host = target.Host
 			if isTrustedLocalShellRequest(pr.In) {
 				// Authenticate local WebView/iframe/asset requests to the loopback gateway
-				// using X-Botvis-Local-Secret. Omit X-Forwarded-For / Forwarded so the
-				// gateway's isLoopbackRequest guard recognizes this as a direct local hop
-				// rather than a proxied remote request.
+				// using X-Botvis-Local-Secret, except scoped /_botvis_app/ mounts which
+				// must stay governed exclusively by their app-scoped capability grant.
 				pr.Out.Header.Del("X-Forwarded-For")
 				pr.Out.Header.Del("Forwarded")
-				if h.localSecret != "" && pr.Out.Header.Get("X-Botvis-Local-Secret") == "" {
+				if strings.HasPrefix(pr.In.URL.Path, "/_botvis_app/") {
+					pr.Out.Header.Del("X-Botvis-Local-Secret")
+					pr.Out.Header.Del("X-Botvis-Bootstrap-Token")
+					pr.Out.Header.Del("X-Desktop-Bootstrap-Token")
+				} else if h.localSecret != "" && pr.Out.Header.Get("X-Botvis-Local-Secret") == "" {
 					pr.Out.Header.Set("X-Botvis-Local-Secret", h.localSecret)
 				}
 			} else {
@@ -944,6 +947,7 @@ func (h *AssetHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func isGatewayRoute(reqPath string) bool {
 	return reqPath == "/api" ||
 		strings.HasPrefix(reqPath, "/api/") ||
+		strings.HasPrefix(reqPath, "/_botvis_app/") ||
 		reqPath == "/.well-known" ||
 		strings.HasPrefix(reqPath, "/.well-known/") ||
 		reqPath == "/ws" ||

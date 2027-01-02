@@ -1,12 +1,21 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { scopedThreadKey } from "../environment/scoped.ts";
 
 export type SessionTab = ScopedThreadRef & {
   readonly owner: string;
   readonly title: string;
 } & (
-    | { readonly kind: "project"; readonly draftId: string | null }
-    | { readonly kind: "bot"; readonly botId: string; readonly conversationId: string | null }
+    | {
+        readonly kind: "project";
+        readonly ownerProjectId?: ProjectId | null | undefined;
+        readonly draftId: string | null;
+      }
+    | {
+        readonly kind: "bot";
+        readonly avatar?: string | null | undefined;
+        readonly botId: string;
+        readonly conversationId: string | null;
+      }
   );
 
 export function createSessionTabs() {
@@ -41,10 +50,11 @@ export function createSessionTabs() {
         previous.title === tab.title &&
         previous.owner === tab.owner &&
         (previous.kind === "project" && tab.kind === "project"
-          ? previous.draftId === tab.draftId
+          ? previous.draftId === tab.draftId && previous.ownerProjectId === tab.ownerProjectId
           : previous.kind === "bot" &&
             tab.kind === "bot" &&
             previous.botId === tab.botId &&
+            previous.avatar === tab.avatar &&
             previous.conversationId === tab.conversationId)
       )
         return;

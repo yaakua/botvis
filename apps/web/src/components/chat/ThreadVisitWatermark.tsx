@@ -4,7 +4,6 @@ import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-v
 import { type ScopedThreadRef } from "@t3tools/contracts";
 
 import { environmentCatalog } from "../../connection/catalog";
-import { useIsVisitWatermarkSuppressed } from "../../state/readLaterStore";
 import { useUiStateStore } from "../../uiStateStore";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 
@@ -20,9 +19,6 @@ const threadVisitTracker = createThreadVisitTracker({
 // shell's updatedAt, which ticks while a run streams. The tracker subscribes to
 // it outside React, so ChatView keeps reading the quiet shell.
 export function ThreadVisitWatermark(props: { readonly threadRef: ScopedThreadRef | null }) {
-  const suppressed = useIsVisitWatermarkSuppressed(
-    props.threadRef ? scopedThreadKey(props.threadRef) : null,
-  );
-  useAtomMount(threadVisitTracker(suppressed ? null : props.threadRef));
+  useAtomMount(threadVisitTracker(props.threadRef));
   return null;
 }

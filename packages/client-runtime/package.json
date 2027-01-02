@@ -443,9 +443,9 @@
       "types": "./src/state/sessionCenter.ts",
       "default": "./src/state/sessionCenter.ts"
     },
-    "./state/read-later": {
-      "types": "./src/state/readLater.ts",
-      "default": "./src/state/readLater.ts"
+    "./state/reply-excerpt": {
+      "types": "./src/state/replyExcerpt.ts",
+      "default": "./src/state/replyExcerpt.ts"
     },
     "./state/task-run-badges": {
       "types": "./src/state/taskRunBadges.ts",

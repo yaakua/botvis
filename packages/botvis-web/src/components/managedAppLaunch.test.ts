@@ -1,15 +1,19 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { checkManagedAppEntry, managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
-const openExternal = vi.hoisted(() => vi.fn(async () => {}));
+const { openExternal, resolveBootstrap } = vi.hoisted(() => ({
+  openExternal: vi.fn(async () => {}),
+  resolveBootstrap: vi.fn<() => string | null>(() => "test-only"),
+}));
 vi.mock("~/localApi", () => ({ readLocalApi: () => ({ shell: { openExternal } }) }));
 vi.mock("../context/BotvisContext.tsx", () => ({
-  resolveDesktopBootstrapMediaToken: () => "test-only",
+  resolveDesktopBootstrapMediaToken: resolveBootstrap,
 }));
 const base = "http://127.0.0.1:3773";
 const path = "/api/extensions/botvis.core/apps/pinhuo-desk";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  resolveBootstrap.mockReturnValue("test-only");
 });
 it("uses separate scoped URLs for the frame and external browser without passing desktop credentials to either", async () => {
   vi.stubGlobal("window", { location: { origin: base } });
@@ -27,6 +31,18 @@ it("uses separate scoped URLs for the frame and external browser without passing
     base + "/api/extensions/botvis.core/desktop-app-launch/pinhuo-desk",
     expect.objectContaining({ method: "POST", redirect: "error" }),
   );
+});
+it("mints a scoped URL via authenticated fetch for local browser sessions and falls back on standalone servers", async () => {
+  resolveBootstrap.mockReturnValue(null);
+  vi.stubGlobal("window", { location: { origin: base } });
+  const envFetch = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("c".repeat(48)))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  expect(await managedAppUrl(base, path, { fetchImpl: envFetch })).toBe(
+    base + "/_botvis_app/" + "c".repeat(48) + path + "/",
+  );
+  expect(await managedAppUrl(base, path, { fetchImpl: envFetch })).toBe(base + path + "/");
 });
 it("leaves remote environments untouched and rejects failed local launches", async () => {
   const request = vi.fn().mockResolvedValue(new Response("", { status: 401 }));
@@ -54,6 +70,16 @@ it.each([
     vi.stubGlobal("fetch", request);
     expect(await checkManagedAppEntry(base + path + "/", new AbortController().signal)).toBe(
       expected,
+    );
+    expect(request).toHaveBeenCalledWith(
+      base + path + "/",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+    const scopedUrl = base + "/_botvis_app/" + "d".repeat(48) + path + "/";
+    await checkManagedAppEntry(scopedUrl, new AbortController().signal);
+    expect(request).toHaveBeenLastCalledWith(
+      scopedUrl,
+      expect.objectContaining({ credentials: "omit" }),
     );
   },
 );

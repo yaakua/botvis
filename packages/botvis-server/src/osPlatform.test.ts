@@ -33,7 +33,12 @@ import {
   checkManagedSystemCommandGuard,
   checkManagedSystemWriteGuard,
 } from "./managedSystemGuard.ts";
-import { isProcessAlive } from "./managedSystems.ts";
+import {
+  injectScopedProxyRuntimeShim,
+  isProcessAlive,
+  rewriteScopedLocationHeader,
+  rewriteScopedProxyText,
+} from "./managedSystems.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 import { resolveBotvisTurnContext } from "./turnContext.ts";
 import { UiBundleManager } from "./uiBundleManager.ts";
@@ -719,7 +724,9 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
       expect(scopedUi.status).toBe(200);
       expect(scopedUi.headers["referrer-policy"]).toBe("no-referrer");
       expect(scopedUi.headers["content-length"]).toBeUndefined();
-      expect(Buffer.from(scopedUi.body).toString("utf8")).toContain(mount + sys.proxyBasePath);
+      const scopedHtml = Buffer.from(scopedUi.body).toString("utf8");
+      expect(scopedHtml).toContain(mount + sys.proxyBasePath);
+      expect(scopedHtml).toContain("data-botvis-app-mount-shim");
 
       const lanNoPass = await cp1.managedSystems.proxyRequest({
         appSlug: "crm-live",
@@ -844,5 +851,32 @@ describe("Botvis OS Phase 1 & Phase 2 Platform Suite", () => {
     );
 
     await cp3.managedSystems.stopSystem(sys.id);
+  });
+
+  it("rewrites scoped proxy assets, redirects, and runtime shim without double-prefixing or clobbering sibling slugs", () => {
+    const mount = "/_botvis_app/" + "c".repeat(48);
+    const base = "/api/extensions/botvis.core/apps/orders";
+
+    const js = `const api="${base}/api/items";const already="${mount}${base}/api/ok";const other="${base}-v2/api";`;
+    const rewrittenJs = rewriteScopedProxyText(js, base, mount);
+    expect(rewrittenJs).toContain(`const api="${mount}${base}/api/items"`);
+    expect(rewrittenJs).toContain(`const already="${mount}${base}/api/ok"`);
+    expect(rewrittenJs).toContain(`const other="${base}-v2/api"`);
+
+    expect(rewriteScopedLocationHeader(`${base}/login?next=1`, base, mount)).toBe(
+      `${mount}${base}/login?next=1`,
+    );
+    expect(rewriteScopedLocationHeader(`${mount}${base}/login`, base, mount)).toBe(
+      `${mount}${base}/login`,
+    );
+    expect(rewriteScopedLocationHeader("https://example.com/auth", base, mount)).toBe(
+      "https://example.com/auth",
+    );
+
+    const html = "<!doctype html><html><head><title>Orders</title></head><body></body></html>";
+    const shimmed = injectScopedProxyRuntimeShim(html, base, mount);
+    expect(shimmed).toContain('<head><script data-botvis-app-mount-shim="">');
+    expect(shimmed).toContain(JSON.stringify(mount));
+    expect(shimmed).toContain(JSON.stringify(base));
   });
 });

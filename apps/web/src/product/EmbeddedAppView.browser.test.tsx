@@ -23,6 +23,7 @@ vi.mock("@botvis/web/context", () => ({
   upsertBotvisConversation: vi.fn(),
   bumpBotvisEventVersion: vi.fn(),
   useBotvisBaseUrl: () => "",
+  useBotvisEnvironmentFetch: () => fetch,
   useBotvisStore: () => ({}),
   useBotvisApi: () => ({
     startManagedSystem,
@@ -55,8 +56,9 @@ function setup() {
 it("recovers an installed app when the reported running status is stale", async () => {
   const system = setup();
   startManagedSystem.mockResolvedValueOnce({ ...system, status: "running" });
+  const onOpenNewWindow = vi.fn();
   const view = (status: ManagedSystem["status"]) => (
-    <EmbeddedAppView system={{ ...system, status }} />
+    <EmbeddedAppView system={{ ...system, status }} onOpenNewWindow={onOpenNewWindow} />
   );
   await using screen = await render(view("stopped"));
   using _request = vi
@@ -65,6 +67,8 @@ it("recovers an installed app when the reported running status is stale", async 
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(new Response(null, { status: 200 }));
   await expect.element(screen.getByText("启动应用")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "在浏览器打开" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "新开窗口" })).toBeDisabled();
   await screen.rerender(view("running"));
   await expect.element(screen.getByText("应用访问认证失败")).toBeVisible();
   await screen.getByText("重试").click();
@@ -73,6 +77,9 @@ it("recovers an installed app when the reported running status is stale", async 
   await vi.waitFor(() =>
     expect(document.querySelector("[data-botvis-embedded-app-iframe]")).toBeTruthy(),
   );
+  await expect.element(screen.getByRole("button", { name: "在浏览器打开" })).toBeEnabled();
+  await screen.getByRole("button", { name: "新开窗口" }).click();
+  expect(onOpenNewWindow).toHaveBeenCalledTimes(1);
 });
 
 function localized(children: ReactNode) {
@@ -125,16 +132,23 @@ it("offers a new repair chat only after a failed start and clears the error on r
 
 it("allows a failed launch to be retried from the welcome card without starting a chat", async () => {
   const app = setup();
+  const onOpenPanel = vi.fn();
   startManagedSystem
     .mockRejectedValueOnce(new Error("spawn ENOENT"))
     .mockResolvedValueOnce({ ...app, status: "running" });
   const view = (system: ManagedSystem) =>
-    localized(<ManagedAppLauncher system={system} onChanged={() => {}} onOpenPanel={() => {}} />);
+    localized(
+      <ManagedAppLauncher system={system} onChanged={() => {}} onOpenPanel={onOpenPanel} />,
+    );
   await using screen = await render(view(app));
   await screen.getByText("启动应用").click();
   await expect.element(screen.getByText(/无法执行启动命令/)).toBeVisible();
   await screen.getByText("重新启动").click();
-  await expect.element(screen.getByText("打开应用")).toBeVisible();
+  const openInAppBtn = screen.getByRole("button", { name: "应用内打开" });
+  await expect.element(openInAppBtn).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "打开应用" })).not.toBeInTheDocument();
+  await openInAppBtn.click();
+  expect(onOpenPanel).toHaveBeenCalledTimes(1);
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
   expect(sendConversationMessage).not.toHaveBeenCalled();
   await screen.rerender(

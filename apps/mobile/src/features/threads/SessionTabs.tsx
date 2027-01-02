@@ -6,29 +6,34 @@ import { Pressable, ScrollView, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cancelOpeningEnvironmentThread, startOpeningEnvironmentThread } from "../../state/threads";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { useProject } from "../../state/entities";
+import { BotvisMobileBotAvatar } from "../botvis/BotvisMobileBotAvatar";
+import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 
 export function useMobileSessionTabs(input: {
   readonly thread: ScopedThreadRef | null;
   readonly owner: string;
   readonly title: string;
+  readonly projectId?: ProjectId | undefined;
+  readonly avatar?: string | null | undefined;
   readonly botId?: string | undefined;
   readonly conversationId?: string | null | undefined;
   readonly draftId?: string | null | undefined;
 }) {
   const navigation = useNavigation();
   const tabs = useSyncExternalStore(sessionTabs.subscribe, sessionTabs.getSnapshot);
-  const { thread, owner, title, botId, conversationId, draftId } = input;
+  const { thread, owner, title, projectId, avatar, botId, conversationId, draftId } = input;
   const environmentId = thread?.environmentId;
   const threadId = thread?.threadId;
   const current = useMemo((): SessionTab | null => {
     if (!environmentId || !threadId) return null;
     const ref = { environmentId, threadId, title, owner };
     return conversationId
-      ? { ...ref, kind: "bot", botId: botId ?? "", conversationId }
-      : { ...ref, kind: "project", draftId: draftId ?? null };
-  }, [environmentId, threadId, title, owner, botId, conversationId, draftId]);
+      ? { ...ref, kind: "bot", avatar, botId: botId ?? "", conversationId }
+      : { ...ref, kind: "project", ownerProjectId: projectId, draftId: draftId ?? null };
+  }, [environmentId, threadId, title, owner, projectId, avatar, botId, conversationId, draftId]);
   useFocusEffect(
     useCallback(() => {
       if (current) sessionTabs.visit(current);
@@ -49,6 +54,26 @@ export function useMobileSessionTabs(input: {
   if (!current || tabs.length < 2) return null;
   return (
     <MobileSessionTabs key={scopedThreadKey(current)} tabs={tabs} current={current} open={open} />
+  );
+}
+
+function SessionTabIcon({ tab }: { tab: SessionTab }) {
+  const project = useProject(
+    tab.kind === "project" && tab.ownerProjectId
+      ? { environmentId: tab.environmentId, projectId: tab.ownerProjectId }
+      : null,
+  );
+  if (tab.kind === "bot")
+    return <BotvisMobileBotAvatar botId={tab.botId} avatar={tab.avatar} size={18} />;
+  return (
+    <ProjectFavicon
+      environmentId={tab.environmentId}
+      projectTitle={project?.title ?? (tab.owner || tab.title)}
+      workspaceRoot={project?.workspaceRoot ?? null}
+      faviconPath={project?.faviconPath ?? null}
+      projectIcon={project?.projectIcon ?? null}
+      size={18}
+    />
   );
 }
 
@@ -104,11 +129,7 @@ function MobileSessionTabs({
               }}
               className="h-11 max-w-48 flex-row items-center gap-1.5 pl-3 active:opacity-60"
             >
-              <SymbolView
-                name={tab.kind === "bot" ? "bubble.left.and.bubble.right" : "folder"}
-                size={14}
-                tintColorClassName="accent-icon-muted"
-              />
+              <SessionTabIcon tab={tab} />
               {owner ? (
                 <Text className="max-w-16 text-foreground-muted" textRole="micro" numberOfLines={1}>
                   {owner}

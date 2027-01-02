@@ -137,7 +137,7 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 		}
 
 		if slug, launch := strings.CutPrefix(r.URL.Path, appLaunchPath); launch {
-			if !local || principal.Method != "desktop-bootstrap" || r.Method != "POST" || !appSlugPattern.MatchString(slug) || r.Header.Get(HeaderBootstrapToken) == "" {
+			if !local || r.Method != http.MethodPost || !appSlugPattern.MatchString(slug) || !principal.CanRead() {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}

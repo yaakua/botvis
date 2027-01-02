@@ -2060,7 +2060,6 @@ const TimelineRowContent = memo(function TimelineRowContent({
       )}
       data-timeline-row-id={row.id}
       data-timeline-row-kind={row.kind}
-      data-read-later-highlight={highlighted ? "true" : undefined}
       data-message-id={
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }

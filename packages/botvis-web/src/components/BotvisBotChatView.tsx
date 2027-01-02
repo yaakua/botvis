@@ -51,11 +51,11 @@ import ChatView, { type ChatViewBotModeConfig } from "~/components/ChatView";
 import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
+import { openSessionWindow } from "~/lib/openSessionWindow";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { welcomeAgentState } from "~/onboarding/welcomePage.logic";
 import { useQuietThreadProjection } from "~/state/entities";
 import { environmentThreadShells, threadEnvironment } from "~/state/threads";
-import { webReadLaterStore } from "~/state/readLaterStore";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { ManagedAppLauncher } from "./ManagedAppLauncher.tsx";
@@ -67,6 +67,7 @@ import {
   bumpBotvisEventVersion,
   openBotvisWelcomeOnboarding,
   setBotvisSettingsOpen,
+  setBotvisSurfaceMode,
   syncBotvisAccountSummary,
   useBotvisApi,
   useBotvisEnvironmentId,
@@ -180,7 +181,7 @@ export function BotvisBotChatView({
 
   const [creatingSchedule, setCreatingSchedule] = useState(false);
   const executorCtx = useScheduleExecutorContext();
-  const { accountSummary } = useBotvisStore();
+  const { accountSummary, botSurfaceModeByBot } = useBotvisStore();
   const accountProbeAttemptedRef = useRef(false);
 
   const [ensuredThreadByConv, setEnsuredThreadByConv] = useState<Readonly<Record<string, string>>>(
@@ -227,9 +228,6 @@ export function BotvisBotChatView({
   const [systemsBarBusy, setSystemsBarBusy] = useState<string | null>(null);
   const [systemsBarDiff, setSystemsBarDiff] = useState<ManagedSystemRepoDiff | null>(null);
   const [systemsBarNotice, setSystemsBarNotice] = useState<string | null>(null);
-  const [surfaceViewOverrideByBot, setSurfaceViewOverrideByBot] = useState<
-    Record<string, ActiveBotUiSurfaceMode>
-  >({});
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const systemOnboardingScopeKey = `${activeBot.id}:${effectiveConversationId ?? "draft"}`;
   const [systemOnboardingOpenKey, setSystemOnboardingOpenKey] = useState<string | null>(null);
@@ -259,13 +257,13 @@ export function BotvisBotChatView({
   );
   const activeSurfaceMode: ActiveBotUiSurfaceMode = resolvedSurface.hasCustomSurface
     ? normalizeBotUiSurfaceMode(
-        surfaceViewOverrideByBot[activeBot.id] ?? resolvedSurface.defaultView,
+        botSurfaceModeByBot[activeBot.id] ?? resolvedSurface.defaultView,
         resolvedSurface.defaultView,
       )
     : "chat";
   const setActiveSurfaceMode = useCallback(
     (mode: ActiveBotUiSurfaceMode) => {
-      setSurfaceViewOverrideByBot((prev) => ({ ...prev, [activeBot.id]: mode }));
+      setBotvisSurfaceMode(activeBot.id, mode);
       if (mode !== "workspace_app") {
         setChatDrawerOpen(false);
       }
@@ -496,8 +494,6 @@ export function BotvisBotChatView({
     (options: { readonly clearManualUnread: boolean }) => {
       if (isDraft || !effectiveConversationId || !primaryEnvId) return;
       const scopedKey = `${primaryEnvId}:${activeThreadId}`;
-      // Hold visit watermarks while the user is inspecting an older saved reply so newer replies stay unread.
-      if (webReadLaterStore.isVisitWatermarkSuppressed(scopedKey)) return;
       const liveShell = appAtomRegistry.get(
         environmentThreadShells.threadShellAtom({
           environmentId: primaryEnvId,
@@ -977,7 +973,16 @@ export function BotvisBotChatView({
               key={system.id}
               system={system}
               onChanged={loadBotSystems}
-              onOpenPanel={openManagedSystemsPanel}
+              onOpenPanel={() => {
+                if (
+                  resolvedSurface.hasCustomSurface &&
+                  resolvedSurface.embeddedSystem?.id === system.id
+                ) {
+                  setActiveSurfaceMode("workspace_app");
+                  return;
+                }
+                openManagedSystemsPanel();
+              }}
             />
           ))}
         </div>
@@ -1147,6 +1152,9 @@ export function BotvisBotChatView({
     isActiveBotStoreApp,
     isBuiltInDefaultBot,
     openManagedSystemsPanel,
+    resolvedSurface.embeddedSystem?.id,
+    resolvedSurface.hasCustomSurface,
+    setActiveSurfaceMode,
     loadBotSystems,
     locale,
     showManagedSystemQuickEntry,
@@ -1362,6 +1370,18 @@ export function BotvisBotChatView({
     <EmbeddedAppView
       key={resolvedSurface.embeddedSystem.id}
       system={resolvedSurface.embeddedSystem}
+      onOpenNewWindow={
+        primaryEnvId
+          ? () => {
+              void openSessionWindow({
+                environmentId: primaryEnvId,
+                botId: activeBot.id,
+                conversationId: effectiveConversationId,
+                surface: "workspace_app",
+              });
+            }
+          : undefined
+      }
       onSystemChanged={loadBotSystems}
       onSendToAi={sendWorkspacePrompt}
     />

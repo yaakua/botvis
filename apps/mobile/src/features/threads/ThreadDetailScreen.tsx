@@ -88,7 +88,6 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -161,22 +160,10 @@ import { useThreadServerBrowserTabs } from "../../state/preview";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
-  extractLatestReplyFromTurnItems,
-  hasNewerReplyThanBookmark,
-  type ExtractedReplyInfo,
-} from "@t3tools/client-runtime/state/read-later";
-import {
   finishThreadMessageJump,
   pendingThreadMessageJump,
-  requestThreadMessageJump,
   subscribeThreadMessageJump,
 } from "./threadMessageJump";
-import {
-  mobileReadLaterStore,
-  useMobileAnchoredSavedView,
-  useMobileIsVisitWatermarkSuppressed,
-  useMobileSavedBookmark,
-} from "../botvis/readLaterStore";
 import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
@@ -203,7 +190,7 @@ import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { botvisMobileApi } from "../botvis/api";
 import { AppDiagnosticsSheet } from "../botvis/AppDiagnosticsSheet";
 import { useBotvisMobileText } from "../botvis/i18n";
-import { SymbolView } from "../../components/ui/AppSymbol";
+
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
@@ -262,7 +249,6 @@ export interface ThreadDetailScreenProps {
   readonly floatingTopAccessory?: React.ReactNode;
   /** Optional compact one-hand dock rendered below the composer when keyboard is hidden. */
   readonly bottomQuickDock?: React.ReactNode;
-  readonly onLatestReplyChange?: (reply: ExtractedReplyInfo | null) => void;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -1366,126 +1352,9 @@ function ThreadDetailBody(
     }
   };
   const showContent = props.showContent ?? true;
-  const suppressVisitForSavedReply = useMobileIsVisitWatermarkSuppressed(
-    props.draftMode ? null : selectedThreadKey,
-  );
-  const savedBookmark = useMobileSavedBookmark(props.draftMode ? null : selectedThreadKey);
-  const anchoredSavedView = useMobileAnchoredSavedView(props.draftMode ? null : selectedThreadKey);
-
-  // Scan backwards for the latest settled assistant reply so streaming chunks at the tail
-  // keep the exact same inputs and skip regex normalization + effect churn.
-  let latestAssistantId: string | null = null;
-  let latestAssistantRunId: string | null = null;
-  let latestAssistantText = "";
-  let latestAssistantCreatedAt: string | null = null;
-  let precedingUserText: string | null = null;
-  for (let i = props.selectedThreadFeed.length - 1; i >= 0; i -= 1) {
-    const entry = props.selectedThreadFeed[i];
-    if (
-      !entry ||
-      entry.type !== "message" ||
-      entry.message.role !== "assistant" ||
-      entry.message.streaming === true
-    ) {
-      continue;
-    }
-    if (entry.message.text.trim().length === 0) continue;
-    latestAssistantId = String(entry.message.id);
-    latestAssistantRunId = entry.message.runId;
-    latestAssistantText = entry.message.text;
-    latestAssistantCreatedAt = entry.message.createdAt;
-    for (let j = i - 1; j >= 0; j -= 1) {
-      const prev = props.selectedThreadFeed[j];
-      if (!prev || prev.type !== "message" || prev.message.role !== "user") continue;
-      if (prev.message.text.trim().length > 0) {
-        precedingUserText = prev.message.text;
-        break;
-      }
-    }
-    break;
-  }
-
-  const latestReplyInfo = useMemo<ExtractedReplyInfo | null>(() => {
-    if (!latestAssistantId) return null;
-    const projected = [];
-    if (precedingUserText !== null) {
-      projected.push({
-        item: {
-          type: "user_message",
-          text: precedingUserText,
-        },
-      });
-    }
-    projected.push({
-      item: {
-        type: "assistant_message",
-        messageId: latestAssistantId,
-        runId: latestAssistantRunId,
-        text: latestAssistantText,
-        streaming: false,
-        updatedAt: latestAssistantCreatedAt,
-        createdAt: latestAssistantCreatedAt,
-      },
-    });
-    return extractLatestReplyFromTurnItems(projected);
-  }, [
-    latestAssistantCreatedAt,
-    latestAssistantId,
-    latestAssistantRunId,
-    latestAssistantText,
-    precedingUserText,
-  ]);
-
-  const reportLatestReplyChange = props.onLatestReplyChange;
-  const lastReportedReplySigRef = useRef<string | null>(null);
-  const lastRecordedViewRef = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports settled latest reply identity to optional bottom quick dock and records Recently Viewed
-  useEffect(() => {
-    const reportSig = latestReplyInfo
-      ? `${selectedThreadKey}:${latestReplyInfo.messageId}:${latestReplyInfo.replyAt ?? ""}:${latestReplyInfo.replyText.length > 0 ? 1 : 0}`
-      : `${selectedThreadKey}:none`;
-    if (lastReportedReplySigRef.current !== reportSig) {
-      lastReportedReplySigRef.current = reportSig;
-      reportLatestReplyChange?.(latestReplyInfo);
-    }
-    if (!showContent || props.draftMode || !latestReplyInfo) return;
-    const signature = `${selectedThreadKey}:${latestReplyInfo.messageId}:${latestReplyInfo.replyText.length}`;
-    if (lastRecordedViewRef.current === signature) return;
-    lastRecordedViewRef.current = signature;
-    mobileReadLaterStore.recordRecentlyViewed({
-      threadKey: selectedThreadKey,
-      environmentId: String(props.environmentId),
-      threadId: String(props.selectedThread.id),
-      conversationId: props.botConversationId ?? null,
-      botId: props.botId ?? null,
-      botName: null,
-      projectId: String(props.selectedThread.projectId),
-      projectName: null,
-      title: props.selectedThread.title,
-      messageId: latestReplyInfo.messageId,
-      promptText: latestReplyInfo.promptText,
-      replyText: latestReplyInfo.replyText,
-      replyAt: latestReplyInfo.replyAt,
-    });
-  }, [
-    latestReplyInfo,
-    props.botConversationId,
-    props.botId,
-    props.draftMode,
-    props.environmentId,
-    reportLatestReplyChange,
-    props.selectedThread.id,
-    props.selectedThread.projectId,
-    props.selectedThread.title,
-    selectedThreadKey,
-    showContent,
-  ]);
-
-  // Showing the thread counts as viewing it, before its live shell arrives too —
-  // unless anchored on an older saved reply while a newer reply exists.
   useAtomMount(
     threadVisitTracker(
-      showContent && !props.draftMode && !suppressVisitForSavedReply
+      showContent && !props.draftMode
         ? { environmentId: props.environmentId, threadId: props.selectedThread.id }
         : null,
     ),
@@ -1552,7 +1421,6 @@ function ThreadDetailBody(
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
   ) => {
-    mobileReadLaterStore.exitAnchoredSavedView(selectedThreadKey);
     const scope = threadScope.current.signal;
     const targetThreadKey = selectedThreadKey;
     const hasUserMessage = selectedThreadFeed.some(
@@ -2205,66 +2073,6 @@ function ThreadDetailBody(
                     </Animated.View>
                   ) : null}
                 </ComposerPanels>
-                {!props.draftMode && anchoredSavedView?.hasNewerReply && showContent ? (
-                  <View className="items-center px-3 pb-1.5">
-                    <Pressable
-                      testID="mobile-saved-reply-jump-latest"
-                      accessibilityRole="button"
-                      onPress={() => {
-                        mobileReadLaterStore.exitAnchoredSavedView(selectedThreadKey);
-                        void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false });
-                      }}
-                      className="min-h-[38px] flex-row items-center gap-1.5 rounded-full border border-emerald-500/40 bg-adaptive-emerald-500-a12-a16 px-3.5 py-1.5 active:opacity-75"
-                    >
-                      <SymbolView
-                        name="arrow.down"
-                        size={13}
-                        tintColorClassName="accent-emerald-600"
-                      />
-                      <AppText
-                        allowFontScaling={false}
-                        className="text-[12.5px] font-t3-medium text-adaptive-emerald-700-300"
-                      >
-                        {tBotvis("New reply, view latest", "有新回复，查看最新")}
-                      </AppText>
-                    </Pressable>
-                  </View>
-                ) : !props.draftMode &&
-                  savedBookmark &&
-                  savedBookmark.messageId &&
-                  hasNewerReplyThanBookmark(savedBookmark, {
-                    messageId: latestReplyInfo?.messageId,
-                    replyAt: latestReplyInfo?.replyAt,
-                    lastCompletedAt: props.selectedThread.latestRun?.completedAt ?? null,
-                  }) ? (
-                  <View className="items-center px-3 pb-1.5">
-                    <Pressable
-                      testID="mobile-saved-reply-jump-bookmark"
-                      accessibilityRole="button"
-                      onPress={() => {
-                        mobileReadLaterStore.enterAnchoredSavedView(savedBookmark, true);
-                        if (savedBookmark.messageId)
-                          requestThreadMessageJump(
-                            selectedThreadKey,
-                            MessageId.make(savedBookmark.messageId),
-                          );
-                      }}
-                      className="min-h-[36px] flex-row items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-3 py-1 active:opacity-75"
-                    >
-                      <SymbolView
-                        name="bookmark.fill"
-                        size={12}
-                        tintColorClassName="accent-primary"
-                      />
-                      <AppText
-                        allowFontScaling={false}
-                        className="text-[12px] font-t3-medium text-primary"
-                      >
-                        {tBotvis("Back to saved reply", "回到标记的回复")}
-                      </AppText>
-                    </Pressable>
-                  </View>
-                ) : null}
               </View>
 
               {/* Soft top fade into the solid bottom chrome on iOS so scrolling messages never peek behind the composer or dock. */}

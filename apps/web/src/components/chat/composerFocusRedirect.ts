@@ -75,12 +75,7 @@ export function shouldRedirectInputToComposer(event: Event): boolean {
   if (event.defaultPrevented) return false;
   // Never persist or send secret-request typing through the composer.
   if (eventPathContainsSelector(event, SECRET_REQUEST_SELECTOR)) return false;
-  if (
-    eventPathContainsSelector(
-      event,
-      "[data-quick-preview-pane],[data-botvis-session-center-sidebar]",
-    )
-  ) {
+  if (eventPathContainsSelector(event, "[data-botvis-session-center-sidebar]")) {
     return false;
   }
   if (eventPathContainsSelector(event, TYPE_TO_FOCUS_EDITABLE_SELECTOR)) return false;

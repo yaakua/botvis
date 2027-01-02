@@ -1,7 +1,4 @@
-import {
-  normalizeReplyExcerptText,
-  type SavedReplyBookmark,
-} from "@t3tools/client-runtime/state/read-later";
+import { normalizeReplyExcerptText } from "@t3tools/client-runtime/state/reply-excerpt";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
@@ -32,10 +29,9 @@ import { cn } from "../../lib/cn";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
 import { useBotvisMobileText } from "./i18n";
-import { prefetchMobileThreadReplyPreview, useMobileReadLaterSnapshot } from "./readLaterStore";
 import type { MobileQuickSwitchItem, MobileQuickSwitchModel } from "./useMobileSessionQuickSwitch";
 
-export type QuickSwitchSheetCategory = "unread" | "running" | "attention" | "saved";
+export type QuickSwitchSheetCategory = "unread" | "running" | "attention";
 
 export interface SessionQuickSwitchSheetProps {
   readonly visible: boolean;
@@ -45,7 +41,6 @@ export interface SessionQuickSwitchSheetProps {
   readonly onClose: () => void;
   readonly onDismiss?: (() => void) | undefined;
   readonly onSelectSession: (item: MobileQuickSwitchItem) => void;
-  readonly onSelectSavedBookmark: (bookmark: SavedReplyBookmark) => void;
 }
 
 const SHEET_CLOSE_MS = 180;
@@ -55,7 +50,6 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
   const insets = useSafeAreaInsets();
   const windowHeight = useWindowDimensions().height;
   const reduceMotion = useReducedMotion();
-  const readLater = useMobileReadLaterSnapshot(props.visible);
   const [overrideCategory, setOverrideCategory] = useState<QuickSwitchSheetCategory | null>(null);
   const [mounted, setMounted] = useState(props.visible);
   const translateY = useSharedValue(360);
@@ -80,9 +74,7 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
         ? "running"
         : props.quickSwitch.pendingApprovalItems.length > 0
           ? "attention"
-          : readLater.bookmarks.length > 0
-            ? "saved"
-            : "unread";
+          : "unread";
   const category = overrideCategory ?? defaultCategory;
 
   const notifyDismissOnce = () => {
@@ -190,21 +182,6 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
     props.quickSwitch.unreadItems,
   ]);
 
-  // Lazy read-only preview prefetch for visible project threads lacking excerpts.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prefetches read-only reply previews for visible quick-switch rows without marking read
-  useEffect(() => {
-    if (!props.visible || category === "saved") return;
-    for (const item of visibleItems.slice(0, 8)) {
-      const threadKey = item.entry.key;
-      if (item.conversation?.lastMessagePreview?.trim()) continue;
-      if (readLater.previewByThreadKey[threadKey]?.replyText) continue;
-      prefetchMobileThreadReplyPreview(
-        String(item.entry.environmentId),
-        String(item.entry.threadId),
-      );
-    }
-  }, [category, props.visible, readLater.previewByThreadKey, visibleItems]);
-
   const sheetDragGesture = usePanGesture({
     enabled: props.visible,
     activeOffsetY: 10,
@@ -246,7 +223,6 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
       label: t("Action", "待处理"),
       count: props.quickSwitch.pendingApprovalItems.length,
     },
-    { id: "saved", label: t("Later", "稍后看"), count: readLater.bookmarks.length },
   ];
 
   const emptyMessage =
@@ -254,12 +230,7 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
       ? t("No unread replies right now.", "暂时没有未读回复")
       : category === "running"
         ? t("No sessions running right now.", "当前没有运行中的会话")
-        : category === "attention"
-          ? t("Nothing waiting on your action.", "没有等待你处理的事项")
-          : t(
-              "No saved replies yet. Tap Read later below the chat composer.",
-              "还没有标记的回复，点聊天框下的「稍后看」即可加入",
-            );
+        : t("Nothing waiting on your action.", "没有等待你处理的事项");
 
   if (!mounted && !props.visible) {
     return null;
@@ -323,69 +294,15 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator
           >
-            {category === "saved" ? (
-              readLater.bookmarks.length === 0 ? (
-                <Text className="px-3 py-8 text-center text-sm text-foreground-muted">
-                  {emptyMessage}
-                </Text>
-              ) : (
-                readLater.bookmarks.map((bookmark) => (
-                  <Pressable
-                    key={bookmark.id}
-                    accessibilityRole="button"
-                    onPress={() => {
-                      void Haptics.selectionAsync().catch(() => {});
-                      props.onSelectSavedBookmark(bookmark);
-                    }}
-                    className="min-h-[64px] flex-row items-start gap-2.5 border-b border-border-subtle/50 px-2 py-2.5 active:opacity-70"
-                  >
-                    <View className="mt-0.5 size-7 items-center justify-center rounded-full bg-primary/12">
-                      <SymbolView
-                        name="bookmark.fill"
-                        size={14}
-                        tintColorClassName="accent-primary"
-                      />
-                    </View>
-                    <View className="min-w-0 flex-1">
-                      <View className="flex-row items-center justify-between gap-2">
-                        <Text
-                          numberOfLines={1}
-                          className="min-w-0 flex-1 text-[14.5px] font-t3-semibold text-foreground"
-                        >
-                          {bookmark.title}
-                        </Text>
-                        <Text
-                          numberOfLines={1}
-                          textRole="caption"
-                          className="shrink-0 text-foreground-muted"
-                        >
-                          {bookmark.botName || bookmark.projectName || ""}
-                        </Text>
-                      </View>
-                      <Text
-                        numberOfLines={1}
-                        textRole="caption"
-                        className="mt-1 text-[12.5px] text-foreground-muted"
-                      >
-                        {bookmark.replyText}
-                      </Text>
-                    </View>
-                  </Pressable>
-                ))
-              )
-            ) : visibleItems.length === 0 ? (
+            {visibleItems.length === 0 ? (
               <Text className="px-3 py-8 text-center text-sm text-foreground-muted">
                 {emptyMessage}
               </Text>
             ) : (
               visibleItems.map((item) => {
                 const threadKey = item.entry.key;
-                const isSaved = Boolean(readLater.bookmarksByThreadKey[threadKey]);
                 const excerpt = normalizeReplyExcerptText(
-                  readLater.previewByThreadKey[threadKey]?.replyText ??
-                    item.conversation?.lastMessagePreview ??
-                    readLater.recentlyViewedByThreadKey[threadKey]?.replyText ??
-                    "",
+                  item.conversation?.lastMessagePreview ?? "",
                   140,
                 );
                 return (
@@ -435,13 +352,6 @@ export function SessionQuickSwitchSheet(props: SessionQuickSwitchSheetProps) {
                         >
                           {item.title}
                         </Text>
-                        {isSaved ? (
-                          <SymbolView
-                            name="bookmark.fill"
-                            size={12}
-                            tintColorClassName="accent-primary"
-                          />
-                        ) : null}
                         <Text
                           numberOfLines={1}
                           textRole="caption"

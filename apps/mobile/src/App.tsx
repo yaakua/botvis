@@ -5,7 +5,7 @@ import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useLocale } from "gt-react-native";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -84,12 +84,7 @@ import {
   type FoundationHotModule,
 } from "./lib/foundation-fast-refresh";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
-import { createReadLaterSync } from "@t3tools/client-runtime/state/read-later";
-import { botvisMobileApi } from "./features/botvis/api";
-import { mobileReadLaterStore, bindMobileReadingSync } from "./features/botvis/readLaterStore";
-import { usePrimaryBotvisEnvironment } from "./features/botvis/state";
-import { isBotvisDemoEnvironmentId } from "./features/botvis/demoWorkspace";
-import { useAppActive, subscribeAppBackground } from "./lib/appState";
+import { subscribeAppBackground } from "./lib/appState";
 import { installUiRuntimeMemoryWarningGc } from "./lib/useUiRuntimeMemoryWarningGc";
 import { SubscriptionUsageCoordinator } from "./widgets/SubscriptionUsageCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectDeviceApprovalCoordinator";
@@ -262,25 +257,6 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
 // read, or a list that does not lay out, from holding the splash screen.
 const SPLASH_WAIT_MS = 1_500;
 
-function ReadingCoordinator() {
-  const { environmentId, isConnected } = usePrimaryBotvisEnvironment();
-  const active = useAppActive();
-  const sync = useMemo(
-    () =>
-      environmentId && !isBotvisDemoEnvironmentId(environmentId)
-        ? createReadLaterSync(mobileReadLaterStore, environmentId, (input) =>
-            botvisMobileApi.syncReadLater(environmentId, input),
-          )
-        : null,
-    [environmentId],
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resume the current host's reading sync on foreground and reconnect
-  useEffect(() => {
-    if (active && isConnected && sync) return bindMobileReadingSync(sync);
-  }, [active, sync, isConnected]);
-  return null;
-}
-
 function SplashScreenCoordinator() {
   const { isReady, themeAppearance } = useAppearancePreferences();
   const shellCachesRead = useAtomValue(shellCachesReadAtom);
@@ -395,7 +371,6 @@ function AppContent() {
   return (
     <>
       <QuickActionsLanguage />
-      <ReadingCoordinator />
       <SubscriptionUsageCoordinator />
       <ConnectDeviceApprovalCoordinator />
       <GestureHandlerRootView className="flex-1">

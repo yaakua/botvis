@@ -1,4 +1,3 @@
-import type { ReadLaterSyncInput, ReadLaterSyncResult } from "@t3tools/contracts";
 import { normalizeStoreAppRef } from "@t3tools/client-runtime/bot-store";
 import type { ChatAttachment } from "@t3tools/contracts";
 import {
@@ -1933,13 +1932,6 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         bot: normalizeBotRosterItem((raw.bot ?? raw) as Record<string, unknown>),
         generated: Boolean(raw.generated),
       };
-    },
-
-    async syncReadLater(input: ReadLaterSyncInput) {
-      return request<ReadLaterSyncResult>(BOTVIS_HTTP_ROUTES.readLaterSync, {
-        method: "POST",
-        body: input,
-      });
     },
 
     async getBotSidebarPreferences(): Promise<BotSidebarPreferences> {

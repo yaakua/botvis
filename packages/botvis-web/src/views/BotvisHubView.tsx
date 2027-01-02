@@ -58,7 +58,11 @@ import { useUiStateStore } from "~/uiStateStore";
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
 import { sessionTabs, type SessionTab } from "@t3tools/client-runtime/state/session-tabs";
-import { canCloseSessionWithShortcut, useSessionTabs } from "../components/SessionTabs.tsx";
+import {
+  BotSessionTitle,
+  canCloseSessionWithShortcut,
+  useSessionTabs,
+} from "../components/SessionTabs.tsx";
 import { BotConversationTabBar } from "../components/BotConversationTabBar.tsx";
 import {
   resolveAfterClosingConversationTabs,
@@ -134,7 +138,6 @@ import {
 } from "../components/BotvisSidebarSection.logic.ts";
 import { resolveConversationTabStatusMap } from "../components/botLiveStatus.logic.ts";
 import { useLiveBotRoster } from "../components/useLiveBotRoster.ts";
-import { webReadLaterStore } from "~/state/readLaterStore";
 import {
   bumpBotvisEventVersion,
   clearHighlightedAssetMessage,
@@ -852,10 +855,6 @@ function BotvisHubViewContent() {
           : isDraftConversation
             ? null
             : selectedConversationId;
-      if (scopedConversationId && activeEnvironmentId) {
-        const scopedKey = `${activeEnvironmentId}:${botConversationThreadId(scopedConversationId)}`;
-        if (webReadLaterStore.isVisitWatermarkSuppressed(scopedKey)) return;
-      }
       markBotvisBotReadOptimistic(activeBotId, readAt);
       void api
         .markBotRead(
@@ -866,14 +865,7 @@ function BotvisHubViewContent() {
         )
         .catch(() => {});
     },
-    [
-      activeBotForReadCheck,
-      activeEnvironmentId,
-      api,
-      isDraftConversation,
-      localBotReadState,
-      selectedConversationId,
-    ],
+    [activeBotForReadCheck, api, isDraftConversation, localBotReadState, selectedConversationId],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-clears unread completion while user actively views the Bot chat when window is visible and focused
@@ -895,10 +887,6 @@ function BotvisHubViewContent() {
       }
       const readAt = resolveMarkReadTimestamp(activeBotForReadCheck.lastCompletedAt);
       const scopedConversationId = isDraftConversation ? null : selectedConversationId;
-      if (scopedConversationId && activeEnvironmentId) {
-        const scopedKey = `${activeEnvironmentId}:${botConversationThreadId(scopedConversationId)}`;
-        if (webReadLaterStore.isVisitWatermarkSuppressed(scopedKey)) return;
-      }
       markBotvisBotReadOptimistic(activeBotId, readAt);
       void api
         .markBotRead(
@@ -914,7 +902,6 @@ function BotvisHubViewContent() {
     return subscribeDocumentReturn(markVisibleBotRead);
   }, [
     activeBotForReadCheck,
-    activeEnvironmentId,
     api,
     isDraftConversation,
     localBotReadState,
@@ -985,6 +972,7 @@ function BotvisHubViewContent() {
     return scopeThreadRef(activeEnvironmentId, ThreadId.make(rawThreadId));
   }, [activeBot, activeEnvironmentId, isDraftConversation, selectedConversationId]);
 
+  const conversationTitle = selectedBotConversation?.title?.trim() || gt("New Chat");
   const currentSessionTab = useMemo(
     (): SessionTab | null =>
       isFlushBotWorkspace &&
@@ -998,7 +986,8 @@ function BotvisHubViewContent() {
             kind: "bot",
             botId: activeBot.id,
             conversationId: currentTabId,
-            title: selectedBotConversation?.title?.trim() || gt("New Chat"),
+            avatar: activeBot.avatar,
+            title: conversationTitle,
             owner: activeBot.name,
           }
         : null,
@@ -1012,7 +1001,7 @@ function BotvisHubViewContent() {
       selectedBotConversation,
       draftConversationByBot,
       currentTabId,
-      gt,
+      conversationTitle,
     ],
   );
   const globalTabs = useSessionTabs(currentSessionTab);
@@ -1130,6 +1119,7 @@ function BotvisHubViewContent() {
             conversationId: conv.id,
             title: conv.title,
             owner: activeBot?.name ?? "",
+            avatar: activeBot?.avatar,
           });
         }
         setBotvisDraftConversation(targetBotId, false);
@@ -1143,6 +1133,7 @@ function BotvisHubViewContent() {
     [
       activeBot?.id,
       activeBot?.name,
+      activeBot?.avatar,
       activeEnvironmentId,
       isDraftConversation,
       reopenConversationTab,
@@ -1332,44 +1323,16 @@ function BotvisHubViewContent() {
               size={28}
               decorative
             />
-          ) : null}
-          <BotConversationTabBar
-            sessionStrip={globalTabs?.strip}
-            onOpenWindow={(conversationId) => {
-              if (activeEnvironmentId)
-                void openSessionWindow({
-                  environmentId: activeEnvironmentId,
-                  botId: activeBot.id,
-                  conversationId,
-                });
-            }}
-            conversations={activeBotConversations}
-            hiddenConversations={hiddenBotConversations}
-            latestActivityAtByConversationId={latestActivityAtByConversationId}
-            archivedConversationCount={archivedCountByBot[activeBot.id] ?? 0}
-            selectedConversationId={selectedConversationId}
-            isDraftConversation={isDraftConversation}
-            conversationStatusById={conversationStatusById}
-            onSelectConversation={handleSelectConversation}
-            onCloseConversation={(conversationId) => {
-              closeConversationTab(activeBot.id, conversationId);
-            }}
-            onCloseConversations={(input) => {
-              closeConversationTabs(activeBot.id, input);
-            }}
-            onArchiveConversation={(conversationId) => {
-              void handleArchiveConversation(conversationId);
-            }}
-            onClearReadConversations={(conversationIds) => {
-              void handleClearReadConversations(conversationIds);
-            }}
-            onOpenHistory={() => setHistoryDialogOpen(true)}
-            onOpenNewChat={() => setBotvisDraftConversation(activeBot.id, true)}
-            onCloseNewChat={() =>
-              closeConversationTabs(activeBot.id, { conversationIds: [], closeDraft: true })
-            }
-          />
-
+          ) : (
+            <BotvisBotAvatar
+              botId={activeBot.id}
+              avatar={activeBot.avatar}
+              state="idle"
+              size={22}
+              decorative
+            />
+          )}
+          <BotSessionTitle owner={activeBot.name} title={conversationTitle} />
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
             {activeBotAttentionStatus ? (
               <Tooltip>
@@ -1603,6 +1566,47 @@ function BotvisHubViewContent() {
         </>
       }
     >
+      {isFlushBotWorkspace && activeBot && !settingsOpen ? (
+        <div className="flex min-w-0 shrink-0 items-center border-b border-border/60 px-2 py-1">
+          <BotConversationTabBar
+            bot={activeBot}
+            sessionStrip={globalTabs?.strip}
+            onOpenWindow={(conversationId) => {
+              if (activeEnvironmentId)
+                void openSessionWindow({
+                  environmentId: activeEnvironmentId,
+                  botId: activeBot.id,
+                  conversationId,
+                });
+            }}
+            conversations={activeBotConversations}
+            hiddenConversations={hiddenBotConversations}
+            latestActivityAtByConversationId={latestActivityAtByConversationId}
+            archivedConversationCount={archivedCountByBot[activeBot.id] ?? 0}
+            selectedConversationId={selectedConversationId}
+            isDraftConversation={isDraftConversation}
+            conversationStatusById={conversationStatusById}
+            onSelectConversation={handleSelectConversation}
+            onCloseConversation={(conversationId) => {
+              closeConversationTab(activeBot.id, conversationId);
+            }}
+            onCloseConversations={(input) => {
+              closeConversationTabs(activeBot.id, input);
+            }}
+            onArchiveConversation={(conversationId) => {
+              void handleArchiveConversation(conversationId);
+            }}
+            onClearReadConversations={(conversationIds) => {
+              void handleClearReadConversations(conversationIds);
+            }}
+            onOpenHistory={() => setHistoryDialogOpen(true)}
+            onOpenNewChat={() => setBotvisDraftConversation(activeBot.id, true)}
+            onCloseNewChat={() =>
+              closeConversationTabs(activeBot.id, { conversationIds: [], closeDraft: true })
+            }
+          />
+        </div>
+      ) : null}
       {workspaceMode === "assets" ? (
         <BotvisAssetsContent embedded bots={bots} conversations={conversations} />
       ) : workspaceMode === "tasks" ? (

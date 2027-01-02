@@ -217,6 +217,7 @@ export function NewTaskDraftScreen(props: {
         ? { environmentId: selectedProject.environmentId, threadId: ThreadId.make(flow.draftKey) }
         : null,
     draftId: flow.draftKey,
+    projectId: selectedProject?.id,
     title: gt("New thread"),
     owner: selectedProjectLabel ?? "",
   });
@@ -832,6 +833,7 @@ export function NewTaskDraftScreen(props: {
         environmentId: message.environmentId,
         threadId: message.threadId,
         draftId: null,
+        ownerProjectId: selectedProject?.id,
         title: gt("New thread"),
         owner: selectedProjectLabel ?? "",
       },

@@ -1,18 +1,11 @@
 import { useState } from "react";
-import {
-  AlertTriangleIcon,
-  ExternalLinkIcon,
-  LayoutGridIcon,
-  PlayIcon,
-  RotateCcwIcon,
-} from "lucide-react";
+import { AlertTriangleIcon, LayoutGridIcon, PlayIcon, RotateCcwIcon } from "lucide-react";
 import type { ManagedSystem } from "@botvis/contracts";
 import { managedAppFailure } from "@t3tools/client-runtime/configuration-repair";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { useBotvisApi, useBotvisBaseUrl } from "../context/BotvisContext.tsx";
+import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
-import { openManagedApp } from "./managedAppLaunch.ts";
 import { ConfigurationRepairButton } from "./McpRepairButton.tsx";
 
 export function useManagedAppStart(system: ManagedSystem, onChanged?: (() => void) | undefined) {
@@ -94,10 +87,8 @@ export function ManagedAppLauncher({
   readonly onOpenPanel: () => void;
 }) {
   const t = useBotvisText();
-  const base = useBotvisBaseUrl();
   const { system, start, busy, failure } = useManagedAppStart(snapshot, onChanged);
   const running = system.status === "running";
-  const [openError, setOpenError] = useState<string | null>(null);
   return (
     <div className="space-y-3 rounded-xl border border-border bg-card p-4 text-left shadow-2xs">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -129,25 +120,10 @@ export function ManagedAppLauncher({
                 {busy ? t("Starting...", "启动中...") : t("Launch App", "启动应用")}
               </Button>
             ) : system.proxyBasePath ? (
-              <>
-                <Button type="button" size="sm" variant="outline" onClick={onOpenPanel}>
-                  <LayoutGridIcon className="size-3.5" />
-                  {t("Side Panel", "应用内打开")}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    setOpenError(null);
-                    void openManagedApp(base, system.proxyBasePath).catch((error: unknown) =>
-                      setOpenError(String(error)),
-                    );
-                  }}
-                >
-                  <ExternalLinkIcon className="size-3.5" />
-                  {t("Open App", "打开应用")}
-                </Button>
-              </>
+              <Button type="button" size="sm" variant="default" onClick={onOpenPanel}>
+                <LayoutGridIcon className="size-3.5" />
+                {t("Open in App", "应用内打开")}
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -156,9 +132,12 @@ export function ManagedAppLauncher({
         <div className="border-t border-border/70 pt-3">
           <ManagedAppFailure failure={failure} onRetry={() => void start()} />
         </div>
-      ) : running && openError ? (
-        <p role="alert" className="break-all text-xs text-destructive">
-          {openError}
+      ) : running && system.proxyBasePath ? (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          {t(
+            "Opens in-app by default. Need a browser or new window? Use the toolbar inside.",
+            "默认在应用内打开；如需在浏览器或新窗口查看，进入应用后在顶栏操作。",
+          )}
         </p>
       ) : null}
     </div>

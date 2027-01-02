@@ -3,6 +3,7 @@ import {
   buildDeveloperSidebarTree,
   canAccessDeveloperCenter,
   collectDeveloperDirectoryBotIds,
+  loadInstalledDevBot,
   formatMetricPercent,
   formatMetricRatio,
   getAvailableIssueTransitions,
@@ -14,6 +15,16 @@ import {
 } from "./index.ts";
 
 describe("client-runtime developer-center helpers", () => {
+  it("waits for the installed primary Bot when the first roster still contains only the source", async () => {
+    const source = { id: "source" };
+    const primary = { id: "dev-main" };
+    const rosters = [[source], [source, { id: "dev-secondary" }, primary]];
+    const result = await loadInstalledDevBot(primary.id, async () => rosters.shift() ?? []);
+    expect(result?.bot).toBe(primary);
+    expect(result?.bots).toContain(primary);
+    expect(await loadInstalledDevBot(primary.id, async () => [source])).toBeNull();
+  });
+
   it("formats ratios with null zero denominators", () => {
     expect(formatMetricRatio({ numerator: 0, denominator: 0, ratio: null }, "暂无数据")).toBe(
       "暂无数据",

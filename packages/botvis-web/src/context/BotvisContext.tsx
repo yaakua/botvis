@@ -233,6 +233,7 @@ interface BotvisUiStoreState {
   readonly sidebarLayout: BotSidebarLayout;
   readonly selectedConversationByBot: Readonly<Record<string, string | null>>;
   readonly draftConversationByBot: Readonly<Record<string, boolean>>;
+  readonly botSurfaceModeByBot: Readonly<Record<string, "workspace_app" | "chat">>;
   readonly botSettingsOpen: boolean;
   readonly botSettingsSection: BotvisBotSettingsSection;
   readonly chatReturnTarget: BotvisChatReturnTarget | null;
@@ -360,6 +361,7 @@ let storeState: BotvisUiStoreState = {
   sidebarLayout: { groups: [], botGroupById: {}, botOrder: [] },
   selectedConversationByBot: loadSelectedConversationsFromSession(),
   draftConversationByBot: {},
+  botSurfaceModeByBot: {},
   botSettingsOpen: false,
   botSettingsSection: "tasks",
   chatReturnTarget: loadChatReturnTargetFromSession(),
@@ -646,6 +648,7 @@ export function resetBotvisForEnvironmentSwitch(nextEnvironmentId: EnvironmentId
       localBotReadState: {},
       selectedBotId: null,
       draftConversationByBot: {},
+      botSurfaceModeByBot: {},
       botSettingsOpen: false,
       badges: {
         unreadTasks: 0,
@@ -932,6 +935,21 @@ export function setBotvisDraftConversation(botId: string, isDraft: boolean) {
   });
 }
 
+export function setBotvisSurfaceMode(botId: string, mode: "workspace_app" | "chat") {
+  setStoreState((prev) => {
+    if (prev.botSurfaceModeByBot[botId] === mode) {
+      return prev;
+    }
+    return {
+      ...prev,
+      botSurfaceModeByBot: {
+        ...prev.botSurfaceModeByBot,
+        [botId]: mode,
+      },
+    };
+  });
+}
+
 export function setBotvisSettingsOpen(open: boolean) {
   setStoreState((prev) =>
     prev.botSettingsOpen === open ? prev : { ...prev, botSettingsOpen: open },
@@ -1072,6 +1090,7 @@ export function resetBotvisNavigationStateForTest() {
     selectedBotId: null,
     selectedConversationByBot: {},
     draftConversationByBot: {},
+    botSurfaceModeByBot: {},
     botSettingsOpen: false,
     botSettingsSection: "tasks",
     localBotReadState: {},
@@ -1478,6 +1497,12 @@ export function useBotvisBaseUrl(environmentId?: EnvironmentId | null): string {
   const targetEnvironmentId = environmentId !== undefined ? environmentId : activeEnvironmentId;
   const httpBaseUrl = useEnvironmentHttpBaseUrl(targetEnvironmentId);
   return httpBaseUrl ?? "";
+}
+
+export function useBotvisEnvironmentFetch(environmentId?: EnvironmentId | null): typeof fetch {
+  const activeEnvironmentId = useBotvisEnvironmentId();
+  const targetEnvironmentId = environmentId !== undefined ? environmentId : activeEnvironmentId;
+  return useMemo(() => createEnvironmentFetch(targetEnvironmentId), [targetEnvironmentId]);
 }
 
 export function resolveDesktopBootstrapMediaToken(baseUrl: string): string | null {

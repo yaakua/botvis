@@ -262,12 +262,9 @@ describe("SidebarCompactThreadRow", () => {
     expect(labels[1]?.classList.contains("text-warning-foreground")).toBe(true);
     expect(labels[5]?.classList.contains("text-warning-foreground")).toBe(true);
     for (const [index, row] of compactRows().entries()) {
-      // Only the actions button and quick-preview button retain icons.
       expect(
         [...row.querySelectorAll("svg")].every((icon) =>
-          icon.closest(
-            "button[aria-label^='Thread actions'], button[data-testid='sidebar-row-preview-button']",
-          ),
+          icon.closest("button[aria-label^='Thread actions']"),
         ),
       ).toBe(true);
       // V1's placement: the label sits right before the title.
