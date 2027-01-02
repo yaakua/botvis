@@ -55,6 +55,17 @@ func TestCanSelfInstallDetection(t *testing.T) {
 	if ok, reason := mgrWinDev.CanSelfInstall(); ok || reason != "dev-build" {
 		t.Fatalf("expected go-build windows binary to report dev-build, got ok=%v reason=%q", ok, reason)
 	}
+
+	winInstallDir := t.TempDir()
+	mgrWinInstalled := NewManager(Options{
+		BackendURL:         "https://botvis.dev",
+		CurrentVersion:     "26.1230.1",
+		Platform:           "win32",
+		ExecutablePathFunc: func() (string, error) { return filepath.Join(winInstallDir, "Botvis.exe"), nil },
+	})
+	if ok, reason := mgrWinInstalled.CanSelfInstall(); !ok || reason != "" {
+		t.Fatalf("expected Windows installation to support self-install, got ok=%v reason=%q", ok, reason)
+	}
 }
 
 func TestBeginDownloadAndBeginInstallAsync(t *testing.T) {

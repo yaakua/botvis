@@ -503,7 +503,7 @@ func NewManager(opts Options) *Manager {
 	return mgr
 }
 
-// Platform returns the normalized OS platform identifier ("darwin", "windows", "linux").
+// Platform returns the updater platform identifier ("darwin", "win32", "linux" by default).
 func (m *Manager) Platform() string {
 	if m == nil {
 		return detectPlatform()
@@ -1715,7 +1715,7 @@ func isInstallableDesktopFile(platform, filePath string) bool {
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case "darwin":
 		return strings.HasSuffix(base, ".dmg") || strings.HasSuffix(base, ".zip")
-	case "windows":
+	case "win32", "windows":
 		return strings.HasSuffix(base, ".exe") || strings.HasSuffix(base, ".msi") || strings.HasSuffix(base, ".zip")
 	case "linux":
 		return strings.HasSuffix(base, ".appimage") ||

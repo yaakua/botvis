@@ -29,6 +29,7 @@ export type LocalClientPlatformKind = "windows" | "mac" | "linux" | "desktop" | 
 export interface VersionBadgePresentation {
   readonly compactVersion: string;
   readonly fullVersion: string;
+  readonly nativeVersion: string;
   readonly targetVersion: string | null;
   readonly tone: VersionBadgeTone;
   readonly downloadPercent: number | null;
@@ -140,11 +141,10 @@ export function resolveVersionBadgePresentation(input: {
   readonly remoteServerUpdateCount?: number;
   readonly providerUpdateCount?: number;
 }): VersionBadgePresentation {
-  const fullVersion = normalizeVersionString(
-    input.state?.webOtaVersion?.trim() ||
-      input.state?.currentVersion?.trim() ||
-      input.currentVersion,
+  const nativeVersion = normalizeVersionString(
+    input.state?.currentVersion?.trim() || input.currentVersion,
   );
+  const fullVersion = normalizeVersionString(input.state?.webOtaVersion?.trim() || nativeVersion);
   const compactVersion = formatCompactVersionLabel(fullVersion);
   const ota = desktopOTA(input.state);
   const rawTarget =
@@ -203,6 +203,7 @@ export function resolveVersionBadgePresentation(input: {
   return {
     compactVersion,
     fullVersion,
+    nativeVersion,
     targetVersion,
     tone,
     downloadPercent,

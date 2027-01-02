@@ -506,6 +506,10 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
     });
 
   const ota = desktopOTA(state);
+  const localCardVersion =
+    !ota && presentation.isAppUpdate && presentation.targetVersion
+      ? presentation.nativeVersion
+      : presentation.fullVersion;
   const canCheck = hasDesktopBridge && canCheckForUpdate(state);
   const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(state);
   const isDownloadFailed =
@@ -677,7 +681,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                     </span>
                   </div>
                   <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                    v{presentation.fullVersion}
+                    v{localCardVersion}
                   </span>
                 </div>
               ) : null}
@@ -863,7 +867,7 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                       </p>
                       {presentation.targetVersion ? (
                         <p className="mt-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
-                          v{presentation.fullVersion} → v{presentation.targetVersion}
+                          v{presentation.nativeVersion} → v{presentation.targetVersion}
                         </p>
                       ) : null}
                     </div>

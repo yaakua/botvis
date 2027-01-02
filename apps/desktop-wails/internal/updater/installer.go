@@ -50,7 +50,7 @@ func (m *Manager) CanSelfInstall() (bool, string) {
 			return false, "protected-install-dir"
 		}
 		return true, ""
-	case "windows":
+	case "win32", "windows":
 		execPath, err := m.executablePath()
 		if err != nil || strings.TrimSpace(execPath) == "" {
 			return false, "dev-build"

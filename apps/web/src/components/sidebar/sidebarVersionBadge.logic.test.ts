@@ -289,4 +289,28 @@ describe("sidebarVersionBadge.logic", () => {
       showTargetDistinction: true,
     });
   });
+
+  it("shows the installed desktop version when the installer matches the active OTA", () => {
+    expect(
+      resolveVersionBadgePresentation({
+        currentVersion: "27.102.1",
+        state: makeUpdateState({
+          currentVersion: "v26.1230.4",
+          webOtaVersion: "27.102.1",
+          status: "available",
+          availableVersion: "27.102.1",
+        }),
+        action: "download",
+        hasOtherUpdates: false,
+        otherUpdateCount: 0,
+        running: false,
+        checking: false,
+      }),
+    ).toMatchObject({
+      fullVersion: "27.102.1",
+      nativeVersion: "26.1230.4",
+      targetVersion: "27.102.1",
+      tone: "available",
+    });
+  });
 });

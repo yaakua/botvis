@@ -1136,6 +1136,7 @@ func TestCheckForUpdateFallsBackToStaticManifestOnBackendError(t *testing.T) {
 }
 
 func TestCheckForUpdateUsesSemverSafetyNetWhenFlagFalse(t *testing.T) {
+	const installerURL = "https://downloads.botvis.dev/v1.1.24/Botvis-1.1.24-win32-x64-setup.exe"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
@@ -1144,6 +1145,7 @@ func TestCheckForUpdateUsesSemverSafetyNetWhenFlagFalse(t *testing.T) {
 			LatestVersion:   "1.1.24",
 			Channel:         "latest",
 			ReleaseURL:      "https://github.com/yaakua/botvis/releases/tag/v1.1.24",
+			Artifact:        &Artifact{URL: installerURL, Format: "exe"},
 		})
 	}))
 	defer srv.Close()
@@ -1152,9 +1154,10 @@ func TestCheckForUpdateUsesSemverSafetyNetWhenFlagFalse(t *testing.T) {
 	mgr := NewManager(Options{
 		BackendURL:         srv.URL,
 		CurrentVersion:     "1.1.20",
+		WebOTAVersion:      "1.1.24",
 		Channel:            "latest",
-		Platform:           "darwin",
-		Arch:               "arm64",
+		Platform:           "win32",
+		Arch:               "x64",
 		StateDir:           t.TempDir(),
 		AutoUpdateDisabled: &autoDisabled,
 	})
@@ -1162,6 +1165,9 @@ func TestCheckForUpdateUsesSemverSafetyNetWhenFlagFalse(t *testing.T) {
 	res := mgr.CheckForUpdate(context.Background())
 	if !res.Checked || res.State.Status != "available" || res.State.AvailableVersion == nil || *res.State.AvailableVersion != "1.1.24" {
 		t.Fatalf("expected available via semver comparison, got %+v", res)
+	}
+	if res.State.DownloadURL == nil || *res.State.DownloadURL != installerURL {
+		t.Fatalf("expected direct Windows installer URL, got %+v", res.State)
 	}
 }
 
