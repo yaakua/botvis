@@ -96,6 +96,7 @@ import {
   buildManagedSystemOnboardingPrompt,
   buildOneOffScriptOnboardingPrompt,
 } from "./BotSystemOnboardingCard.tsx";
+import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
 import { DeveloperBotWorkbenchBar } from "./DeveloperBotWorkbenchBar.tsx";
 import { ChatGptDotConversationBar } from "./ChatGptDotSettings.tsx";
@@ -118,7 +119,7 @@ import {
   dismissScheduleAlertKeys,
 } from "./BotTaskStatusBar.logic.ts";
 import { StoreAppAvatar } from "./StoreAppAvatar.tsx";
-import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { BotvisBotAvatar, StoreSourceLabel } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState } from "./BotvisSidebarSection.logic.ts";
 import { buildViewedConversationReadPlan } from "./BotvisTasksSidebarSection.logic.ts";
 import { BotModeSidebarStatusPanel, useBotvisThreadContext } from "./BotvisThreadIntegration.tsx";
@@ -217,7 +218,15 @@ export function BotvisBotChatView({
     selectedConversation?.compactedAt && selectedConversation?.archivedAt,
   );
   const [restoringArchived, setRestoringArchived] = useState(false);
-  const [botSystems, setBotSystems] = useState<ManagedSystem[]>([]);
+  const [systemsResult, setSystemsResult] = useState<{
+    botId: string;
+    systems: ManagedSystem[];
+  } | null>(null);
+  const systemsRequest = useRef(0);
+  const botSystems = useMemo(
+    () => (systemsResult?.botId === activeBot.id ? systemsResult.systems : []),
+    [activeBot.id, systemsResult],
+  );
   const [startingEmptySystemId, setStartingEmptySystemId] = useState<string | null>(null);
   const [emptySystemStartError, setEmptySystemStartError] = useState<string | null>(null);
   const openManagedSystemExternal = useCallback(
@@ -241,9 +250,14 @@ export function BotvisBotChatView({
   const systemOnboardingOpen = systemOnboardingOpenKey === systemOnboardingScopeKey;
 
   const loadBotSystems = useCallback(async () => {
+    const request = ++systemsRequest.current;
     try {
       const list = await api.listManagedSystems(activeBot.id);
-      setBotSystems(list);
+      if (request !== systemsRequest.current) return;
+      setSystemsResult({
+        botId: activeBot.id,
+        systems: list.filter((s) => s.botId === activeBot.id),
+      });
     } catch {
       // Non-fatal: keep previous systems list.
     }
@@ -254,8 +268,8 @@ export function BotvisBotChatView({
   });
 
   const resolvedSurface = useMemo(
-    () => resolveBotUiSurface(activeBot.uiSurface),
-    [activeBot.uiSurface],
+    () => resolveBotUiSurface(activeBot.uiSurface, botSystems),
+    [activeBot.uiSurface, botSystems],
   );
   const activeSurfaceMode: ActiveBotUiSurfaceMode = resolvedSurface.hasCustomSurface
     ? normalizeBotUiSurfaceMode(
@@ -871,7 +885,6 @@ export function BotvisBotChatView({
               devApp={isActiveBotDevApp}
               devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isActiveBotStoreApp}
-              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
             />
             <h2 className="text-2xl font-semibold tracking-tight text-foreground">
               {activeBot.name}
@@ -1075,6 +1088,7 @@ export function BotvisBotChatView({
               storeApp={isActiveBotStoreApp}
             />
             <strong className="text-sm font-semibold">{activeBot.name}</strong>
+            {isActiveBotStoreApp ? <StoreSourceLabel /> : null}
           </div>
           <div className="space-y-2">
             {welcome.messages.map((message) => (
@@ -1121,7 +1135,6 @@ export function BotvisBotChatView({
               devApp={isActiveBotDevApp}
               devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isActiveBotStoreApp}
-              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
             />
           </div>
           <div className="max-w-md space-y-2 break-words">
@@ -1129,6 +1142,7 @@ export function BotvisBotChatView({
               <h2 className="text-xl font-semibold tracking-tight text-foreground">
                 {activeBot.name}
               </h2>
+              {isActiveBotStoreApp ? <StoreSourceLabel /> : null}
               {isActiveBotDevApp ? (
                 <span
                   data-botvis-dev-app-pill=""
@@ -1433,26 +1447,31 @@ export function BotvisBotChatView({
     </SessionErrorBoundary>
   );
 
-  const customSurfaceElement =
-    resolvedSurface.hasCustomSurface &&
+  const sendWorkspacePrompt = (prompt: string) => {
+    applyStarterPrompt(prompt);
+    setChatDrawerOpen(true);
+  };
+  const customSurfaceElement = resolvedSurface.embeddedSystem ? (
+    <EmbeddedAppView
+      key={resolvedSurface.embeddedSystem.id}
+      system={resolvedSurface.embeddedSystem}
+      onSystemChanged={loadBotSystems}
+      onSendToAi={sendWorkspacePrompt}
+    />
+  ) : resolvedSurface.hasCustomSurface &&
     resolvedSurface.kind === "declarative_schema" &&
     activeBot.uiSurface?.declarativeSchema ? (
-      <BotDeclarativeWorkbench
-        botId={activeBot.id}
-        botName={activeBot.name}
-        conversationId={effectiveConversationId}
-        schema={activeBot.uiSurface.declarativeSchema}
-        onSendToAi={(prompt) => {
-          applyStarterPrompt(prompt);
-          if (activeSurfaceMode === "workspace_app") {
-            setChatDrawerOpen(true);
-          }
-        }}
-        onOpenChatDrawer={
-          activeSurfaceMode === "workspace_app" ? () => setChatDrawerOpen(true) : undefined
-        }
-      />
-    ) : null;
+    <BotDeclarativeWorkbench
+      botId={activeBot.id}
+      botName={activeBot.name}
+      conversationId={effectiveConversationId}
+      schema={activeBot.uiSurface.declarativeSchema}
+      onSendToAi={sendWorkspacePrompt}
+      onOpenChatDrawer={
+        activeSurfaceMode === "workspace_app" ? () => setChatDrawerOpen(true) : undefined
+      }
+    />
+  ) : null;
 
   return (
     <div
@@ -1528,7 +1547,26 @@ export function BotvisBotChatView({
               .openFeature(scopeThreadRef(primaryEnvId, targetThreadId), BOT_CONNECTORS_SURFACE_ID);
           }}
         />
-        {resolvedSurface.hasCustomSurface && resolvedSurface.allowViewSwitch ? (
+        {systemsResult?.botId === activeBot.id &&
+        activeBot.uiSurface?.kind === "embedded_app" &&
+        !resolvedSurface.hasCustomSurface &&
+        !isCompactedArchive ? (
+          <div className="flex shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5 text-xs">
+            <Button type="button" size="xs" variant="outline" onClick={openManagedSystemsPanel}>
+              <LayoutGridIcon className="size-3" />
+              {t("Managed Systems", "关联系统")}
+            </Button>
+            <span className="text-muted-foreground">
+              {t("No matching workspace for this Bot", "当前 Bot 没有匹配的内嵌工作台")}
+              {activeBot.uiSurface.embeddedAppSlug
+                ? ` (${activeBot.uiSurface.embeddedAppSlug})`
+                : null}
+            </span>
+          </div>
+        ) : null}
+        {!isCompactedArchive &&
+        resolvedSurface.hasCustomSurface &&
+        resolvedSurface.allowViewSwitch ? (
           <div
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-1.5 text-xs"
             data-botvis-ui-surface-switcher={activeSurfaceMode}
@@ -1538,6 +1576,7 @@ export function BotvisBotChatView({
                 type="button"
                 size="xs"
                 variant={activeSurfaceMode === "workspace_app" ? "default" : "ghost"}
+                aria-pressed={activeSurfaceMode === "workspace_app"}
                 onClick={() => setActiveSurfaceMode("workspace_app")}
               >
                 <LayoutGridIcon className="size-3" />
@@ -1547,6 +1586,7 @@ export function BotvisBotChatView({
                 type="button"
                 size="xs"
                 variant={activeSurfaceMode === "chat" ? "default" : "ghost"}
+                aria-pressed={activeSurfaceMode === "chat"}
                 onClick={() => setActiveSurfaceMode("chat")}
               >
                 <MessageSquareIcon className="size-3" />

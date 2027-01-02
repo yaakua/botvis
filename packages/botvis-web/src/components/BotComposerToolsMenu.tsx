@@ -51,6 +51,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { resolveBotvisDocsUrl } from "../docsLinks.ts";
 import { openBotvisBotSettings } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { openExternalUrl } from "../openExternalUrl.ts";
 import { sortHostScheduledTasks, type HostScheduledTaskLike } from "../scheduledTasksAdapter.ts";
 import { EMPTY_BOT_CONNECTOR_RAIL_STATUS } from "./botConnectorReadiness.logic.ts";
 import {
@@ -470,7 +471,7 @@ export function BotComposerToolsMenu(props: BotComposerToolsMenuProps) {
           props.onOpenHelp();
           return;
         }
-        window.open(resolveBotvisDocsUrl("hub", locale), "_blank", "noopener,noreferrer");
+        void openExternalUrl(resolveBotvisDocsUrl("hub", locale));
       },
       dataAttributes: { "data-botvis-rail-item": "help" },
     },

@@ -39,7 +39,7 @@ import {
   collectSilentScheduleConversationIds,
   resolveBotRowStatus,
 } from "./botsList.logic";
-import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { BotvisMobileBotAvatar, StoreSourceLabel } from "./BotvisMobileBotAvatar";
 import { GlobalActiveSessionsList } from "./GlobalActiveSessionsList";
 import { formatRelativeTime, useBotvisMobileLocale, useBotvisMobileText } from "./i18n";
 import { useBotvisWorkspaceSnapshotView } from "./state";
@@ -408,11 +408,14 @@ function BotConversationsDrawerContent(
                 >
                   {props.botName || t("Bot", "Bot")}
                 </Text>
-                {headerSubtitle.length > 0 ? (
-                  <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
-                    {headerSubtitle}
-                  </Text>
-                ) : null}
+                <View className="flex-row items-center gap-1">
+                  {isStoreInstalledAiApp(props.bot) ? <StoreSourceLabel /> : null}
+                  {headerSubtitle.length > 0 ? (
+                    <Text className="shrink text-2xs text-foreground-muted" numberOfLines={1}>
+                      {headerSubtitle}
+                    </Text>
+                  ) : null}
+                </View>
               </View>
               <Pressable
                 accessibilityRole="button"

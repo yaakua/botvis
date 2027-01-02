@@ -838,6 +838,66 @@
     configurable: true,
   });
 
+  // Wails v3 WKWebView does not implement WKUIDelegate createWebViewWithConfiguration,
+  // so window.open(...) and <a target="_blank"> clicks silently do nothing unless bridged
+  // to the native OS browser via desktopBridge.openExternal.
+  function resolveExternalOpenTarget(rawUrl) {
+    if (typeof rawUrl !== "string") return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.toLowerCase() === "about:blank") return null;
+    try {
+      const base =
+        window.location && typeof window.location.href === "string"
+          ? window.location.href
+          : "http://127.0.0.1/";
+      const parsed = new URL(trimmed, base);
+      const protocol = parsed.protocol.toLowerCase();
+      if (protocol !== "http:" && protocol !== "https:" && protocol !== "mailto:") {
+        return null;
+      }
+      if (
+        window.location &&
+        parsed.origin === window.location.origin &&
+        parsed.pathname === window.location.pathname &&
+        parsed.hash
+      ) {
+        return null;
+      }
+      return parsed.href;
+    } catch {
+      return null;
+    }
+  }
+
+  if (window === window.top) {
+    const nativeWindowOpen = typeof window.open === "function" ? window.open.bind(window) : null;
+    window.open = function botvisWailsWindowOpen(url, target, features) {
+      const rawUrl = typeof url === "string" ? url : url instanceof URL ? url.href : "";
+      const externalUrl = resolveExternalOpenTarget(rawUrl);
+      if (externalUrl) {
+        void desktopBridge.openExternal(externalUrl).catch(() => undefined);
+        return null;
+      }
+      return nativeWindowOpen ? nativeWindowOpen(url, target, features) : null;
+    };
+
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("click", (event) => {
+        if (event.defaultPrevented || event.button !== 0) return;
+        const target =
+          typeof Element !== "undefined" && event.target instanceof Element ? event.target : null;
+        const anchor = target ? target.closest("a[href]") : null;
+        if (!anchor || anchor.hasAttribute("download")) return;
+        const linkTarget = (anchor.getAttribute("target") || "").trim().toLowerCase();
+        if (linkTarget !== "_blank") return;
+        const externalUrl = resolveExternalOpenTarget(anchor.getAttribute("href"));
+        if (!externalUrl) return;
+        event.preventDefault();
+        void desktopBridge.openExternal(externalUrl).catch(() => undefined);
+      });
+    }
+  }
+
   // Automatically authenticate UI requests from packages/botvis-web (fetch + EventSource)
   // targeting the local Botvis control-plane endpoints without modifying upstream web sources.
   const botvisOrigins = new Set();

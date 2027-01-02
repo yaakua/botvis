@@ -4,17 +4,26 @@ import { CheckIcon, FolderIcon, PlusIcon, XIcon } from "lucide-react";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 
-import { useBotvisApi } from "../context/BotvisContext.tsx";
+import { filterStoreAppVersions } from "@t3tools/client-runtime/bot-store";
+import {
+  collectDeveloperDirectoryBotIds,
+  resolveVisibleSidebarGroupsForDeveloperDirectory,
+} from "@t3tools/client-runtime/developer-center";
+
+import { useBotvisApi, useBotvisStore } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import {
   applyCreatedBotGroupSelection,
   type BotSidebarGroup,
+  type BotSidebarLayout,
   buildBotGroupOptions,
   createBotGroupId,
+  EMPTY_BOT_SIDEBAR_LAYOUT,
   normalizeBotSidebarLayout,
   readStoredBotSidebarLayout,
   writeStoredBotSidebarLayout,
 } from "./BotvisSidebarSection.logic.ts";
+import { useDeveloperAppsDirectory } from "./useDeveloperAppsDirectory.ts";
 
 export interface BotGroupSelectionState {
   readonly groups: ReadonlyArray<BotSidebarGroup>;
@@ -31,8 +40,10 @@ export interface BotGroupSelectionState {
 
 export function useBotGroupSelection(enabled = true): BotGroupSelectionState {
   const api = useBotvisApi();
-  const [serverGroups, setServerGroups] = useState<ReadonlyArray<BotSidebarGroup>>(() =>
-    enabled ? readStoredBotSidebarLayout().groups : [],
+  const { bots } = useBotvisStore();
+  const devDirectory = useDeveloperAppsDirectory(bots);
+  const [serverLayout, setServerLayout] = useState<BotSidebarLayout>(() =>
+    enabled ? readStoredBotSidebarLayout() : EMPTY_BOT_SIDEBAR_LAYOUT,
   );
   const [pendingGroups, setPendingGroups] = useState<ReadonlyArray<BotSidebarGroup>>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -49,7 +60,7 @@ export function useBotGroupSelection(enabled = true): BotGroupSelectionState {
         if (cancelled) return;
         if (prefs.updatedAt !== null) {
           const normalized = normalizeBotSidebarLayout(prefs.layout);
-          setServerGroups(normalized.groups);
+          setServerLayout(normalized);
           writeStoredBotSidebarLayout(normalized);
         }
       })
@@ -59,10 +70,20 @@ export function useBotGroupSelection(enabled = true): BotGroupSelectionState {
     };
   }, [api, enabled]);
 
+  const visibleServerGroups = useMemo(() => {
+    const developerBotIds = collectDeveloperDirectoryBotIds(devDirectory.tree);
+    return resolveVisibleSidebarGroupsForDeveloperDirectory({
+      groups: serverLayout.groups,
+      botGroupById: serverLayout.botGroupById,
+      bots: filterStoreAppVersions(bots),
+      developerBotIds,
+    }).visibleGroups;
+  }, [bots, devDirectory.tree, serverLayout.botGroupById, serverLayout.groups]);
+
   const groups = useMemo(() => {
-    if (pendingGroups.length === 0) return serverGroups;
-    const seen = new Set(serverGroups.map((group) => group.id));
-    const merged = [...serverGroups];
+    if (pendingGroups.length === 0) return visibleServerGroups;
+    const seen = new Set(visibleServerGroups.map((group) => group.id));
+    const merged = [...visibleServerGroups];
     for (const group of pendingGroups) {
       if (!seen.has(group.id)) {
         seen.add(group.id);
@@ -70,7 +91,7 @@ export function useBotGroupSelection(enabled = true): BotGroupSelectionState {
       }
     }
     return merged;
-  }, [pendingGroups, serverGroups]);
+  }, [pendingGroups, visibleServerGroups]);
 
   const startCreatingGroup = useCallback(() => {
     setDraftGroupName("");

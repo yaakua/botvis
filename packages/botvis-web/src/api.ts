@@ -1004,6 +1004,9 @@ function normalizeBotRosterItem(raw: Record<string, unknown>, idx = 0): BotRoste
     instructions: typeof raw.instructions === "string" ? raw.instructions : undefined,
     localOverride: typeof raw.localOverride === "string" ? raw.localOverride : undefined,
     storeApp: normalizeStoreAppRef(raw.storeApp),
+    ...(raw.uiSurface && typeof raw.uiSurface === "object" && !Array.isArray(raw.uiSurface)
+      ? { uiSurface: raw.uiSurface as NonNullable<BotProfile["uiSurface"]> }
+      : {}),
     packInstanceId: typeof raw.packInstanceId === "string" ? raw.packInstanceId : null,
     packLogicalKey: typeof raw.packLogicalKey === "string" ? raw.packLogicalKey : null,
     packUpstreamRemoved: Boolean(raw.packUpstreamRemoved),

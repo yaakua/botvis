@@ -3,6 +3,7 @@ export const DEFAULT_BOT_PROFILE_ID = "bot-default" as const;
 export type BotOriginKind = "builtin" | "store_app" | "local_bot";
 
 export interface BotOriginLike {
+  readonly storeApp?: { readonly role: string } | undefined;
   readonly id?: string | null | undefined;
   readonly appInstallChannel?: string | null | undefined;
   readonly packInstanceId?: string | null | undefined;
@@ -94,8 +95,10 @@ export function isDevLocalAiApp(bot: BotOriginLike | null | undefined): boolean 
  * default Botvis Bot, locally sideloaded DEV apps, and user-created local Bots).
  */
 export function isStoreInstalledAiApp(bot: BotOriginLike | null | undefined): boolean {
-  if (isDevLocalAiApp(bot)) {
+  if (isDevLocalAiApp(bot) || bot?.id?.trim() === DEFAULT_BOT_PROFILE_ID) {
     return false;
   }
-  return resolveBotOriginKind(bot) === "store_app";
+  return bot?.storeApp
+    ? bot.storeApp.role === "installed"
+    : resolveBotOriginKind(bot) === "store_app";
 }

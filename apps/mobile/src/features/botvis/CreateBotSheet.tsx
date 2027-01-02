@@ -60,6 +60,7 @@ export interface CreateBotSheetProps {
   readonly projects: ReadonlyArray<ProjectInstance>;
   readonly groups?: ReadonlyArray<BotSidebarGroup> | undefined;
   readonly editingBot?: BotRosterItem | null | undefined;
+  readonly hideGroupPicker?: boolean | undefined;
   readonly initialGroupId?: string | null | undefined;
   readonly isDefaultBot?: boolean | undefined;
   readonly onClose: () => void;
@@ -98,6 +99,7 @@ export function CreateBotSheet(props: CreateBotSheetProps) {
           projects={props.projects}
           groups={props.groups ?? []}
           editingBot={props.editingBot ?? null}
+          hideGroupPicker={props.hideGroupPicker === true}
           initialGroupId={props.initialGroupId ?? null}
           isDefaultBot={props.isDefaultBot === true}
           submitting={submitting}
@@ -117,6 +119,7 @@ function CreateBotSheetContent(props: {
   readonly projects: ReadonlyArray<ProjectInstance>;
   readonly groups: ReadonlyArray<BotSidebarGroup>;
   readonly editingBot: BotRosterItem | null;
+  readonly hideGroupPicker: boolean;
   readonly initialGroupId: string | null;
   readonly isDefaultBot: boolean;
   readonly submitting: boolean;
@@ -288,7 +291,8 @@ function CreateBotSheetContent(props: {
       ? editingBot.avatar
       : encodeBotMobileAvatar(shape, color);
   const trimmedName = name.trim();
-  const isNewGroupValid = groupMode !== "new" || newGroupName.trim().length > 0;
+  const isNewGroupValid =
+    props.hideGroupPicker || groupMode !== "new" || newGroupName.trim().length > 0;
   const canSubmit =
     !props.submitting &&
     props.environmentId !== null &&
@@ -329,7 +333,7 @@ function CreateBotSheetContent(props: {
       setErrorMessage(t("Select at least one project.", "请至少选择一个关联项目。"));
       return;
     }
-    if (groupMode === "new" && !newGroupName.trim()) {
+    if (!props.hideGroupPicker && groupMode === "new" && !newGroupName.trim()) {
       setErrorMessage(t("Enter a name for the new group.", "请输入新建分组名称。"));
       return;
     }
@@ -351,8 +355,9 @@ function CreateBotSheetContent(props: {
       locale,
     });
 
-    const groupSelection: CreateBotGroupSelection =
-      groupMode === "existing" && selectedGroupId
+    const groupSelection: CreateBotGroupSelection = props.hideGroupPicker
+      ? { kind: "none" }
+      : groupMode === "existing" && selectedGroupId
         ? { kind: "existing", groupId: selectedGroupId }
         : groupMode === "new" && newGroupName.trim()
           ? { kind: "new", name: newGroupName.trim(), parentId: newGroupParentId }
@@ -842,193 +847,195 @@ function CreateBotSheetContent(props: {
               </View>
 
               {/* Bot Group Picker */}
-              <View className="gap-2 border-t border-border-subtle pt-4">
-                <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
-                  {t("Group", "所属分组")}
-                </Text>
-                <View className="flex-row flex-wrap gap-2">
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: groupMode === "none" }}
-                    disabled={props.submitting}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setGroupMode("none");
-                      setSelectedGroupId(null);
-                    }}
-                    className={cn(
-                      "rounded-full border px-3 py-1.5 active:opacity-80",
-                      groupMode === "none"
-                        ? "border-primary bg-primary/10"
-                        : "border-border-subtle bg-grouped-card",
-                    )}
-                  >
-                    <Text
-                      textRole="caption"
+              {!props.hideGroupPicker ? (
+                <View className="gap-2 border-t border-border-subtle pt-4">
+                  <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
+                    {t("Group", "所属分组")}
+                  </Text>
+                  <View className="flex-row flex-wrap gap-2">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: groupMode === "none" }}
+                      disabled={props.submitting}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setGroupMode("none");
+                        setSelectedGroupId(null);
+                      }}
                       className={cn(
-                        "font-t3-medium",
-                        groupMode === "none" ? "text-primary-text" : "text-foreground",
+                        "rounded-full border px-3 py-1.5 active:opacity-80",
+                        groupMode === "none"
+                          ? "border-primary bg-primary/10"
+                          : "border-border-subtle bg-grouped-card",
                       )}
                     >
-                      {t("Ungrouped", "未分组")}
-                    </Text>
-                  </Pressable>
-
-                  {groupOptions.map((group) => {
-                    const isPicked = groupMode === "existing" && selectedGroupId === group.id;
-                    return (
-                      <Pressable
-                        key={group.id}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: isPicked }}
-                        disabled={props.submitting}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          setGroupMode("existing");
-                          setSelectedGroupId(group.id);
-                        }}
+                      <Text
+                        textRole="caption"
                         className={cn(
-                          "flex-row items-center gap-1 rounded-full border px-3 py-1.5 active:opacity-80",
-                          isPicked
-                            ? "border-primary bg-primary/10"
-                            : "border-border-subtle bg-grouped-card",
+                          "font-t3-medium",
+                          groupMode === "none" ? "text-primary-text" : "text-foreground",
                         )}
                       >
-                        <SymbolView
-                          name="folder"
-                          size={12}
-                          tintColorClassName={
-                            isPicked ? "accent-primary-text" : "accent-icon-muted"
-                          }
-                        />
-                        <Text
-                          textRole="caption"
-                          numberOfLines={1}
-                          className={cn(
-                            "max-w-[180px] font-t3-medium",
-                            isPicked ? "text-primary-text" : "text-foreground",
-                          )}
-                        >
-                          {group.parentName ? `${group.parentName} / ${group.name}` : group.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                        {t("Ungrouped", "未分组")}
+                      </Text>
+                    </Pressable>
 
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: groupMode === "new" }}
-                    disabled={props.submitting}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setGroupMode("new");
-                      setSelectedGroupId(null);
-                    }}
-                    className={cn(
-                      "flex-row items-center gap-1 rounded-full border px-3 py-1.5 active:opacity-80",
-                      groupMode === "new"
-                        ? "border-primary bg-primary/10"
-                        : "border-dashed border-border bg-grouped-card",
-                    )}
-                  >
-                    <SymbolView
-                      name="folder.badge.plus"
-                      size={12}
-                      tintColorClassName={
-                        groupMode === "new" ? "accent-primary-text" : "accent-icon-muted"
-                      }
-                    />
-                    <Text
-                      textRole="caption"
-                      className={cn(
-                        "font-t3-medium",
-                        groupMode === "new" ? "text-primary-text" : "text-foreground-muted",
-                      )}
-                    >
-                      {t("New Group", "新建分组")}
-                    </Text>
-                  </Pressable>
-                </View>
-
-                {groupMode === "new" ? (
-                  <View className="gap-2 pt-1">
-                    <TextInput
-                      value={newGroupName}
-                      onChangeText={(value) => {
-                        setNewGroupName(value);
-                        if (errorMessage) setErrorMessage(null);
-                      }}
-                      placeholder={t("New group name", "输入新分组名称")}
-                      placeholderTextColor="#8e8e93"
-                      editable={!props.submitting}
-                      maxLength={40}
-                      className="rounded-xl border border-border-subtle bg-grouped-card px-3.5 py-2.5 text-sm text-foreground"
-                    />
-                    {level1Groups.length > 0 ? (
-                      <View className="flex-row flex-wrap items-center gap-1.5">
-                        <Text textRole="micro" className="text-foreground-muted">
-                          {t("Parent:", "父分组：")}
-                        </Text>
+                    {groupOptions.map((group) => {
+                      const isPicked = groupMode === "existing" && selectedGroupId === group.id;
+                      return (
                         <Pressable
+                          key={group.id}
                           accessibilityRole="button"
+                          accessibilityState={{ selected: isPicked }}
+                          disabled={props.submitting}
                           onPress={() => {
                             void Haptics.selectionAsync();
-                            setNewGroupParentId(null);
+                            setGroupMode("existing");
+                            setSelectedGroupId(group.id);
                           }}
                           className={cn(
-                            "rounded-full border px-2.5 py-1",
-                            newGroupParentId === null
+                            "flex-row items-center gap-1 rounded-full border px-3 py-1.5 active:opacity-80",
+                            isPicked
                               ? "border-primary bg-primary/10"
                               : "border-border-subtle bg-grouped-card",
                           )}
                         >
-                          <Text
-                            textRole="micro"
-                            className={
-                              newGroupParentId === null
-                                ? "font-t3-medium text-primary-text"
-                                : "text-foreground-muted"
+                          <SymbolView
+                            name="folder"
+                            size={12}
+                            tintColorClassName={
+                              isPicked ? "accent-primary-text" : "accent-icon-muted"
                             }
+                          />
+                          <Text
+                            textRole="caption"
+                            numberOfLines={1}
+                            className={cn(
+                              "max-w-[180px] font-t3-medium",
+                              isPicked ? "text-primary-text" : "text-foreground",
+                            )}
                           >
-                            {t("Top level", "一级分组")}
+                            {group.parentName ? `${group.parentName} / ${group.name}` : group.name}
                           </Text>
                         </Pressable>
-                        {level1Groups.map((parent) => {
-                          const picked = newGroupParentId === parent.id;
-                          return (
-                            <Pressable
-                              key={parent.id}
-                              accessibilityRole="button"
-                              onPress={() => {
-                                void Haptics.selectionAsync();
-                                setNewGroupParentId(parent.id);
-                              }}
-                              className={cn(
-                                "rounded-full border px-2.5 py-1",
-                                picked
-                                  ? "border-primary bg-primary/10"
-                                  : "border-border-subtle bg-grouped-card",
-                              )}
-                            >
-                              <Text
-                                textRole="micro"
-                                numberOfLines={1}
-                                className={
-                                  picked
-                                    ? "font-t3-medium text-primary-text"
-                                    : "text-foreground-muted"
-                                }
-                              >
-                                {parent.name}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    ) : null}
+                      );
+                    })}
+
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: groupMode === "new" }}
+                      disabled={props.submitting}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setGroupMode("new");
+                        setSelectedGroupId(null);
+                      }}
+                      className={cn(
+                        "flex-row items-center gap-1 rounded-full border px-3 py-1.5 active:opacity-80",
+                        groupMode === "new"
+                          ? "border-primary bg-primary/10"
+                          : "border-dashed border-border bg-grouped-card",
+                      )}
+                    >
+                      <SymbolView
+                        name="folder.badge.plus"
+                        size={12}
+                        tintColorClassName={
+                          groupMode === "new" ? "accent-primary-text" : "accent-icon-muted"
+                        }
+                      />
+                      <Text
+                        textRole="caption"
+                        className={cn(
+                          "font-t3-medium",
+                          groupMode === "new" ? "text-primary-text" : "text-foreground-muted",
+                        )}
+                      >
+                        {t("New Group", "新建分组")}
+                      </Text>
+                    </Pressable>
                   </View>
-                ) : null}
-              </View>
+
+                  {groupMode === "new" ? (
+                    <View className="gap-2 pt-1">
+                      <TextInput
+                        value={newGroupName}
+                        onChangeText={(value) => {
+                          setNewGroupName(value);
+                          if (errorMessage) setErrorMessage(null);
+                        }}
+                        placeholder={t("New group name", "输入新分组名称")}
+                        placeholderTextColor="#8e8e93"
+                        editable={!props.submitting}
+                        maxLength={40}
+                        className="rounded-xl border border-border-subtle bg-grouped-card px-3.5 py-2.5 text-sm text-foreground"
+                      />
+                      {level1Groups.length > 0 ? (
+                        <View className="flex-row flex-wrap items-center gap-1.5">
+                          <Text textRole="micro" className="text-foreground-muted">
+                            {t("Parent:", "父分组：")}
+                          </Text>
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => {
+                              void Haptics.selectionAsync();
+                              setNewGroupParentId(null);
+                            }}
+                            className={cn(
+                              "rounded-full border px-2.5 py-1",
+                              newGroupParentId === null
+                                ? "border-primary bg-primary/10"
+                                : "border-border-subtle bg-grouped-card",
+                            )}
+                          >
+                            <Text
+                              textRole="micro"
+                              className={
+                                newGroupParentId === null
+                                  ? "font-t3-medium text-primary-text"
+                                  : "text-foreground-muted"
+                              }
+                            >
+                              {t("Top level", "一级分组")}
+                            </Text>
+                          </Pressable>
+                          {level1Groups.map((parent) => {
+                            const picked = newGroupParentId === parent.id;
+                            return (
+                              <Pressable
+                                key={parent.id}
+                                accessibilityRole="button"
+                                onPress={() => {
+                                  void Haptics.selectionAsync();
+                                  setNewGroupParentId(parent.id);
+                                }}
+                                className={cn(
+                                  "rounded-full border px-2.5 py-1",
+                                  picked
+                                    ? "border-primary bg-primary/10"
+                                    : "border-border-subtle bg-grouped-card",
+                                )}
+                              >
+                                <Text
+                                  textRole="micro"
+                                  numberOfLines={1}
+                                  className={
+                                    picked
+                                      ? "font-t3-medium text-primary-text"
+                                      : "text-foreground-muted"
+                                  }
+                                >
+                                  {parent.name}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
 
               {/* Collapsible Advanced Options */}
               <View className="border-t border-border-subtle pt-3">

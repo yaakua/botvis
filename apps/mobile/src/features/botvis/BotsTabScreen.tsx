@@ -7,6 +7,10 @@ import { useGT } from "gt-react-native";
 import { StoreShortcutIcon } from "./StoreShortcutIcon";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
+import {
+  collectDeveloperDirectoryBotIds,
+  resolveVisibleSidebarGroupsForDeveloperDirectory,
+} from "@t3tools/client-runtime/developer-center";
 import { collectUnreadConversationCountByBotId } from "@t3tools/client-runtime/state/session-center";
 import { peekEnvironmentThreadProjection } from "@t3tools/client-runtime/state/threads";
 import { type EnvironmentId } from "@t3tools/contracts";
@@ -82,7 +86,11 @@ import {
   type BotRowStatus,
   type CachedThreadMessagePreview,
 } from "./botsList.logic";
-import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import {
+  BotvisMobileBotAvatar,
+  StoreSourceLabel,
+  useBotStoreUpdate,
+} from "./BotvisMobileBotAvatar";
 import { CreateBotSheet } from "./CreateBotSheet";
 import { applyCreatedBotGroupSelection } from "./createBot.logic";
 import { DemoConversationModal } from "./DemoConversationModal";
@@ -177,10 +185,25 @@ function resolveBotAttentionCompactLabel(
     : t("Action", "待处理");
 }
 
-function BotAvatarCornerBadge(props: {
+function StoreBotActivityBadge(props: {
+  readonly botId: string;
   readonly status: BotRowStatus;
   readonly variant: "row" | "pinned";
 }) {
+  const hasUpdate = useBotStoreUpdate(props.botId);
+  return <BotAvatarCornerBadge status={props.status} variant={props.variant} below={hasUpdate} />;
+}
+
+function BotAvatarCornerBadge(props: {
+  readonly below?: boolean;
+  readonly status: BotRowStatus;
+  readonly variant: "row" | "pinned";
+}) {
+  const position = props.below
+    ? "-bottom-0.5 -right-0.5"
+    : props.variant === "pinned"
+      ? "top-0.5 right-0.5"
+      : "-top-0.5 -right-0.5";
   const { kind, count } = props.status;
   if (kind === "idle") {
     return null;
@@ -192,7 +215,7 @@ function BotAvatarCornerBadge(props: {
         pointerEvents="none"
         className={cn(
           "absolute items-center justify-center rounded-full border-2 border-screen bg-screen",
-          props.variant === "pinned" ? "top-0.5 right-0.5" : "-top-0.5 -right-0.5",
+          position,
         )}
       >
         {kind === "running" ? (
@@ -209,7 +232,10 @@ function BotAvatarCornerBadge(props: {
       return (
         <View
           pointerEvents="none"
-          className="absolute top-0 right-0 min-w-[16px] items-center justify-center rounded-full border-2 border-screen bg-amber-500 px-1"
+          className={cn(
+            "absolute right-0 min-w-[16px] items-center justify-center rounded-full border-2 border-screen bg-amber-500 px-1",
+            props.below ? "bottom-0" : "top-0",
+          )}
         >
           <Text
             allowFontScaling={false}
@@ -225,7 +251,7 @@ function BotAvatarCornerBadge(props: {
         pointerEvents="none"
         className={cn(
           "absolute size-2.5 rounded-full border-2 border-screen bg-amber-500",
-          props.variant === "pinned" ? "top-0.5 right-0.5" : "-top-0.5 -right-0.5",
+          position,
         )}
       />
     );
@@ -236,7 +262,7 @@ function BotAvatarCornerBadge(props: {
       pointerEvents="none"
       className={cn(
         "absolute size-2.5 rounded-full border-2 border-screen bg-emerald-500",
-        props.variant === "pinned" ? "top-0.5 right-0.5" : "-top-0.5 -right-0.5",
+        position,
       )}
     />
   );
@@ -433,7 +459,11 @@ function PinnedBotTile(props: {
               state={rowStatus.characterState}
               storeApp={isStoreInstalledAiApp(bot)}
             />
-            <BotAvatarCornerBadge status={rowStatus} variant="pinned" />
+            {isStoreInstalledAiApp(bot) && rowStatus.kind !== "idle" ? (
+              <StoreBotActivityBadge botId={bot.id} status={rowStatus} variant="pinned" />
+            ) : (
+              <BotAvatarCornerBadge status={rowStatus} variant="pinned" />
+            )}
           </View>
 
           <Text
@@ -446,6 +476,7 @@ function PinnedBotTile(props: {
           >
             {bot.name}
           </Text>
+          {isStoreInstalledAiApp(bot) ? <StoreSourceLabel /> : null}
 
           <PinnedBotCompactStatus bot={bot} status={rowStatus} />
         </Pressable>
@@ -509,7 +540,11 @@ function BotListRow(props: {
             state={rowStatus.characterState}
             storeApp={isStoreInstalledAiApp(bot)}
           />
-          <BotAvatarCornerBadge status={rowStatus} variant="row" />
+          {isStoreInstalledAiApp(bot) && rowStatus.kind !== "idle" ? (
+            <StoreBotActivityBadge botId={bot.id} status={rowStatus} variant="row" />
+          ) : (
+            <BotAvatarCornerBadge status={rowStatus} variant="row" />
+          )}
         </View>
 
         <View className="min-w-0 flex-1 gap-0.5">
@@ -522,7 +557,7 @@ function BotListRow(props: {
                 textRole="body"
                 numberOfLines={1}
                 className={cn(
-                  "min-w-0 flex-1 text-foreground",
+                  "min-w-0 shrink text-foreground",
                   isHighlighted || entry.isCurrent ? "font-t3-bold" : "font-t3-medium",
                 )}
               >
@@ -550,21 +585,25 @@ function BotListRow(props: {
             </Text>
           ) : null}
 
-          <Text
-            textRole="footnote"
-            numberOfLines={1}
-            className={cn(
-              isRunning
-                ? "text-adaptive-sky-700-300"
-                : isAttention
-                  ? "text-adaptive-amber-700-300"
-                  : rowStatus.kind === "unread"
-                    ? "text-foreground-secondary"
-                    : "text-foreground-muted",
-            )}
-          >
-            {entry.previewText}
-          </Text>
+          <View className="min-w-0 flex-row items-center gap-1">
+            {isStoreInstalledAiApp(bot) ? <StoreSourceLabel /> : null}
+            <Text
+              textRole="footnote"
+              numberOfLines={1}
+              className={cn(
+                "min-w-0 shrink",
+                isRunning
+                  ? "text-adaptive-sky-700-300"
+                  : isAttention
+                    ? "text-adaptive-amber-700-300"
+                    : rowStatus.kind === "unread"
+                      ? "text-foreground-secondary"
+                      : "text-foreground-muted",
+              )}
+            >
+              {entry.previewText}
+            </Text>
+          </View>
         </View>
       </Pressable>
     </Animated.View>
@@ -576,6 +615,7 @@ function BotActionSheetModal(props: {
   readonly environmentId: EnvironmentId | null;
   readonly isPinned: boolean;
   readonly isDefaultBot: boolean;
+  readonly isDeveloperApp?: boolean | undefined;
   readonly hasGroups: boolean;
   readonly inGroup: boolean;
   readonly onClose: () => void;
@@ -668,14 +708,15 @@ function BotActionSheetModal(props: {
                         storeApp={isStoreInstalledAiApp(bot)}
                         storeBadgeBorderClassName="border-sheet"
                       />
-                      <View className="min-w-0 flex-1">
+                      <View className="min-w-0 flex-1 flex-row items-center gap-1">
                         <Text
                           textRole="body"
                           numberOfLines={1}
-                          className="font-t3-bold text-foreground"
+                          className="shrink font-t3-bold text-foreground"
                         >
                           {bot.name}
                         </Text>
+                        {isStoreInstalledAiApp(bot) ? <StoreSourceLabel /> : null}
                       </View>
                     </View>
 
@@ -745,7 +786,7 @@ function BotActionSheetModal(props: {
                         </View>
                       ) : null}
 
-                      {!props.isDefaultBot ? (
+                      {!props.isDefaultBot && !props.isDeveloperApp ? (
                         <Pressable
                           accessibilityRole="button"
                           onPress={() => {
@@ -765,7 +806,7 @@ function BotActionSheetModal(props: {
                         </Pressable>
                       ) : null}
 
-                      {!props.isPinned && props.hasGroups ? (
+                      {!props.isPinned && !props.isDeveloperApp && props.hasGroups ? (
                         <Pressable
                           accessibilityRole="button"
                           onPress={() => {
@@ -781,7 +822,7 @@ function BotActionSheetModal(props: {
                         </Pressable>
                       ) : null}
 
-                      {!props.isPinned && props.inGroup ? (
+                      {!props.isPinned && !props.isDeveloperApp && props.inGroup ? (
                         <Pressable
                           accessibilityRole="button"
                           onPress={() => {
@@ -1758,27 +1799,52 @@ export function BotsTabScreen(
     bots: liveBotState.mergedBots,
   });
 
+  const developerBotIds = useMemo(
+    () => collectDeveloperDirectoryBotIds(devDirectory.tree),
+    [devDirectory.tree],
+  );
+
+  const { visibleGroups } = useMemo(
+    () =>
+      resolveVisibleSidebarGroupsForDeveloperDirectory({
+        groups: sidebarPreferences.layout.groups,
+        botGroupById: sidebarPreferences.layout.botGroupById,
+        bots: botEntries.map((entry) => entry.bot),
+        developerBotIds,
+        pinnedBotIds: new Set(normalizePinnedBotIds(sidebarPreferences.pinnedBotIds)),
+      }),
+    [
+      botEntries,
+      developerBotIds,
+      sidebarPreferences.layout.botGroupById,
+      sidebarPreferences.layout.groups,
+      sidebarPreferences.pinnedBotIds,
+    ],
+  );
+
   const partitioned = useMemo(() => {
-    const raw = partitionBotsForSidebar(filteredEntries, sidebarPreferences, showGroups);
-    if (!devDirectory.tree.visible || searchQuery.trim().length > 0) {
-      return raw;
-    }
-    return {
-      ...raw,
-      ungroupedEntries: raw.ungroupedEntries.filter(
-        (entry) =>
-          !devDirectory.tree.linkedDevBotIds.has(entry.bot.id) &&
-          !devDirectory.tree.testBotIds.has(entry.bot.id),
-      ),
-    };
+    const excludeDevBots = devDirectory.tree.visible && searchQuery.trim().length === 0;
+    const entriesForPartition = excludeDevBots
+      ? filteredEntries.filter((entry) => !developerBotIds.has(entry.bot.id))
+      : filteredEntries;
+    const preferencesForPartition = excludeDevBots
+      ? {
+          ...sidebarPreferences,
+          layout: {
+            ...sidebarPreferences.layout,
+            groups: visibleGroups,
+          },
+        }
+      : sidebarPreferences;
+    return partitionBotsForSidebar(entriesForPartition, preferencesForPartition, showGroups);
   }, [
-    devDirectory.tree.linkedDevBotIds,
-    devDirectory.tree.testBotIds,
     devDirectory.tree.visible,
+    developerBotIds,
     filteredEntries,
     searchQuery,
-    sidebarPreferences,
     showGroups,
+    sidebarPreferences,
+    visibleGroups,
   ]);
 
   const pinnedIdSet = useMemo(
@@ -1787,7 +1853,9 @@ export function BotsTabScreen(
   );
 
   const handleTogglePin = (bot: BotRosterItem) => {
-    if (!primaryEnv.environmentId || bot.id === DEFAULT_BOT_ID) return;
+    if (!primaryEnv.environmentId || bot.id === DEFAULT_BOT_ID || developerBotIds.has(bot.id)) {
+      return;
+    }
     void Haptics.selectionAsync();
     updateBotvisMobileSidebarPreferences(primaryEnv.environmentId, (prev) => {
       const normalized = normalizePinnedBotIds(prev.pinnedBotIds);
@@ -1858,7 +1926,7 @@ export function BotsTabScreen(
   };
 
   const handleMoveBotToGroup = (botId: string, targetGroupId: string | null) => {
-    if (!primaryEnv.environmentId) return;
+    if (!primaryEnv.environmentId || developerBotIds.has(botId)) return;
     void Haptics.selectionAsync();
     updateBotvisMobileSidebarPreferences(primaryEnv.environmentId, (prev) => ({
       layout: moveBotToGroup(prev.layout, botId, targetGroupId),
@@ -2329,7 +2397,8 @@ export function BotsTabScreen(
                       <View
                         className={cn(
                           "bg-screen",
-                          (partitioned.level1Groups.length > 0 ||
+                          ((!isFiltered && devDirectory.tree.visible) ||
+                            partitioned.level1Groups.length > 0 ||
                             partitioned.ungroupedEntries.length > 0) &&
                             "mb-1.5 border-b border-border-subtle",
                         )}
@@ -2355,7 +2424,8 @@ export function BotsTabScreen(
                         className={cn(
                           "px-3.5 pb-2",
                           botLayoutMode === "cards" &&
-                            (partitioned.level1Groups.length > 0 ||
+                            ((!isFiltered && devDirectory.tree.visible) ||
+                              partitioned.level1Groups.length > 0 ||
                               partitioned.ungroupedEntries.length > 0) &&
                             "mb-2 border-b border-border-subtle pb-3",
                         )}
@@ -2704,10 +2774,13 @@ export function BotsTabScreen(
         visible={createBotSheetOpen || editingBot !== null}
         environmentId={primaryEnv.environmentId}
         projects={snapshot.projects}
-        groups={sidebarPreferences.layout.groups}
+        groups={visibleGroups}
         editingBot={editingBot}
+        hideGroupPicker={editingBot ? developerBotIds.has(editingBot.id) : false}
         initialGroupId={
-          editingBot ? (sidebarPreferences.layout.botGroupById[editingBot.id] ?? null) : null
+          editingBot && !developerBotIds.has(editingBot.id)
+            ? (sidebarPreferences.layout.botGroupById[editingBot.id] ?? null)
+            : null
         }
         isDefaultBot={editingBot?.id === DEFAULT_BOT_ID}
         onClose={() => {
@@ -2736,7 +2809,7 @@ export function BotsTabScreen(
           });
         }}
         onUpdated={async (updatedBot, groupSelection) => {
-          if (primaryEnv.environmentId) {
+          if (primaryEnv.environmentId && !developerBotIds.has(updatedBot.id)) {
             updateBotvisMobileSidebarPreferences(primaryEnv.environmentId, (prev) => {
               if (groupSelection.kind === "none") {
                 return { layout: moveBotToGroup(prev.layout, updatedBot.id, null) };
@@ -2767,14 +2840,20 @@ export function BotsTabScreen(
         entry={actionSheetEntry}
         environmentId={primaryEnv.environmentId}
         isDefaultBot={actionSheetEntry?.bot.id === DEFAULT_BOT_ID}
+        isDeveloperApp={actionSheetEntry ? developerBotIds.has(actionSheetEntry.bot.id) : false}
         isPinned={
           actionSheetEntry
-            ? actionSheetEntry.bot.id === DEFAULT_BOT_ID || pinnedIdSet.has(actionSheetEntry.bot.id)
+            ? actionSheetEntry.bot.id === DEFAULT_BOT_ID ||
+              (!developerBotIds.has(actionSheetEntry.bot.id) &&
+                pinnedIdSet.has(actionSheetEntry.bot.id))
             : false
         }
-        hasGroups={sidebarPreferences.layout.groups.length > 0}
+        hasGroups={
+          visibleGroups.length > 0 &&
+          !(actionSheetEntry && developerBotIds.has(actionSheetEntry.bot.id))
+        }
         inGroup={
-          actionSheetEntry
+          actionSheetEntry && !developerBotIds.has(actionSheetEntry.bot.id)
             ? Boolean(sidebarPreferences.layout.botGroupById[actionSheetEntry.bot.id])
             : false
         }
@@ -2945,7 +3024,7 @@ function MobileNewUserGuide(props: {
                 style={{ minHeight: Platform.OS === "android" ? 56 : 52 }}
                 className="flex-row items-center gap-3 rounded-xl bg-card p-3 active:opacity-75"
               >
-                <BotvisMobileBotAvatar avatar={app.avatar} botId={app.id} size={40} storeApp />
+                <BotvisMobileBotAvatar avatar={app.avatar} botId={app.id} size={40} />
                 <View className="min-w-0 flex-1 gap-1">
                   <Text
                     textRole="footnote"

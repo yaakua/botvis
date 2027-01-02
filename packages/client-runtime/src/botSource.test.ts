@@ -33,6 +33,10 @@ describe("botSource", () => {
   });
 
   it("classifies Store-installed AI Apps by packInstanceId, protectionMode, publisherType, or store/pack tags", () => {
+    expect(isStoreInstalledAiApp({ storeApp: { role: "installed" } })).toBe(true);
+    expect(isStoreInstalledAiApp({ storeApp: { role: "published" }, tags: ["store:mine"] })).toBe(
+      false,
+    );
     expect(
       isStoreInstalledAiApp({
         id: "bot-store-1",

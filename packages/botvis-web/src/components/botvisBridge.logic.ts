@@ -5,6 +5,7 @@ import type {
   BotvisBridgeRequestMessage,
   BotvisBridgeResponseMessage,
   BotvisBridgeValidationResult,
+  ManagedSystem,
 } from "@botvis/contracts";
 
 const ALLOWED_BRIDGE_ACTIONS = new Set<BotvisBridgeAction>([
@@ -211,26 +212,44 @@ export function normalizeBotUiSurfaceMode(
   return fallback;
 }
 
-export interface ResolvedBotUiSurface {
+type EmbeddableSystem = Pick<ManagedSystem, "slug" | "embeddable">;
+
+export interface ResolvedBotUiSurface<T extends EmbeddableSystem = ManagedSystem> {
   readonly hasCustomSurface: boolean;
   readonly defaultView: ActiveBotUiSurfaceMode;
-  readonly kind: "declarative_schema" | null;
+  readonly kind: "declarative_schema" | "embedded_app" | null;
+  readonly embeddedSystem: T | null;
   readonly allowViewSwitch: boolean;
 }
 
-export function resolveBotUiSurface(
+export function resolveBotUiSurface<T extends EmbeddableSystem = ManagedSystem>(
   uiSurface: BotUiSurfaceConfig | null | undefined,
-): ResolvedBotUiSurface {
+  ownedSystems: ReadonlyArray<T> = [],
+): ResolvedBotUiSurface<T> {
   if (
     uiSurface?.kind === "declarative_schema" &&
-    uiSurface.declarativeSchema &&
+    Array.isArray(uiSurface.declarativeSchema?.tabs) &&
     uiSurface.declarativeSchema.tabs.length > 0
   ) {
     return {
       hasCustomSurface: true,
       defaultView: normalizeBotUiSurfaceMode(uiSurface.defaultView, "workspace_app"),
       kind: "declarative_schema",
+      embeddedSystem: null,
       allowViewSwitch: uiSurface.allowViewSwitch !== false,
+    };
+  }
+
+  const configured = uiSurface?.kind === "embedded_app";
+  const slug = configured ? uiSurface.embeddedAppSlug : undefined;
+  const candidates = ownedSystems.filter((s) => s.embeddable && (!slug || s.slug === slug));
+  if ((configured || !uiSurface) && candidates.length === 1) {
+    return {
+      hasCustomSurface: true,
+      kind: "embedded_app",
+      embeddedSystem: candidates[0]!,
+      defaultView: configured ? normalizeBotUiSurfaceMode(uiSurface.defaultView) : "chat",
+      allowViewSwitch: uiSurface?.allowViewSwitch !== false,
     };
   }
 
@@ -238,6 +257,7 @@ export function resolveBotUiSurface(
     hasCustomSurface: false,
     defaultView: "chat",
     kind: null,
+    embeddedSystem: null,
     allowViewSwitch: false,
   };
 }

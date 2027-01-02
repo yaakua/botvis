@@ -9,7 +9,7 @@ import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { BotsTabScreen } from "./BotsTabScreen";
 
 import { ProjectFavicon } from "../../components/ProjectFavicon";
-import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { BotvisMobileBotAvatar, StoreSourceLabel } from "./BotvisMobileBotAvatar";
 import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   StackActions,
@@ -2943,7 +2943,10 @@ export function SessionCenterScreen(props: {
               size={26}
               storeApp={isStoreInstalledAiApp(bot)}
             />
-            <Text className="flex-1 text-foreground">{bot.name}</Text>
+            <Text numberOfLines={1} className="shrink text-foreground">
+              {bot.name}
+            </Text>
+            {isStoreInstalledAiApp(bot) ? <StoreSourceLabel /> : null}
             <Text textRole="caption" className="text-foreground-muted">
               {t("Bot", "Bot")}
             </Text>

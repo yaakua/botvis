@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  CheckIcon,
   CoinsIcon,
+  CopyIcon,
   ExternalLinkIcon,
   GiftIcon,
   HistoryIcon,
@@ -36,6 +38,7 @@ import { CreditTopupPanel } from "../components/CreditTopupPanel.tsx";
 import { computeDaysUntilExpiry, isExpiringSoon } from "../components/CreditTopupPanel.logic.ts";
 import { CreditUsageHistoryPanel } from "../components/CreditUsageHistoryPanel.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { closeReservedPopup, openExternalUrl, reserveBrowserPopup } from "../openExternalUrl.ts";
 import { resolveEffectiveUserRole } from "./botStoreRoles.logic.ts";
 
 type AccountCenterTab = "overview" | "usage" | "pricing";
@@ -65,6 +68,8 @@ export function BotvisAccountGatewaySettingsPage() {
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const [pendingOAuthState, setPendingOAuthState] = useState<string | null>(null);
+  const [pendingAuthorizeUrl, setPendingAuthorizeUrl] = useState<string | null>(null);
+  const [copiedAuthorizeUrl, setCopiedAuthorizeUrl] = useState(false);
   const [manualCallbackUrl, setManualCallbackUrl] = useState("");
   const [personalApiKey, setPersonalApiKey] = useState("");
   const [showApiKeyBox, setShowApiKeyBox] = useState(false);
@@ -141,6 +146,8 @@ export function BotvisAccountGatewaySettingsPage() {
             setAccount(fresh);
             syncBotvisAccountSummary(fresh, environmentId);
             setPendingOAuthState(null);
+            setPendingAuthorizeUrl(null);
+            setCopiedAuthorizeUrl(false);
             setNotice({
               kind: "ok",
               text: t(
@@ -159,24 +166,66 @@ export function BotvisAccountGatewaySettingsPage() {
   const handleStartOAuth = async () => {
     setBusyAction("oauth");
     setNotice(null);
+    const pendingWindow = reserveBrowserPopup();
     try {
       const res = await api.startDesktopOAuth();
       setPendingOAuthState(res.state);
-      window.open(res.authorizeUrl, "_blank", "noopener,noreferrer");
-      setNotice({
-        kind: "ok",
-        text: t(
-          "Opened Botvis sign-in in your browser. Complete authorization there, and this page will update automatically.",
-          "已在浏览器打开 Botvis 官网授权页，完成登录后此页面将自动刷新。",
-        ),
-      });
+      setPendingAuthorizeUrl(res.authorizeUrl);
+      setCopiedAuthorizeUrl(false);
+      const opened = await openExternalUrl(res.authorizeUrl, { pendingWindow });
+      setNotice(
+        opened
+          ? {
+              kind: "ok",
+              text: t(
+                "Opened Botvis sign-in in your browser. Complete authorization there, and this page will update automatically.",
+                "已在浏览器打开 Botvis 官网授权页，完成登录后此页面将自动刷新。",
+              ),
+            }
+          : {
+              kind: "error",
+              text: t(
+                'Could not open your browser automatically. Click "Open in browser" below or copy the login link.',
+                "未能自动拉起浏览器，请点击下方「重新打开浏览器」或复制登录链接到浏览器中打开。",
+              ),
+            },
+      );
     } catch (err) {
+      closeReservedPopup(pendingWindow);
       setNotice({
         kind: "error",
         text: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleReopenAuthorizeUrl = async () => {
+    if (!pendingAuthorizeUrl) return;
+    const opened = await openExternalUrl(pendingAuthorizeUrl);
+    if (!opened) {
+      setNotice({
+        kind: "error",
+        text: t(
+          "Unable to open your browser automatically. Copy the login link below and open it in your browser.",
+          "仍未能自动打开浏览器，请复制下方登录链接手动粘贴到浏览器打开。",
+        ),
+      });
+    }
+  };
+
+  const handleCopyAuthorizeUrl = async () => {
+    if (!pendingAuthorizeUrl) return;
+    try {
+      await navigator.clipboard.writeText(pendingAuthorizeUrl);
+      setCopiedAuthorizeUrl(true);
+      window.setTimeout(() => setCopiedAuthorizeUrl(false), 2000);
+    } catch {
+      setNotice({
+        kind: "error",
+        text: t("Could not copy to clipboard automatically.", "未能自动复制到剪贴板。"),
+      });
     }
   };
 
@@ -189,6 +238,8 @@ export function BotvisAccountGatewaySettingsPage() {
       setAccount(next);
       syncBotvisAccountSummary(next, environmentId);
       setPendingOAuthState(null);
+      setPendingAuthorizeUrl(null);
+      setCopiedAuthorizeUrl(false);
       setManualCallbackUrl("");
       setNotice({
         kind: "ok",
@@ -551,11 +602,43 @@ export function BotvisAccountGatewaySettingsPage() {
         {/* Manual OAuth callback paste fallback */}
         {pendingOAuthState ? (
           <div className="mt-4 space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3">
-            <div className="text-xs font-medium text-foreground">
-              {t(
-                "Waiting for browser callback... If your browser returned a botvis:// URL, paste it below:",
-                "正在等待浏览器自动回调... 若浏览器未自动回跳，可粘贴 botvis:// 回调链接手动完成：",
-              )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-medium text-foreground">
+                {t(
+                  "Waiting for browser callback... If your browser returned a botvis:// URL, paste it below:",
+                  "正在等待浏览器自动回调... 若浏览器未自动回跳，可粘贴 botvis:// 回调链接手动完成：",
+                )}
+              </div>
+              {pendingAuthorizeUrl ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void handleReopenAuthorizeUrl()}
+                  >
+                    <ExternalLinkIcon className="size-3" />
+                    <span>{t("Open in browser", "重新打开浏览器")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => void handleCopyAuthorizeUrl()}
+                  >
+                    {copiedAuthorizeUrl ? (
+                      <CheckIcon className="size-3 text-emerald-500" />
+                    ) : (
+                      <CopyIcon className="size-3" />
+                    )}
+                    <span>
+                      {copiedAuthorizeUrl
+                        ? t("Link copied", "已复制链接")
+                        : t("Copy login link", "复制登录链接")}
+                    </span>
+                  </Button>
+                </div>
+              ) : null}
             </div>
             <div className="flex gap-2">
               <Input

@@ -25,6 +25,7 @@ import {
   useBotvisApi,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { closeReservedPopup, openExternalUrl, reserveBrowserPopup } from "../openExternalUrl.ts";
 import {
   computeDaysUntilExpiry,
   defaultBillingCurrencyForLocale,
@@ -143,6 +144,7 @@ export function CreditTopupPanel({
       return;
     }
     dispatchFlow({ type: "start_create", productCode: pkg.productCode });
+    const pendingWindow = reserveBrowserPopup();
     try {
       const order = await api.createBillingCheckout({
         productCode: pkg.productCode,
@@ -150,8 +152,9 @@ export function CreditTopupPanel({
         locale: locale === "zh" ? "zh-CN" : "en-US",
       });
       dispatchFlow({ type: "checkout_created", productCode: pkg.productCode, order });
-      window.open(order.checkoutUrl, "_blank", "noopener,noreferrer");
+      await openExternalUrl(order.checkoutUrl, { pendingWindow });
     } catch (err) {
+      closeReservedPopup(pendingWindow);
       dispatchFlow({
         type: "error",
         message: err instanceof Error ? err.message : String(err),
@@ -345,6 +348,10 @@ export function CreditTopupPanel({
                 href={flow.order.checkoutUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(event) => {
+                  event.preventDefault();
+                  void openExternalUrl(flow.order.checkoutUrl);
+                }}
                 className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
               >
                 <span>{t("Open Checkout", "重新打开收银台")}</span>

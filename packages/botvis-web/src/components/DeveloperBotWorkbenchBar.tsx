@@ -29,6 +29,7 @@ import {
 import type { BotRosterItem } from "../api.ts";
 import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
+import { openExternalUrl } from "../openExternalUrl.ts";
 import { buildStartSandboxInput } from "../views/developerCenter.logic.ts";
 import { useDeveloperAppsDirectory } from "./useDeveloperAppsDirectory.ts";
 
@@ -91,7 +92,7 @@ export function DeveloperBotWorkbenchBar({
         ),
       );
       const { url } = await api.issueDeveloperSandboxOpenUrl(runningSandbox.id);
-      window.open(url, "_blank", "noopener,noreferrer");
+      await openExternalUrl(url);
     } catch (err) {
       setError(
         err instanceof Error
@@ -123,7 +124,7 @@ export function DeveloperBotWorkbenchBar({
       );
       if (started.status === "running") {
         const { url } = await api.issueDeveloperSandboxOpenUrl(started.id);
-        window.open(url, "_blank", "noopener,noreferrer");
+        await openExternalUrl(url);
       }
     } catch (err) {
       setError(

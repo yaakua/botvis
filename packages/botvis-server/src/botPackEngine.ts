@@ -1973,7 +1973,8 @@ export async function installEmbeddedSystemsForPack(
     if (system) {
       installed.push(system);
       const ownerBot = cp.store.getBot(ownerBotId);
-      if (ownerBot && !ownerBot.uiSurface) {
+      const surface = ownerBot?.uiSurface;
+      if (ownerBot && !surface) {
         cp.updateBot(ownerBotId, {
           uiSurface: {
             defaultView: "workspace_app",
@@ -1981,6 +1982,14 @@ export async function installEmbeddedSystemsForPack(
             embeddedAppSlug: system.slug,
             allowViewSwitch: true,
           },
+        });
+      } else if (
+        surface?.kind === "embedded_app" &&
+        surface.embeddedAppSlug === spec.slug &&
+        system.slug !== spec.slug
+      ) {
+        cp.updateBot(ownerBotId, {
+          uiSurface: { ...surface, embeddedAppSlug: system.slug },
         });
       }
     }

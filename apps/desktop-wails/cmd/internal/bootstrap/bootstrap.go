@@ -151,6 +151,7 @@ func Start(ctx context.Context, opts Options) (*Runtime, error) {
 		RepoRoot:        cfg.RepoRoot,
 		BaseDir:         cfg.BaseDir,
 		DataDir:         cfg.DataDir,
+		WebDistDir:      cfg.WebDistDir,
 		Host:            config.DefaultHost,
 		Port:            cfg.UpstreamPort,
 		BootstrapToken:  authSvc.CurrentBootstrapToken(),

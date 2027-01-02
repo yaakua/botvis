@@ -1,5 +1,5 @@
 import { ProjectFavicon } from "~/components/ProjectFavicon";
-import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { BotvisBotAvatar, StoreSourceLabel } from "./BotvisBotAvatar.tsx";
 import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -1576,6 +1576,7 @@ export function SessionCenterSidebar() {
             <span className="truncate text-[12.5px] font-semibold text-sidebar-foreground">
               {bucket.bot.name}
             </span>
+            {isStoreInstalledAiApp(bucket.bot) ? <StoreSourceLabel /> : null}
             {bucket.totalMatchedCount > 0 ? (
               <span className="ml-auto shrink-0 font-mono text-[10px] text-sidebar-muted-foreground tabular-nums">
                 {bucket.totalMatchedCount}
@@ -2815,11 +2816,6 @@ export function SessionCenterSidebar() {
               </TooltipPopup>
             </Tooltip>
           ) : null}
-        </div>
-      ) : null}
-      {!showTasks && !isOverlayMode && !quickPreview.target ? (
-        <div className="shrink-0 border-t border-sidebar-border/50 px-2.5 py-1.5 text-center text-[10.5px] text-sidebar-muted-foreground">
-          {t("Space preview · ↑↓ switch · Enter open", "空格 预览 · ↑↓ 切换 · ↵ 打开")}
         </div>
       ) : null}
       {/* Resize Handle (side-by-side mode only) */}

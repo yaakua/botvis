@@ -55,9 +55,27 @@ describe("P3-1 uiSurface resolution & controlled botvisBridge security", () => {
       kind: "embedded_app",
       embeddedAppSlug: "sales-crm",
     };
-    const resolvedEmb = resolveBotUiSurface(embeddedSurface);
-    expect(resolvedEmb.hasCustomSurface).toBe(false);
-    expect(resolvedEmb.defaultView).toBe("chat");
+    const system = { slug: "sales-crm", embeddable: true, status: "running" } as const;
+    const other = { ...system, slug: "other" };
+    expect(resolveBotUiSurface(embeddedSurface, [other, system])).toMatchObject({
+      kind: "embedded_app",
+      defaultView: "workspace_app",
+      embeddedSystem: system,
+      allowViewSwitch: true,
+    });
+    expect(resolveBotUiSurface(embeddedSurface, [other]).hasCustomSurface).toBe(false);
+    expect(
+      resolveBotUiSurface(embeddedSurface, [{ ...system, embeddable: false }]).hasCustomSurface,
+    ).toBe(false);
+    expect(resolveBotUiSurface(null, [system])).toMatchObject({
+      defaultView: "chat",
+      embeddedSystem: system,
+      allowViewSwitch: true,
+    });
+    expect(resolveBotUiSurface(null, [system, other]).hasCustomSurface).toBe(false);
+    expect(
+      resolveBotUiSurface({ ...embeddedSurface, allowViewSwitch: false }, [system]).allowViewSwitch,
+    ).toBe(false);
 
     // Plain chat Bot with no systems
     const plain = resolveBotUiSurface(null);

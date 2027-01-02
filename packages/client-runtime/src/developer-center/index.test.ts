@@ -2,12 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildDeveloperSidebarTree,
   canAccessDeveloperCenter,
+  collectDeveloperDirectoryBotIds,
   formatMetricPercent,
   formatMetricRatio,
   getAvailableIssueTransitions,
   getControlledIssueTitle,
   resolveDeveloperAppForBot,
   resolveReceiptDisplayStatus,
+  resolveVisibleSidebarGroupsForDeveloperDirectory,
 } from "./index.ts";
 
 describe("client-runtime developer-center helpers", () => {
@@ -180,5 +182,60 @@ describe("client-runtime developer-center helpers", () => {
     });
     expect(tree.visible).toBe(false);
     expect(tree.devApps).toEqual([]);
+    expect(collectDeveloperDirectoryBotIds(tree).size).toBe(0);
+  });
+
+  it("collects developer directory bot IDs and hides only groups completely superseded by them", () => {
+    const tree = {
+      visible: true,
+      linkedDevBotIds: new Set(["bot-dev-1", "bot-dev-2"]),
+      testBotIds: new Set(["bot-test-1"]),
+    };
+    const devIds = collectDeveloperDirectoryBotIds(tree);
+    expect([...devIds].sort()).toEqual(["bot-dev-1", "bot-dev-2", "bot-test-1"]);
+
+    const groups = [
+      { id: "grp-self-apps", name: "自研应用", parentId: null },
+      { id: "grp-mixed", name: "产品研发", parentId: null },
+      { id: "grp-new-empty", name: "新建分组", parentId: null },
+      { id: "grp-parent-superseded", name: "旧自研目录", parentId: null },
+      { id: "grp-child-dev-only", name: "测试子组", parentId: "grp-parent-superseded" },
+      { id: "grp-parent-kept", name: "综合目录", parentId: null },
+      { id: "grp-child-normal", name: "日常助手", parentId: "grp-parent-kept" },
+    ] as const;
+
+    const bots = [
+      { id: "bot-dev-1" },
+      { id: "bot-dev-2" },
+      { id: "bot-test-1" },
+      { id: "bot-normal-1" },
+      { id: "bot-normal-2" },
+    ];
+
+    const result = resolveVisibleSidebarGroupsForDeveloperDirectory({
+      groups,
+      botGroupById: {
+        "bot-dev-1": "grp-self-apps",
+        "bot-dev-2": "grp-mixed",
+        "bot-normal-1": "grp-mixed",
+        "bot-test-1": "grp-child-dev-only",
+        "bot-normal-2": "grp-child-normal",
+      },
+      bots,
+      developerBotIds: devIds,
+      pinnedBotIds: new Set(["bot-dev-1"]),
+    });
+
+    expect([...result.hiddenGroupIds].sort()).toEqual([
+      "grp-child-dev-only",
+      "grp-parent-superseded",
+      "grp-self-apps",
+    ]);
+    expect(result.visibleGroups.map((g) => g.id)).toEqual([
+      "grp-mixed",
+      "grp-new-empty",
+      "grp-parent-kept",
+      "grp-child-normal",
+    ]);
   });
 });

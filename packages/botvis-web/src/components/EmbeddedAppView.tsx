@@ -12,7 +12,7 @@ import type { ManagedSystem } from "@botvis/contracts";
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
-import { useBotvisApi, useBotvisBaseUrl } from "../context/BotvisContext.tsx";
+import { useBotvisApi, useBotvisBaseUrl, useBotvisStore } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { createClientBridgeResponse, validateClientBridgeMessage } from "./botvisBridge.logic.ts";
 import {
@@ -23,7 +23,6 @@ import {
 
 export interface EmbeddedAppViewProps {
   readonly system: ManagedSystem;
-  readonly refreshSignal?: { readonly seq: number; readonly toolName?: string | undefined } | null;
   readonly onBack?: (() => void) | undefined;
   readonly onSendToAi?: ((prompt: string, autoSend: boolean) => void) | undefined;
   readonly onSystemChanged?: (() => void) | undefined;
@@ -31,13 +30,13 @@ export interface EmbeddedAppViewProps {
 
 export function EmbeddedAppView({
   system,
-  refreshSignal,
   onBack,
   onSendToAi,
   onSystemChanged,
 }: EmbeddedAppViewProps) {
   const t = useBotvisText();
   const api = useBotvisApi();
+  const { lastEvent } = useBotvisStore();
   const botvisBaseUrl = useBotvisBaseUrl();
   const isZh = t("en", "zh") === "zh";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -228,15 +227,20 @@ export function EmbeddedAppView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dispatches imperative refresh postMessage to the mounted same-origin iframe
   useEffect(() => {
-    if (!refreshSignal || refreshSignal.seq <= 0) return;
+    if (
+      lastEvent?.type !== "managed_system.data_changed" ||
+      lastEvent.payload.appSlug !== system.slug
+    )
+      return;
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     const msg = buildEmbeddedAppRefreshMessage(system.slug, {
-      toolName: refreshSignal.toolName,
+      toolName:
+        typeof lastEvent.payload.toolName === "string" ? lastEvent.payload.toolName : undefined,
       reason: "mcp_mutation",
     });
     win.postMessage(msg, expectedIframeOrigin);
-  }, [expectedIframeOrigin, refreshSignal, system.slug]);
+  }, [expectedIframeOrigin, lastEvent, system.slug]);
 
   return (
     <div

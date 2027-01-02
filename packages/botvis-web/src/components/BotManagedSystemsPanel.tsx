@@ -43,7 +43,6 @@ import {
   openBotvisAppDiagnosticModal,
   useBotvisApi,
   useBotvisRefreshEffect,
-  useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { BotPackInstallConfirmCard } from "./BotPackInstallConfirmCard.tsx";
@@ -73,7 +72,6 @@ export function BotManagedSystemsPanel({
 }: BotManagedSystemsPanelProps) {
   const t = useBotvisText();
   const api = useBotvisApi();
-  const { lastEvent } = useBotvisStore();
 
   const [systems, setSystems] = useState<ManagedSystem[]>([]);
   const [dbStatus, setDbStatus] = useState<BusinessDatabaseStatus | null>(null);
@@ -184,17 +182,6 @@ export function BotManagedSystemsPanel({
     () => (embeddedSystemId ? (systems.find((s) => s.id === embeddedSystemId) ?? null) : null),
     [embeddedSystemId, systems],
   );
-
-  const activeRefreshSignal = useMemo(() => {
-    if (!embeddedSystem || !lastEvent || lastEvent.type !== "managed_system.data_changed") {
-      return null;
-    }
-    const appSlug = typeof lastEvent.payload.appSlug === "string" ? lastEvent.payload.appSlug : "";
-    if (appSlug !== embeddedSystem.slug) return null;
-    const toolName =
-      typeof lastEvent.payload.toolName === "string" ? lastEvent.payload.toolName : undefined;
-    return { seq: lastEvent.globalSeq ?? lastEvent.sequence ?? 1, toolName };
-  }, [embeddedSystem, lastEvent]);
 
   const handleCreate = async () => {
     if (!newName.trim() || !newSlug.trim()) {
@@ -579,7 +566,6 @@ export function BotManagedSystemsPanel({
     return (
       <EmbeddedAppView
         system={embeddedSystem}
-        refreshSignal={activeRefreshSignal}
         onBack={() => setEmbeddedSystemId(null)}
         onSystemChanged={() => void loadData()}
         onSendToAi={(prompt, autoSend) => {

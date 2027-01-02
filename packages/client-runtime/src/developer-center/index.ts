@@ -706,3 +706,114 @@ export function resolveDeveloperAppForBot<TBot extends DeveloperBotLike>(params:
   }
   return null;
 }
+
+export interface DeveloperSidebarGroupLike {
+  readonly id: string;
+  readonly parentId: string | null;
+}
+
+/**
+ * Returns the set of Bot IDs managed by the auto-generated Developer Apps directory
+ * (both linked Development bots and Testing bots) when the directory is visible.
+ */
+export function collectDeveloperDirectoryBotIds<
+  TBot extends DeveloperBotLike = DeveloperBotLike,
+  TSandbox extends DeveloperSandboxLike = DeveloperSandboxLike,
+>(
+  tree: Pick<DeveloperSidebarTree<TBot, TSandbox>, "visible" | "linkedDevBotIds" | "testBotIds">,
+): ReadonlySet<string> {
+  if (!tree.visible) return new Set();
+  const ids = new Set<string>();
+  for (const id of tree.linkedDevBotIds) {
+    ids.add(id);
+  }
+  for (const id of tree.testBotIds) {
+    ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * Filters out user groups completely superseded by the Developer Apps directory
+ * (0 remaining visible non-developer Bots and >=1 excluded developer Bot).
+ * Brand-new empty groups stay visible so users can still move Bots into them.
+ */
+export function resolveVisibleSidebarGroupsForDeveloperDirectory<
+  TGroup extends DeveloperSidebarGroupLike,
+>(params: {
+  readonly groups: ReadonlyArray<TGroup>;
+  readonly botGroupById: Readonly<Record<string, string>>;
+  readonly bots: ReadonlyArray<{ readonly id: string }>;
+  readonly developerBotIds: ReadonlySet<string>;
+  readonly pinnedBotIds?: ReadonlySet<string> | undefined;
+}): {
+  readonly hiddenGroupIds: ReadonlySet<string>;
+  readonly visibleGroups: ReadonlyArray<TGroup>;
+} {
+  if (params.developerBotIds.size === 0 || params.groups.length === 0) {
+    return {
+      hiddenGroupIds: new Set(),
+      visibleGroups: params.groups,
+    };
+  }
+
+  const validGroupIds = new Set(params.groups.map((group) => group.id));
+  const pinnedBotIds = params.pinnedBotIds ?? new Set<string>();
+  const visibleDirectCountByGroupId = new Map<string, number>();
+  const excludedDevCountByGroupId = new Map<string, number>();
+
+  for (const bot of params.bots) {
+    const groupId = params.botGroupById[bot.id];
+    if (!groupId || !validGroupIds.has(groupId)) continue;
+    if (params.developerBotIds.has(bot.id)) {
+      excludedDevCountByGroupId.set(groupId, (excludedDevCountByGroupId.get(groupId) ?? 0) + 1);
+    } else if (!pinnedBotIds.has(bot.id)) {
+      visibleDirectCountByGroupId.set(groupId, (visibleDirectCountByGroupId.get(groupId) ?? 0) + 1);
+    }
+  }
+
+  const childGroupsByParent = new Map<string, TGroup[]>();
+  for (const group of params.groups) {
+    if (group.parentId === null) continue;
+    const list = childGroupsByParent.get(group.parentId);
+    if (list) list.push(group);
+    else childGroupsByParent.set(group.parentId, [group]);
+  }
+
+  const hiddenGroupIds = new Set<string>();
+
+  for (const group of params.groups) {
+    if (group.parentId === null) continue;
+    const visibleDirect = visibleDirectCountByGroupId.get(group.id) ?? 0;
+    const excludedDev = excludedDevCountByGroupId.get(group.id) ?? 0;
+    if (visibleDirect === 0 && excludedDev > 0) {
+      hiddenGroupIds.add(group.id);
+    }
+  }
+
+  for (const group of params.groups) {
+    if (group.parentId !== null) continue;
+    const visibleDirect = visibleDirectCountByGroupId.get(group.id) ?? 0;
+    const children = childGroupsByParent.get(group.id) ?? [];
+    const visibleChildCount = children.filter((child) => !hiddenGroupIds.has(child.id)).length;
+    const excludedDevSubtree =
+      (excludedDevCountByGroupId.get(group.id) ?? 0) +
+      children.reduce((sum, child) => sum + (excludedDevCountByGroupId.get(child.id) ?? 0), 0);
+
+    if (visibleDirect === 0 && visibleChildCount === 0 && excludedDevSubtree > 0) {
+      hiddenGroupIds.add(group.id);
+    }
+  }
+
+  if (hiddenGroupIds.size === 0) {
+    return {
+      hiddenGroupIds,
+      visibleGroups: params.groups,
+    };
+  }
+
+  return {
+    hiddenGroupIds,
+    visibleGroups: params.groups.filter((group) => !hiddenGroupIds.has(group.id)),
+  };
+}

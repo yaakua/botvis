@@ -1,3 +1,9 @@
+import { hasBotStoreUpdate, subscribeStoreUpdates } from "@t3tools/client-runtime/bot-store";
+import { useGT } from "gt-react";
+import { ArrowUpIcon } from "lucide-react";
+import { useSyncExternalStore } from "react";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { useBotvisEnvironmentId } from "../context/BotvisContext.tsx";
 import { BotvisBrandCharacter } from "~/components/bot-character-configurable/BotvisBrandCharacter";
 import { ConfigurableBotCharacter } from "~/components/bot-character-configurable/ConfigurableBotCharacter";
 import { CustomBotCharacter } from "~/components/bot-character-configurable/CustomBotCharacter";
@@ -14,9 +20,8 @@ export interface BotvisBotAvatarProps {
   readonly className?: string | undefined;
   readonly decorative?: boolean | undefined;
   readonly label?: string | undefined;
-  /** Render a compact bottom-right Store badge for AI Apps installed from the Store. */
+  /** Render a top-right update indicator for AI Apps installed from the Store. */
   readonly storeApp?: boolean | undefined;
-  readonly storeBadgeLabel?: string | undefined;
   readonly storeBadgeRingClassName?: string | undefined;
   /** Render a high-contrast bottom-right DEV badge for locally sideloaded developer builds. */
   readonly devApp?: boolean | undefined;
@@ -65,43 +70,51 @@ function DevAppCornerBadge({
   );
 }
 
-function StoreAppCornerBadge({
+export function StoreSourceLabel() {
+  const gt = useGT();
+  return (
+    <span className="inline-flex max-w-full shrink-0 items-center rounded-md bg-foreground/[0.065] px-1.5 text-[11px] leading-4 font-medium text-foreground/70">
+      <span className="truncate">{gt("From Store")}</span>
+    </span>
+  );
+}
+
+function StoreUpdateBadge({
+  botId,
   size,
-  label,
   ringClassName,
 }: {
+  readonly botId: string;
   readonly size: number;
-  readonly label?: string | undefined;
   readonly ringClassName?: string | undefined;
 }) {
-  const badgeSize = Math.round(Math.max(12, Math.min(20, size * 0.36)));
-  const iconSize = Math.round(badgeSize * 0.68);
+  const id = useBotvisEnvironmentId();
+  const gt = useGT();
+  const available = useSyncExternalStore(
+    subscribeStoreUpdates,
+    () => hasBotStoreUpdate(id, botId),
+    () => false,
+  );
+  if (!available) return null;
+  const badgeSize = Math.round(Math.max(12, Math.min(20, size * 0.4)));
+  const label = gt("Update available");
   return (
-    <span
-      data-botvis-store-app-badge=""
-      aria-hidden={label ? undefined : true}
-      aria-label={label}
-      style={{ width: badgeSize, height: badgeSize }}
-      className={`pointer-events-none absolute -right-0.5 -bottom-0.5 inline-flex items-center justify-center rounded-full bg-indigo-500 text-white ring-2 ${ringClassName ?? "ring-background"}`}
-    >
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 16 16"
-        width={iconSize}
-        height={iconSize}
-        aria-hidden="true"
-        focusable="false"
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={label}
+            data-botvis-store-update=""
+            style={{ width: badgeSize, height: badgeSize }}
+            className={`absolute -top-0.5 -right-0.5 inline-flex items-center justify-center rounded-full bg-primary text-primary-foreground ring-1 ${ringClassName ?? "ring-background"}`}
+          />
+        }
       >
-        <path
-          d="M5.75 6.4V5.1a2.25 2.25 0 0 1 4.5 0v1.3"
-          stroke="currentColor"
-          strokeWidth="1.65"
-          strokeLinecap="round"
-          fill="none"
-        />
-        <rect x="3.2" y="6.2" width="9.6" height="7" rx="1.9" fill="currentColor" />
-      </svg>
-    </span>
+        <ArrowUpIcon aria-hidden size={badgeSize - 3} strokeWidth={3} />
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -115,7 +128,6 @@ export function BotvisBotAvatar({
   decorative = false,
   label,
   storeApp = false,
-  storeBadgeLabel,
   storeBadgeRingClassName,
   devApp = false,
   devBadgeLabel,
@@ -172,11 +184,7 @@ export function BotvisBotAvatar({
           ringClassName={storeBadgeRingClassName}
         />
       ) : (
-        <StoreAppCornerBadge
-          size={pixels}
-          label={storeBadgeLabel}
-          ringClassName={storeBadgeRingClassName}
-        />
+        <StoreUpdateBadge size={pixels} botId={botId} ringClassName={storeBadgeRingClassName} />
       )}
     </span>
   );

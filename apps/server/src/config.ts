@@ -1,9 +1,11 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as LogLevel from "effect/LogLevel";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -279,10 +281,44 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
 export const layerTest = (cwd: string, baseDirOrPrefix: string | { readonly prefix: string }) =>
   Layer.effect(ServerConfig, makeTest(cwd, baseDirOrPrefix));
 
-export const resolveStaticDir = Effect.fn(function* () {
+const StaticDirEnvConfig = Config.all({
+  botvisWebDist: Config.String("BOTVIS_WEB_DIST").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  botvisStaticDir: Config.String("BOTVIS_STATIC_DIR").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+  t3StaticDir: Config.String("T3CODE_STATIC_DIR").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
+});
+
+export const resolveStaticDirFrom = Effect.fn(function* (moduleDir: string) {
   const { join, resolve } = yield* Path.Path;
   const { exists } = yield* FileSystem.FileSystem;
-  const bundledClient = resolve(join(import.meta.dirname, "client"));
+  const envDirs = yield* StaticDirEnvConfig.pipe(
+    Effect.orElseSucceed(() => ({
+      botvisWebDist: undefined,
+      botvisStaticDir: undefined,
+      t3StaticDir: undefined,
+    })),
+  );
+  for (const configured of [envDirs.botvisWebDist, envDirs.botvisStaticDir, envDirs.t3StaticDir]) {
+    const trimmed = configured?.trim();
+    if (!trimmed) continue;
+    const candidate = resolve(trimmed);
+    const hasIndex = yield* exists(join(candidate, "index.html")).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    if (hasIndex) {
+      return candidate;
+    }
+  }
+
+  const bundledClient = resolve(join(moduleDir, "client"));
   const bundledStat = yield* exists(join(bundledClient, "index.html")).pipe(
     Effect.orElseSucceed(() => false),
   );
@@ -290,12 +326,27 @@ export const resolveStaticDir = Effect.fn(function* () {
     return bundledClient;
   }
 
-  const monorepoClient = resolve(join(import.meta.dirname, "../../web/dist"));
+  const monorepoClient = resolve(join(moduleDir, "../../web/dist"));
   const monorepoStat = yield* exists(join(monorepoClient, "index.html")).pipe(
     Effect.orElseSucceed(() => false),
   );
   if (monorepoStat) {
     return monorepoClient;
   }
+
+  // Packaged desktop bundles place server/dist/bin.mjs beside web/index.html.
+  // Exclude monorepo source directories (which contain apps/web/package.json + Vite index.html).
+  const packagedDesktopClient = resolve(join(moduleDir, "../../web"));
+  const [packagedIndex, packagedPkgJson] = yield* Effect.all([
+    exists(join(packagedDesktopClient, "index.html")).pipe(Effect.orElseSucceed(() => false)),
+    exists(join(packagedDesktopClient, "package.json")).pipe(Effect.orElseSucceed(() => false)),
+  ]);
+  if (packagedIndex && !packagedPkgJson) {
+    return packagedDesktopClient;
+  }
   return undefined;
+});
+
+export const resolveStaticDir = Effect.fn(function* () {
+  return yield* resolveStaticDirFrom(import.meta.dirname);
 });

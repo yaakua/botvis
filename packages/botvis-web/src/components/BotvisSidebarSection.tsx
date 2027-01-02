@@ -14,6 +14,10 @@ import {
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { isDevLocalAiApp, isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
 import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
+import {
+  collectDeveloperDirectoryBotIds,
+  resolveVisibleSidebarGroupsForDeveloperDirectory,
+} from "@t3tools/client-runtime/developer-center";
 import { collectUnreadConversationCountByBotId } from "@t3tools/client-runtime/state/session-center";
 import { useGT } from "gt-react";
 import {
@@ -75,7 +79,7 @@ import { useUiStateStore } from "~/uiStateStore";
 
 import type { BotRosterItem } from "../api.ts";
 import { pickConversationForBot } from "../hubSelection.ts";
-import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
+import { BotvisBotAvatar, StoreSourceLabel } from "./BotvisBotAvatar.tsx";
 
 const LazyBotvisTasksSidebarSection = lazy(() =>
   import("./BotvisTasksSidebarSection.tsx").then((module) => ({
@@ -203,6 +207,9 @@ function writeStoredPinnedBotIds(ids: ReadonlyArray<string>): void {
     // Ignore storage write failures.
   }
 }
+
+const activityCorner =
+  "absolute -top-0.5 -right-0.5 group-has-[[data-botvis-store-update]]/avatar:top-auto group-has-[[data-botvis-store-update]]/avatar:-bottom-0.5";
 
 function BotActivityDot({
   kind,
@@ -574,8 +581,25 @@ function BotvisBotsSidebarSection() {
 
   const createBot = useSidebarCreateBot();
 
+  const developerBotIds = useMemo(
+    () => collectDeveloperDirectoryBotIds(devDirectory.tree),
+    [devDirectory.tree],
+  );
+  const visibleRosterBots = useMemo(() => filterStoreAppVersions(bots), [bots]);
+  const { visibleGroups } = useMemo(
+    () =>
+      resolveVisibleSidebarGroupsForDeveloperDirectory({
+        groups: layout.groups,
+        botGroupById: layout.botGroupById,
+        bots: visibleRosterBots,
+        developerBotIds,
+        pinnedBotIds: new Set(normalizePinnedBotIds(pinnedIds)),
+      }),
+    [developerBotIds, layout.botGroupById, layout.groups, pinnedIds, visibleRosterBots],
+  );
+
   const togglePin = (botId: string) => {
-    if (botId === DEFAULT_BOT_ID) return;
+    if (botId === DEFAULT_BOT_ID || developerBotIds.has(botId)) return;
     setPinnedIds((prev) => {
       const next = normalizePinnedBotIds(
         prev.includes(botId) ? prev.filter((id) => id !== botId) : [...prev, botId],
@@ -609,7 +633,8 @@ function BotvisBotsSidebarSection() {
     if (!localApi) return;
 
     const isDefaultBot = bot.id === DEFAULT_BOT_ID;
-    const isPinned = isDefaultBot || pinnedIds.includes(bot.id);
+    const isDeveloperApp = developerBotIds.has(bot.id);
+    const isPinned = isDefaultBot || (!isDeveloperApp && pinnedIds.includes(bot.id));
     const unreadCount = unreadCountByBotId.get(bot.id) ?? 0;
     const isUnread = unreadCount > 0;
     const status = resolveBotSidebarStatus(bot, t, { isUnread, unreadCount });
@@ -625,8 +650,8 @@ function BotvisBotsSidebarSection() {
       isPinned,
       isUnread,
       canMarkUnread,
-      hasGroups: layout.groups.length > 0,
-      inGroup: Boolean(layout.botGroupById[bot.id]),
+      hasGroups: !isDeveloperApp && visibleGroups.length > 0,
+      inGroup: !isDeveloperApp && Boolean(layout.botGroupById[bot.id]),
       t,
     });
 
@@ -652,10 +677,14 @@ function BotvisBotsSidebarSection() {
         markUnreadNow(bot);
         break;
       case "move-to-group":
-        setMoveBotTarget(bot);
+        if (!isDeveloperApp) {
+          setMoveBotTarget(bot);
+        }
         break;
       case "remove-from-group":
-        updateLayout((prev) => moveBotToGroup(prev, bot.id, null));
+        if (!isDeveloperApp) {
+          updateLayout((prev) => moveBotToGroup(prev, bot.id, null));
+        }
         break;
       case "settings":
         openBotSection(bot.id, "defaults");
@@ -768,13 +797,13 @@ function BotvisBotsSidebarSection() {
   );
 
   const level1Groups = useMemo(
-    () => layout.groups.filter((group) => group.parentId === null),
-    [layout.groups],
+    () => visibleGroups.filter((group) => group.parentId === null),
+    [visibleGroups],
   );
 
   const childGroupsByParent = useMemo(() => {
     const map = new Map<string, BotSidebarGroup[]>();
-    for (const group of layout.groups) {
+    for (const group of visibleGroups) {
       if (group.parentId === null) continue;
       const list = map.get(group.parentId);
       if (list) {
@@ -784,7 +813,7 @@ function BotvisBotsSidebarSection() {
       }
     }
     return map;
-  }, [layout.groups]);
+  }, [visibleGroups]);
 
   const groupDialogElement = (
     <Dialog
@@ -964,7 +993,11 @@ function BotvisBotsSidebarSection() {
     const pinnedSet = new Set(normalizedPinned);
     const pinned: BotRosterItem[] = [];
     const rest: BotRosterItem[] = [];
-    for (const bot of filterStoreAppVersions(bots)) {
+    for (const bot of visibleRosterBots) {
+      if (developerBotIds.has(bot.id)) {
+        // Shown exclusively inside the auto-generated Developer Apps directory (Development / Testing)
+        continue;
+      }
       if (pinnedSet.has(bot.id)) {
         pinned.push(bot);
       } else {
@@ -976,13 +1009,14 @@ function BotvisBotsSidebarSection() {
       pinnedBots: pinned,
       listBots: orderBotsStably(rest, layout.botOrder),
     };
-  }, [bots, layout.botOrder, pinnedIds]);
+  }, [developerBotIds, layout.botOrder, pinnedIds, visibleRosterBots]);
 
   const { botsByGroupId, ungroupedBots } = useMemo(() => {
-    const validGroupIds = new Set(layout.groups.map((group) => group.id));
+    const validGroupIds = new Set(visibleGroups.map((group) => group.id));
     const grouped = new Map<string, BotRosterItem[]>();
     const ungrouped: BotRosterItem[] = [];
     for (const bot of listBots) {
+      if (developerBotIds.has(bot.id)) continue;
       const assigned = layout.botGroupById[bot.id];
       if (assigned && validGroupIds.has(assigned)) {
         const list = grouped.get(assigned);
@@ -991,24 +1025,12 @@ function BotvisBotsSidebarSection() {
         } else {
           grouped.set(assigned, [bot]);
         }
-      } else if (
-        devDirectory.tree.visible &&
-        (devDirectory.tree.linkedDevBotIds.has(bot.id) || devDirectory.tree.testBotIds.has(bot.id))
-      ) {
-        // Shown inside the auto-generated Developer Apps directory (Development / Testing)
       } else {
         ungrouped.push(bot);
       }
     }
     return { botsByGroupId: grouped, ungroupedBots: ungrouped };
-  }, [
-    devDirectory.tree.linkedDevBotIds,
-    devDirectory.tree.testBotIds,
-    devDirectory.tree.visible,
-    layout.botGroupById,
-    layout.groups,
-    listBots,
-  ]);
+  }, [developerBotIds, layout.botGroupById, listBots, visibleGroups]);
 
   const hasCustomBots = useMemo(() => bots.some((bot) => bot.id !== DEFAULT_BOT_ID), [bots]);
   const hasMacTrafficLights =
@@ -1020,7 +1042,13 @@ function BotvisBotsSidebarSection() {
       const unreadCount = unreadCountByBotId.get(bot.id) ?? 0;
       const isUnread = unreadCount > 0;
       const status = resolveBotSidebarStatus(bot, t, { isUnread, unreadCount });
-      const tooltipLabel = status.fullLabel ? `${bot.name} · ${status.fullLabel}` : bot.name;
+      const tooltipLabel = [
+        bot.name,
+        isStoreInstalledAiApp(bot) && gt("From Store"),
+        status.fullLabel,
+      ]
+        .filter(Boolean)
+        .join(" · ");
       return (
         <SidebarCompactTooltip key={bot.id} label={tooltipLabel}>
           <button
@@ -1040,7 +1068,7 @@ function BotvisBotsSidebarSection() {
                 : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover/80 hover:text-sidebar-foreground",
             )}
           >
-            <span className="relative inline-flex items-center justify-center">
+            <span className="group/avatar relative inline-flex items-center justify-center">
               <BotvisBotAvatar
                 avatar={bot.avatar}
                 botId={bot.id}
@@ -1050,25 +1078,30 @@ function BotvisBotsSidebarSection() {
                 devApp={isDevLocalAiApp(bot)}
                 devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
                 storeApp={isStoreInstalledAiApp(bot)}
-                storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
                 storeBadgeRingClassName="ring-sidebar"
                 decorative
               />
               {status.kind === "running" || status.kind === "waiting" ? (
                 <BotActivityDot
                   kind={status.kind}
-                  className="absolute -top-0.5 -right-0.5"
+                  className={activityCorner}
                   dotClassName="ring-2 ring-sidebar"
                 />
               ) : status.kind === "attention" ? (
                 <span
                   aria-hidden="true"
-                  className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar"
+                  className={cn(
+                    activityCorner,
+                    "size-2 rounded-full bg-[var(--botvis-signal,#e54826)] ring-2 ring-sidebar",
+                  )}
                 />
               ) : status.kind === "unread" ? (
                 <span
                   aria-hidden="true"
-                  className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                  className={cn(
+                    activityCorner,
+                    "size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar",
+                  )}
                 />
               ) : null}
             </span>
@@ -1303,7 +1336,7 @@ function BotvisBotsSidebarSection() {
               : "text-sidebar-foreground hover:bg-sidebar-row-hover/75"
           }`}
         >
-          <div className="relative flex size-10 shrink-0 items-center justify-center">
+          <div className="group/avatar relative flex size-10 shrink-0 items-center justify-center">
             <BotvisBotAvatar
               avatar={bot.avatar}
               botId={bot.id}
@@ -1313,7 +1346,6 @@ function BotvisBotsSidebarSection() {
               devApp={isDevLocalAiApp(bot)}
               devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isStoreInstalledAiApp(bot)}
-              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               storeBadgeRingClassName="ring-sidebar"
               decorative
             />
@@ -1321,25 +1353,31 @@ function BotvisBotsSidebarSection() {
               <BotActivityDot
                 kind="running"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5"
+                className={activityCorner}
                 dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "waiting" ? (
               <BotActivityDot
                 kind="waiting"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5"
+                className={activityCorner}
                 dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "attention" ? (
               <span
                 aria-label={status.fullLabel ?? undefined}
-                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-amber-500 ring-2 ring-sidebar"
+                className={cn(
+                  activityCorner,
+                  "size-2.5 rounded-full bg-amber-500 ring-2 ring-sidebar",
+                )}
               />
             ) : status.kind === "unread" ? (
               <span
                 aria-label={status.fullLabel ?? undefined}
-                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                className={cn(
+                  activityCorner,
+                  "size-2.5 rounded-full bg-emerald-500 ring-2 ring-sidebar",
+                )}
               />
             ) : null}
           </div>
@@ -1375,10 +1413,13 @@ function BotvisBotsSidebarSection() {
                 </span>
               ) : null}
             </div>
-            <p className="mt-0.5 truncate text-xs leading-snug text-sidebar-muted-foreground">
-              {!hasCustomBots && status.kind === "idle" && !bot.lastMessagePreview
-                ? (localizeBuiltInBotRoleLabel(bot.customRoleLabel, locale) ?? preview)
-                : preview}
+            <p className="mt-0.5 flex min-w-0 items-center gap-1 text-xs leading-snug text-sidebar-muted-foreground">
+              {isStoreInstalledAiApp(bot) ? <StoreSourceLabel /> : null}
+              <span className="truncate">
+                {!hasCustomBots && status.kind === "idle" && !bot.lastMessagePreview
+                  ? (localizeBuiltInBotRoleLabel(bot.customRoleLabel, locale) ?? preview)
+                  : preview}
+              </span>
             </p>
           </div>
         </button>
@@ -1547,7 +1588,7 @@ function BotvisBotsSidebarSection() {
               className="pointer-events-none absolute top-1.5 left-1.5 size-2.5 text-sidebar-muted-foreground/75"
             />
           ) : null}
-          <div className="relative flex size-[44px] items-center justify-center">
+          <div className="group/avatar relative flex size-[44px] items-center justify-center">
             <BotvisBotAvatar
               avatar={bot.avatar}
               botId={bot.id}
@@ -1557,7 +1598,6 @@ function BotvisBotsSidebarSection() {
               devApp={isDevLocalAiApp(bot)}
               devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isStoreInstalledAiApp(bot)}
-              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               storeBadgeRingClassName="ring-sidebar"
               decorative
             />
@@ -1565,27 +1605,33 @@ function BotvisBotsSidebarSection() {
               <BotActivityDot
                 kind="running"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5"
+                className={activityCorner}
                 dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "waiting" ? (
               <BotActivityDot
                 kind="waiting"
                 label={status.fullLabel}
-                className="absolute -top-0.5 -right-0.5"
+                className={activityCorner}
                 dotClassName="ring-2 ring-sidebar"
               />
             ) : status.kind === "attention" ? (
               <span
                 aria-label={status.fullLabel ?? undefined}
-                className="absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full bg-[var(--botvis-signal,#e54826)] px-1 font-mono text-[9px] font-semibold text-white ring-2 ring-sidebar"
+                className={cn(
+                  activityCorner,
+                  "flex min-w-4 items-center justify-center rounded-full bg-[var(--botvis-signal,#e54826)] px-1 font-mono text-[9px] font-semibold text-white ring-2 ring-sidebar",
+                )}
               >
                 {status.count}
               </span>
             ) : status.kind === "unread" ? (
               <span
                 aria-label={status.fullLabel ?? undefined}
-                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                className={cn(
+                  activityCorner,
+                  "size-2.5 rounded-full bg-emerald-500 ring-2 ring-sidebar",
+                )}
               />
             ) : null}
           </div>
@@ -1598,6 +1644,7 @@ function BotvisBotsSidebarSection() {
           >
             {bot.name}
           </span>
+          {isStoreInstalledAiApp(bot) ? <StoreSourceLabel /> : null}
           {isDevLocalAiApp(bot) ? (
             <span
               data-botvis-dev-app-pill=""
@@ -1730,7 +1777,9 @@ function BotvisBotsSidebarSection() {
       if (dragPayload.kind === "bot") {
         event.preventDefault();
         event.stopPropagation();
-        updateLayout((prev) => moveBotToGroup(prev, dragPayload.botId, group.id));
+        if (!developerBotIds.has(dragPayload.botId)) {
+          updateLayout((prev) => moveBotToGroup(prev, dragPayload.botId, group.id));
+        }
         clearDragState();
         return;
       }
@@ -1975,7 +2024,9 @@ function BotvisBotsSidebarSection() {
             <div
               className={cn(
                 "flex flex-col gap-1",
-                (level1Groups.length > 0 || ungroupedBots.length > 0) &&
+                (devDirectory.tree.visible ||
+                  level1Groups.length > 0 ||
+                  ungroupedBots.length > 0) &&
                   "mb-1.5 border-b border-sidebar-border/50 pb-1.5",
               )}
               data-botvis-pinned-list=""
@@ -1989,7 +2040,9 @@ function BotvisBotsSidebarSection() {
             <div
               className={cn(
                 "grid grid-cols-[repeat(auto-fill,minmax(4.5rem,1fr))] gap-1.5 px-0.5 pt-0.5",
-                (level1Groups.length > 0 || ungroupedBots.length > 0) &&
+                (devDirectory.tree.visible ||
+                  level1Groups.length > 0 ||
+                  ungroupedBots.length > 0) &&
                   "mb-1.5 border-b border-sidebar-border/50 pb-2",
               )}
               data-botvis-pinned-grid=""
@@ -2184,7 +2237,6 @@ function SidebarNewUserGuide(props: {
                   botId={app.id}
                   size={32}
                   state="idle"
-                  storeApp
                   decorative
                 />
                 <div className="min-w-0 flex-1">

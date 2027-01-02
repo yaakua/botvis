@@ -178,6 +178,11 @@ export interface StoreCatalogItem {
 }
 
 export interface StoreInstalledPackLike {
+  readonly memberMap?:
+    | Readonly<
+        Record<string, { readonly botId: string; readonly upstreamRemoved?: boolean | undefined }>
+      >
+    | undefined;
   readonly packInstanceId: string;
   readonly slug: string;
   readonly listingId: string | null;
@@ -888,6 +893,16 @@ export function normalizeCloudListingToStoreItem(
     reviewNote: listing.reviewNote,
     pendingVersion: listing.pendingVersion,
   };
+}
+
+export function getPendingStoreUpdates<T extends { readonly id: string }>(
+  items: readonly T[],
+  states: ReadonlyMap<string, Pick<StoreItemInstallState, "hasUpdate" | "installedVersion">>,
+) {
+  return items.flatMap((item) => {
+    const state = states.get(item.id);
+    return state?.hasUpdate ? [{ item, installedVersion: state.installedVersion }] : [];
+  });
 }
 
 export function filterStoreCatalogItems<T extends StoreCatalogFilterableItem>(
@@ -2060,7 +2075,12 @@ type StoreUpdateCatalog = {
   readonly items: ReadonlyArray<
     Pick<CloudStoreListingLike, "id" | "slug" | "latestVersion" | "status">
   >;
-  readonly localLinks: ReadonlyArray<{ role: string; slug: string; version: string }>;
+  readonly localLinks: ReadonlyArray<{
+    botId?: string;
+    role: string;
+    slug: string;
+    version: string;
+  }>;
   readonly remoteError: string | null;
 };
 
@@ -2071,30 +2091,47 @@ function storeUpdateAvailable(installed: string | null | undefined, latest: stri
   return true;
 }
 
-export function countStoreUpdates(
+function collectStoreUpdates(
   catalog: StoreUpdateCatalog,
   packs: readonly StoreInstalledPackLike[],
 ) {
   const installed = new Map(
-    catalog.localLinks
-      .filter((link) => link.role === "installed")
-      .map((link) => [link.slug, link.version]),
+    catalog.localLinks.filter((link) => link.role === "installed").map((link) => [link.slug, link]),
   );
+  const botIds = new Set<string>();
   const updates = new Set<string>();
   for (const item of catalog.items) {
     if (item.status !== "published") continue;
     const identity = { source: "cloud" as const, storeSlug: item.slug, storeListingId: item.id };
     const pack = findMatchingInstalledStorePack(identity, packs);
     if (!pack && hasDetachedInstalledStorePack(identity, packs)) continue;
-    if (storeUpdateAvailable(pack?.version ?? installed.get(item.slug), item.latestVersion))
-      updates.add(item.id);
+    const link = installed.get(item.slug);
+    if (!storeUpdateAvailable(pack?.version ?? link?.version, item.latestVersion)) continue;
+    updates.add(item.id);
+    if (pack?.memberMap) {
+      for (const member of Object.values(pack.memberMap)) {
+        if (!member.upstreamRemoved) botIds.add(member.botId);
+      }
+    } else if (link?.botId) {
+      botIds.add(link.botId);
+    }
   }
-  return updates.size;
+  return { count: updates.size, botIds };
+}
+
+export function countStoreUpdates(
+  catalog: StoreUpdateCatalog,
+  packs: readonly StoreInstalledPackLike[],
+) {
+  return collectStoreUpdates(catalog, packs).count;
 }
 
 // @effect-diagnostics-next-line globalDate:off - Shared browser and native foreground cache, outside an Effect runtime.
 const badgeTime = () => Date.now();
-const storeBadges = new Map<string, { count: number; checkedAt: number }>();
+const storeBadges = new Map<
+  string,
+  { count: number; botIds: ReadonlySet<string>; checkedAt: number }
+>();
 const badgeListeners = new Set<() => void>();
 
 export function subscribeStoreUpdates(listener: () => void) {
@@ -2108,16 +2145,19 @@ export function getStoreUpdateCount(id: string | null) {
   return id ? (storeBadges.get(id)?.count ?? 0) : 0;
 }
 
+export function hasBotStoreUpdate(id: string | null, botId: string) {
+  return id ? (storeBadges.get(id)?.botIds.has(botId) ?? false) : false;
+}
+
 export function syncStoreUpdates(
   id: string,
   catalog: StoreUpdateCatalog,
   packs: readonly StoreInstalledPackLike[],
 ) {
   if (catalog.remoteError) return;
-  const count = countStoreUpdates(catalog, packs);
-  const previous = getStoreUpdateCount(id);
-  storeBadges.set(id, { count, checkedAt: badgeTime() });
-  if (previous !== count) for (const listener of badgeListeners) listener();
+  const updates = collectStoreUpdates(catalog, packs);
+  storeBadges.set(id, { ...updates, checkedAt: badgeTime() });
+  for (const listener of badgeListeners) listener();
 }
 
 export async function refreshStoreUpdates(
@@ -2126,7 +2166,11 @@ export async function refreshStoreUpdates(
 ) {
   const previous = storeBadges.get(id);
   if (previous && badgeTime() - previous.checkedAt < 15 * 60_000) return;
-  const pending = { count: previous?.count ?? 0, checkedAt: badgeTime() };
+  const pending = {
+    count: previous?.count ?? 0,
+    botIds: previous?.botIds ?? new Set<string>(),
+    checkedAt: badgeTime(),
+  };
   storeBadges.set(id, pending);
   try {
     const [catalog, packs] = await load();

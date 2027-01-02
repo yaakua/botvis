@@ -55,7 +55,11 @@ import { canAccessDeveloperCenter } from "@t3tools/client-runtime/developer-cent
 import { AppTelemetryPrivacyCard } from "../components/AppTelemetryPrivacyCard.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
-import { filterStoreCatalogItems, syncStoreUpdates } from "@t3tools/client-runtime/bot-store";
+import {
+  filterStoreCatalogItems,
+  getPendingStoreUpdates,
+  syncStoreUpdates,
+} from "@t3tools/client-runtime/bot-store";
 import {
   bumpBotvisEventVersion,
   openBotvisAppDiagnosticModal,
@@ -633,13 +637,11 @@ function BotvisBotStoreContent({
     return map;
   }, [allTemplates, existingBotByName, installedLinkBySlug, installedPacks]);
 
-  const updatableCount = useMemo(() => {
-    let count = 0;
-    for (const state of installViewStateByTemplateId.values()) {
-      if (state.hasUpdate) count += 1;
-    }
-    return count;
-  }, [installViewStateByTemplateId]);
+  const pendingUpdates = useMemo(
+    () => getPendingStoreUpdates(allTemplates, installViewStateByTemplateId),
+    [allTemplates, installViewStateByTemplateId],
+  );
+  const updatableCount = pendingUpdates.length;
 
   const filtered = useMemo(
     () =>
@@ -1175,6 +1177,29 @@ function BotvisBotStoreContent({
           </Button>
         </div>
       </section>
+
+      {updatableCount > 0 ? (
+        <section className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs">
+          <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-amber-800 dark:text-amber-300">
+            <ArrowUpCircleIcon className="size-4" />
+            {t("Updates", "待更新")} ({updatableCount})
+          </span>
+          {pendingUpdates.map(({ item, installedVersion }) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => openTemplate(item.id)}
+              className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-500/30 bg-background px-3 py-2 text-left hover:border-amber-500"
+            >
+              <span className="min-w-0 font-semibold wrap-anywhere">{item.name}</span>
+              <span className="tabular-nums text-muted-foreground wrap-anywhere">
+                {installedVersion ? `v${installedVersion} → ` : null}v{item.version}
+              </span>
+              <ArrowRightIcon className="size-3.5 text-muted-foreground" />
+            </button>
+          ))}
+        </section>
+      ) : null}
 
       {/* C3 · Role Status & My Publications Review Tracking */}
       {accountState?.connected && publishCapability.mode === "developer_role_required" ? (
@@ -1791,9 +1816,22 @@ function BotvisBotStoreContent({
                 key={tpl.id}
                 data-bot-store-card={tpl.id}
                 className={`group flex flex-col justify-between overflow-hidden rounded-xl border bg-card transition-colors hover:border-primary/40 ${
-                  isCluster ? "border-primary/30" : "border-border/80"
+                  hasCloudUpdate
+                    ? "border-amber-500/70"
+                    : isCluster
+                      ? "border-primary/30"
+                      : "border-border/80"
                 }`}
               >
+                {hasCloudUpdate ? (
+                  <div className="flex items-center gap-2 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    <ArrowUpCircleIcon className="size-4 shrink-0" />
+                    <span className="truncate">{title}</span>
+                    <span className="ml-auto shrink-0 tabular-nums">
+                      {t(`v${tpl.version} Ready`, `可更新 v${tpl.version}`)}
+                    </span>
+                  </div>
+                ) : null}
                 {visualPreview}
 
                 <div className="flex flex-1 flex-col justify-between">
@@ -1935,11 +1973,6 @@ function BotvisBotStoreContent({
                         <Badge variant="success" size="sm">
                           <CheckCircle2Icon className="mr-1 size-3" />
                           {t("Installed", "已安装")}
-                        </Badge>
-                      ) : hasCloudUpdate ? (
-                        <Badge variant="warning" size="sm">
-                          <ArrowUpCircleIcon className="mr-1 size-3" />
-                          {t(`v${tpl.version} Ready`, `可更新 v${tpl.version}`)}
                         </Badge>
                       ) : null}
                       {visibleCaps.map((cap) => {

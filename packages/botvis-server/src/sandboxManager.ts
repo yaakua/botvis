@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
+import * as NodeSea from "node:sea";
 import * as NodeURL from "node:url";
 import {
   BOTVIS_HTTP_ROUTES,
@@ -182,23 +183,156 @@ export async function allocateFreeLoopbackPort(
   throw new Error("Failed to allocate a free loopback TCP port for sandbox runtime.");
 }
 
-export function resolveBotvisCliInvocation(): CliInvocation {
-  const argvEntry = process.argv[1] ? NodePath.resolve(process.argv[1]) : "";
-  if (
-    argvEntry &&
-    /[/\\]apps[/\\]server[/\\](?:dist[/\\]bin\.mjs|src[/\\]bin\.ts)$/.test(argvEntry)
-  ) {
-    return { command: process.execPath, argsPrefix: [argvEntry] };
+const CLI_ENTRYPOINT_PATTERN = /(?:^|[/\\])(?:dist[/\\]bin\.mjs|src[/\\]bin\.ts|bin[/\\]t3\.mjs)$/;
+const MAX_CHILD_OUTPUT_BUFFER_CHARS = 16_384;
+const MAX_CHILD_ERROR_SUMMARY_CHARS = 400;
+
+const HOST_SERVER_ENV_KEYS_TO_STRIP = [
+  "T3CODE_BOOTSTRAP_FD",
+  "UPCOMPUTER_BOOTSTRAP_FD",
+  "BOTVIS_BOOTSTRAP_FD",
+  "T3CODE_MODE",
+  "UPCOMPUTER_MODE",
+  "BOTVIS_MODE",
+  "T3CODE_PORT",
+  "UPCOMPUTER_PORT",
+  "BOTVIS_PORT",
+  "T3CODE_HOST",
+  "UPCOMPUTER_HOST",
+  "BOTVIS_HOST",
+  "T3CODE_LAN",
+  "UPCOMPUTER_LAN",
+  "BOTVIS_LAN",
+  "T3CODE_TAILSCALE_SERVE",
+  "UPCOMPUTER_TAILSCALE_SERVE",
+  "BOTVIS_TAILSCALE_SERVE",
+  "T3CODE_TAILSCALE_SERVE_PORT",
+  "UPCOMPUTER_TAILSCALE_SERVE_PORT",
+  "BOTVIS_TAILSCALE_SERVE_PORT",
+  "T3CODE_DEV_AUTH_TOKEN",
+  "UPCOMPUTER_DEV_AUTH_TOKEN",
+  "BOTVIS_DEV_AUTH_TOKEN",
+  "T3CODE_TRACE_FILE",
+  "UPCOMPUTER_TRACE_FILE",
+  "BOTVIS_TRACE_FILE",
+  "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD",
+  "UPCOMPUTER_AUTO_BOOTSTRAP_PROJECT_FROM_CWD",
+  "BOTVIS_AUTO_BOOTSTRAP_PROJECT_FROM_CWD",
+  "T3_SERVICE_LAUNCHER_CONTEXT",
+  "VITE_DEV_SERVER_URL",
+] as const;
+
+export interface ResolveCliInvocationOptions {
+  readonly isSea?: boolean | undefined;
+  readonly execPath?: string | undefined;
+  readonly argv1?: string | undefined;
+  readonly moduleDir?: string | undefined;
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return NodeFS.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isRecognizedCliEntrypoint(filePath: string): boolean {
+  if (!isRegularFile(filePath)) return false;
+  if (CLI_ENTRYPOINT_PATTERN.test(filePath)) return true;
+  try {
+    return CLI_ENTRYPOINT_PATTERN.test(NodeFS.realpathSync(filePath));
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBotvisCliInvocation(options?: ResolveCliInvocationOptions): CliInvocation {
+  const execPath = options?.execPath ?? process.execPath;
+  const isSea = options?.isSea ?? NodeSea.isSea();
+  if (isSea) {
+    return { command: execPath, argsPrefix: [] };
   }
 
-  const moduleDir = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+  const rawArgv1 = options?.argv1 !== undefined ? options.argv1 : process.argv[1];
+  const argvEntry = rawArgv1 ? NodePath.resolve(rawArgv1) : "";
+  if (argvEntry && isRecognizedCliEntrypoint(argvEntry)) {
+    return { command: execPath, argsPrefix: [argvEntry] };
+  }
+
+  const moduleDir = options?.moduleDir ?? NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
+  const siblingBundledEntry = NodePath.join(moduleDir, "bin.mjs");
+  if (isRegularFile(siblingBundledEntry)) {
+    return { command: execPath, argsPrefix: [siblingBundledEntry] };
+  }
+
   const repoRoot = NodePath.resolve(moduleDir, "..", "..", "..");
   const builtEntry = NodePath.join(repoRoot, "apps", "server", "dist", "bin.mjs");
-  if (NodeFS.existsSync(builtEntry)) {
-    return { command: process.execPath, argsPrefix: [builtEntry] };
+  if (isRegularFile(builtEntry)) {
+    return { command: execPath, argsPrefix: [builtEntry] };
   }
   const sourceEntry = NodePath.join(repoRoot, "apps", "server", "src", "bin.ts");
-  return { command: process.execPath, argsPrefix: [sourceEntry] };
+  return { command: execPath, argsPrefix: [sourceEntry] };
+}
+
+export function buildSandboxChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  overrides: {
+    readonly dataDir: string;
+    readonly mode?: SandboxEnvironmentMode | undefined;
+    readonly profileId?: string | undefined;
+    readonly schemaId?: string | undefined;
+    readonly hostDataDir?: string | undefined;
+    readonly inheritHostMcp?: boolean | undefined;
+    readonly assetHubPort?: number | undefined;
+    readonly adminToken?: string | undefined;
+  },
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of HOST_SERVER_ENV_KEYS_TO_STRIP) {
+    delete env[key];
+  }
+  env.BOTVIS_DATA_DIR = overrides.dataDir;
+  env.BOTVIS_HOME = overrides.dataDir;
+  env.BOTVIS_HOME_DIR = overrides.dataDir;
+  env.UPCOMPUTER_HOME = overrides.dataDir;
+  env.T3CODE_HOME = overrides.dataDir;
+  env.BOTVIS_SANDBOX_MODE = "1";
+  if (overrides.mode !== undefined) {
+    env.BOTVIS_SANDBOX_ENV_MODE = overrides.mode;
+  }
+  if (overrides.profileId !== undefined) {
+    env.BOTVIS_SANDBOX_PROFILE_ID = overrides.profileId;
+  }
+  if (overrides.schemaId !== undefined) {
+    env.BOTVIS_SANDBOX_SCHEMA_ID = overrides.schemaId;
+  }
+  if (overrides.hostDataDir !== undefined) {
+    env.BOTVIS_SANDBOX_HOST_DATA_DIR = overrides.hostDataDir;
+  }
+  if (overrides.inheritHostMcp !== undefined) {
+    env.BOTVIS_SANDBOX_INHERIT_HOST_MCP = overrides.inheritHostMcp ? "1" : "0";
+  }
+  if (overrides.assetHubPort !== undefined) {
+    env.BOTVIS_ASSET_HUB_PORT = String(overrides.assetHubPort);
+  }
+  if (overrides.adminToken !== undefined) {
+    env.BOTVIS_SANDBOX_ADMIN_TOKEN = overrides.adminToken;
+  }
+  return env;
+}
+
+function summarizeProcessOutput(raw: string): string {
+  const cleaned = raw
+    .replace(/\u001B\[[0-9;]*[A-Za-z]/g, "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (cleaned.length === 0) return "";
+  const tail = cleaned.slice(-6).join(" | ");
+  return tail.length > MAX_CHILD_ERROR_SUMMARY_CHARS
+    ? `...${tail.slice(-(MAX_CHILD_ERROR_SUMMARY_CHARS - 3))}`
+    : tail;
 }
 
 function isPidAlive(pid: number | null | undefined): boolean {
@@ -665,8 +799,30 @@ export class SandboxEnvironmentManager {
           });
       };
 
+      const appendOutput = (chunk: Buffer | string | null | undefined) => {
+        if (chunk === null || chunk === undefined) return;
+        outputBuffer += String(chunk);
+        if (outputBuffer.length > MAX_CHILD_OUTPUT_BUFFER_CHARS) {
+          outputBuffer = outputBuffer.slice(-MAX_CHILD_OUTPUT_BUFFER_CHARS);
+        }
+      };
+
+      const drainBufferedOutput = () => {
+        try {
+          let chunk: Buffer | string | null;
+          while ((chunk = child.stderr?.read() as Buffer | string | null) != null) {
+            appendOutput(chunk);
+          }
+          while ((chunk = child.stdout?.read() as Buffer | string | null) != null) {
+            appendOutput(chunk);
+          }
+        } catch {
+          // Stream already ended or unreadable.
+        }
+      };
+
       const onData = (buf: Buffer | string) => {
-        outputBuffer += String(buf);
+        appendOutput(buf);
         const foundUrl = parseReadinessUrlFromOutput(outputBuffer);
         if (foundUrl) {
           discoveredUrl = foundUrl;
@@ -680,9 +836,11 @@ export class SandboxEnvironmentManager {
       };
 
       const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        drainBufferedOutput();
+        const details = summarizeProcessOutput(outputBuffer);
         finish(
           new Error(
-            `Sandbox server exited prematurely before becoming ready (code=${code}, signal=${signal}).`,
+            `Sandbox server exited prematurely before becoming ready (code=${code}, signal=${signal}).${details ? ` ${details}` : ""}`,
           ),
           null,
         );
@@ -693,9 +851,11 @@ export class SandboxEnvironmentManager {
       };
 
       const timeoutTimer = setTimeout(() => {
+        drainBufferedOutput();
+        const details = summarizeProcessOutput(outputBuffer);
         finish(
           new Error(
-            `Timed out waiting for sandbox server on 127.0.0.1:${serverPort} to pass HTTP readiness.`,
+            `Timed out waiting for sandbox server on 127.0.0.1:${serverPort} to pass HTTP readiness.${details ? ` ${details}` : ""}`,
           ),
           null,
         );
@@ -800,19 +960,16 @@ export class SandboxEnvironmentManager {
       String(serverPort),
     ];
 
-    const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      BOTVIS_DATA_DIR: entry.dataDir,
-      UPCOMPUTER_HOME: entry.dataDir,
-      BOTVIS_SANDBOX_MODE: "1",
-      BOTVIS_SANDBOX_ENV_MODE: entry.mode,
-      BOTVIS_SANDBOX_PROFILE_ID: entry.profileId,
-      BOTVIS_SANDBOX_SCHEMA_ID: extractShortProfileId(entry),
-      BOTVIS_SANDBOX_HOST_DATA_DIR: this.hostDataDir,
-      BOTVIS_SANDBOX_INHERIT_HOST_MCP: inheritHostMcp ? "1" : "0",
-      BOTVIS_ASSET_HUB_PORT: String(assetHubPort),
-      BOTVIS_SANDBOX_ADMIN_TOKEN: adminToken,
-    };
+    const childEnv = buildSandboxChildEnv(process.env, {
+      dataDir: entry.dataDir,
+      mode: entry.mode,
+      profileId: entry.profileId,
+      schemaId: extractShortProfileId(entry),
+      hostDataDir: this.hostDataDir,
+      inheritHostMcp,
+      assetHubPort,
+      adminToken,
+    });
 
     const child = this.spawnFn(cli.command, args, {
       env: childEnv,
@@ -1043,12 +1200,9 @@ export class SandboxEnvironmentManager {
       {
         encoding: "utf8",
         timeout: 15_000,
-        env: {
-          ...process.env,
-          BOTVIS_DATA_DIR: entry.dataDir,
-          UPCOMPUTER_HOME: entry.dataDir,
-          BOTVIS_SANDBOX_MODE: "1",
-        },
+        env: buildSandboxChildEnv(process.env, {
+          dataDir: entry.dataDir,
+        }),
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

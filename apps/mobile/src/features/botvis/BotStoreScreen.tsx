@@ -4,6 +4,7 @@ import {
   canDirectApplyBotPackUpdate,
   syncStoreUpdates,
   filterStoreCatalogItems,
+  getPendingStoreUpdates,
   formatCardHighlightText,
   formatStoreLocalesLabel,
   isBotStoreAuthRequiredError,
@@ -289,13 +290,11 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
     return map;
   }, [allItems, existingBotByName, installedLinkBySlug, installedPacks]);
 
-  const updatableCount = useMemo(() => {
-    let count = 0;
-    for (const state of installStateByItemId.values()) {
-      if (state.hasUpdate) count += 1;
-    }
-    return count;
-  }, [installStateByItemId]);
+  const pendingUpdates = useMemo(
+    () => getPendingStoreUpdates(allItems, installStateByItemId),
+    [allItems, installStateByItemId],
+  );
+  const updatableCount = pendingUpdates.length;
 
   const filtered = useMemo(
     () =>
@@ -1011,6 +1010,44 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
               </Text>
             </View>
 
+            {updatableCount > 0 ? (
+              <View className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 pt-3">
+                <View className="flex-row items-center gap-2">
+                  <SymbolView
+                    name="arrow.up.circle"
+                    size={16}
+                    tintColorClassName="accent-adaptive-amber-700-300"
+                  />
+                  <Text
+                    textRole="caption"
+                    className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
+                  >
+                    {t("Updates", "待更新")} ({updatableCount})
+                  </Text>
+                </View>
+                {pendingUpdates.map(({ item, installedVersion }) => (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="button"
+                    onPress={() => setSelectedItemId(item.id)}
+                    className="min-h-11 flex-row flex-wrap items-center gap-x-2 py-2 active:opacity-70"
+                  >
+                    <Text textRole="caption" className="mr-auto font-t3-semibold text-foreground">
+                      {item.name}
+                    </Text>
+                    <Text textRole="caption" className="tabular-nums text-foreground-muted">
+                      {installedVersion ? `v${installedVersion} → ` : null}v{item.version}
+                    </Text>
+                    <SymbolView
+                      name="chevron.right"
+                      size={14}
+                      tintColorClassName="accent-icon-muted"
+                    />
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
+
             {/* Feedback Banners */}
             {notice ? (
               <View className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5">
@@ -1268,9 +1305,35 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                       }}
                       className={cn(
                         "overflow-hidden rounded-xl border bg-card active:opacity-95",
-                        isCluster ? "border-primary/30" : "border-border-subtle",
+                        hasUpdate
+                          ? "border-amber-500/70"
+                          : isCluster
+                            ? "border-primary/30"
+                            : "border-border-subtle",
                       )}
                     >
+                      {hasUpdate ? (
+                        <View className="flex-row items-center gap-2 bg-amber-500/15 px-3 py-2">
+                          <SymbolView
+                            name="arrow.up.circle"
+                            size={16}
+                            tintColorClassName="accent-adaptive-amber-700-300"
+                          />
+                          <Text
+                            textRole="caption"
+                            numberOfLines={1}
+                            className="flex-1 font-t3-semibold text-adaptive-amber-700-300"
+                          >
+                            {item.name}
+                          </Text>
+                          <Text
+                            textRole="caption"
+                            className="font-t3-semibold tabular-nums text-adaptive-amber-700-300"
+                          >
+                            {t(`v${item.version} Ready`, `可更新 v${item.version}`)}
+                          </Text>
+                        </View>
+                      ) : null}
                       {/* Optional Poster Banner */}
                       {posterUrl ? (
                         <View className="relative h-40 w-full overflow-hidden border-b border-border-subtle bg-subtle">
@@ -1433,15 +1496,6 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                                 className="font-t3-medium text-adaptive-emerald-700-300"
                               >
                                 {t("Installed", "已安装")}
-                              </Text>
-                            </View>
-                          ) : hasUpdate ? (
-                            <View className="rounded-md bg-amber-500/15 px-2 py-0.5">
-                              <Text
-                                textRole="micro"
-                                className="font-t3-medium text-adaptive-amber-700-300"
-                              >
-                                {t(`v${item.version} Ready`, `可更新 v${item.version}`)}
                               </Text>
                             </View>
                           ) : null}

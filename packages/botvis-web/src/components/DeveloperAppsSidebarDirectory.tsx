@@ -39,6 +39,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import type { BotRosterItem } from "../api.ts";
 import { bumpBotvisEventVersion, useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { closeReservedPopup, openExternalUrl, reserveBrowserPopup } from "../openExternalUrl.ts";
 import {
   buildStartSandboxInput,
   filterRelinkableBots,
@@ -233,7 +234,7 @@ export function DeveloperAppsSidebarDirectory({
       await onRefresh();
       if (started.status === "running") {
         const { url } = await api.issueDeveloperSandboxOpenUrl(started.id);
-        window.open(url, "_blank", "noopener,noreferrer");
+        await openExternalUrl(url);
       }
     } catch (err) {
       setActionError(
@@ -248,10 +249,12 @@ export function DeveloperAppsSidebarDirectory({
     if (busyKey) return;
     setBusyKey(`sandbox:open:${sandboxId}`);
     setActionError(null);
+    const pendingWindow = reserveBrowserPopup();
     try {
       const { url } = await api.issueDeveloperSandboxOpenUrl(sandboxId);
-      window.open(url, "_blank", "noopener,noreferrer");
+      await openExternalUrl(url, { pendingWindow });
     } catch (err) {
+      closeReservedPopup(pendingWindow);
       setActionError(
         err instanceof Error ? err.message : t("Failed to open sandbox", "打开测试环境失败"),
       );
@@ -278,7 +281,7 @@ export function DeveloperAppsSidebarDirectory({
         await onRefresh();
         if (started.status === "running") {
           const { url } = await api.issueDeveloperSandboxOpenUrl(started.id);
-          window.open(url, "_blank", "noopener,noreferrer");
+          await openExternalUrl(url);
         }
         return;
       }

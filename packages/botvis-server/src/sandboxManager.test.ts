@@ -42,8 +42,10 @@ import {
 import { BotvisControlPlane } from "./runtime.ts";
 import {
   SandboxEnvironmentManager,
+  buildSandboxChildEnv,
   getRuntimeBannerInfo,
   receiveSandboxSideload,
+  resolveBotvisCliInvocation,
 } from "./sandboxManager.ts";
 
 const SANDBOX_ENV_KEYS = [
@@ -309,7 +311,10 @@ describe("SandboxEnvironmentManager", () => {
     // Check child env invariants
     const env0 = spawnCalls[0]!.env;
     expect(env0.BOTVIS_DATA_DIR).toBe(persistent.dataDir);
+    expect(env0.BOTVIS_HOME).toBe(persistent.dataDir);
+    expect(env0.BOTVIS_HOME_DIR).toBe(persistent.dataDir);
     expect(env0.UPCOMPUTER_HOME).toBe(persistent.dataDir);
+    expect(env0.T3CODE_HOME).toBe(persistent.dataDir);
     expect(env0.BOTVIS_SANDBOX_MODE).toBe("1");
     expect(env0.BOTVIS_SANDBOX_ENV_MODE).toBe("persistent");
     expect(env0.BOTVIS_SANDBOX_PROFILE_ID).toBe("default");
@@ -429,6 +434,164 @@ describe("SandboxEnvironmentManager", () => {
     ).waitForChildReady(fakeChild, 15987);
     expect(readyUrl).toBe("http://127.0.0.1:15987");
     expect(probes).toBe(3);
+  });
+
+  it("resolves CLI invocation across packaged desktop, Server OTA, npm, monorepo, bundled chunk, and SEA layouts", () => {
+    const tmp = makeTempDir("botvis-cli-resolve-");
+    const nodeBin = "/Applications/Botvis.app/Contents/Resources/server/bin/node";
+
+    // 1. Packaged macOS Botvis.app: Contents/Resources/server/dist/bin.mjs
+    const macAppEntry = NodePath.join(
+      tmp,
+      "Botvis.app",
+      "Contents",
+      "Resources",
+      "server",
+      "dist",
+      "bin.mjs",
+    );
+    NodeFS.mkdirSync(NodePath.dirname(macAppEntry), { recursive: true });
+    NodeFS.writeFileSync(macAppEntry, "console.log('mac');\n");
+    expect(
+      resolveBotvisCliInvocation({
+        isSea: false,
+        execPath: nodeBin,
+        argv1: macAppEntry,
+        moduleDir: NodePath.dirname(macAppEntry),
+      }),
+    ).toEqual({ command: nodeBin, argsPrefix: [macAppEntry] });
+
+    // 2. Server OTA: updates/server-ota/<version>/dist/bin.mjs
+    const otaEntry = NodePath.join(tmp, "updates", "server-ota", "27.102.2", "dist", "bin.mjs");
+    NodeFS.mkdirSync(NodePath.dirname(otaEntry), { recursive: true });
+    NodeFS.writeFileSync(otaEntry, "console.log('ota');\n");
+    expect(
+      resolveBotvisCliInvocation({
+        isSea: false,
+        execPath: nodeBin,
+        argv1: otaEntry,
+        moduleDir: NodePath.dirname(otaEntry),
+      }),
+    ).toEqual({ command: nodeBin, argsPrefix: [otaEntry] });
+
+    // 3. Bundled sibling bin.mjs fallback when argv1 is an unrelated runner (e.g. vitest worker)
+    const workerScript = NodePath.join(tmp, "vitest", "workers", "forks.js");
+    NodeFS.mkdirSync(NodePath.dirname(workerScript), { recursive: true });
+    NodeFS.writeFileSync(workerScript, "");
+    expect(
+      resolveBotvisCliInvocation({
+        isSea: false,
+        execPath: nodeBin,
+        argv1: workerScript,
+        moduleDir: NodePath.dirname(macAppEntry),
+      }),
+    ).toEqual({ command: nodeBin, argsPrefix: [macAppEntry] });
+
+    // 4. Monorepo dev source entry: apps/server/src/bin.ts
+    const monorepoSourceEntry = NodePath.join(tmp, "repo", "apps", "server", "src", "bin.ts");
+    NodeFS.mkdirSync(NodePath.dirname(monorepoSourceEntry), { recursive: true });
+    NodeFS.writeFileSync(monorepoSourceEntry, "");
+    expect(
+      resolveBotvisCliInvocation({
+        isSea: false,
+        execPath: nodeBin,
+        argv1: monorepoSourceEntry,
+        moduleDir: NodePath.join(tmp, "repo", "packages", "botvis-server", "src"),
+      }),
+    ).toEqual({ command: nodeBin, argsPrefix: [monorepoSourceEntry] });
+
+    // 5. SEA binary runs itself with no script prefix
+    expect(
+      resolveBotvisCliInvocation({
+        isSea: true,
+        execPath: "/usr/local/bin/botvis",
+        argv1: "/ignored/script.js",
+      }),
+    ).toEqual({ command: "/usr/local/bin/botvis", argsPrefix: [] });
+  });
+
+  it("isolates sandbox child env by overriding all home aliases and stripping host server overrides", () => {
+    const childEnv = buildSandboxChildEnv(
+      {
+        PATH: "/usr/bin:/bin",
+        BOTVIS_HOME: "/Users/host/.botvis",
+        BOTVIS_HOME_DIR: "/Users/host/.botvis",
+        UPCOMPUTER_HOME: "/Users/host/.botvis",
+        T3CODE_HOME: "/Users/host/.botvis",
+        BOTVIS_DATA_DIR: "/Users/host/.botvis",
+        BOTVIS_WEB_DIST: "/Applications/Botvis.app/Contents/Resources/web",
+        T3CODE_BOOTSTRAP_FD: "3",
+        BOTVIS_BOOTSTRAP_FD: "3",
+        T3CODE_MODE: "desktop",
+        BOTVIS_MODE: "desktop",
+        T3CODE_PORT: "3773",
+        VITE_DEV_SERVER_URL: "http://localhost:5733",
+        T3_SERVICE_LAUNCHER_CONTEXT: '{"protocol":1}',
+      },
+      {
+        dataDir: "/tmp/sbx-profile",
+        mode: "persistent",
+        profileId: "default",
+        schemaId: "default",
+        hostDataDir: "/Users/host/.botvis",
+        inheritHostMcp: true,
+        assetHubPort: 19999,
+        adminToken: "tok123",
+      },
+    );
+
+    expect(childEnv.BOTVIS_DATA_DIR).toBe("/tmp/sbx-profile");
+    expect(childEnv.BOTVIS_HOME).toBe("/tmp/sbx-profile");
+    expect(childEnv.BOTVIS_HOME_DIR).toBe("/tmp/sbx-profile");
+    expect(childEnv.UPCOMPUTER_HOME).toBe("/tmp/sbx-profile");
+    expect(childEnv.T3CODE_HOME).toBe("/tmp/sbx-profile");
+    expect(childEnv.BOTVIS_WEB_DIST).toBe("/Applications/Botvis.app/Contents/Resources/web");
+    expect(childEnv.T3CODE_BOOTSTRAP_FD).toBeUndefined();
+    expect(childEnv.BOTVIS_BOOTSTRAP_FD).toBeUndefined();
+    expect(childEnv.T3CODE_MODE).toBeUndefined();
+    expect(childEnv.BOTVIS_MODE).toBeUndefined();
+    expect(childEnv.T3CODE_PORT).toBeUndefined();
+    expect(childEnv.VITE_DEV_SERVER_URL).toBeUndefined();
+    expect(childEnv.T3_SERVICE_LAUNCHER_CONTEXT).toBeUndefined();
+  });
+
+  it("includes child stderr diagnostic output when sandbox server exits prematurely", async () => {
+    const hostDataDir = makeTempDir("botvis-premature-");
+    const manager = new SandboxEnvironmentManager({
+      hostDataDir,
+      cliEntrypointOverride: { command: "node", argsPrefix: ["/mock/bin.mjs"] },
+      spawnOverride: (() => {
+        const emitter =
+          new NodeEvents.EventEmitter() as unknown as NodeChildProcess.ChildProcess & {
+            pid: number;
+            killed: boolean;
+            exitCode: number | null;
+            signalCode: NodeJS.Signals | null;
+            stdout: NodeStream.PassThrough;
+            stderr: NodeStream.PassThrough;
+            kill: () => boolean;
+          };
+        emitter.pid = 48888;
+        emitter.killed = false;
+        emitter.exitCode = null;
+        emitter.signalCode = null;
+        emitter.stdout = new NodeStream.PassThrough();
+        emitter.stderr = new NodeStream.PassThrough();
+        emitter.kill = () => true;
+        queueMicrotask(() => {
+          emitter.stderr.write(
+            "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/missing/bin.ts'\n",
+          );
+          emitter.exitCode = 1;
+          emitter.emit("exit", 1, null);
+        });
+        return emitter;
+      }) as typeof NodeChildProcess.spawn,
+    });
+
+    await expect(manager.start({ mode: "fresh" })).rejects.toThrow(
+      /Sandbox server exited prematurely before becoming ready \(code=1, signal=null\)\. .*ERR_MODULE_NOT_FOUND/,
+    );
   });
 });
 

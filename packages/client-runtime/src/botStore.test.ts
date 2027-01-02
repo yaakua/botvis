@@ -9,9 +9,12 @@ import {
   refreshStoreUpdates,
   syncStoreUpdates,
   getStoreUpdateCount,
+  hasBotStoreUpdate,
+  subscribeStoreUpdates,
   describeStoreSlotBindingSummary,
   extractCloudListingDetailMeta,
   filterStoreCatalogItems,
+  getPendingStoreUpdates,
   findMatchingInstalledStorePack,
   formatStoreLocalesLabel,
   isBotStoreAuthRequiredError,
@@ -28,6 +31,7 @@ import {
   resolveStorePublisherType,
   resolveStoreTemplateCategory,
   type CloudStoreListingLike,
+  type StoreItemInstallState,
 } from "./botStore.ts";
 
 function makeListing(overrides: Partial<CloudStoreListingLike> = {}): CloudStoreListingLike {
@@ -246,6 +250,19 @@ describe("botStore shared catalog logic", () => {
     expect(detachedState.isDetached).toBe(true);
     expect(detachedState.hasUpdate).toBe(false);
     expect(detachedState.updateTarget).toBeNull();
+    expect(
+      getPendingStoreUpdates(
+        [{ id: "pack" }, { id: "detached" }, { id: "legacy" }, { id: "new" }],
+        new Map<string, StoreItemInstallState>([
+          ["legacy", legacyUpdateState],
+          ["pack", packUpdateState],
+          ["detached", detachedState],
+        ]),
+      ),
+    ).toEqual([
+      { item: { id: "pack" }, installedVersion: "1.1.0" },
+      { item: { id: "legacy" }, installedVersion: "1.0.0" },
+    ]);
 
     // Direct-apply gating for Bot Pack update plans
     expect(
@@ -604,7 +621,7 @@ it("keeps completed store updates ahead of a stale foreground check", async () =
   const id = "store-update-test";
   const catalog = {
     items: [makeListing()],
-    localLinks: [{ role: "installed", slug: "video-studio", version: "1.0.0" }],
+    localLinks: [{ botId: "legacy", role: "installed", slug: "video-studio", version: "1.0.0" }],
     remoteError: null,
   };
   const request = refreshStoreUpdates(id, async () => [catalog, []]);
@@ -614,8 +631,31 @@ it("keeps completed store updates ahead of a stale foreground check", async () =
   syncStoreUpdates(id, catalog, []);
   expect(getStoreUpdateCount(id)).toBe(1);
   expect(getStoreUpdateCount("other-host")).toBe(0);
+  expect(hasBotStoreUpdate(id, "legacy")).toBe(true);
+  expect(hasBotStoreUpdate("other-host", "legacy")).toBe(false);
+  const seen: boolean[] = [];
+  const unsubscribe = subscribeStoreUpdates(() => seen.push(hasBotStoreUpdate(id, "member")));
+  try {
+    syncStoreUpdates(id, catalog, [
+      {
+        packInstanceId: "pack",
+        slug: "video-studio",
+        listingId: "botlst_1",
+        version: "1.1.0",
+        detached: false,
+        memberMap: { main: { botId: "member" }, old: { botId: "removed", upstreamRemoved: true } },
+      },
+    ]);
+    expect(getStoreUpdateCount(id)).toBe(1);
+    expect(seen).toEqual([true]);
+    expect(hasBotStoreUpdate(id, "removed")).toBe(false);
+    expect(hasBotStoreUpdate(id, "legacy")).toBe(false);
+  } finally {
+    unsubscribe();
+  }
   syncStoreUpdates(id, { ...catalog, localLinks: [] }, []);
   expect(getStoreUpdateCount(id)).toBe(0);
+  expect(hasBotStoreUpdate(id, "member")).toBe(false);
 });
 
 describe("store apps in chat", () => {

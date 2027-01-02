@@ -112,6 +112,20 @@ describe("BOTVIS_WEB_FEATURE registration shape & invariants", () => {
 });
 
 describe("Botvis API client Idempotency-Key & route mapping", () => {
+  it("retains the installed workspace settings in the Bot roster", async () => {
+    const uiSurface = {
+      kind: "embedded_app",
+      embeddedAppSlug: "sales-crm",
+      defaultView: "workspace_app",
+      allowViewSwitch: true,
+    };
+    const api = createBotvisApiClient({
+      baseUrl: "",
+      fetchImpl: async () => Response.json({ bots: [{ id: "sales", uiSurface }] }),
+    });
+    expect((await api.listBots())[0]?.uiSurface).toEqual(uiSurface);
+  });
+
   it("injects Idempotency-Key on POST, PATCH, and DELETE mutations but not on GET", async () => {
     const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
     let counter = 0;

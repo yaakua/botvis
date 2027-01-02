@@ -1,3 +1,4 @@
+import { StoreSourceLabel } from "../botvis/BotvisMobileBotAvatar";
 import { PhoneSessionDrawer } from "../botvis/PhoneSessionDrawer";
 import type {
   EnvironmentProject,
@@ -2182,9 +2183,14 @@ function ThreadRouteContent(
                     active
                     storeApp={isStoreInstalledAiApp(activeBot)}
                   />
-                  <Text textRole="footnote" className="font-t3-bold text-foreground">
+                  <Text
+                    textRole="footnote"
+                    className="shrink font-t3-bold text-foreground"
+                    numberOfLines={1}
+                  >
                     {activeBot.name}
                   </Text>
+                  {isStoreInstalledAiApp(activeBot) ? <StoreSourceLabel /> : null}
                 </View>
                 {welcome.messages.map((message) => (
                   <Text
@@ -2218,13 +2224,16 @@ function ThreadRouteContent(
                   active
                   storeApp={isStoreInstalledAiApp(activeBot)}
                 />
-                <Text
-                  textRole="title"
-                  numberOfLines={1}
-                  className="mt-3 text-center font-t3-bold text-foreground"
-                >
-                  {activeBot.name}
-                </Text>
+                <View className="mt-3 flex-row items-center gap-1">
+                  <Text
+                    textRole="title"
+                    numberOfLines={1}
+                    className="shrink text-center font-t3-bold text-foreground"
+                  >
+                    {activeBot.name}
+                  </Text>
+                  {isStoreInstalledAiApp(activeBot) ? <StoreSourceLabel /> : null}
+                </View>
                 {activeBot.customRoleLabel ? (
                   <View className="mt-1 rounded-full bg-subtle px-2.5 py-0.5">
                     <Text textRole="micro" className="font-t3-medium text-foreground-secondary">

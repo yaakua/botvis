@@ -43,6 +43,7 @@ type Options struct {
 	RepoRoot         string
 	BaseDir          string
 	DataDir          string
+	WebDistDir       string
 	Host             string
 	Port             int
 	BootstrapToken   string
@@ -1110,6 +1111,9 @@ func (s *Supervisor) buildChildEnv() []string {
 		overrides["BOTVIS_DATA_DIR"] = dataDir
 	} else if s.opts.BaseDir != "" {
 		overrides["BOTVIS_DATA_DIR"] = s.opts.BaseDir
+	}
+	if webDistDir := strings.TrimSpace(s.opts.WebDistDir); webDistDir != "" && fileExists(filepath.Join(webDistDir, "index.html")) {
+		overrides["BOTVIS_WEB_DIST"] = webDistDir
 	}
 	if ver := strings.TrimSpace(s.opts.DesktopVersion); ver != "" {
 		overrides["T3CODE_DESKTOP_VERSION"] = ver

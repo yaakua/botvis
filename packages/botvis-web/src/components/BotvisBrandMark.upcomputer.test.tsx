@@ -145,40 +145,6 @@ describe("BotvisBrandCharacter", () => {
     expect(idleHtml).not.toContain("cbc-laptop");
   });
 
-  it("renders the bottom-right Store badge only for Store-installed AI Apps and never for local or default Botvis Bots", () => {
-    const storeAppHtml = renderToStaticMarkup(
-      <BotvisBotAvatar
-        avatar="star:teal"
-        botId="bot-store-app"
-        state="idle"
-        size={40}
-        storeApp
-        storeBadgeLabel="AI App (from Store)"
-        decorative
-      />,
-    );
-    expect(storeAppHtml).toContain("data-botvis-store-app-badge");
-    expect(storeAppHtml).toContain('aria-label="AI App (from Store)"');
-
-    const localBotHtml = renderToStaticMarkup(
-      <BotvisBotAvatar avatar="star:teal" botId="bot-local" state="idle" size={40} decorative />,
-    );
-    expect(localBotHtml).not.toContain("data-botvis-store-app-badge");
-
-    const builtInBrandHtml = renderToStaticMarkup(
-      <BotvisBotAvatar
-        avatar="brand:botvis"
-        botId="bot-default"
-        state="idle"
-        size={40}
-        storeApp
-        decorative
-      />,
-    );
-    expect(builtInBrandHtml).not.toContain("data-botvis-store-app-badge");
-    expect(builtInBrandHtml).not.toContain("data-botvis-dev-app-badge");
-  });
-
   it("renders the high-contrast amber DEV badge for devApp and lets it take precedence over storeApp", () => {
     const devHtml = renderToStaticMarkup(
       <BotvisBotAvatar
@@ -196,7 +162,7 @@ describe("BotvisBrandCharacter", () => {
     expect(devHtml).toContain("bg-amber-500");
     expect(devHtml).toContain(">DEV</span>");
     expect(devHtml).toContain('aria-label="DEV build"');
-    expect(devHtml).not.toContain("data-botvis-store-app-badge");
+    expect(devHtml).not.toContain("data-botvis-store-update");
 
     const compactDevHtml = renderToStaticMarkup(
       <BotvisBotAvatar
@@ -211,20 +177,7 @@ describe("BotvisBrandCharacter", () => {
     );
     expect(compactDevHtml).toContain("data-botvis-dev-app-badge");
     expect(compactDevHtml).toContain(">D</span>");
-    expect(compactDevHtml).not.toContain("data-botvis-store-app-badge");
-
-    const storeOnlyHtml = renderToStaticMarkup(
-      <BotvisBotAvatar
-        avatar="star:teal"
-        botId="store_demo_main"
-        state="idle"
-        size={40}
-        storeApp
-        decorative
-      />,
-    );
-    expect(storeOnlyHtml).toContain("data-botvis-store-app-badge");
-    expect(storeOnlyHtml).not.toContain("data-botvis-dev-app-badge");
+    expect(compactDevHtml).not.toContain("data-botvis-store-update");
 
     const builtInBrandDevHtml = renderToStaticMarkup(
       <BotvisBotAvatar

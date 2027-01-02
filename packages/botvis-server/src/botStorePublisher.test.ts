@@ -842,8 +842,53 @@ describe("botStorePublisher", () => {
       expect(systems[0]?.status).toBe("running");
       expect(systems[0]?.discoveredTools.length).toBeGreaterThan(0);
 
-      // Stop spawned daemon cleanly before tempDir cleanup
       await consumer.managedSystems.stopSystem(systems[0]!.id);
+
+      // A second installation must not take over an identically named local system.
+      const second = consumer.store.saveBot({
+        id: "second-owner",
+        name: "Second owner",
+        role: "worker",
+        enabled: true,
+        uiSurface: {
+          kind: "embedded_app",
+          defaultView: "chat",
+          embeddedAppSlug: "social-pub-demo",
+        },
+      });
+      const installSecond = () =>
+        installEmbeddedSystemsForPack(
+          consumer,
+          {
+            ...realPackManifest,
+            embeddedSystems: realPackManifest.embeddedSystems!.map((spec) => ({
+              ...spec,
+              autoStart: false,
+            })),
+          },
+          {},
+          second.id,
+        );
+      const [isolated] = await installSecond();
+      expect(isolated?.slug).not.toBe(systems[0]!.slug);
+      expect(isolated?.schemaName).not.toBe(systems[0]!.schemaName);
+      expect(consumer.managedSystems.getSystem(systems[0]!.id)?.botId).toBe(installed.primaryBotId);
+      expect(consumer.store.getBot(second.id)?.uiSurface).toMatchObject({
+        embeddedAppSlug: isolated!.slug,
+        defaultView: "chat",
+      });
+      expect((await installSecond())[0]?.id).toBe(isolated!.id);
+      expect(consumer.store.osPlatform.getBusinessDbSchema(systems[0]!.slug)?.botId).toBe(
+        installed.primaryBotId,
+      );
+      try {
+        const running = await consumer.managedSystems.startSystem(isolated!.id);
+        expect(running.status).toBe("running");
+        expect(running.proxyBasePath).toBe(`/api/extensions/botvis.core/apps/${isolated!.slug}`);
+        expect(running.discoveredTools.length).toBeGreaterThan(0);
+      } finally {
+        await consumer.managedSystems.stopSystem(isolated!.id);
+      }
     } finally {
       publisher.close();
       consumer.close();

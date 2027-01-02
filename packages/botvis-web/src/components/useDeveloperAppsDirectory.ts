@@ -226,15 +226,9 @@ export function useDeveloperAppsDirectory(bots: ReadonlyArray<BotRosterItem>): {
     void fetchDeveloperDirectory(api, entry, false);
   }, [api, entry]);
 
-  useBotvisRefreshEffect(
-    useCallback(() => {
-      void fetchDeveloperDirectory(api, entry, true);
-    }, [api, entry]),
-    undefined,
-    {
-      eventTypes: ["bot.updated", "bot.created", "bot.deleted"],
-    },
-  );
+  useBotvisRefreshEffect(refresh, undefined, {
+    eventTypes: ["bot.updated", "bot.created", "bot.deleted"],
+  });
 
   const tree = useMemo(
     () =>

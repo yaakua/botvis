@@ -9,6 +9,7 @@ import {
   type BotvisDocsTopic,
 } from "../docsLinks.ts";
 import { useBotvisLocale } from "../i18n.ts";
+import { openExternalUrl } from "../openExternalUrl.ts";
 
 export function BotvisDocsHelpLink({ topic }: { readonly topic: BotvisDocsTopic }) {
   const locale = useBotvisLocale();
@@ -24,7 +25,7 @@ export function BotvisDocsHelpLink({ topic }: { readonly topic: BotvisDocsTopic 
             variant="ghost"
             aria-label={label}
             onClick={() => {
-              window.open(href, "_blank", "noopener,noreferrer");
+              void openExternalUrl(href);
             }}
           >
             <CircleHelpIcon className="size-3.5 text-muted-foreground" />

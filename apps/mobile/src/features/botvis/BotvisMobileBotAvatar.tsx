@@ -1,5 +1,9 @@
+import { hasBotStoreUpdate, subscribeStoreUpdates } from "@t3tools/client-runtime/bot-store";
+import { useGT } from "gt-react-native";
+import { AppText as Text } from "../../components/ui/AppText";
+import { usePrimaryBotvisEnvironment } from "./state";
 import { Image } from "expo-image";
-import { useEffect, useId } from "react";
+import { useEffect, useId, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import Animated, {
   Easing,
@@ -248,7 +252,7 @@ export interface BotvisMobileBotAvatarProps {
   readonly state?: BotMobileCharacterState | undefined;
   readonly active?: boolean | undefined;
   readonly accessibilityLabel?: string | undefined;
-  /** Render a compact bottom-right Store badge for AI Apps installed from the Store. */
+  /** Render a top-right update indicator for AI Apps installed from the Store. */
   readonly storeApp?: boolean | undefined;
   readonly storeBadgeBorderClassName?: string | undefined;
 }
@@ -942,26 +946,48 @@ export function isCustomBotAvatar(avatar: string | null | undefined): avatar is 
   return typeof avatar === "string" && /^data:image\/[a-z0-9.+-]+;base64,/i.test(avatar.trim());
 }
 
-function MobileStoreAppCornerBadge(props: {
+export function StoreSourceLabel() {
+  const gt = useGT();
+  return (
+    <View className="max-w-full shrink-0 rounded-md bg-subtle px-1.5">
+      <Text textRole="micro" numberOfLines={1} className="font-t3-medium text-foreground-secondary">
+        {gt("From Store")}
+      </Text>
+    </View>
+  );
+}
+
+export function useBotStoreUpdate(botId: string) {
+  const { environmentId } = usePrimaryBotvisEnvironment();
+  return useSyncExternalStore(subscribeStoreUpdates, () => hasBotStoreUpdate(environmentId, botId));
+}
+
+function MobileStoreUpdateBadge(props: {
+  readonly botId: string;
   readonly size: number;
   readonly borderClassName?: string | undefined;
 }) {
-  const badgeSize = Math.round(Math.max(12, Math.min(20, props.size * 0.36)));
-  const iconSize = Math.round(badgeSize * 0.68);
+  const gt = useGT();
+  const available = useBotStoreUpdate(props.botId);
+  if (!available) return null;
+  const badgeSize = Math.round(Math.max(12, Math.min(20, props.size * 0.4)));
+  const iconSize = badgeSize - 3;
   return (
     <View
       pointerEvents="none"
-      className={`absolute -right-0.5 -bottom-0.5 items-center justify-center rounded-full border-[1.5px] bg-indigo-500 ${props.borderClassName ?? "border-screen"}`}
-      style={{ width: badgeSize, height: badgeSize }}
+      accessible
+      accessibilityLabel={gt("Update available")}
+      className={`absolute -top-0.5 -right-0.5 items-center justify-center rounded-full border bg-primary ${props.borderClassName ?? "border-screen"}`}
+      style={{ width: badgeSize + 2, height: badgeSize + 2 }}
     >
-      <Svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none">
+      <Svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none">
         <Path
-          d="M5.75 6.4V5.1a2.25 2.25 0 0 1 4.5 0v1.3"
-          stroke="#FFFFFF"
-          strokeWidth={1.65}
+          d="M12 19V5M5 12L12 5L19 12"
+          stroke="white"
+          strokeWidth={3}
           strokeLinecap="round"
+          strokeLinejoin="round"
         />
-        <Rect x={3.2} y={6.2} width={9.6} height={7} rx={1.9} fill="#FFFFFF" />
       </Svg>
     </View>
   );
@@ -1031,7 +1057,11 @@ export function BotvisMobileBotAvatar({
   return (
     <View style={{ width: pixels, height: pixels, position: "relative" }}>
       {avatarNode}
-      <MobileStoreAppCornerBadge size={pixels} borderClassName={storeBadgeBorderClassName} />
+      <MobileStoreUpdateBadge
+        botId={botId}
+        size={pixels}
+        borderClassName={storeBadgeBorderClassName}
+      />
     </View>
   );
 }

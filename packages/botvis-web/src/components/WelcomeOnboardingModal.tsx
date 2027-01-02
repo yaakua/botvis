@@ -3,7 +3,9 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   CheckCircle2Icon,
+  CheckIcon,
   CoinsIcon,
+  CopyIcon,
   DownloadCloudIcon,
   ExternalLinkIcon,
   GiftIcon,
@@ -44,6 +46,7 @@ import {
   useBotvisStore,
 } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { closeReservedPopup, openExternalUrl, reserveBrowserPopup } from "../openExternalUrl.ts";
 import { BotvisBrandMark } from "./BotvisBrandMark.tsx";
 import {
   computeCodexInstallProgressPercent,
@@ -113,6 +116,8 @@ export function WelcomeOnboardingModal() {
   const [dismissedInSession, setDismissedInSession] = useState(false);
   const [authorizingMethod, setAuthorizingMethod] = useState<ZeroSdkLoginMethodId | null>(null);
   const [pendingOAuthState, setPendingOAuthState] = useState<string | null>(null);
+  const [pendingAuthorizeUrl, setPendingAuthorizeUrl] = useState<string | null>(null);
+  const [copiedAuthorizeUrl, setCopiedAuthorizeUrl] = useState(false);
   const [manualCallbackUrl, setManualCallbackUrl] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -224,6 +229,8 @@ export function WelcomeOnboardingModal() {
       if (environmentId !== getBotvisStoreSnapshot().activeEnvironmentId) return;
       writeLocalOnboardingSkipped(false);
       setPendingOAuthState(null);
+      setPendingAuthorizeUrl(null);
+      setCopiedAuthorizeUrl(false);
       setAuthorizingMethod(null);
       setQrSession(null);
       setShowInlineWechatQr(false);
@@ -526,6 +533,7 @@ export function WelcomeOnboardingModal() {
     }
     setBusyAction(`login-${method}`);
     setErrorText(null);
+    const pendingWindow = reserveBrowserPopup();
     try {
       const started = await api.startDesktopOAuth({
         locale: locale === "zh" ? "zh-CN" : "en-US",
@@ -533,11 +541,52 @@ export function WelcomeOnboardingModal() {
       });
       setAuthorizingMethod(method);
       setPendingOAuthState(started.state);
-      window.open(started.authorizeUrl, "_blank", "noopener,noreferrer");
+      setPendingAuthorizeUrl(started.authorizeUrl);
+      setCopiedAuthorizeUrl(false);
+      const opened = await openExternalUrl(started.authorizeUrl, { pendingWindow });
+      if (!opened) {
+        setErrorText(
+          t(
+            'Could not open your browser automatically. Click "Open in browser" below or copy the login link.',
+            "未能自动拉起浏览器，请点击下方「重新打开浏览器」或复制登录链接到浏览器中打开。",
+          ),
+        );
+      }
     } catch (err) {
+      closeReservedPopup(pendingWindow);
       setErrorText(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleReopenAuthorizeUrl = async () => {
+    if (!pendingAuthorizeUrl) return;
+    setErrorText(null);
+    const opened = await openExternalUrl(pendingAuthorizeUrl);
+    if (!opened) {
+      setErrorText(
+        t(
+          "Unable to open your browser automatically. Copy the login link below and open it in your browser.",
+          "仍未能自动打开浏览器，请复制下方登录链接手动粘贴到浏览器打开。",
+        ),
+      );
+    }
+  };
+
+  const handleCopyAuthorizeUrl = async () => {
+    if (!pendingAuthorizeUrl) return;
+    try {
+      await navigator.clipboard.writeText(pendingAuthorizeUrl);
+      setCopiedAuthorizeUrl(true);
+      window.setTimeout(() => setCopiedAuthorizeUrl(false), 2000);
+    } catch {
+      setErrorText(
+        t(
+          "Could not copy to clipboard automatically.",
+          "未能自动复制到剪贴板，请点击「重新打开浏览器」重试。",
+        ),
+      );
     }
   };
 
@@ -562,6 +611,8 @@ export function WelcomeOnboardingModal() {
     setDismissedInSession(true);
     writeLocalOnboardingSkipped(true);
     setPendingOAuthState(null);
+    setPendingAuthorizeUrl(null);
+    setCopiedAuthorizeUrl(false);
     setAuthorizingMethod(null);
     setQrSession(null);
     setShowInlineWechatQr(false);
@@ -1071,6 +1122,38 @@ export function WelcomeOnboardingModal() {
                       "请在打开的网页完成登录，完成后 500 体验积分与官方默认引擎将自动为您同步就绪。",
                     )}
                   </p>
+                  {pendingAuthorizeUrl ? (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="onboarding-reopen-browser"
+                        onClick={() => void handleReopenAuthorizeUrl()}
+                      >
+                        <ExternalLinkIcon className="size-3" />
+                        <span>{t("Open in browser", "重新打开浏览器")}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        data-testid="onboarding-copy-authorize-url"
+                        onClick={() => void handleCopyAuthorizeUrl()}
+                      >
+                        {copiedAuthorizeUrl ? (
+                          <CheckIcon className="size-3 text-emerald-500" />
+                        ) : (
+                          <CopyIcon className="size-3" />
+                        )}
+                        <span>
+                          {copiedAuthorizeUrl
+                            ? t("Link copied", "已复制链接")
+                            : t("Copy login link", "复制登录链接")}
+                        </span>
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
@@ -1107,7 +1190,10 @@ export function WelcomeOnboardingModal() {
                   variant="ghost"
                   onClick={() => {
                     setPendingOAuthState(null);
+                    setPendingAuthorizeUrl(null);
+                    setCopiedAuthorizeUrl(false);
                     setAuthorizingMethod(null);
+                    setErrorText(null);
                   }}
                 >
                   {t("Back to login methods", "返回切换登录方式")}

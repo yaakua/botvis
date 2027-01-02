@@ -63,6 +63,7 @@ import type { BotRosterItem } from "../api.ts";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { useBotvisApi } from "../context/BotvisContext.tsx";
 import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import { closeReservedPopup, openExternalUrl, reserveBrowserPopup } from "../openExternalUrl.ts";
 import {
   buildStartSandboxInput,
   DEFAULT_DEVELOPER_ISSUE_FILTERS,
@@ -585,10 +586,12 @@ export default function BotvisDeveloperCenterView() {
   const handleOpenSandbox = async (sandboxId: string) => {
     setWorkbenchBusy(`open:${sandboxId}`);
     setWorkbenchError(null);
+    const pendingWindow = reserveBrowserPopup();
     try {
       const { url } = await api.issueDeveloperSandboxOpenUrl(sandboxId);
-      window.open(url, "_blank", "noopener,noreferrer");
+      await openExternalUrl(url, { pendingWindow });
     } catch (err) {
+      closeReservedPopup(pendingWindow);
       setWorkbenchError(
         err instanceof Error ? err.message : t("Failed to open sandbox URL", "打开验证环境失败"),
       );

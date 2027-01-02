@@ -30,7 +30,7 @@ import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
 } from "../cloud/serviceProtocol.ts";
-import { deriveServerPaths } from "../config.ts";
+import { deriveServerPaths, resolveStaticDirFrom } from "../config.ts";
 import { resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
@@ -1018,5 +1018,72 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         privateNetworkOnly: undefined,
       });
     }),
+  );
+
+  it.effect(
+    "resolves static UI dir for packaged desktop, monorepo dist, and BOTVIS_WEB_DIST without matching unbuilt web source",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-dir-" });
+
+        // 1. Packaged desktop app: Resources/server/dist beside Resources/web/index.html (no package.json)
+        const packagedServerDist = path.join(
+          tmp,
+          "Botvis.app",
+          "Contents",
+          "Resources",
+          "server",
+          "dist",
+        );
+        const packagedWebDir = path.join(tmp, "Botvis.app", "Contents", "Resources", "web");
+        yield* fs.makeDirectory(packagedServerDist, { recursive: true });
+        yield* fs.makeDirectory(packagedWebDir, { recursive: true });
+        yield* fs.writeFileString(path.join(packagedWebDir, "index.html"), "<html>packaged</html>");
+        expect(
+          yield* resolveStaticDirFrom(packagedServerDist).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+          ),
+        ).toBe(path.resolve(packagedWebDir));
+
+        // 2. Unbuilt monorepo: apps/web has index.html + package.json (Vite source), must not match
+        const repoServerSrc = path.join(tmp, "repo", "apps", "server", "src");
+        const repoWebRoot = path.join(tmp, "repo", "apps", "web");
+        yield* fs.makeDirectory(repoServerSrc, { recursive: true });
+        yield* fs.makeDirectory(repoWebRoot, { recursive: true });
+        yield* fs.writeFileString(path.join(repoWebRoot, "index.html"), "<html>vite-src</html>");
+        yield* fs.writeFileString(
+          path.join(repoWebRoot, "package.json"),
+          '{"name":"@t3tools/web"}',
+        );
+        expect(
+          yield* resolveStaticDirFrom(repoServerSrc).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+          ),
+        ).toBeUndefined();
+
+        // 3. Built monorepo: apps/web/dist/index.html matches
+        const repoWebDist = path.join(repoWebRoot, "dist");
+        yield* fs.makeDirectory(repoWebDist, { recursive: true });
+        yield* fs.writeFileString(path.join(repoWebDist, "index.html"), "<html>built</html>");
+        expect(
+          yield* resolveStaticDirFrom(repoServerSrc).pipe(
+            Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+          ),
+        ).toBe(path.resolve(repoWebDist));
+
+        // 4. Explicit BOTVIS_WEB_DIST wins (Server OTA + Web OTA)
+        const otaWebDir = path.join(tmp, "web-ota", "27.102.2");
+        yield* fs.makeDirectory(otaWebDir, { recursive: true });
+        yield* fs.writeFileString(path.join(otaWebDir, "index.html"), "<html>ota</html>");
+        expect(
+          yield* resolveStaticDirFrom(packagedServerDist).pipe(
+            Effect.provide(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: { BOTVIS_WEB_DIST: otaWebDir } })),
+            ),
+          ),
+        ).toBe(path.resolve(otaWebDir));
+      }),
   );
 });

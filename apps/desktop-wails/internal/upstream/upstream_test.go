@@ -652,3 +652,40 @@ s.on("end", () => {
 		t.Fatalf("expected automatic rollback to v2, got %+v", st)
 	}
 }
+
+func TestSupervisorBuildChildEnvPassesWebDistDir(t *testing.T) {
+	tmp := t.TempDir()
+	validWebDir := filepath.Join(tmp, "web")
+	if err := os.MkdirAll(validWebDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(validWebDir, "index.html"), []byte("<html></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sup := NewSupervisor(Options{
+		BaseDir:    tmp,
+		WebDistDir: validWebDir,
+	})
+	env := sup.buildChildEnv()
+	found := false
+	for _, entry := range env {
+		if entry == "BOTVIS_WEB_DIST="+validWebDir {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected BOTVIS_WEB_DIST=%s in child env", validWebDir)
+	}
+
+	supMissing := NewSupervisor(Options{
+		BaseDir:    tmp,
+		WebDistDir: filepath.Join(tmp, "missing-web"),
+	})
+	for _, entry := range supMissing.buildChildEnv() {
+		if entry == "BOTVIS_WEB_DIST="+filepath.Join(tmp, "missing-web") {
+			t.Fatalf("did not expect invalid WebDistDir to be exported: %s", entry)
+		}
+	}
+}

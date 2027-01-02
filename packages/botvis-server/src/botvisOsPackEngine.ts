@@ -695,6 +695,31 @@ export function packSingleSystemForCloudStore(
   };
 }
 
+// Archive paths use the published slug. Runtime files, schema, credentials and
+// proxy routes must instead belong to this installation, even on a publisher's machine.
+function cloudSystemSlug(cp: BotvisControlPlane, botId: string, published: string): string {
+  const base = normalizeAppSlug(published);
+  const store = cp.store.osPlatform;
+  const suffix = NodeCrypto.createHash("sha256")
+    .update(JSON.stringify([botId, base]))
+    .digest("hex")
+    .slice(0, 12);
+  const isolated = `${base.slice(0, 27).replace(/-+$/, "")}-${suffix}`;
+  const original = store.getManagedSystemBySlug(base);
+  if (original?.botId === botId) return base;
+
+  // Keep using the isolated install after the original is removed.
+  const local = store.getManagedSystemBySlug(isolated);
+  if (local?.botId === botId) return isolated;
+  const schema = store.getBusinessDbSchema(base);
+  if (!original && (!schema || schema.botId === botId)) return base;
+  const localSchema = store.getBusinessDbSchema(isolated);
+  if (local || (localSchema && localSchema.botId !== botId)) {
+    throw new ValidationError(`Managed system slug "${isolated}" is already in use`);
+  }
+  return isolated;
+}
+
 /**
  * Installs (or updates) a Cloud Bot Store `embeddedSystems` entry onto the local machine
  * using the deterministic 5-step OS Pack pipeline: isolated schema -> migrations -> port/env ->
@@ -710,7 +735,7 @@ export async function installCloudEmbeddedSystem(
   if (!rawBase64) return null;
 
   const entries = parseZipBuffer(Buffer.from(rawBase64, "base64"));
-  const slug = normalizeAppSlug(spec.slug);
+  const slug = cloudSystemSlug(cp, botId, spec.slug);
   const rootDir = NodePath.join(cp.managedSystems.appsBaseDir, slug);
   const releasesDir = NodePath.join(rootDir, "releases");
   const dataDir = NodePath.join(rootDir, ".data");

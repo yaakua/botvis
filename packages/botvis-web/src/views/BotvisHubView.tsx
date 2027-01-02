@@ -113,7 +113,7 @@ const BotTasksTab = lazy(() =>
   })),
 );
 import { StoreAppAvatar } from "../components/StoreAppAvatar.tsx";
-import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
+import { BotvisBotAvatar, StoreSourceLabel } from "../components/BotvisBotAvatar.tsx";
 import { BotvisBrandMark } from "../components/BotvisBrandMark.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
 import { BotvisDocsHelpLink } from "../components/BotvisDocsHelpLink.tsx";
@@ -1167,12 +1167,12 @@ function BotvisHubViewContent() {
               devApp={isDevLocalAiApp(activeBot)}
               devBadgeLabel={t("DEV build (local sideload)", "开发版（本机侧载）")}
               storeApp={isStoreInstalledAiApp(activeBot)}
-              storeBadgeLabel={t("AI App (from Store)", "来自 AI 应用商店")}
               decorative
             />
             <span className="truncate text-[13px] font-semibold text-foreground">
               {activeBot.name}
             </span>
+            {isStoreInstalledAiApp(activeBot) ? <StoreSourceLabel /> : null}
             {isDevLocalAiApp(activeBot) ? (
               <span
                 data-botvis-dev-app-pill=""
