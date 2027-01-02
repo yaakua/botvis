@@ -38,6 +38,7 @@ import {
   type SessionCenterItem,
   type SessionCenterSourceFilter,
   type SessionCenterStatusBadgeTone,
+  type SessionCenterStickyLabel,
 } from "@t3tools/client-runtime/state/session-center";
 import {
   clipSearchMatchSnippet,
@@ -749,7 +750,10 @@ export function SessionCenterSidebar() {
     [t],
   );
 
-  const retainedSet = useMemo(() => new Set(state.retainedIds), [state.retainedIds]);
+  const retainedLabels = useMemo(
+    () => new Map<string, SessionCenterStickyLabel>(Object.entries(state.retainedLabels)),
+    [state.retainedLabels],
+  );
   const hasActiveFilter =
     state.statusFilter !== "all" ||
     state.sourceFilter !== "all" ||
@@ -768,14 +772,14 @@ export function SessionCenterSidebar() {
     return applyStickyReadRetention({
       filteredItems: base,
       allItemsById: model.itemsById,
-      retainedIds: retainedSet,
+      retainedIds: retainedLabels,
       statusFilter: state.statusFilter,
     });
   }, [
     model.items,
     model.itemsById,
     model.selectedBotId,
-    retainedSet,
+    retainedLabels,
     state.groupingMode,
     state.onlyCurrentBot,
     state.searchQuery,
@@ -2410,12 +2414,22 @@ export function SessionCenterSidebar() {
                   t("Running", "运行中"),
                   "bg-sky-500",
                   recentSections.running,
+                  undefined,
+                  String(
+                    recentSections.running.filter((item) => item.stickySettledLabel !== "completed")
+                      .length,
+                  ),
                 )}
                 {renderRecentGroup(
                   "unread",
                   t("Unread", "未读"),
                   "bg-emerald-500",
                   recentSections.unread,
+                  undefined,
+                  String(
+                    recentSections.unread.filter((item) => item.stickySettledLabel !== "read")
+                      .length,
+                  ),
                 )}
                 {renderRecentGroup(
                   "waiting",

@@ -4,6 +4,10 @@ import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
 import { DraftThreadHeader } from "./DraftThreadHeader";
 import { DraftProjectQuickSwitchBar } from "../botvis/DraftProjectQuickSwitchBar";
+import {
+  consumeSelectedProjectMentions,
+  setSelectedProjectMentions,
+} from "../botvis/multiProjectComposer.logic";
 import { useComposerAttachmentActions } from "../../state/use-composer-attachment-actions";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { submittedThreadParams } from "./thread-route-state";
@@ -800,6 +804,7 @@ export function NewTaskDraftScreen(props: {
     if (!message) {
       return null;
     }
+    const consumedProjectMentions = consumeSelectedProjectMentions(draftKey);
     submittedRef.current = true;
     // The composer has moved to the submitted thread; a pick still converting
     // would otherwise resurrect this draft.
@@ -832,6 +837,9 @@ export function NewTaskDraftScreen(props: {
         const reason =
           errorDisplayMessage(error, m) ?? gt("The task could not be saved to the outbox.");
         const recoveryKey = restoredNewTaskDraftKey(message.messageId);
+        if (consumedProjectMentions.length > 0) {
+          setSelectedProjectMentions(recoveryKey, consumedProjectMentions);
+        }
         if (message.creation) {
           updateComposerDraftSettings(recoveryKey, {
             project: {

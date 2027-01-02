@@ -517,6 +517,88 @@ describe("sessionCenter", () => {
     expect(retained).toHaveLength(1);
     expect(retained[0]?.stickySettledLabel).toBe("read");
 
+    // In default Recent view (`statusFilter: "all"`), clicking a middle unread item keeps its
+    // exact slot in the Unread section with `stickySettledLabel: "read"` (never moving it into
+    // `recentRead`), while live counts drop immediately.
+    const unreadTop = makeItem({
+      id: "conv:u-top",
+      status: "unread",
+      lastActivityAt: "2026-12-27T12:30:00.000Z",
+    });
+    const unreadMidNowRead = makeItem({
+      id: "conv:u-mid",
+      status: "idle",
+      isCurrent: true,
+      lastActivityAt: "2026-12-27T12:20:00.000Z",
+      lastVisitedAt: "2026-12-27T12:35:00.000Z",
+    });
+    const unreadBottom = makeItem({
+      id: "conv:u-bottom",
+      status: "unread",
+      lastActivityAt: "2026-12-27T12:10:00.000Z",
+    });
+    const runningNowDone = makeItem({
+      id: "conv:run-done",
+      status: "idle",
+      lastActivityAt: "2026-12-27T12:25:00.000Z",
+      lastVisitedAt: "2026-12-27T12:35:00.000Z",
+    });
+    const reTriggeredUnread = makeItem({
+      id: "conv:re-unread",
+      status: "unread",
+      lastActivityAt: "2026-12-27T12:15:00.000Z",
+    });
+    const recentItems = [
+      unreadTop,
+      unreadMidNowRead,
+      unreadBottom,
+      runningNowDone,
+      reTriggeredUnread,
+    ];
+    const recentById = new Map(recentItems.map((item) => [item.id, item] as const));
+    const retainedInAll = applyStickyReadRetention({
+      filteredItems: recentItems,
+      allItemsById: recentById,
+      retainedIds: new Map([
+        [unreadMidNowRead.id, "read"],
+        [runningNowDone.id, "completed"],
+        [reTriggeredUnread.id, "read"],
+      ]),
+      statusFilter: "all",
+    });
+    const stickySections = buildRecentSessionCenterSections(retainedInAll);
+    expect(stickySections.unread.map((item) => item.id)).toEqual([
+      unreadTop.id,
+      unreadMidNowRead.id,
+      reTriggeredUnread.id,
+      unreadBottom.id,
+    ]);
+    expect(stickySections.unread[1]?.stickySettledLabel).toBe("read");
+    expect(stickySections.unread[2]?.stickySettledLabel).toBeUndefined();
+    expect(stickySections.running.map((item) => item.id)).toEqual([runningNowDone.id]);
+    expect(stickySections.running[0]?.stickySettledLabel).toBe("completed");
+    expect(stickySections.recentRead).toEqual([]);
+    expect(computeSessionCenterCounts(recentItems).unreadCount).toBe(3);
+
+    // Clearing retainedIds moves settled items out of Unread/Running into recentRead.
+    const refreshedSections = buildRecentSessionCenterSections(
+      applyStickyReadRetention({
+        filteredItems: recentItems,
+        allItemsById: recentById,
+        retainedIds: new Map(),
+        statusFilter: "all",
+      }),
+    );
+    expect(refreshedSections.unread.map((item) => item.id)).toEqual([
+      unreadTop.id,
+      reTriggeredUnread.id,
+      unreadBottom.id,
+    ]);
+    expect(refreshedSections.recentRead.map((item) => item.id)).toEqual([
+      runningNowDone.id,
+      unreadMidNowRead.id,
+    ]);
+
     const readItems = Array.from({ length: 9 }, (_, i) =>
       makeItem({
         id: `conv:r${i}`,
@@ -678,12 +760,12 @@ describe("sessionCenter", () => {
       projects: PROJECTS,
     });
     expect(byProject.projectBuckets[0]?.items.map((item) => item.id)).toEqual([
-      "thread:env-mac:attention-oldest",
+      "thread:env-mac:waiting",
+      "thread:env-mac:unread",
       "thread:env-mac:running-newer",
       "thread:env-mac:running-older",
       "conv:bot-running",
-      "thread:env-mac:unread",
-      "thread:env-mac:waiting",
+      "thread:env-mac:attention-oldest",
       "conv:bot-idle",
       "thread:env-mac:idle-newest",
       "thread:env-mac:silent-unread",
@@ -723,11 +805,11 @@ describe("sessionCenter", () => {
       "conv:direct-idle",
     ]);
     expect(byBot.directProjectGroups[0]?.items.map((item) => item.id)).toEqual([
-      "thread:env-mac:attention-oldest",
+      "thread:env-mac:waiting",
+      "thread:env-mac:unread",
       "thread:env-mac:running-newer",
       "thread:env-mac:running-older",
-      "thread:env-mac:unread",
-      "thread:env-mac:waiting",
+      "thread:env-mac:attention-oldest",
       "thread:env-mac:idle-newest",
       "thread:env-mac:silent-unread",
     ]);
@@ -1667,10 +1749,69 @@ describe("sessionCenter", () => {
     });
 
     expect(grouped.projectBuckets.map((b) => b.projectKey)).toEqual([
-      "env-mac:p-d",
       "env-mac:p-c",
+      "env-mac:p-d",
       "env-mac:p-b",
       "env-mac:p-a",
+    ]);
+
+    // Updating lastActivityAt or transitioning between running/unread/attention keeps active projects
+    // stably ordered by project name and sessions within each project stably ordered by createdAt desc.
+    const stableUpdate = groupSessionCenterByProject({
+      projects: alphaProjects,
+      items: [
+        makeItem({
+          id: "thread:c-older-created",
+          status: "attention",
+          pendingActionCount: 1,
+          projectId: "p-c",
+          projectKey: "env-mac:p-c",
+          createdAt: "2026-12-27T08:00:00.000Z",
+          lastActivityAt: "2026-12-27T13:59:00.000Z",
+        }),
+        makeItem({
+          id: "thread:c-newer-created",
+          status: "running",
+          projectId: "p-c",
+          projectKey: "env-mac:p-c",
+          createdAt: "2026-12-27T10:00:00.000Z",
+          lastActivityAt: "2026-12-27T10:05:00.000Z",
+        }),
+        makeItem({
+          id: "thread:c-idle-newest",
+          status: "idle",
+          projectId: "p-c",
+          projectKey: "env-mac:p-c",
+          createdAt: "2026-12-27T12:00:00.000Z",
+          lastActivityAt: "2026-12-27T12:30:00.000Z",
+        }),
+        makeItem({
+          id: "thread:d-unread",
+          status: "unread",
+          projectId: "p-d",
+          projectKey: "env-mac:p-d",
+          createdAt: "2026-12-27T11:00:00.000Z",
+          lastActivityAt: "2026-12-27T14:00:00.000Z",
+        }),
+        makeItem({
+          id: "thread:b-running",
+          status: "running",
+          projectId: "p-b",
+          projectKey: "env-mac:p-b",
+          createdAt: "2026-12-27T09:00:00.000Z",
+          lastActivityAt: "2026-12-27T09:01:00.000Z",
+        }),
+      ],
+    });
+    expect(stableUpdate.projectBuckets.map((b) => b.projectKey)).toEqual([
+      "env-mac:p-b",
+      "env-mac:p-c",
+      "env-mac:p-d",
+    ]);
+    expect(stableUpdate.projectBuckets[1]!.items.map((item) => item.id)).toEqual([
+      "thread:c-newer-created",
+      "thread:c-older-created",
+      "thread:c-idle-newest",
     ]);
 
     // Auto-expand active/running/attention/unread projects by default while keeping idle and empty projects collapsed.

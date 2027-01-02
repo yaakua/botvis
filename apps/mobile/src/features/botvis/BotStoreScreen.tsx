@@ -117,6 +117,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
   const [category, setCategory] = useState<StoreCategoryFilter>("all");
   const [publisherFilter, setPublisherFilter] = useState<StorePublisherFilter>("all");
   const [localeScope, setLocaleScope] = useState<StoreLocaleScope>("current");
+  const [updatesOnly, setUpdatesOnly] = useState(false);
   const [installedExpanded, setInstalledExpanded] = useState(false);
   const [failedPosterIds, setFailedPosterIds] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -258,6 +259,44 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
     [allItems, uiLocale],
   );
 
+  const installStateByItemId = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<
+        typeof resolveStoreItemInstallState<MobileBotPackLockRecord, MobileLocalBotStoreLink>
+      > & { readonly installedBotId: string | null }
+    >();
+    for (const item of allItems) {
+      const installedCloudLink = item.storeSlug
+        ? (installedLinkBySlug.get(item.storeSlug) ?? null)
+        : null;
+      const installState = resolveStoreItemInstallState({
+        item,
+        installedPacks,
+        installedCloudLink,
+      });
+      const installedBotId =
+        item.kind !== "cluster"
+          ? (Object.values(installState.matchingPack?.memberMap ?? {})[0]?.botId ??
+            installState.installedCloudLink?.botId ??
+            existingBotByName.get(item.name.trim().toLowerCase()) ??
+            null)
+          : (Object.values(installState.matchingPack?.memberMap ?? {})[0]?.botId ??
+            installState.installedCloudLink?.botId ??
+            null);
+      map.set(item.id, { ...installState, installedBotId });
+    }
+    return map;
+  }, [allItems, existingBotByName, installedLinkBySlug, installedPacks]);
+
+  const updatableCount = useMemo(() => {
+    let count = 0;
+    for (const state of installStateByItemId.values()) {
+      if (state.hasUpdate) count += 1;
+    }
+    return count;
+  }, [installStateByItemId]);
+
   const filtered = useMemo(
     () =>
       filterStoreCatalogItems(allItems, {
@@ -266,8 +305,19 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         localeScope,
         activeLocale: uiLocale,
         query,
+        updatesOnly,
+        hasUpdate: (item) => Boolean(installStateByItemId.get(item.id)?.hasUpdate),
       }),
-    [allItems, category, localeScope, publisherFilter, query, uiLocale],
+    [
+      allItems,
+      category,
+      installStateByItemId,
+      localeScope,
+      publisherFilter,
+      query,
+      uiLocale,
+      updatesOnly,
+    ],
   );
 
   const selectedItem = useMemo(
@@ -657,6 +707,8 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
   };
 
   const resolveCardInstallState = (item: StoreCatalogItem) => {
+    const cached = installStateByItemId.get(item.id);
+    if (cached) return cached;
     const installedCloudLink = item.storeSlug
       ? (installedLinkBySlug.get(item.storeSlug) ?? null)
       : null;
@@ -761,13 +813,76 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
               })}
             </ScrollView>
 
-            {/* Publisher + Language Scope Controls */}
+            {/* Updates + Publisher + Language Scope Controls */}
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               style={{ flexGrow: 0 }}
               contentContainerClassName="items-center gap-1.5"
             >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: updatesOnly }}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setUpdatesOnly((prev) => !prev);
+                }}
+                style={{ minHeight: 30 }}
+                className={cn(
+                  "flex-row items-center gap-1 rounded-lg border px-2.5",
+                  updatesOnly
+                    ? "border-primary bg-primary/12"
+                    : updatableCount > 0
+                      ? "border-amber-500/40 bg-amber-500/10"
+                      : "border-border-subtle bg-card",
+                )}
+              >
+                <SymbolView
+                  name="arrow.up.circle"
+                  size={12}
+                  tintColorClassName={
+                    updatesOnly
+                      ? "accent-primary-text"
+                      : updatableCount > 0
+                        ? "accent-adaptive-amber-700-300"
+                        : "accent-icon-muted"
+                  }
+                />
+                <Text
+                  textRole="micro"
+                  className={cn(
+                    "font-t3-medium",
+                    updatesOnly
+                      ? "text-primary-text"
+                      : updatableCount > 0
+                        ? "text-adaptive-amber-700-300"
+                        : "text-foreground-muted",
+                  )}
+                >
+                  {t("Updates", "待更新")}
+                </Text>
+                {updatableCount > 0 ? (
+                  <View
+                    className={cn(
+                      "rounded-full px-1.5 py-0.5",
+                      updatesOnly ? "bg-primary/20" : "bg-amber-500/20",
+                    )}
+                  >
+                    <Text
+                      textRole="micro"
+                      className={cn(
+                        "font-t3-semibold tabular-nums",
+                        updatesOnly ? "text-primary-text" : "text-adaptive-amber-700-300",
+                      )}
+                    >
+                      {updatableCount}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+
+              <View className="mx-0.5 h-3.5 w-[1px] bg-border-subtle" />
+
               {PUBLISHER_OPTIONS.map((opt) => {
                 const active = publisherFilter === opt.value;
                 return (
@@ -1056,20 +1171,59 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                 <EmptyState
                   variant="plain"
                   title={
-                    localeScope === "current" && allItems.length > 0 && localeMatchedCount === 0
-                      ? t("No Apps in Current Language", "当前语言下暂无应用")
-                      : t("No Matching AI Apps", "暂无匹配的 AI 应用")
+                    updatesOnly
+                      ? updatableCount === 0
+                        ? t("All Apps Up to Date", "暂无待更新的应用")
+                        : t("No Matching Pending Updates", "当前筛选下暂无待更新应用")
+                      : localeScope === "current" && allItems.length > 0 && localeMatchedCount === 0
+                        ? t("No Apps in Current Language", "当前语言下暂无应用")
+                        : t("No Matching AI Apps", "暂无匹配的 AI 应用")
                   }
                   detail={
-                    allItems.length === 0
-                      ? t(
-                          "Published apps from the Botvis Store will appear here.",
-                          "Botvis 商城中已发布的 AI 应用会展示在这里。",
-                        )
-                      : t("Try adjusting your search or filters.", "试试切换分类筛选或搜索关键词。")
+                    updatesOnly
+                      ? updatableCount === 0
+                        ? t(
+                            "All installed AI Apps are already on the latest version.",
+                            "已安装的 AI 应用均已是最新版本。",
+                          )
+                        : t(
+                            "Try clearing the search query or switching category filters.",
+                            "试试清空搜索词或切换分类筛选查看待更新应用。",
+                          )
+                      : allItems.length === 0
+                        ? t(
+                            "Published apps from the Botvis Store will appear here.",
+                            "Botvis 商城中已发布的 AI 应用会展示在这里。",
+                          )
+                        : t(
+                            "Try adjusting your search or filters.",
+                            "试试切换分类筛选或搜索关键词。",
+                          )
                   }
                 />
-                {localeScope === "current" && allItems.length > localeMatchedCount ? (
+                {updatesOnly && updatableCount > 0 ? (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    icon="arrow.up.circle"
+                    label={t(
+                      `Show All Pending Updates (${updatableCount})`,
+                      `查看全部待更新应用（${updatableCount}）`,
+                    )}
+                    onPress={() => {
+                      setCategory("all");
+                      setPublisherFilter("all");
+                      setQuery("");
+                    }}
+                  />
+                ) : updatesOnly ? (
+                  <Button
+                    size="compact"
+                    tone="secondary"
+                    label={t("Show All Apps", "查看全部应用")}
+                    onPress={() => setUpdatesOnly(false)}
+                  />
+                ) : localeScope === "current" && allItems.length > localeMatchedCount ? (
                   <Button
                     size="compact"
                     tone="secondary"
@@ -1381,57 +1535,65 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         onRequestClose={() => setSmokeResult(null)}
       >
         <SafeAreaProvider style={{ flex: 1 }}>
-          <View className="flex-1 justify-end bg-black/45">
-            <SafeAreaView edges={["bottom"]} className="max-h-[80%] rounded-t-3xl bg-screen">
-              <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
-                <Text textRole="headline" className="font-t3-bold text-foreground">
-                  {t("Smoke Test Result", "冒烟试跑结果")} · {smokeResult?.packName}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setSmokeResult(null)}
-                  className="size-8 items-center justify-center rounded-full bg-subtle"
-                >
-                  <SymbolView name="xmark" size={14} tintColorClassName="accent-icon" />
-                </Pressable>
-              </View>
-              <ScrollView contentContainerClassName="gap-2.5 p-4">
-                {smokeResult?.result.steps.map((step) => (
-                  <View
-                    key={step.id}
-                    className="gap-1 rounded-xl border border-border-subtle bg-card p-3"
+          <View className="flex-1 justify-end bg-backdrop">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Close", "关闭")}
+              className="flex-1"
+              onPress={() => setSmokeResult(null)}
+            />
+            <View className="max-h-[80%] w-full shrink overflow-hidden rounded-t-3xl border-t border-border bg-sheet-solid">
+              <SafeAreaView edges={["bottom", "left", "right"]} style={{ flexShrink: 1 }}>
+                <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
+                  <Text textRole="headline" className="font-t3-bold text-foreground">
+                    {t("Smoke Test Result", "冒烟试跑结果")} · {smokeResult?.packName}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setSmokeResult(null)}
+                    className="size-8 items-center justify-center rounded-full bg-subtle"
                   >
-                    <View className="flex-row items-center justify-between">
-                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                        {step.label}
-                      </Text>
-                      <Text
-                        textRole="micro"
-                        className={cn(
-                          "font-t3-bold uppercase",
-                          step.status === "pass"
-                            ? "text-adaptive-emerald-700-300"
-                            : step.status === "warn"
-                              ? "text-adaptive-amber-700-300"
-                              : "text-red-500",
-                        )}
-                      >
-                        {step.status}
+                    <SymbolView name="xmark" size={14} tintColorClassName="accent-icon" />
+                  </Pressable>
+                </View>
+                <ScrollView contentContainerClassName="gap-2.5 p-4">
+                  {smokeResult?.result.steps.map((step) => (
+                    <View
+                      key={step.id}
+                      className="gap-1 rounded-xl border border-border-subtle bg-card p-3"
+                    >
+                      <View className="flex-row items-center justify-between">
+                        <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                          {step.label}
+                        </Text>
+                        <Text
+                          textRole="micro"
+                          className={cn(
+                            "font-t3-bold uppercase",
+                            step.status === "pass"
+                              ? "text-adaptive-emerald-700-300"
+                              : step.status === "warn"
+                                ? "text-adaptive-amber-700-300"
+                                : "text-red-500",
+                          )}
+                        >
+                          {step.status}
+                        </Text>
+                      </View>
+                      <Text textRole="caption" className="text-foreground-muted">
+                        {step.detail}
                       </Text>
                     </View>
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {step.detail}
-                    </Text>
-                  </View>
-                ))}
-                <Button
-                  fullWidth
-                  tone="primary"
-                  label={t("Done", "完成")}
-                  onPress={() => setSmokeResult(null)}
-                />
-              </ScrollView>
-            </SafeAreaView>
+                  ))}
+                  <Button
+                    fullWidth
+                    tone="primary"
+                    label={t("Done", "完成")}
+                    onPress={() => setSmokeResult(null)}
+                  />
+                </ScrollView>
+              </SafeAreaView>
+            </View>
           </View>
         </SafeAreaProvider>
       </Modal>
@@ -1444,68 +1606,76 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         onRequestClose={() => setUpdateModal(null)}
       >
         <SafeAreaProvider style={{ flex: 1 }}>
-          <View className="flex-1 justify-end bg-black/45">
-            <SafeAreaView edges={["bottom"]} className="max-h-[82%] rounded-t-3xl bg-screen">
-              <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
-                <Text textRole="headline" className="font-t3-bold text-foreground">
-                  {t("Smart Update", "语义升级")} · {updateModal?.pack.name}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setUpdateModal(null)}
-                  className="size-8 items-center justify-center rounded-full bg-subtle"
-                >
-                  <SymbolView name="xmark" size={14} tintColorClassName="accent-icon" />
-                </Pressable>
-              </View>
-              {updateModal ? (
-                <ScrollView contentContainerClassName="gap-3 p-4">
-                  <View className="gap-1 rounded-xl border border-border-subtle bg-card p-3">
-                    <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                      v{updateModal.plan.currentVersion} → v{updateModal.plan.targetVersion}
-                    </Text>
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {t(
-                        `Auto-merged sections: ${updateModal.plan.autoMergedSectionsCount} · Conflicts: ${updateModal.plan.conflicts.length}`,
-                        `自动合并章节：${updateModal.plan.autoMergedSectionsCount} · 冲突项：${updateModal.plan.conflicts.length}`,
-                      )}
-                    </Text>
-                    {updateModal.plan.conflicts.length > 0 ? (
-                      <Text textRole="micro" className="text-adaptive-amber-700-300">
+          <View className="flex-1 justify-end bg-backdrop">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Close", "关闭")}
+              className="flex-1"
+              onPress={() => setUpdateModal(null)}
+            />
+            <View className="max-h-[82%] w-full shrink overflow-hidden rounded-t-3xl border-t border-border bg-sheet-solid">
+              <SafeAreaView edges={["bottom", "left", "right"]} style={{ flexShrink: 1 }}>
+                <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
+                  <Text textRole="headline" className="font-t3-bold text-foreground">
+                    {t("Smart Update", "语义升级")} · {updateModal?.pack.name}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setUpdateModal(null)}
+                    className="size-8 items-center justify-center rounded-full bg-subtle"
+                  >
+                    <SymbolView name="xmark" size={14} tintColorClassName="accent-icon" />
+                  </Pressable>
+                </View>
+                {updateModal ? (
+                  <ScrollView contentContainerClassName="gap-3 p-4">
+                    <View className="gap-1 rounded-xl border border-border-subtle bg-card p-3">
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        v{updateModal.plan.currentVersion} → v{updateModal.plan.targetVersion}
+                      </Text>
+                      <Text textRole="caption" className="text-foreground-muted">
                         {t(
-                          "Conflicts will preserve both local and upstream changes automatically.",
-                          "存在冲突章节将默认采用双向合并，且自动生成 1 秒回滚快照。",
+                          `Auto-merged sections: ${updateModal.plan.autoMergedSectionsCount} · Conflicts: ${updateModal.plan.conflicts.length}`,
+                          `自动合并章节：${updateModal.plan.autoMergedSectionsCount} · 冲突项：${updateModal.plan.conflicts.length}`,
                         )}
                       </Text>
-                    ) : null}
-                  </View>
-
-                  {updateModal.plan.structuralChanges.requiresExplicitConfirm ? (
-                    <View className="flex-row items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
-                      <Text textRole="caption" className="flex-1 text-foreground">
-                        {t(
-                          "Confirm structural changes (new permissions, connectors, or roles).",
-                          "确认本次升级包含的结构变更（新增权限、连接器或成员角色）。",
-                        )}
-                      </Text>
-                      <Switch value={confirmStructural} onValueChange={setConfirmStructural} />
+                      {updateModal.plan.conflicts.length > 0 ? (
+                        <Text textRole="micro" className="text-adaptive-amber-700-300">
+                          {t(
+                            "Conflicts will preserve both local and upstream changes automatically.",
+                            "存在冲突章节将默认采用双向合并，且自动生成 1 秒回滚快照。",
+                          )}
+                        </Text>
+                      ) : null}
                     </View>
-                  ) : null}
 
-                  <Button
-                    fullWidth
-                    tone="primary"
-                    loading={packBusyId === updateModal.pack.packInstanceId}
-                    disabled={
-                      updateModal.plan.structuralChanges.requiresExplicitConfirm &&
-                      !confirmStructural
-                    }
-                    label={t("Apply Update", "确认升级")}
-                    onPress={() => void handleApplyUpdate()}
-                  />
-                </ScrollView>
-              ) : null}
-            </SafeAreaView>
+                    {updateModal.plan.structuralChanges.requiresExplicitConfirm ? (
+                      <View className="flex-row items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                        <Text textRole="caption" className="flex-1 text-foreground">
+                          {t(
+                            "Confirm structural changes (new permissions, connectors, or roles).",
+                            "确认本次升级包含的结构变更（新增权限、连接器或成员角色）。",
+                          )}
+                        </Text>
+                        <Switch value={confirmStructural} onValueChange={setConfirmStructural} />
+                      </View>
+                    ) : null}
+
+                    <Button
+                      fullWidth
+                      tone="primary"
+                      loading={packBusyId === updateModal.pack.packInstanceId}
+                      disabled={
+                        updateModal.plan.structuralChanges.requiresExplicitConfirm &&
+                        !confirmStructural
+                      }
+                      label={t("Apply Update", "确认升级")}
+                      onPress={() => void handleApplyUpdate()}
+                    />
+                  </ScrollView>
+                ) : null}
+              </SafeAreaView>
+            </View>
           </View>
         </SafeAreaProvider>
       </Modal>
@@ -1518,76 +1688,87 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
         onRequestClose={() => setUninstallPlan(null)}
       >
         <SafeAreaProvider style={{ flex: 1 }}>
-          <View className="flex-1 justify-end bg-black/45">
-            <SafeAreaView edges={["bottom"]} className="max-h-[82%] rounded-t-3xl bg-screen">
-              <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
-                <Text textRole="headline" className="font-t3-bold text-foreground">
-                  {t("Uninstall AI App", "卸载 AI 应用")} · {uninstallPlan?.packName}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setUninstallPlan(null)}
-                  className="size-8 items-center justify-center rounded-full bg-subtle"
-                >
-                  <SymbolView name="xmark" size={14} tintColorClassName="accent-icon" />
-                </Pressable>
-              </View>
-              {uninstallPlan ? (
-                <ScrollView contentContainerClassName="gap-3 p-4">
-                  <View className="gap-1 rounded-xl border border-border-subtle bg-card p-3">
-                    <Text textRole="caption" className="text-foreground">
-                      {t(
-                        `Removes ${uninstallPlan.botIds.length} Bot(s), ${uninstallPlan.scheduleCount} schedule(s), ${uninstallPlan.quickCommandCount} quick command(s).`,
-                        `将移除 ${uninstallPlan.botIds.length} 个 Bot、${uninstallPlan.scheduleCount} 个定时任务、${uninstallPlan.quickCommandCount} 个快捷指令。`,
-                      )}
-                    </Text>
-                    <Text textRole="micro" className="text-foreground-muted">
-                      {t("App Data Size: ", "数据目录大小：")}
-                      {formatBytes(uninstallPlan.dataDirBytes)} ·{" "}
-                      {t(
-                        `${uninstallPlan.memoryCount} memories`,
-                        `${uninstallPlan.memoryCount} 条记忆`,
-                      )}
-                    </Text>
-                  </View>
-
-                  <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-card p-3">
-                    <View className="min-w-0 flex-1">
-                      <Text textRole="caption" className="font-t3-medium text-foreground">
-                        {t("Permanently purge data directory", "彻底删除本地数据目录")}
+          <View className="flex-1 justify-end bg-backdrop">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("Close", "关闭")}
+              className="flex-1"
+              onPress={() => setUninstallPlan(null)}
+            />
+            <View className="max-h-[82%] w-full shrink overflow-hidden rounded-t-3xl border-t border-border bg-sheet-solid">
+              <SafeAreaView edges={["bottom", "left", "right"]} style={{ flexShrink: 1 }}>
+                <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
+                  <Text textRole="headline" className="font-t3-bold text-foreground">
+                    {t("Uninstall AI App", "卸载 AI 应用")} · {uninstallPlan?.packName}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setUninstallPlan(null)}
+                    className="size-8 items-center justify-center rounded-full bg-subtle"
+                  >
+                    <SymbolView name="xmark" size={14} tintColorClassName="accent-icon" />
+                  </Pressable>
+                </View>
+                {uninstallPlan ? (
+                  <ScrollView contentContainerClassName="gap-3 p-4">
+                    <View className="gap-1 rounded-xl border border-border-subtle bg-card p-3">
+                      <Text textRole="caption" className="text-foreground">
+                        {t(
+                          `Removes ${uninstallPlan.botIds.length} Bot(s), ${uninstallPlan.scheduleCount} schedule(s), ${uninstallPlan.quickCommandCount} quick command(s).`,
+                          `将移除 ${uninstallPlan.botIds.length} 个 Bot、${uninstallPlan.scheduleCount} 个定时任务、${uninstallPlan.quickCommandCount} 个快捷指令。`,
+                        )}
                       </Text>
                       <Text textRole="micro" className="text-foreground-muted">
-                        {t("Off = safely move to backup", "关闭则自动备份保留")}
+                        {t("App Data Size: ", "数据目录大小：")}
+                        {formatBytes(uninstallPlan.dataDirBytes)} ·{" "}
+                        {t(
+                          `${uninstallPlan.memoryCount} memories`,
+                          `${uninstallPlan.memoryCount} 条记忆`,
+                        )}
                       </Text>
                     </View>
-                    <Switch value={purgeDataOnUninstall} onValueChange={setPurgeDataOnUninstall} />
-                  </View>
 
-                  <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-card p-3">
-                    <View className="min-w-0 flex-1">
-                      <Text textRole="caption" className="font-t3-medium text-foreground">
-                        {t("Permanently purge app memories", "彻底删除应用记忆")}
-                      </Text>
-                      <Text textRole="micro" className="text-foreground-muted">
-                        {t("Off = keep backup copy", "关闭则保留记忆备份")}
-                      </Text>
+                    <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-card p-3">
+                      <View className="min-w-0 flex-1">
+                        <Text textRole="caption" className="font-t3-medium text-foreground">
+                          {t("Permanently purge data directory", "彻底删除本地数据目录")}
+                        </Text>
+                        <Text textRole="micro" className="text-foreground-muted">
+                          {t("Off = safely move to backup", "关闭则自动备份保留")}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={purgeDataOnUninstall}
+                        onValueChange={setPurgeDataOnUninstall}
+                      />
                     </View>
-                    <Switch
-                      value={purgeMemoryOnUninstall}
-                      onValueChange={setPurgeMemoryOnUninstall}
+
+                    <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-card p-3">
+                      <View className="min-w-0 flex-1">
+                        <Text textRole="caption" className="font-t3-medium text-foreground">
+                          {t("Permanently purge app memories", "彻底删除应用记忆")}
+                        </Text>
+                        <Text textRole="micro" className="text-foreground-muted">
+                          {t("Off = keep backup copy", "关闭则保留记忆备份")}
+                        </Text>
+                      </View>
+                      <Switch
+                        value={purgeMemoryOnUninstall}
+                        onValueChange={setPurgeMemoryOnUninstall}
+                      />
+                    </View>
+
+                    <Button
+                      fullWidth
+                      tone="danger"
+                      loading={packBusyId === uninstallPlan.packInstanceId}
+                      label={t("Confirm Uninstall", "确认卸载")}
+                      onPress={() => void handleConfirmUninstall()}
                     />
-                  </View>
-
-                  <Button
-                    fullWidth
-                    tone="danger"
-                    loading={packBusyId === uninstallPlan.packInstanceId}
-                    label={t("Confirm Uninstall", "确认卸载")}
-                    onPress={() => void handleConfirmUninstall()}
-                  />
-                </ScrollView>
-              ) : null}
-            </SafeAreaView>
+                  </ScrollView>
+                ) : null}
+              </SafeAreaView>
+            </View>
           </View>
         </SafeAreaProvider>
       </Modal>

@@ -2306,7 +2306,7 @@ function ThreadDetailBody(
                   </View>
                 ) : (
                   <>
-                    {!props.draftMode && !isProviderSubagent && props.composerDraftKey !== null ? (
+                    {!isProviderSubagent && props.composerDraftKey !== null ? (
                       <View className="w-full">
                         <View
                           className="self-center"
@@ -2315,11 +2315,22 @@ function ThreadDetailBody(
                           <MultiProjectComposerBar
                             environmentId={props.environmentId}
                             threadId={props.selectedThread.id}
+                            draftKey={props.composerDraftKey}
                             conversationId={props.botConversationId}
                             botId={props.botId}
+                            currentProjectId={props.selectedThread.projectId}
+                            currentProjectWorkspaceRoot={
+                              props.threadCwd ?? props.projectWorkspaceRoot
+                            }
                             hasMessages={props.selectedThreadFeed.length > 0}
-                            hideStarterPrompts={Boolean(props.emptyPlaceholder)}
-                            disabled={!props.canOperateThread || props.isSavingQueuedEdit}
+                            hideStarterPrompts={
+                              Boolean(props.draftMode) || Boolean(props.emptyPlaceholder)
+                            }
+                            disabled={
+                              !props.canOperateThread ||
+                              props.isSavingQueuedEdit ||
+                              props.draftMode?.interactionLocked === true
+                            }
                             preselectProjects={props.botPreselectProjects}
                             mentionPicker={props.botMentionPicker}
                             openPickerSignal={mentionPickerSignal}
@@ -2411,7 +2422,7 @@ function ThreadDetailBody(
                       onSendMessage={handleSendMessage}
                       onShowUsageLimits={showUsageLimits}
                       onOpenMentionPicker={
-                        !props.draftMode && !isProviderSubagent && props.composerDraftKey !== null
+                        !isProviderSubagent && props.composerDraftKey !== null
                           ? () => setMentionPickerSignal((n) => n + 1)
                           : undefined
                       }

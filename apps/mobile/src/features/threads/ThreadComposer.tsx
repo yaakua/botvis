@@ -442,16 +442,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const tBotvis = useBotvisMobileText();
   const hasAtMentionInDraft = draftMessage.includes("@");
+  const isAtMentionSheetOpen = commandSheetState?.mode === "path";
+  const includeAtRecipients = hasAtMentionInDraft || isAtMentionSheetOpen;
   const botvisComposerRecipients = useMobileBotvisComposerRecipients({
     environmentId: props.environmentId,
     threadId: props.selectedThread.id,
     currentBotId: props.botId ?? null,
     currentProjectId: project?.id ?? null,
     currentProjectWorkspaceRoot: props.projectCwd,
-    includeRecipients: hasAtMentionInDraft,
+    includeRecipients: includeAtRecipients,
   });
   const composerThreadShells = useVisibleThreadShellsWhen(
-    !botvisComposerRecipients.isBotMode && hasAtMentionInDraft,
+    !botvisComposerRecipients.isBotMode && includeAtRecipients,
   );
   const mentionableEnvironments = useMentionableEnvironments();
   // Mentions name any model for the agent, so they aren't limited to models this thread can switch to.
@@ -494,9 +496,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     isBotMode: botvisComposerRecipients.isBotMode,
     activeTriggerOverride: activeCommandTriggerOverride,
     recipients: botvisComposerRecipients.recipients,
+    isLoadingRecipients: botvisComposerRecipients.isLoadingProjects,
     disableWorkspacePathSearch: botvisComposerRecipients.isBotMode,
   });
-  const isAtMentionTriggerOpen = composerMenu.trigger?.kind === "path";
+  const isAtMentionTriggerOpen = composerMenu.trigger?.kind === "path" || isAtMentionSheetOpen;
   const wasAtMentionTriggerOpenRef = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh cached Botvis bots/projects/schedules whenever the @ mention popover opens so renamed bots appear immediately
   useEffect(() => {
@@ -1431,6 +1434,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         searchQuery={commandSheetState?.searchQuery ?? ""}
         onSearchQueryChange={updateCommandSheetQuery}
         providerLabel={selectedProviderDisplayLabel}
+        isBotMode={botvisComposerRecipients.isBotMode}
+        isLoadingProjects={botvisComposerRecipients.isLoadingProjects}
         isMidMessageSlash={
           Boolean(
             commandSheetState?.triggerSnapshot &&

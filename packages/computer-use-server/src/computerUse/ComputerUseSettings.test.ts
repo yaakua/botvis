@@ -10,4 +10,8 @@ test("computer use lets agents act without per-action approval by default", () =
   NodeAssert.equal(settings.enabled, true);
   NodeAssert.equal(settings.mode, "control");
   NodeAssert.equal(settings.requireActionApproval, false);
+  NodeAssert.equal(settings.fastExecution.enabled, true);
+  NodeAssert.equal(settings.fastExecution.modelMode, "auto");
+  NodeAssert.equal(settings.fastExecution.defaultFastModel, "hy4-flash");
+  NodeAssert.equal(settings.fastExecution.defaultSlowModel, "hy4-flash");
 });

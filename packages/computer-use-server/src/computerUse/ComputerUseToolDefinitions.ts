@@ -246,10 +246,56 @@ export const COMPUTER_USE_TOOLS = [
   },
 ] as const satisfies ReadonlyArray<ComputerUseToolDefinition>;
 
-export const COMPUTER_USE_TOOL_NAMES = COMPUTER_USE_TOOLS.map((tool) => tool.name);
+export const COMPUTER_FAST_ACT_TOOL = {
+  name: "computer_fast_act",
+  backendName: "fast_act",
+  label: "Fast desktop action",
+  description:
+    "Execute a high-level desktop UI goal rapidly using a 3-tier local perception + fast decision loop (Tier-0 deterministic reflex/hotkeys/app-switch, Tier-1 compact AX+OCR candidate selection without full screenshots, and graceful candidate fallback). Prefer this over multi-turn screenshot loops for routine clicks, navigation, scrolling, and app switching.",
+  mode: "action",
+  required: false,
+  inputSchema: objectSchema(
+    {
+      goal: {
+        type: "string",
+        minLength: 1,
+        description:
+          "Concise natural-language GUI goal to execute (e.g. 'open Finder', 'click New Note', 'scroll down').",
+      },
+      app: {
+        type: "string",
+        description: "Optional target application name or bundle identifier.",
+      },
+      maxSteps: {
+        type: "integer",
+        minimum: 1,
+        maximum: 12,
+        description: "Maximum fast-loop steps (default 6).",
+      },
+      allowRisky: {
+        type: "boolean",
+        description:
+          "Set true only when the user explicitly authorized sending, deleting, paying, or submitting.",
+      },
+      dryRun: {
+        type: "boolean",
+        description:
+          "Inspect perception, candidate pruning, and routing without sending input events.",
+      },
+    },
+    ["goal"],
+  ),
+} as const satisfies ComputerUseToolDefinition;
+
+export const ALL_COMPUTER_USE_TOOLS = [
+  ...COMPUTER_USE_TOOLS,
+  COMPUTER_FAST_ACT_TOOL,
+] as const satisfies ReadonlyArray<ComputerUseToolDefinition>;
+
+export const COMPUTER_USE_TOOL_NAMES = ALL_COMPUTER_USE_TOOLS.map((tool) => tool.name);
 
 const toolByName = new Map<string, ComputerUseToolDefinition>(
-  COMPUTER_USE_TOOLS.map((tool) => [tool.name, tool]),
+  ALL_COMPUTER_USE_TOOLS.map((tool) => [tool.name, tool]),
 );
 
 export function getComputerUseToolDefinition(name: string): ComputerUseToolDefinition | undefined {

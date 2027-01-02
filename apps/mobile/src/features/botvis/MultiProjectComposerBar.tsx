@@ -34,6 +34,7 @@ import {
 } from "../../state/use-composer-drafts";
 import { ActionPillButton } from "./ActionPillButton";
 import { BotvisMobileBotAvatar } from "./BotvisMobileBotAvatar";
+import { isBotModeThreadId } from "./composerRecipients.logic";
 import { DrawerSafeHorizontalScrollView } from "./PhoneDrawerHorizontalScrollGuard";
 import { localizeBuiltInBotDescription, resolveBotRoleLabel, useBotvisMobileText } from "./i18n";
 import {
@@ -64,8 +65,12 @@ import type { BotRosterItem, ProjectInstance, Schedule } from "./types";
 export interface MultiProjectComposerBarProps {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  /** Draft storage key (differs from scopedThreadKey in new-task draft sessions). */
+  readonly draftKey?: string | null | undefined;
   readonly conversationId?: string | null | undefined;
   readonly botId?: string | null | undefined;
+  readonly currentProjectId?: string | null | undefined;
+  readonly currentProjectWorkspaceRoot?: string | null | undefined;
   readonly hasMessages: boolean;
   readonly hideStarterPrompts?: boolean | undefined;
   readonly disabled?: boolean | undefined;
@@ -286,7 +291,7 @@ function PickerScheduleRow(props: {
 
 export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
   const t = useBotvisMobileText();
-  const threadKey = scopedThreadKey(props.environmentId, props.threadId);
+  const threadKey = props.draftKey ?? scopedThreadKey(props.environmentId, props.threadId);
   const selectedProjectNames = useSelectedProjectMentions(threadKey);
 
   const [pickerVisible, setPickerVisible] = useState(props.mentionPicker === "1");
@@ -359,21 +364,54 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
     return snapshot.bots.find((bot) => bot.id === effectiveBotId) ?? null;
   }, [props.botId, props.conversationId, props.threadId, snapshot.bots, snapshot.conversations]);
 
-  const { projects: managedProjects, isLoading: isLoadingManagedProjects } = useBotManagedProjects(
-    props.environmentId,
-    resolvedBot,
-    snapshot.projects,
-    { enabled: pickerVisible },
+  const isBotMode = Boolean(
+    props.botId || props.conversationId || resolvedBot || isBotModeThreadId(String(props.threadId)),
   );
 
-  const { managed: partitionedManaged, unmanaged: partitionedUnmanaged } = useMemo(
-    () =>
-      partitionManagedProjects({
-        allProjects: snapshot.projects,
-        managedProjects,
-      }),
-    [managedProjects, snapshot.projects],
+  const { projects: managedProjects, isLoading: isLoadingManagedProjects } = useBotManagedProjects(
+    props.environmentId,
+    isBotMode ? resolvedBot : null,
+    snapshot.projects,
+    { enabled: pickerVisible && isBotMode },
   );
+
+  const normalizedCurrentRoot = useMemo(
+    () => normalizeProjectRootPath(props.currentProjectWorkspaceRoot),
+    [props.currentProjectWorkspaceRoot],
+  );
+
+  const { managed: partitionedManaged, unmanaged: partitionedUnmanaged } = useMemo(() => {
+    const excludeCurrentProject = !isBotMode
+      ? (project: ProjectInstance) => {
+          if (props.currentProjectId && project.id === props.currentProjectId) return true;
+          if (!normalizedCurrentRoot) return false;
+          return (
+            normalizeProjectRootPath(project.workspaceRoot) === normalizedCurrentRoot ||
+            normalizeProjectRootPath(project.realPath) === normalizedCurrentRoot
+          );
+        }
+      : undefined;
+
+    if (!isBotMode) {
+      const { unmanaged } = partitionManagedProjects({
+        allProjects: snapshot.projects,
+        managedProjects: [],
+        ...(excludeCurrentProject ? { excludeInternal: excludeCurrentProject } : {}),
+      });
+      return { managed: unmanaged, unmanaged: [] };
+    }
+
+    return partitionManagedProjects({
+      allProjects: snapshot.projects,
+      managedProjects,
+    });
+  }, [
+    isBotMode,
+    managedProjects,
+    normalizedCurrentRoot,
+    props.currentProjectId,
+    snapshot.projects,
+  ]);
 
   const starterPrompts = useMemo(() => {
     if (props.hasMessages || props.hideStarterPrompts || !resolvedBot) return [];
@@ -521,12 +559,13 @@ export function MultiProjectComposerBar(props: MultiProjectComposerBarProps) {
             environmentId={props.environmentId}
             threadKey={threadKey}
             initialTab={initialPickerTab}
+            isBotMode={isBotMode}
             disabled={props.disabled}
             resolvedBot={resolvedBot}
             selectedProjectNames={selectedProjectNames}
             partitionedManaged={partitionedManaged}
             partitionedUnmanaged={partitionedUnmanaged}
-            isLoadingProjects={projectsLoader.isLoading || isLoadingManagedProjects}
+            isLoadingProjects={projectsLoader.isLoading || (isBotMode && isLoadingManagedProjects)}
             bots={snapshot.bots}
             schedules={snapshot.schedules}
             refreshMentionSnapshot={snapshot.silentRefresh}
@@ -544,6 +583,7 @@ function MentionPickerModalContent(props: {
   readonly environmentId: EnvironmentId;
   readonly threadKey: string;
   readonly initialTab: MentionPickerTab;
+  readonly isBotMode: boolean;
   readonly disabled?: boolean | undefined;
   readonly resolvedBot: BotRosterItem | null;
   readonly selectedProjectNames: ReadonlyArray<string>;
@@ -563,6 +603,7 @@ function MentionPickerModalContent(props: {
   const {
     environmentId,
     threadKey,
+    isBotMode,
     resolvedBot,
     selectedProjectNames,
     partitionedManaged,
@@ -598,7 +639,11 @@ function MentionPickerModalContent(props: {
     workspaceProjectByRoot.get(normalizeProjectRootPath(project.realPath)) ??
     null;
 
-  const [activeTab, setActiveTab] = useState<MentionPickerTab>(props.initialTab);
+  const [activeTab, setActiveTab] = useState<MentionPickerTab>(
+    !isBotMode && props.initialTab === "schedules" ? "projects" : props.initialTab,
+  );
+  const effectiveActiveTab: MentionPickerTab =
+    !isBotMode && activeTab === "schedules" ? "projects" : activeTab;
   const [pickerQuery, setPickerQuery] = useState("");
   const searchInputRef = useRef<TextInputInstance>(null);
 
@@ -709,7 +754,7 @@ function MentionPickerModalContent(props: {
           <View className="gap-3 px-4 pb-3">
             <SegmentedControl<MentionPickerTab>
               variant="card"
-              selected={activeTab}
+              selected={effectiveActiveTab}
               onSelect={(tab) => {
                 void Haptics.selectionAsync();
                 setActiveTab(tab);
@@ -718,7 +763,9 @@ function MentionPickerModalContent(props: {
                 { value: "projects", label: t("Projects", "项目") },
                 { value: "bots", label: t("Bots", "Bot") },
                 { value: "computers", label: t("Computers", "远程电脑") },
-                { value: "schedules", label: t("Schedules", "定时") },
+                ...(isBotMode
+                  ? [{ value: "schedules" as const, label: t("Schedules", "定时") }]
+                  : []),
               ]}
             />
 
@@ -729,11 +776,11 @@ function MentionPickerModalContent(props: {
                 value={pickerQuery}
                 onChangeText={setPickerQuery}
                 placeholder={
-                  activeTab === "projects"
+                  effectiveActiveTab === "projects"
                     ? t("Search projects, paths, or tags", "搜索项目、路径或技术栈")
-                    : activeTab === "bots"
+                    : effectiveActiveTab === "bots"
                       ? t("Search Bots by name or role", "搜索 Bot 名称或角色")
-                      : activeTab === "computers"
+                      : effectiveActiveTab === "computers"
                         ? t("Search connected remote computers", "搜索已连接的远程电脑")
                         : t("Search schedules or cron", "搜索定时任务或 Cron")
                 }
@@ -742,7 +789,7 @@ function MentionPickerModalContent(props: {
               />
             </View>
 
-            {activeTab === "projects" && hasAnyProjects ? (
+            {effectiveActiveTab === "projects" && hasAnyProjects ? (
               <View className="flex-row items-center justify-between">
                 <Text textRole="caption" className="text-foreground-muted">
                   {selectedProjectNames.length > 0
@@ -753,7 +800,7 @@ function MentionPickerModalContent(props: {
                     : t("Tap projects to attach @mentions", "点击项目即可附带 @项目")}
                 </Text>
                 <View className="flex-row items-center gap-2">
-                  {partitionedManaged.length > 0 ? (
+                  {isBotMode && partitionedManaged.length > 0 ? (
                     <ActionPillButton
                       tone="secondary"
                       label={t("Select managed", "全选管辖项目")}
@@ -777,7 +824,7 @@ function MentionPickerModalContent(props: {
             keyboardShouldPersistTaps="handled"
             contentContainerClassName="gap-2.5 px-4 pb-8 pt-1"
           >
-            {activeTab === "projects" ? (
+            {effectiveActiveTab === "projects" ? (
               filteredManagedProjects.length === 0 && filteredUnmanagedProjects.length === 0 ? (
                 isLoadingProjects ? (
                   <View className="items-center justify-center gap-2 py-12">
@@ -839,7 +886,7 @@ function MentionPickerModalContent(props: {
                   ) : null}
                 </>
               )
-            ) : activeTab === "bots" ? (
+            ) : effectiveActiveTab === "bots" ? (
               filteredBots.length === 0 ? (
                 <EmptyState
                   title={t("No collaborator Bots found", "暂无匹配的协作 Bot")}
@@ -858,7 +905,7 @@ function MentionPickerModalContent(props: {
                   />
                 ))
               )
-            ) : activeTab === "computers" ? (
+            ) : effectiveActiveTab === "computers" ? (
               filteredRemoteComputers.length === 0 ? (
                 <EmptyState
                   title={t("No remote computers found", "暂无已连接的远程电脑")}

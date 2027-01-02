@@ -508,6 +508,7 @@ const contextsByKey = new Map<
 >();
 const latestContextByThread = new Map<string, ThreadBotvisContextResponse>();
 const projectHintByThread = new Map<string, string>();
+const workspaceRootHintByThread = new Map<string, string>();
 // Group all project variants under one subscription lifetime. A late HTTP response
 // with no subscribers enters the idle pool just like a tab that has been closed.
 const contextKeysByThread = new Map<string, Set<string>>();
@@ -516,11 +517,12 @@ const idleContexts = createIdleThreadPool<string>((latestKey) => {
   contextKeysByThread.delete(latestKey);
   latestContextByThread.delete(latestKey);
   projectHintByThread.delete(latestKey);
+  workspaceRootHintByThread.delete(latestKey);
 });
 function retainUnobservedContext(latestKey: string) {
   if (threadContextListeners.has(latestKey)) return;
   const keys = contextKeysByThread.get(latestKey);
-  if (keys || projectHintByThread.has(latestKey)) {
+  if (keys || projectHintByThread.has(latestKey) || workspaceRootHintByThread.has(latestKey)) {
     idleContexts.retain(
       latestKey,
       Array.from(keys ?? [], (key) => contextsByKey.get(key)),
@@ -836,7 +838,9 @@ export function botvisComposerRecipients(
     (rawThreadId?.startsWith("botvis:draft:") ? rawThreadId.slice("botvis:draft:".length) : null);
   const currentProjectId =
     threadCtx?.project?.id ?? (latestKey ? (projectHintByThread.get(latestKey) ?? null) : null);
-  const currentWorkspaceRoot = threadCtx?.project?.workspaceRoot ?? null;
+  const currentWorkspaceRoot =
+    threadCtx?.project?.workspaceRoot ??
+    (latestKey ? (workspaceRootHintByThread.get(latestKey) ?? null) : null);
 
   if (currentBotId && !snapshot.managedProjectIdsByBot[currentBotId]) {
     ensureManagedProjectsForBot(api, currentBotId, { environmentId: context.environmentId });
@@ -904,6 +908,7 @@ function useSyncBotvisComposerMetadata(
   environmentId: EnvironmentId,
   threadId: string,
   projectId: string | null,
+  workspaceRoot: string | null,
 ): void {
   const api = useBotvisApi(environmentId);
   const locale = useBotvisLocale();
@@ -912,16 +917,17 @@ function useSyncBotvisComposerMetadata(
   useEffect(() => {
     const localeChanged = cachedRecipientLocale !== locale;
     cachedRecipientLocale = locale;
-    if (threadId && projectId) {
+    if (threadId && (projectId || workspaceRoot)) {
       const latestKey = makeThreadLatestKey(threadId, environmentId);
-      projectHintByThread.set(latestKey, projectId);
+      if (projectId) projectHintByThread.set(latestKey, projectId);
+      if (workspaceRoot) workspaceRootHintByThread.set(latestKey, workspaceRoot);
       retainUnobservedContext(latestKey);
     }
     if (localeChanged) {
       notifySnapshotListeners();
     }
     void ensureBotvisSnapshotSynced(api, { environmentId });
-  }, [api, environmentId, locale, projectId, threadId]);
+  }, [api, environmentId, locale, projectId, threadId, workspaceRoot]);
 }
 
 interface BotPanelDataSnapshot {
@@ -1819,7 +1825,12 @@ export function BotvisThreadComposerOverlay(props: ExperimentalWebChatComposerAc
   const rawThreadId = String(props.threadId);
   const rawProjectId = props.projectId ? String(props.projectId) : null;
 
-  useSyncBotvisComposerMetadata(props.environmentId, rawThreadId, rawProjectId);
+  useSyncBotvisComposerMetadata(
+    props.environmentId,
+    rawThreadId,
+    rawProjectId,
+    props.workspaceRoot ?? null,
+  );
 
   const { context, refresh } = useBotvisThreadContext(
     rawThreadId,

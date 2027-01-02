@@ -43,6 +43,13 @@ import { useBotvisMobileText } from "../botvis/i18n";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import {
+  buildMentionSheetTabs,
+  filterMentionSheetItemsByCategory,
+  groupMentionSheetItems,
+  resolveActiveMentionCategory,
+  type MentionSheetCategory,
+} from "./composerMentionCategories.logic";
+import {
   countSlashCommandCategories,
   filterSlashItemsByCategory,
   rankMobileSlashCommandItems,
@@ -403,6 +410,8 @@ export interface ComposerCommandSheetProps {
   readonly searchQuery: string;
   readonly onSearchQueryChange: (query: string) => void;
   readonly providerLabel?: string | null;
+  readonly isBotMode?: boolean | undefined;
+  readonly isLoadingProjects?: boolean | undefined;
   readonly isMidMessageSlash: boolean;
   /** Full unfiltered slash catalog when browsing slash commands. */
   readonly allSlashItems: ReadonlyArray<SlashMenuItem>;
@@ -442,9 +451,14 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [selectedCategory, setSelectedCategory] = useState<SlashCommandCategory>("all");
+  const [selectedMentionCategory, setSelectedMentionCategory] =
+    useState<MentionSheetCategory>("all");
   const searchInputRef = useRef<TextInputInstance>(null);
 
   const isSlashMode = props.mode === "slash" || props.mode === "slash-command";
+  const isMentionMode = props.mode === "path";
+  const isBotMode = props.isBotMode === true;
+  const isLoadingProjects = props.isLoadingProjects === true;
   const hasSearchQuery = props.searchQuery.trim().length > 0;
   const rankedSlashItems = isSlashMode
     ? rankMobileSlashCommandItems(props.allSlashItems, props.searchQuery)
@@ -455,9 +469,26 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
       ? selectedCategory
       : "all";
 
+  const groupedMentions = isMentionMode ? groupMentionSheetItems(props.triggerItems) : null;
+  const mentionTabs =
+    isMentionMode && groupedMentions
+      ? buildMentionSheetTabs({
+          grouped: groupedMentions,
+          isBotMode,
+          isLoadingProjects,
+          t,
+        })
+      : [];
+  const activeMentionCategory: MentionSheetCategory = isMentionMode
+    ? resolveActiveMentionCategory(selectedMentionCategory, mentionTabs)
+    : "all";
+
   const filteredItems: ReadonlyArray<ComposerCommandItem> = (() => {
     if (isSlashMode) {
       return filterSlashItemsByCategory(rankedSlashItems, activeCategory);
+    }
+    if (isMentionMode && groupedMentions) {
+      return filterMentionSheetItemsByCategory(groupedMentions, activeMentionCategory);
     }
     return props.triggerItems;
   })();
@@ -478,7 +509,9 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
       case "pull-request":
         return t("Pull Requests", "Pull Requests");
       case "path":
-        return t("Mentions & Files", "提及与文件");
+        return isBotMode
+          ? t("@Projects & Collaboration", "@项目 / 协作")
+          : t("@Projects, Files & Mentions", "@项目 / 文件 / 提及");
     }
   })();
 
@@ -490,7 +523,32 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
       case "pull-request":
         return PullRequestGlyph.pullRequest;
       case "path":
-        return "folder";
+        return "at";
+    }
+  })();
+
+  const mentionSearchPlaceholder = (() => {
+    switch (activeMentionCategory) {
+      case "project":
+        return t("Search projects by name, path, or alias…", "按名称、路径或别名搜索项目…");
+      case "bot":
+        return t("Search Bots…", "搜索 Bot…");
+      case "file":
+        return t("Search files and folders…", "搜索当前项目文件或目录…");
+      case "schedule":
+        return t("Search schedules or cron…", "搜索定时任务或 Cron…");
+      case "more":
+        return isBotMode
+          ? t("Search connected remote computers…", "搜索已连接的远程电脑…")
+          : t("Search threads, computers, or models…", "搜索会话、远程电脑或模型…");
+      case "all":
+      default:
+        return isBotMode
+          ? t(
+              "Search projects, Bots, schedules, or computers…",
+              "搜索项目、Bot、定时任务或远程电脑…",
+            )
+          : t("Search projects, files, Bots, or models…", "搜索项目、文件、Bot 或模型…");
     }
   })();
 
@@ -582,6 +640,16 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
                 }}
                 options={segmentedOptions}
               />
+            ) : isMentionMode && mentionTabs.length > 2 ? (
+              <SegmentedControl<MentionSheetCategory>
+                variant="card"
+                selected={activeMentionCategory}
+                onSelect={(tab) => {
+                  void Haptics.selectionAsync();
+                  setSelectedMentionCategory(tab);
+                }}
+                options={mentionTabs}
+              />
             ) : null}
 
             <SearchField
@@ -592,8 +660,8 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
               placeholder={
                 isSlashMode
                   ? t("Search /commands, skills, or keywords…", "搜索 /命令、技能或中文关键词…")
-                  : props.mode === "path"
-                    ? t("Search files, threads, Bots, or models…", "搜索文件、会话、Bot 或模型…")
+                  : isMentionMode
+                    ? mentionSearchPlaceholder
                     : props.mode === "pull-request"
                       ? t("Search pull requests by # or title…", "按编号或标题搜索 PR…")
                       : t("Search skills…", "搜索技能…")
@@ -627,11 +695,15 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
             keyboardShouldPersistTaps="handled"
             contentContainerClassName="gap-4 px-4 pt-3 pb-6"
           >
-            {props.isLoading && filteredItems.length === 0 ? (
+            {(props.isLoading ||
+              (isMentionMode && activeMentionCategory === "project" && isLoadingProjects)) &&
+            filteredItems.length === 0 ? (
               <View className="items-center justify-center gap-2 py-12">
                 <AppActivityIndicator size="small" />
                 <Text textRole="caption" className="text-foreground-muted">
-                  {t("Searching…", "正在搜索…")}
+                  {isMentionMode && activeMentionCategory === "project" && isLoadingProjects
+                    ? t("Loading projects…", "正在加载项目…")
+                    : t("Searching…", "正在搜索…")}
                 </Text>
               </View>
             ) : filteredItems.length === 0 ? (
@@ -646,6 +718,146 @@ function ComposerCommandSheetContent(props: ComposerCommandSheetProps) {
                     : t("Try a different keyword.", "换个关键词试试。")
                 }
               />
+            ) : isMentionMode &&
+              activeMentionCategory === "all" &&
+              !hasSearchQuery &&
+              groupedMentions ? (
+              <>
+                {groupedMentions.projects.length > 0 || isLoadingProjects ? (
+                  <View className="gap-2">
+                    <Text className="px-1 text-xs font-t3-bold text-foreground-muted">
+                      {t("Projects ({count})", "项目 ({count})").replace(
+                        "{count}",
+                        String(groupedMentions.projects.length),
+                      )}
+                    </Text>
+                    {groupedMentions.projects.length === 0 && isLoadingProjects ? (
+                      <View className="flex-row items-center gap-2 rounded-2xl border border-border-subtle bg-grouped-card px-3.5 py-3">
+                        <AppActivityIndicator size="small" />
+                        <Text textRole="caption" className="text-foreground-muted">
+                          {t("Loading projects…", "正在加载项目…")}
+                        </Text>
+                      </View>
+                    ) : (
+                      groupedMentions.projects.map((item) => (
+                        <SheetCommandRow
+                          key={item.id}
+                          item={item}
+                          onPress={() => props.onSelectItem(item)}
+                        />
+                      ))
+                    )}
+                  </View>
+                ) : null}
+
+                {groupedMentions.bots.length > 0 ? (
+                  <View className="gap-2">
+                    <Text className="px-1 text-xs font-t3-bold text-foreground-muted">
+                      {t("Bots ({count})", "Bot ({count})").replace(
+                        "{count}",
+                        String(groupedMentions.bots.length),
+                      )}
+                    </Text>
+                    {groupedMentions.bots.map((item) => (
+                      <SheetCommandRow
+                        key={item.id}
+                        item={item}
+                        onPress={() => props.onSelectItem(item)}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {!isBotMode && groupedMentions.files.length > 0 ? (
+                  <View className="gap-2">
+                    <Text className="px-1 text-xs font-t3-bold text-foreground-muted">
+                      {t("Project Files ({count})", "当前项目文件 ({count})").replace(
+                        "{count}",
+                        String(groupedMentions.files.length),
+                      )}
+                    </Text>
+                    {groupedMentions.files.map((item) => (
+                      <SheetCommandRow
+                        key={item.id}
+                        item={item}
+                        onPress={() => props.onSelectItem(item)}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {isBotMode && groupedMentions.schedules.length > 0 ? (
+                  <View className="gap-2">
+                    <Text className="px-1 text-xs font-t3-bold text-foreground-muted">
+                      {t("Schedules ({count})", "定时任务 ({count})").replace(
+                        "{count}",
+                        String(groupedMentions.schedules.length),
+                      )}
+                    </Text>
+                    {groupedMentions.schedules.map((item) => (
+                      <SheetCommandRow
+                        key={item.id}
+                        item={item}
+                        onPress={() => props.onSelectItem(item)}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {groupedMentions.environments.length > 0 ? (
+                  <View className="gap-2">
+                    <Text className="px-1 text-xs font-t3-bold text-foreground-muted">
+                      {t("Remote Computers ({count})", "远程电脑 ({count})").replace(
+                        "{count}",
+                        String(groupedMentions.environments.length),
+                      )}
+                    </Text>
+                    {groupedMentions.environments.map((item) => (
+                      <SheetCommandRow
+                        key={item.id}
+                        item={item}
+                        onPress={() => props.onSelectItem(item)}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {groupedMentions.threads.length > 0 ? (
+                  <View className="gap-2">
+                    <Text className="px-1 text-xs font-t3-bold text-foreground-muted">
+                      {t("Threads ({count})", "历史会话 ({count})").replace(
+                        "{count}",
+                        String(groupedMentions.threads.length),
+                      )}
+                    </Text>
+                    {groupedMentions.threads.map((item) => (
+                      <SheetCommandRow
+                        key={item.id}
+                        item={item}
+                        onPress={() => props.onSelectItem(item)}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+
+                {groupedMentions.models.length > 0 ? (
+                  <View className="gap-2">
+                    <Text className="px-1 text-xs font-t3-bold text-foreground-muted">
+                      {t("Models ({count})", "模型 ({count})").replace(
+                        "{count}",
+                        String(groupedMentions.models.length),
+                      )}
+                    </Text>
+                    {groupedMentions.models.map((item) => (
+                      <SheetCommandRow
+                        key={item.id}
+                        item={item}
+                        onPress={() => props.onSelectItem(item)}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+              </>
             ) : isSlashMode && activeCategory === "all" && !hasSearchQuery ? (
               <>
                 {builtinItems.length > 0 ? (

@@ -435,15 +435,58 @@ describe("sidebarThreadFilter.logic", () => {
     expect(
       sortSidebarProjectFolders(folders, "recent", {}).map((f) => f.group.displayName),
     ).toEqual([
-      "fresh-empty-project",
-      "yinziai-v3-web",
       "getproxy-dev",
       "plausible-analytics",
+      "fresh-empty-project",
+      "yinziai-v3-web",
       "alpha-archived",
     ]);
+
+    // Active projects (running, unread, awaiting action) stay stably ordered by project name
+    // regardless of input/activity order or status transitions among those states.
+    const activeOrderFolders = [
+      {
+        group: { projectKey: "env:z", displayName: "zeta-attention", archived: false },
+        threads: [makeThread("t-z", { hasPendingApprovals: true })],
+      },
+      {
+        group: { projectKey: "env:m", displayName: "mid-unread", archived: false },
+        threads: [
+          makeThread("t-m", {
+            lastVisitedAt: "2026-12-01T09:00:00.000Z",
+            latestRun: {
+              runId: "r-m",
+              status: "completed",
+              completedAt: "2026-12-01T10:00:00.000Z",
+            } as unknown as EnvironmentThreadShell["latestRun"],
+          }),
+        ],
+      },
+      {
+        group: { projectKey: "env:a", displayName: "alpha-running", archived: false },
+        threads: [
+          makeThread("t-a", {
+            runtime: {
+              status: "running",
+              lastErrorClass: null,
+            } as EnvironmentThreadShell["runtime"],
+          }),
+        ],
+      },
+      {
+        group: { projectKey: "env:idle", displayName: "aaa-idle", archived: false },
+        threads: [makeThread("t-idle-only")],
+      },
+    ];
+    expect(
+      sortSidebarProjectFolders(activeOrderFolders, "recent", {}).map((f) => f.group.displayName),
+    ).toEqual(["alpha-running", "mid-unread", "zeta-attention", "aaa-idle"]);
+    expect(
+      sortSidebarProjectFolders(activeOrderFolders, "status", {}).map((f) => f.group.displayName),
+    ).toEqual(["alpha-running", "mid-unread", "zeta-attention", "aaa-idle"]);
   });
 
-  it("sorts threads within a project by awaiting action, running, unread completed, read, then createdAt descending", () => {
+  it("sorts threads within a project with active/unread/attention first, stably ordered by createdAt descending", () => {
     const readOld = makeThread("read-old", {
       createdAt: "2026-12-01T08:00:00.000Z",
     });
@@ -491,12 +534,12 @@ describe("sidebarThreadFilter.logic", () => {
     );
 
     expect(sorted.map((t) => t.id)).toEqual([
-      "input-new",
-      "approval-old",
-      "running-new",
-      "running-old",
       "unread-new",
+      "running-new",
+      "input-new",
+      "running-old",
       "unread-old",
+      "approval-old",
       "read-new",
       "read-old",
     ]);

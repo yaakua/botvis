@@ -138,10 +138,14 @@ describe("projectSessions.logic", () => {
     expect(classifyProjectSession(idle, { now: NOW })).toBe("idle");
   });
 
-  it("shows every running, abnormal, and unread session inline in priority order without truncating", () => {
+  it("shows every running, abnormal, and unread session inline stably ordered by createdAt descending", () => {
     const threads = [
-      makeThread("idle-1", { updatedAt: "2026-12-09T11:59:00.000Z" }),
+      makeThread("idle-1", {
+        createdAt: "2026-12-09T11:59:00.000Z",
+        updatedAt: "2026-12-09T11:59:00.000Z",
+      }),
       makeThread("unread-1", {
+        createdAt: "2026-12-09T09:10:00.000Z",
         updatedAt: "2026-12-09T11:50:00.000Z",
         latestRun: {
           runId: "r-u1",
@@ -150,6 +154,7 @@ describe("projectSessions.logic", () => {
         } as EnvironmentThreadShell["latestRun"],
       }),
       makeThread("unread-2", {
+        createdAt: "2026-12-09T09:50:00.000Z",
         updatedAt: "2026-12-09T11:55:00.000Z",
         latestRun: {
           runId: "r-u2",
@@ -158,19 +163,23 @@ describe("projectSessions.logic", () => {
         } as EnvironmentThreadShell["latestRun"],
       }),
       makeThread("abnormal-1", {
+        createdAt: "2026-12-09T09:20:00.000Z",
         updatedAt: "2026-12-09T11:40:00.000Z",
         hasPendingApprovals: true,
       }),
       makeThread("abnormal-2", {
+        createdAt: "2026-12-09T09:40:00.000Z",
         updatedAt: "2026-12-09T11:45:00.000Z",
         hasPendingUserInput: true,
       }),
       makeThread("running-1", {
-        updatedAt: "2026-12-09T11:20:00.000Z",
+        createdAt: "2026-12-09T09:30:00.000Z",
+        updatedAt: "2026-12-09T11:58:00.000Z",
         runtime: { status: "running", activeRunId: "r1" } as EnvironmentThreadShell["runtime"],
       }),
       makeThread("running-2", {
-        updatedAt: "2026-12-09T11:30:00.000Z",
+        createdAt: "2026-12-09T10:00:00.000Z",
+        updatedAt: "2026-12-09T11:20:00.000Z",
         runtime: { status: "running", activeRunId: "r2" } as EnvironmentThreadShell["runtime"],
       }),
     ];
@@ -183,12 +192,12 @@ describe("projectSessions.logic", () => {
     expect(summary.priorityCount).toBe(6);
     expect(summary.hasMoreSessions).toBe(true);
     expect(summary.inlineThreads.map((t) => t.id)).toEqual([
-      "abnormal-2",
-      "abnormal-1",
-      "unread-2",
-      "unread-1",
       "running-2",
+      "unread-2",
+      "abnormal-2",
       "running-1",
+      "abnormal-1",
+      "unread-1",
     ]);
     expect(summary.sortedThreads.at(-1)?.id).toBe("idle-1");
   });

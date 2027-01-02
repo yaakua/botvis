@@ -113,6 +113,31 @@ describe("botStore shared catalog logic", () => {
       }).map((x) => x.storeSlug),
     ).toEqual(["ecom-suite"]);
 
+    // updatesOnly shows only updatable apps and bypasses the default current-language scope
+    expect(
+      filterStoreCatalogItems(items, {
+        category: "all",
+        publisherFilter: "all",
+        localeScope: "current",
+        activeLocale: "zh",
+        query: "",
+        updatesOnly: true,
+        hasUpdate: (item) => item.storeSlug === "ecom-suite",
+      }).map((x) => x.storeSlug),
+    ).toEqual(["ecom-suite"]);
+
+    expect(
+      filterStoreCatalogItems(items, {
+        category: "media",
+        publisherFilter: "all",
+        localeScope: "current",
+        activeLocale: "zh",
+        query: "",
+        updatesOnly: true,
+        hasUpdate: (item) => item.storeSlug === "ecom-suite",
+      }),
+    ).toEqual([]);
+
     expect(resolveStorePublisherType(devCluster)).toBe("developer");
     expect(resolveStoreTemplateCategory(devCluster)).toBe("ecommerce");
   });

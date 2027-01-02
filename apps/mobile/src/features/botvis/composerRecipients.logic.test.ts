@@ -167,7 +167,7 @@ describe("buildMobileBotvisComposerRecipients", () => {
     ]);
   });
 
-  it("builds Project Mode recipients aligned with desktop (bots inline-mention, other projects reroute, no schedules)", () => {
+  it("builds Project Mode recipients aligned with desktop (bots and other projects inline-mention, no schedules)", () => {
     const recipients = buildMobileBotvisComposerRecipients({
       threadId: "thread-123",
       currentProjectId: "p-2",
@@ -182,9 +182,9 @@ describe("buildMobileBotvisComposerRecipients", () => {
     expect(recipients.map((r) => `${r.group}:${r.name}:${r.behavior}`)).toEqual([
       "bot:Planner:inline-mention",
       "bot:Reviewer:inline-mention",
-      "project:yinziai-v3-web:reroute",
+      "project:yinziai-v3-web:inline-mention",
     ]);
-    expect(recipients[2]?.description).toContain("跨项目派发任务");
+    expect(recipients[2]?.description).toBe("/work/yinziai-v3-web");
   });
 });
 
@@ -212,6 +212,10 @@ describe("matchMobileComposerRecipients", () => {
     const matchedAll = matchMobileComposerRecipients(recipients, "");
     expect(matchedAll.filter((item) => item.group === "project")).toHaveLength(6);
     expect(matchedAll.filter((item) => item.group === "bot")).toHaveLength(1);
+
+    const uncapped = matchMobileComposerRecipients(recipients, "", { maxPerGroup: null });
+    expect(uncapped.filter((item) => item.group === "project")).toHaveLength(8);
+    expect(uncapped.filter((item) => item.group === "bot")).toHaveLength(1);
   });
 
   it("matches by project alias searchTerm", () => {
@@ -256,26 +260,61 @@ describe("formatComposerRecipientMention & parseMobileRecipientRerouteMessage", 
     expect(formatComposerRecipientMention("yinziai-v3-web")).toBe("@yinziai-v3-web ");
     expect(formatComposerRecipientMention("My Project")).toBe('@"My Project" ');
 
-    const recipients = buildMobileBotvisComposerRecipients({
+    const rerouteRecipients = [
+      {
+        id: "botvis-project:p-1",
+        targetId: "p-1",
+        name: "yinziai-v3-web",
+        description: "/work/yinziai-v3-web",
+        group: "project" as const,
+        behavior: "reroute" as const,
+      },
+      {
+        id: "botvis-project:p-2",
+        targetId: "p-2",
+        name: "My Project",
+        description: "/work/my-project",
+        group: "project" as const,
+        behavior: "reroute" as const,
+      },
+      {
+        id: "botvis-bot:b-1",
+        targetId: "b-1",
+        name: "Planner",
+        description: "Mention this Bot",
+        group: "bot" as const,
+        behavior: "inline-mention" as const,
+      },
+    ];
+
+    expect(
+      parseMobileRecipientRerouteMessage("@yinziai-v3-web fix build", rerouteRecipients),
+    ).toEqual({
+      recipient: expect.objectContaining({ targetId: "p-1", name: "yinziai-v3-web" }),
+      text: "fix build",
+    });
+    expect(
+      parseMobileRecipientRerouteMessage('@"My Project", check CI', rerouteRecipients),
+    ).toEqual({
+      recipient: expect.objectContaining({ targetId: "p-2", name: "My Project" }),
+      text: "check CI",
+    });
+    // Inline-mention bot is not rerouted
+    expect(
+      parseMobileRecipientRerouteMessage("@Planner review this", rerouteRecipients),
+    ).toBeNull();
+    // Standard Project Mode recipients stay inline-mention (never hijacked into reroute)
+    const projectModeRecipients = buildMobileBotvisComposerRecipients({
       threadId: "thread-1",
       currentProjectId: "p-self",
       bots: [makeBot({ id: "b-1", name: "Planner" })],
       projects: [
         makeProject({ id: "p-1", name: "yinziai-v3-web", workspaceRoot: "/work/yinziai-v3-web" }),
-        makeProject({ id: "p-2", name: "My Project", workspaceRoot: "/work/my-project" }),
       ],
       locale: "en",
     });
-
-    expect(parseMobileRecipientRerouteMessage("@yinziai-v3-web fix build", recipients)).toEqual({
-      recipient: expect.objectContaining({ targetId: "p-1", name: "yinziai-v3-web" }),
-      text: "fix build",
-    });
-    expect(parseMobileRecipientRerouteMessage('@"My Project", check CI', recipients)).toEqual({
-      recipient: expect.objectContaining({ targetId: "p-2", name: "My Project" }),
-      text: "check CI",
-    });
-    // Inline-mention bot is not rerouted
-    expect(parseMobileRecipientRerouteMessage("@Planner review this", recipients)).toBeNull();
+    expect(
+      parseMobileRecipientRerouteMessage("@yinziai-v3-web fix build", projectModeRecipients),
+    ).toBeNull();
   });
 });

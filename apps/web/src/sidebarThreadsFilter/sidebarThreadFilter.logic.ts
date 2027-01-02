@@ -1,6 +1,10 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { SessionCenterCounts } from "@t3tools/client-runtime/state/session-center";
+import {
+  compareStableProjectOrder,
+  compareStableProjectSessionOrder,
+  type SessionCenterCounts,
+} from "@t3tools/client-runtime/state/session-center";
 import { threadAttentionPriorityRank } from "@t3tools/client-runtime/state/thread-attention-badge";
 
 import {
@@ -154,25 +158,42 @@ function statusSortRank(classification: SidebarThreadFilterClassification): numb
   return threadAttentionPriorityRank("idle");
 }
 
+function isPriorityClassification(classification: SidebarThreadFilterClassification): boolean {
+  return classification.isAwaitingAction || classification.isRunning || classification.isUnread;
+}
+
 export function sortSidebarProjectThreads<T extends EnvironmentThreadShell>(
   threads: ReadonlyArray<T>,
   localLastVisitedAtById: Readonly<Record<string, string | undefined>>,
 ): ReadonlyArray<T> {
   if (threads.length <= 1) return threads;
-  const rankByKey = new Map<string, number>();
+  const priorityByKey = new Map<string, boolean>();
   for (const thread of threads) {
     const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    rankByKey.set(
+    priorityByKey.set(
       key,
-      statusSortRank(classifySidebarThreadFilterState(thread, localLastVisitedAtById[key])),
+      isPriorityClassification(
+        classifySidebarThreadFilterState(thread, localLastVisitedAtById[key]),
+      ),
     );
   }
   return [...threads].sort((left, right) => {
     const leftKey = scopedThreadKey(scopeThreadRef(left.environmentId, left.id));
     const rightKey = scopedThreadKey(scopeThreadRef(right.environmentId, right.id));
-    const rankDiff = (rankByKey.get(leftKey) ?? 3) - (rankByKey.get(rightKey) ?? 3);
-    if (rankDiff !== 0) return rankDiff;
-    return parseTimestamp(right.createdAt) - parseTimestamp(left.createdAt);
+    return compareStableProjectSessionOrder(
+      {
+        isPriority: priorityByKey.get(leftKey) === true,
+        createdAt: left.createdAt,
+        fallbackTimestamp: left.updatedAt,
+        id: leftKey,
+      },
+      {
+        isPriority: priorityByKey.get(rightKey) === true,
+        createdAt: right.createdAt,
+        fallbackTimestamp: right.updatedAt,
+        id: rightKey,
+      },
+    );
   });
 }
 
@@ -212,6 +233,7 @@ export function sortSidebarThreads<T extends EnvironmentThreadShell>(
 
 export function sortSidebarProjectFolders<
   TGroup extends {
+    readonly projectKey?: string | undefined;
     readonly displayName: string;
     readonly archived?: boolean;
     readonly createdAt?: string | undefined;
@@ -226,23 +248,26 @@ export function sortSidebarProjectFolders<
   sortMode: SidebarThreadSortMode,
   localLastVisitedAtById: Readonly<Record<string, string | undefined>>,
 ): ReadonlyArray<TFolder> {
-  if (sortMode === "recent" || folders.length <= 1) return folders;
+  if (folders.length <= 1) return folders;
 
   const indexed = folders.map((folder, index) => {
-    let statusRank = 3;
+    let hasPriority = false;
     let newestCreatedMs = parseTimestamp(folder.group.createdAt);
     for (const thread of folder.threads) {
-      if (sortMode === "status") {
-        const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-        const classified = classifySidebarThreadFilterState(thread, localLastVisitedAtById[key]);
-        const rank = statusSortRank(classified);
-        if (rank < statusRank) statusRank = rank;
+      if (sortMode === "recent" || sortMode === "status") {
+        if (!hasPriority) {
+          const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+          const classified = classifySidebarThreadFilterState(thread, localLastVisitedAtById[key]);
+          if (isPriorityClassification(classified)) {
+            hasPriority = true;
+          }
+        }
       } else if (sortMode === "created") {
         const createdMs = parseTimestamp(thread.createdAt);
         if (createdMs > newestCreatedMs) newestCreatedMs = createdMs;
       }
     }
-    return { folder, index, statusRank, newestCreatedMs };
+    return { folder, index, hasPriority, newestCreatedMs };
   });
 
   indexed.sort((left, right) => {
@@ -258,9 +283,22 @@ export function sortSidebarProjectFolders<
       );
       return cmp !== 0 ? cmp : left.index - right.index;
     }
-    if (sortMode === "status") {
-      if (left.statusRank !== right.statusRank) return left.statusRank - right.statusRank;
-      return left.index - right.index;
+    if (sortMode === "recent" || sortMode === "status") {
+      const stableCmp = compareStableProjectOrder(
+        {
+          hasPriority: left.hasPriority,
+          name: left.folder.group.displayName,
+          key: left.folder.group.projectKey ?? String(left.index),
+          archived: left.folder.group.archived,
+        },
+        {
+          hasPriority: right.hasPriority,
+          name: right.folder.group.displayName,
+          key: right.folder.group.projectKey ?? String(right.index),
+          archived: right.folder.group.archived,
+        },
+      );
+      return stableCmp !== 0 ? stableCmp : left.index - right.index;
     }
     if (left.newestCreatedMs !== right.newestCreatedMs) {
       return right.newestCreatedMs - left.newestCreatedMs;

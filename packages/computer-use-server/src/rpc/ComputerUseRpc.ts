@@ -7,10 +7,18 @@ import {
   type ComputerUseSettingsInput,
   type ComputerUseStateSnapshot,
 } from "@t3tools/computer-use-contracts/rpc";
+import {
+  COMPUTER_USE_DEFAULT_FAST_MODEL,
+  COMPUTER_USE_DEFAULT_SLOW_MODEL,
+} from "@t3tools/computer-use-contracts/settings";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { ServerConfig } from "../../../../apps/server/src/config.ts";
-import { defineNamespacedRpcContribution } from "../../../../apps/server/src/extensionApi.ts";
+import {
+  defineNamespacedRpcContribution,
+  ServerSettingsService,
+} from "../../../../apps/server/src/extensionApi.ts";
 import {
   BrowserAutomationService,
   type BrowserAutomationServiceShape,
@@ -23,12 +31,17 @@ import {
   ComputerUseService,
   type ComputerUseServiceShape,
 } from "../computerUse/ComputerUseService.ts";
-import { updateSettingsSection } from "../settings/ComputerUseSettingsFile.ts";
+import type { FastModelResolverSettingsInput } from "../computerUse/FastComputerUseModelResolver.ts";
+import {
+  readSettingsSections,
+  updateSettingsSection,
+} from "../settings/ComputerUseSettingsFile.ts";
 
 interface RuntimeServices {
   readonly browser: BrowserAutomationServiceShape;
   readonly computerUse: ComputerUseServiceShape;
   readonly settingsPath: string;
+  readonly serverSettings: Option.Option<ServerSettingsService["Service"]>;
 }
 
 const runtimeServices = Effect.gen(function* () {
@@ -36,6 +49,7 @@ const runtimeServices = Effect.gen(function* () {
     browser: yield* BrowserAutomationService,
     computerUse: yield* ComputerUseService,
     settingsPath: (yield* ServerConfig).settingsPath,
+    serverSettings: yield* Effect.serviceOption(ServerSettingsService),
   } satisfies RuntimeServices;
 });
 
@@ -45,12 +59,32 @@ function messageFromDoctor(stdout: string, stderr: string): string | undefined {
 }
 
 async function snapshotFor(services: RuntimeServices): Promise<ComputerUseStateSnapshot> {
-  const [browser, browserUse, computerUse, codexNative] = await Promise.all([
+  const modelContext: FastModelResolverSettingsInput = Option.isSome(services.serverSettings)
+    ? await Effect.runPromise(
+        services.serverSettings.value.getSettings.pipe(
+          Effect.map((s) => ({
+            providerInstances: s.providerInstances,
+            textGenerators: s.textGenerators,
+          })),
+          Effect.orElseSucceed(() => ({})),
+        ),
+      )
+    : {};
+  const [browser, browserUse, computerUse, codexNative, fastExecution] = await Promise.all([
     services.browser.snapshot(),
     readBrowserUseSettings(services.settingsPath),
     services.computerUse.snapshot(),
     services.computerUse.probeCodexNative(),
+    services.computerUse.probeFastExecution(modelContext),
   ]);
+  const redactedSettings: ComputerUseSettingsInput = {
+    ...computerUse.settings,
+    fastExecution: {
+      ...computerUse.settings.fastExecution,
+      customApiKey: "",
+      hasCustomApiKey: Boolean(computerUse.settings.fastExecution.customApiKey.trim()),
+    },
+  };
   return {
     browser: {
       status: browser.status,
@@ -70,7 +104,7 @@ async function snapshotFor(services: RuntimeServices): Promise<ComputerUseStateS
       args: computerUse.args,
       mode: computerUse.settings.mode,
       actionApproval: computerUse.settings.requireActionApproval,
-      settings: computerUse.settings,
+      settings: redactedSettings,
       tools: computerUse.tools,
       missingRequiredTools: computerUse.missingRequiredTools,
       ...(computerUse.lastError ? { lastError: computerUse.lastError } : {}),
@@ -89,21 +123,59 @@ async function snapshotFor(services: RuntimeServices): Promise<ComputerUseStateS
           }
         : {}),
       codexNative,
+      fastExecution,
     },
   };
 }
 
+function readPreviousFastExecution(rawSection: unknown): Record<string, unknown> | undefined {
+  if (rawSection === null || typeof rawSection !== "object" || Array.isArray(rawSection)) {
+    return undefined;
+  }
+  const fast = (rawSection as Record<string, unknown>).fastExecution;
+  if (fast === null || typeof fast !== "object" || Array.isArray(fast)) {
+    return undefined;
+  }
+  return fast as Record<string, unknown>;
+}
+
 function normalizeComputerUseSettings(
   settings: ComputerUseSettingsInput,
-): ComputerUseSettingsInput {
+  previousSection?: unknown,
+): Record<string, unknown> {
   const binaryPath = settings.binaryPath.trim();
   if (!binaryPath) throw new Error("Computer Use backend command is required.");
+  const previousFast = readPreviousFastExecution(previousSection);
+  const previousCustomKey =
+    typeof previousFast?.customApiKey === "string" ? previousFast.customApiKey : "";
+  const incomingFast = settings.fastExecution;
+  let fastExecution: Record<string, unknown> | undefined;
+  if (incomingFast) {
+    const trimmedKey = incomingFast.customApiKey.trim();
+    const nextCustomApiKey =
+      incomingFast.clearCustomApiKey === true ? "" : trimmedKey ? trimmedKey : previousCustomKey;
+    fastExecution = {
+      enabled: incomingFast.enabled,
+      modelMode: incomingFast.modelMode,
+      defaultFastModel: incomingFast.defaultFastModel.trim() || COMPUTER_USE_DEFAULT_FAST_MODEL,
+      defaultSlowModel: incomingFast.defaultSlowModel.trim() || COMPUTER_USE_DEFAULT_SLOW_MODEL,
+      customBaseUrl: incomingFast.customBaseUrl.trim(),
+      customApiKey: nextCustomApiKey,
+      customTransport: incomingFast.customTransport,
+    };
+  } else if (previousFast) {
+    fastExecution = previousFast;
+  }
   return {
-    ...settings,
+    enabled: settings.enabled,
+    mode: settings.mode,
     binaryPath,
     mcpArgs: settings.mcpArgs.map((arg) => arg.trim()).filter(Boolean),
+    requireActionApproval: settings.requireActionApproval,
+    allowCoordinateFallback: settings.allowCoordinateFallback,
     allowedApps: [...new Set(settings.allowedApps.map((app) => app.trim()).filter(Boolean))],
     preferCodexNative: settings.preferCodexNative ?? true,
+    ...(fastExecution ? { fastExecution } : {}),
   };
 }
 
@@ -170,7 +242,10 @@ export const COMPUTER_USE_RPC_CONTRIBUTION = defineNamespacedRpcContribution({
           runtimeAction((services) => services.computerUse.refreshTools()),
         [COMPUTER_USE_RPC_METHODS.updateComputerUseSettings]: ({ settings }) =>
           runtimeAction(async (services) => {
-            const normalizedSettings = normalizeComputerUseSettings(settings);
+            const { computerUse: previousSection } = await readSettingsSections(
+              services.settingsPath,
+            );
+            const normalizedSettings = normalizeComputerUseSettings(settings, previousSection);
             await updateSettingsSection(services.settingsPath, "computerUse", normalizedSettings);
             if (!normalizedSettings.enabled) await services.computerUse.stop();
           }),

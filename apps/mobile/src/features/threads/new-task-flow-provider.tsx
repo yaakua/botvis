@@ -26,6 +26,10 @@ import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triag
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
+import {
+  applyProjectMentions,
+  getSelectedProjectMentions,
+} from "../botvis/multiProjectComposer.logic";
 import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
@@ -848,16 +852,19 @@ export function NewTaskFlowProvider(
       return null;
     }
     const draft = getComposerDraftSnapshot(selectedProjectDraftKey);
-    const text = draft.text.trim();
+    const rawText = draft.text.trim();
     const draftModelSelection =
       resolveSelectableModelSelection(
         selectedEnvironmentServerConfig,
         draft.modelSelection ?? null,
         selectedProject.id,
       ) ?? selectedModel;
-    if ((text.length === 0 && draft.attachments.length === 0) || !draftModelSelection) {
+    if ((rawText.length === 0 && draft.attachments.length === 0) || !draftModelSelection) {
       return null;
     }
+    const selectedMentions = getSelectedProjectMentions(selectedProjectDraftKey);
+    const text =
+      selectedMentions.length > 0 ? applyProjectMentions(rawText, selectedMentions) : rawText;
     if (
       threadContextsOutsideEnvironment({
         text: draft.text,

@@ -1,6 +1,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { compareStableProjectOrder } from "@t3tools/client-runtime/state/session-center";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -185,17 +186,20 @@ function buildProjectCardEntries(input: {
   }
 
   return entries.sort((left, right) => {
-    const leftRank =
-      left.abnormalCount > 0 ? 0 : left.unreadCount > 0 ? 1 : left.activeCount > 0 ? 2 : 3;
-    const rightRank =
-      right.abnormalCount > 0 ? 0 : right.unreadCount > 0 ? 1 : right.activeCount > 0 ? 2 : 3;
-    if (leftRank !== rightRank) {
-      return leftRank - rightRank;
+    const stableCmp = compareStableProjectOrder(
+      { hasPriority: left.priorityCount > 0, name: left.project.title, key: left.key },
+      { hasPriority: right.priorityCount > 0, name: right.project.title, key: right.key },
+    );
+    if (stableCmp !== 0) {
+      return stableCmp;
     }
     if (left.latestUpdatedMs !== right.latestUpdatedMs) {
       return right.latestUpdatedMs - left.latestUpdatedMs;
     }
-    return left.project.title.localeCompare(right.project.title);
+    return (
+      left.project.title.localeCompare(right.project.title, undefined, { sensitivity: "base" }) ||
+      left.key.localeCompare(right.key)
+    );
   });
 }
 

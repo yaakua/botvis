@@ -137,10 +137,7 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
-import {
-  applyProjectMentionsToMessage,
-  isBotConversationThread,
-} from "../features/botvis/projectIdentity";
+import { applyProjectMentionsToMessage } from "../features/botvis/projectIdentity";
 import {
   consumeSelectedProjectMentions,
   setSelectedProjectMentions,
@@ -910,9 +907,7 @@ export function useThreadComposerState(input: {
       appAtomRegistry.get(fullHistoryThreadKeysAtom)[threadKey] !== true &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
     const messageId = MessageId.make(metadata.messageId);
-    const selectedMentions = isBotConversationThread(selectedThreadShell)
-      ? consumeSelectedProjectMentions(threadKey)
-      : [];
+    const selectedMentions = consumeSelectedProjectMentions(threadKey);
     const outboundText =
       selectedMentions.length > 0 ? applyProjectMentionsToMessage(text, selectedMentions) : text;
     onWillEnqueue?.(messageId);

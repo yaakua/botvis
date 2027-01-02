@@ -37,6 +37,45 @@ export const ComputerUseRuntimeToolSnapshot = Schema.Struct({
   available: Schema.Boolean,
 });
 
+export const ComputerUseFastExecutionSettingsInput = Schema.Struct({
+  enabled: Schema.Boolean,
+  modelMode: Schema.Literals(["auto", "custom"]),
+  defaultFastModel: Schema.String,
+  defaultSlowModel: Schema.String,
+  customBaseUrl: Schema.String,
+  customApiKey: Schema.String,
+  customTransport: Schema.Literals([
+    "auto",
+    "openrouter_decisions",
+    "openai_compatible",
+    "anthropic",
+  ]),
+  clearCustomApiKey: Schema.optional(Schema.Boolean),
+  hasCustomApiKey: Schema.optional(Schema.Boolean),
+});
+export type ComputerUseFastExecutionSettingsInput =
+  typeof ComputerUseFastExecutionSettingsInput.Type;
+
+export const ComputerUseFastExecutionStatus = Schema.Struct({
+  enabled: Schema.Boolean,
+  daemonAvailable: Schema.Boolean,
+  axTrusted: Schema.optional(Schema.Boolean),
+  screenCapture: Schema.optional(Schema.Boolean),
+  transport: Schema.Literals([
+    "openrouter_decisions",
+    "openai_compatible",
+    "anthropic",
+    "tier0_only",
+  ]),
+  source: Schema.String,
+  providerLabel: Schema.String,
+  fastModel: Schema.optional(Schema.String),
+  slowModel: Schema.optional(Schema.String),
+  reason: Schema.String,
+  hasCustomApiKey: Schema.Boolean,
+});
+export type ComputerUseFastExecutionStatus = typeof ComputerUseFastExecutionStatus.Type;
+
 /** Settings as the settings page edits them; the server normalizes them before saving. */
 export const ComputerUseSettingsInput = Schema.Struct({
   enabled: Schema.Boolean,
@@ -47,6 +86,7 @@ export const ComputerUseSettingsInput = Schema.Struct({
   allowCoordinateFallback: Schema.Boolean,
   allowedApps: Schema.Array(Schema.String),
   preferCodexNative: Schema.optional(Schema.Boolean),
+  fastExecution: Schema.optional(ComputerUseFastExecutionSettingsInput),
 });
 export type ComputerUseSettingsInput = typeof ComputerUseSettingsInput.Type;
 
@@ -76,6 +116,7 @@ export const ComputerUseRuntimeSnapshot = Schema.Struct({
   doctorMessage: Schema.optional(Schema.String),
   checkedAt: Schema.optional(Schema.String),
   codexNative: Schema.optional(CodexNativeComputerUseStatus),
+  fastExecution: Schema.optional(ComputerUseFastExecutionStatus),
 });
 export type ComputerUseRuntimeSnapshot = typeof ComputerUseRuntimeSnapshot.Type;
 

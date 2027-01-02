@@ -1,13 +1,18 @@
 import {
   COMPUTER_USE_DEFAULT_BINARY_PATH,
+  COMPUTER_USE_DEFAULT_FAST_MODEL,
   COMPUTER_USE_DEFAULT_MCP_ARGS,
+  COMPUTER_USE_DEFAULT_SLOW_MODEL,
   ComputerUseSettings as ComputerUseSettingsSchema,
   type ComputerUseDoctorResult,
   type ComputerUseSettings,
   type ComputerUseSnapshot,
   type ComputerUseToolSnapshot,
 } from "@t3tools/computer-use-contracts/settings";
-import type { CodexNativeComputerUseStatus } from "@t3tools/computer-use-contracts/rpc";
+import type {
+  CodexNativeComputerUseStatus,
+  ComputerUseFastExecutionStatus,
+} from "@t3tools/computer-use-contracts/rpc";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -36,6 +41,12 @@ import {
   type McpToolContent,
 } from "./McpComputerUseClient.ts";
 import { stopComputerUseAppAgent } from "./ComputerUseAppAgent.ts";
+import { FastComputerUseDaemonClient, type FastCuDaemonDriver } from "./FastComputerUseDaemon.ts";
+import { executeFastComputerUseGoal, type FastActResult } from "./FastComputerUseExecutor.ts";
+import {
+  resolveFastComputerUseModelTarget,
+  type FastModelResolverSettingsInput,
+} from "./FastComputerUseModelResolver.ts";
 import { resolveManagedComputerUseBinaryPath } from "./ManagedComputerUseSidecar.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ComputerUseSettingsSchema);
@@ -50,6 +61,7 @@ interface ComputerUseServiceDependencies {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly stopAppAgent?: (executablePath: string) => Promise<unknown>;
   readonly codexNativeProbe?: (options?: CodexNativeProbeOptions) => CodexNativeProbeResult;
+  readonly fastDaemon?: FastCuDaemonDriver;
 }
 
 export interface ComputerUseToolResult {
@@ -74,6 +86,11 @@ export interface ComputerUseServiceShape {
     readonly args: Record<string, unknown>;
     readonly interactionMode?: ComputerUseInteractionMode;
   }) => Promise<ComputerUseToolResult>;
+  readonly fastAct: (input: {
+    readonly args: Record<string, unknown>;
+    readonly interactionMode?: ComputerUseInteractionMode;
+    readonly modelContext?: FastModelResolverSettingsInput;
+  }) => Promise<ComputerUseToolResult>;
   readonly shouldRequireApproval: (input: {
     readonly toolName: string;
     readonly args: Record<string, unknown>;
@@ -83,6 +100,9 @@ export interface ComputerUseServiceShape {
     options?: CodexNativeProbeOptions,
   ) => Promise<CodexNativeComputerUseStatus>;
   readonly shouldDeferToCodexNative: (options?: CodexNativeProbeOptions) => Promise<boolean>;
+  readonly probeFastExecution: (
+    modelContext?: FastModelResolverSettingsInput,
+  ) => Promise<ComputerUseFastExecutionStatus>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -97,6 +117,14 @@ function normalizeSettings(settings: ComputerUseSettings): ComputerUseSettings {
       settings.mcpArgs.length > 0
         ? settings.mcpArgs.map((arg) => arg.trim()).filter(Boolean)
         : [...COMPUTER_USE_DEFAULT_MCP_ARGS],
+    fastExecution: {
+      ...settings.fastExecution,
+      defaultFastModel:
+        settings.fastExecution.defaultFastModel.trim() || COMPUTER_USE_DEFAULT_FAST_MODEL,
+      defaultSlowModel:
+        settings.fastExecution.defaultSlowModel.trim() || COMPUTER_USE_DEFAULT_SLOW_MODEL,
+      customBaseUrl: settings.fastExecution.customBaseUrl.trim(),
+    },
   };
 }
 
@@ -290,6 +318,8 @@ export function createComputerUseService(
   const client = new McpComputerUseClient({
     doctorRunner: (settings) => runComputerUseDoctor(settings, dependencies),
   });
+  const fastDaemon: FastCuDaemonDriver =
+    dependencies.fastDaemon ?? new FastComputerUseDaemonClient({ stateDir: serverConfig.stateDir });
   let status: ComputerUseSnapshot["status"] = "stopped";
   let lastError: string | undefined;
   let lastDoctor: ComputerUseDoctorResult | undefined;
@@ -368,6 +398,7 @@ export function createComputerUseService(
     },
     stop: async () => {
       await client.stop();
+      await fastDaemon.stop().catch(() => undefined);
       status = "stopped";
       lastBackendToolNames = new Set();
       const settings = await readSettings();
@@ -415,6 +446,40 @@ export function createComputerUseService(
       const settings = await readSettings();
       if (!settings.preferCodexNative) return false;
       return probeNative(options).healthy;
+    },
+    probeFastExecution: async (modelContext) => {
+      const settings = await readSettings();
+      const target = resolveFastComputerUseModelTarget({
+        env: process.env,
+        fastExecutionSettings: settings.fastExecution,
+        ...modelContext,
+      });
+      let daemonAvailable = false;
+      let axTrusted: boolean | undefined;
+      let screenCapture: boolean | undefined;
+      if (settings.fastExecution.enabled) {
+        try {
+          const ping = await fastDaemon.ping();
+          daemonAvailable = ping.ok;
+          axTrusted = ping.axTrusted;
+          screenCapture = ping.screenCapture;
+        } catch {
+          daemonAvailable = false;
+        }
+      }
+      return {
+        enabled: settings.fastExecution.enabled,
+        daemonAvailable,
+        ...(axTrusted !== undefined ? { axTrusted } : {}),
+        ...(screenCapture !== undefined ? { screenCapture } : {}),
+        transport: target.transport,
+        source: target.source,
+        providerLabel: target.providerLabel,
+        ...(target.fastModel ? { fastModel: target.fastModel } : {}),
+        ...(target.slowModel ? { slowModel: target.slowModel } : {}),
+        reason: target.reason,
+        hasCustomApiKey: Boolean(settings.fastExecution.customApiKey.trim()),
+      };
     },
     callTool: async (input) => {
       const settings = await readSettings();
@@ -465,6 +530,76 @@ export function createComputerUseService(
         return blockedResult({
           toolName: input.toolName,
           reason: lastError,
+          args: decision.sanitizedArgs,
+        });
+      }
+    },
+    fastAct: async (input) => {
+      const settings = await readSettings();
+      if (!settings.fastExecution.enabled) {
+        return blockedResult({
+          toolName: "computer_fast_act",
+          reason: "Fast Computer Use is disabled in Settings.",
+          args: {},
+        });
+      }
+      const decision = evaluateComputerUsePolicy({
+        toolName: "computer_fast_act",
+        args: input.args,
+        settings,
+        ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
+      });
+      if (!decision.allowed) {
+        return blockedResult({
+          toolName: "computer_fast_act",
+          reason: decision.reason ?? "Fast computer-use call blocked.",
+          args: decision.sanitizedArgs,
+        });
+      }
+      const goal = typeof input.args.goal === "string" ? input.args.goal.trim() : "";
+      if (!goal) {
+        return blockedResult({
+          toolName: "computer_fast_act",
+          reason: "computer_fast_act requires a non-empty goal string.",
+          args: decision.sanitizedArgs,
+        });
+      }
+      try {
+        const modelTarget = resolveFastComputerUseModelTarget({
+          env: process.env,
+          fastExecutionSettings: settings.fastExecution,
+          ...input.modelContext,
+        });
+        const result: FastActResult = await executeFastComputerUseGoal({
+          goal,
+          ...(typeof input.args.app === "string" && input.args.app.trim()
+            ? { app: input.args.app.trim() }
+            : {}),
+          ...(typeof input.args.maxSteps === "number" ? { maxSteps: input.args.maxSteps } : {}),
+          ...(typeof input.args.allowRisky === "boolean"
+            ? { allowRisky: input.args.allowRisky }
+            : {}),
+          ...(typeof input.args.dryRun === "boolean" ? { dryRun: input.args.dryRun } : {}),
+          modelTarget,
+          daemon: fastDaemon,
+        });
+        return {
+          content: [textContent(JSON.stringify(result, null, 2))],
+          details: {
+            kind: "computerUse",
+            action: "computer_fast_act",
+            backendName: "fast_act",
+            args: decision.sanitizedArgs,
+            status: result.status,
+            modelRoute: result.modelRoute,
+          },
+          isError: !result.ok && result.status !== "needs_agent_fallback",
+        };
+      } catch (error) {
+        const message = formatError(error);
+        return blockedResult({
+          toolName: "computer_fast_act",
+          reason: message,
           args: decision.sanitizedArgs,
         });
       }

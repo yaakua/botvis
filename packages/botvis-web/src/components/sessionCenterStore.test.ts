@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  closeSessionCenter,
   getSessionCenterState,
   locateProjectInSessionCenter,
   openSessionCenter,
   resetSessionCenterStoreForTest,
+  retainJustReadSession,
+  retainJustReadSessions,
+  setSessionCenterActiveShelf,
+  setSessionCenterGroupingMode,
   setSessionCenterSearchQuery,
   setSessionCenterSourceFilter,
   setSessionCenterStatusFilter,
   toggleSessionCenterBotExpanded,
   toggleSessionCenterProjectExpanded,
+  unretainJustReadSessions,
 } from "./sessionCenterStore.ts";
 
 describe("sessionCenterStore", () => {
@@ -51,5 +57,39 @@ describe("sessionCenterStore", () => {
     locateProjectInSessionCenter("env-mac:proj-c");
     expect(getSessionCenterState().collapsedProjectKeys).toEqual([]);
     expect(getSessionCenterState().expandedProjectKeys).toContain("env-mac:proj-c");
+  });
+
+  it("retains clicked sessions in default recent view and clears on tab switch, shelf switch, or reopen", () => {
+    resetSessionCenterStoreForTest();
+    openSessionCenter({ groupingMode: "recent", statusFilter: "all" });
+
+    retainJustReadSession("thread:env-mac:t1", "read");
+    retainJustReadSession("conv:run-1", "completed");
+    expect(getSessionCenterState().retainedLabels).toEqual({
+      "thread:env-mac:t1": "read",
+      "conv:run-1": "completed",
+    });
+
+    // Switching to another tab clears retained items.
+    setSessionCenterGroupingMode("project");
+    expect(getSessionCenterState().retainedLabels).toEqual({});
+
+    // Retaining in another tab and switching shelves clears retained items.
+    retainJustReadSessions(["conv:a", "conv:b"], "read");
+    expect(getSessionCenterState().retainedLabels).toEqual({
+      "conv:a": "read",
+      "conv:b": "read",
+    });
+    unretainJustReadSessions(["conv:a"]);
+    expect(getSessionCenterState().retainedLabels).toEqual({ "conv:b": "read" });
+
+    setSessionCenterActiveShelf("saved");
+    expect(getSessionCenterState().retainedLabels).toEqual({});
+
+    // Returning from shelf and closing/reopening clears retained items.
+    setSessionCenterActiveShelf(null);
+    retainJustReadSession("conv:c", "read");
+    closeSessionCenter();
+    expect(getSessionCenterState().retainedLabels).toEqual({});
   });
 });

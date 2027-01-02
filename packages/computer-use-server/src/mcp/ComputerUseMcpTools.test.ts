@@ -285,3 +285,14 @@ it.live(
     }).pipe(Effect.provide(fixture.layer), Effect.ensuring(fixture.cleanup));
   },
 );
+
+it.live("rejects computer_fast_act when fastExecution is disabled in Settings", () => {
+  const fixture = makeFixture();
+  fixture.thread.interactionMode = "default";
+  fixture.writeSettings({ enabled: true, fastExecution: { enabled: false } });
+  return Effect.gen(function* () {
+    const result = yield* callAs(threadId)("computer_fast_act", { goal: "open Finder" });
+    assert.isTrue(result.isError);
+    assert.match(textOf(result), /Fast Computer Use is disabled in Settings/u);
+  }).pipe(Effect.provide(fixture.layer), Effect.ensuring(fixture.cleanup));
+});

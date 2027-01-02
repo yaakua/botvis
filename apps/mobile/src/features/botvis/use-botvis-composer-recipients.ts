@@ -26,6 +26,7 @@ export function useMobileBotvisComposerRecipients(input: {
   readonly includeRecipients?: boolean | undefined;
 }): {
   readonly isBotMode: boolean;
+  readonly isLoadingProjects: boolean;
   readonly recipients: ReadonlyArray<MobileComposerRecipient>;
   readonly refreshIfStale: () => void;
 } {
@@ -36,7 +37,9 @@ export function useMobileBotvisComposerRecipients(input: {
   const snapshot = useBotvisWorkspaceSnapshotView(input.environmentId, {
     deferInitialFetch: !includeRecipients,
   });
-  useEnsureBotvisProjects(input.environmentId, includeRecipients, { maxAgeMs: 5 * 60_000 });
+  const projectsLoader = useEnsureBotvisProjects(input.environmentId, includeRecipients, {
+    maxAgeMs: 5 * 60_000,
+  });
   const convId = extractBotConversationIdFromThreadId(rawThreadId);
   const matchedConv = useMemo(
     () =>
@@ -76,7 +79,7 @@ export function useMobileBotvisComposerRecipients(input: {
     snapshot.bots,
   ]);
 
-  const { projects: managedProjects } = useBotManagedProjects(
+  const { projects: managedProjects, isLoading: isLoadingManagedProjects } = useBotManagedProjects(
     includeRecipients && isBotMode ? input.environmentId : null,
     resolvedBot,
     snapshot.projects,
@@ -129,5 +132,11 @@ export function useMobileBotvisComposerRecipients(input: {
     void silentRefresh({ maxAgeMs: 1_000 });
   }, [silentRefresh]);
 
-  return { isBotMode, recipients, refreshIfStale };
+  return {
+    isBotMode,
+    isLoadingProjects:
+      includeRecipients && (projectsLoader.isLoading || (isBotMode && isLoadingManagedProjects)),
+    recipients,
+    refreshIfStale,
+  };
 }

@@ -51,6 +51,7 @@ import {
   type SessionCenterItem,
   type SessionCenterMarkReadPlan,
   type SessionCenterStatusFilter,
+  type SessionCenterStickyLabel,
   type SessionCenterTabBadgeTone,
 } from "@t3tools/client-runtime/state/session-center";
 import * as Haptics from "expo-haptics";
@@ -726,19 +727,26 @@ export function SessionCenterScreen(props: {
   const [triageOpen, setTriageOpen] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const searchOpenRef = useRef(false);
+  const searchCloseFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchProgress = useSharedValue(0);
   const viewingTasks = !filterState.historyMode && activeGroupingMode === "tasks";
   const searching = searchOpen || filterState.searchQuery.length > 0;
   const phoneOverlaySearch = phone && !filterState.historyMode;
+  const [retainedLabels, setRetainedLabels] = useState<
+    ReadonlyMap<string, SessionCenterStickyLabel>
+  >(() => new Map());
+  const clearRetainedLabels = useCallback(() => {
+    setRetainedLabels((prev) => (prev.size === 0 ? prev : new Map()));
+  }, []);
   const handleManualRefresh = useCallback(() => {
     setManualRefreshing(true);
+    clearRetainedLabels();
     void Haptics.selectionAsync().catch(() => {});
     refreshOnReturn();
     setTimeout(() => {
       setManualRefreshing(false);
     }, 450);
-  }, [refreshOnReturn]);
-  const [retainedIds, setRetainedIds] = useState<ReadonlySet<string>>(() => new Set());
+  }, [clearRetainedLabels, refreshOnReturn]);
   const [sessionActionTarget, setSessionActionTarget] = useState<SessionCenterItem | null>(null);
   const [expandedBucketKeys, setExpandedBucketKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -837,7 +845,7 @@ export function SessionCenterScreen(props: {
 
   const handleSelectGroupingMode = (id: MobileSessionCenterGroupingMode) => {
     setBots(false);
-    setRetainedIds(new Set());
+    clearRetainedLabels();
     updateFilter({
       historyMode: false,
       groupingMode: id,
@@ -849,12 +857,12 @@ export function SessionCenterScreen(props: {
 
   const handleReselectActiveGroup = () => {
     scrollActiveTabToTop(true);
+    clearRetainedLabels();
     if (
       filterState.sourceFilter !== "all" ||
       filterState.statusFilter !== "all" ||
       filterState.searchQuery !== ""
     ) {
-      setRetainedIds(new Set());
       updateFilter({
         historyMode: false,
         groupingMode: activeGroupingMode,
@@ -866,23 +874,39 @@ export function SessionCenterScreen(props: {
   };
 
   const changeSearch = (searchQuery: string) => {
-    setRetainedIds(new Set());
+    clearRetainedLabels();
     updateFilter({ searchQuery, historyPage: 1 });
     scrollActiveTabToTop(false);
   };
 
+  const clearSearchCloseFallbackTimer = useCallback(() => {
+    if (searchCloseFallbackTimerRef.current !== null) {
+      clearTimeout(searchCloseFallbackTimerRef.current);
+      searchCloseFallbackTimerRef.current = null;
+    }
+  }, []);
+
   const finishCloseSearchOverlay = () => {
+    clearSearchCloseFallbackTimer();
     if (searchOpenRef.current) return;
+    searchProgress.set(0);
     setSearchMounted(false);
-    setRetainedIds(new Set());
+    clearRetainedLabels();
     updateFilter({ searchQuery: "", historyPage: 1 });
   };
 
   const closeSearch = (immediate = false) => {
+    clearSearchCloseFallbackTimer();
     Keyboard.dismiss();
     searchOpenRef.current = false;
     setSearchOpen(false);
     if (phoneOverlaySearch && !immediate && !reduceMotion) {
+      searchCloseFallbackTimerRef.current = setTimeout(() => {
+        searchCloseFallbackTimerRef.current = null;
+        if (!searchOpenRef.current) {
+          finishCloseSearchOverlay();
+        }
+      }, 260);
       searchProgress.set(
         withTiming(0, { duration: 170, easing: Easing.out(Easing.cubic) }, (done) => {
           if (done) runOnJS(finishCloseSearchOverlay)();
@@ -909,7 +933,7 @@ export function SessionCenterScreen(props: {
   };
 
   const exitAllSessions = () => {
-    setRetainedIds(new Set());
+    clearRetainedLabels();
     updateFilter({ historyMode: false, searchQuery: "" });
     scrollActiveTabToTop(false);
   };
@@ -918,6 +942,7 @@ export function SessionCenterScreen(props: {
     const wasOpen = prevDrawerOpenRef.current;
     prevDrawerOpenRef.current = isOpen;
     if (isOpen && !wasOpen) {
+      clearRetainedLabels();
       pendingDrawerSwrCleanupRef.current?.();
       pendingDrawerSwrCleanupRef.current = null;
       const nowMs = Date.now();
@@ -963,16 +988,20 @@ export function SessionCenterScreen(props: {
   }, [drawerOpen, props.phone]);
 
   const resetDrawerTransientState = useEffectEvent(() => {
+    clearSearchCloseFallbackTimer();
     searchOpenRef.current = false;
     setSearchOpen(false);
     setSearchMounted(false);
     setViewingSavedLater(false);
+    clearRetainedLabels();
     searchProgress.set(0);
     if (filterState.searchQuery) {
-      setRetainedIds(new Set());
       updateFilter({ searchQuery: "", historyPage: 1 });
     }
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending search overlay close fallback timer on unmount
+  useEffect(() => clearSearchCloseFallbackTimer, [clearSearchCloseFallbackTimer]);
 
   const { onRegisterResetTransient, onRegisterBackHandler, onRegisterOpenSearch } = props;
 
@@ -997,6 +1026,7 @@ export function SessionCenterScreen(props: {
     }
     if (viewingSavedLater) {
       setViewingSavedLater(false);
+      clearRetainedLabels();
       return true;
     }
     if (filterState.historyMode && !props.initialHistoryMode) {
@@ -1045,7 +1075,7 @@ export function SessionCenterScreen(props: {
     setSearchOpen(false);
     setSearchMounted(false);
     searchProgress.set(0);
-    setRetainedIds(new Set());
+    clearRetainedLabels();
     updateFilter({
       historyMode: true,
       historyPage: 1,
@@ -1084,7 +1114,7 @@ export function SessionCenterScreen(props: {
       ? applyStickyReadRetention({
           filteredItems: base,
           allItemsById: model.itemsById,
-          retainedIds,
+          retainedIds: retainedLabels,
           statusFilter,
         })
       : base;
@@ -1094,7 +1124,7 @@ export function SessionCenterScreen(props: {
     filterState.statusFilter,
     model.items,
     model.itemsById,
-    retainedIds,
+    retainedLabels,
   ]);
 
   const projectFilteredItems = useMemo(() => {
@@ -1116,7 +1146,7 @@ export function SessionCenterScreen(props: {
       ? applyStickyReadRetention({
           filteredItems: base,
           allItemsById: model.itemsById,
-          retainedIds,
+          retainedIds: retainedLabels,
           statusFilter,
         })
       : base;
@@ -1128,7 +1158,7 @@ export function SessionCenterScreen(props: {
     filterState.statusFilter,
     model.items,
     model.itemsById,
-    retainedIds,
+    retainedLabels,
   ]);
 
   const recentSections = useMemo(
@@ -1355,8 +1385,20 @@ export function SessionCenterScreen(props: {
     const envId = model.primaryEnv.environmentId;
     const openReadPlan = buildSessionCenterOpenItemReadPlan(item);
     const retainIfTracked = () => {
-      if (item.status === "unread" || item.status === "running") {
-        setRetainedIds((prev) => new Set([...prev, item.id]));
+      if (item.status === "unread") {
+        setRetainedLabels((prev) => {
+          if (prev.get(item.id) === "read") return prev;
+          const next = new Map(prev);
+          next.set(item.id, "read");
+          return next;
+        });
+      } else if (item.status === "running") {
+        setRetainedLabels((prev) => {
+          if (prev.get(item.id) === "completed") return prev;
+          const next = new Map(prev);
+          next.set(item.id, "completed");
+          return next;
+        });
       }
     };
 
@@ -1503,15 +1545,21 @@ export function SessionCenterScreen(props: {
     }));
     const count = plan.itemIds.length;
     void Haptics.selectionAsync().catch(() => {});
-    setRetainedIds((prev) => new Set([...prev, ...plan.itemIds]));
+    setRetainedLabels((prev) => {
+      const next = new Map(prev);
+      for (const id of plan.itemIds) {
+        next.set(id, "read");
+      }
+      return next;
+    });
     applySessionReadPlan(plan);
     showMobileActionToast({
       message: t(`Marked ${count} unread as read`, `已将 ${count} 条未读标为已读（稍后看不变）`),
       tone: "success",
       actionLabel: t("Undo", "撤销"),
       onAction: () => {
-        setRetainedIds((prev) => {
-          const next = new Set(prev);
+        setRetainedLabels((prev) => {
+          const next = new Map(prev);
           for (const id of plan.itemIds) next.delete(id);
           return next;
         });
@@ -1740,6 +1788,7 @@ export function SessionCenterScreen(props: {
       ? t("Search tasks", "搜索任务")
       : t("Search sessions, projects, or Bots", "搜索会话、项目或 Bot");
   const openSearch = () => {
+    clearSearchCloseFallbackTimer();
     scrollActiveTabToTop(false);
     searchOpenRef.current = true;
     if (phoneOverlaySearch) {
@@ -2223,7 +2272,7 @@ export function SessionCenterScreen(props: {
             accessibilityRole="button"
             accessibilityState={{ selected: true }}
             onPress={() => {
-              setRetainedIds(new Set());
+              clearRetainedLabels();
               updateFilter({ statusFilter: "all" });
             }}
             style={{ minHeight: 34 }}
@@ -2261,7 +2310,7 @@ export function SessionCenterScreen(props: {
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     onPress={() => {
-                      setRetainedIds(new Set());
+                      clearRetainedLabels();
                       updateFilter({ statusFilter: active ? "all" : pill.id });
                     }}
                     style={{ minHeight: 36 }}
@@ -2597,7 +2646,7 @@ export function SessionCenterScreen(props: {
                   key={src.id}
                   accessibilityRole="button"
                   onPress={() => {
-                    setRetainedIds(new Set());
+                    clearRetainedLabels();
                     updateFilter({ sourceFilter: src.id });
                   }}
                   style={{ minHeight: 32 }}
@@ -3044,7 +3093,7 @@ export function SessionCenterScreen(props: {
   const renderRecentPage = () => (
     <ScrollView
       ref={recentScrollRef}
-      nestedScrollEnabled
+      nestedScrollEnabled={!phone}
       style={{ flex: 1 }}
       className="flex-1"
       contentContainerStyle={pageScrollContentStyle}
@@ -3112,7 +3161,13 @@ export function SessionCenterScreen(props: {
         const countLabel =
           section.key === "read" && recentSections.totalReadCount > recentSections.recentRead.length
             ? `${recentSections.recentRead.length} / ${recentSections.totalReadCount}`
-            : String(section.items.length);
+            : section.key === "unread"
+              ? String(section.items.filter((item) => item.stickySettledLabel !== "read").length)
+              : section.key === "running"
+                ? String(
+                    section.items.filter((item) => item.stickySettledLabel !== "completed").length,
+                  )
+                : String(section.items.length);
         return (
           <View key={section.key} className="gap-1">
             <Pressable
@@ -3121,7 +3176,7 @@ export function SessionCenterScreen(props: {
               onPress={() => {
                 if (!section.filterId) return;
                 void Haptics.selectionAsync();
-                setRetainedIds(new Set());
+                clearRetainedLabels();
                 updateFilter({
                   statusFilter: isSelectedFilter ? "all" : section.filterId,
                 });
@@ -3216,7 +3271,7 @@ export function SessionCenterScreen(props: {
   const renderProjectPage = () => (
     <ScrollView
       ref={projectScrollRef}
-      nestedScrollEnabled
+      nestedScrollEnabled={!phone}
       style={{ flex: 1 }}
       className="flex-1"
       contentContainerStyle={pageScrollContentStyle}
@@ -3699,7 +3754,10 @@ export function SessionCenterScreen(props: {
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("Back to Recent", "返回最近")}
-                onPress={() => setViewingSavedLater(false)}
+                onPress={() => {
+                  setViewingSavedLater(false);
+                  clearRetainedLabels();
+                }}
                 className="size-10 items-center justify-center rounded-full active:opacity-70"
               >
                 <SymbolView name="chevron.left" size={18} tintColorClassName="accent-icon" />
@@ -3908,6 +3966,7 @@ export function SessionCenterScreen(props: {
                       accessibilityRole="button"
                       onPress={() => {
                         void Haptics.selectionAsync().catch(() => {});
+                        clearRetainedLabels();
                         setViewingSavedLater(true);
                       }}
                       className="min-h-[44px] flex-1 flex-row items-center justify-end gap-1.5 px-2 active:opacity-70"
@@ -3941,8 +4000,10 @@ export function SessionCenterScreen(props: {
                     <Pressable
                       accessibilityRole="button"
                       onPress={() => {
-                        if (viewingSavedLater) setViewingSavedLater(false);
-                        else if (filterState.historyMode) exitAllSessions();
+                        if (viewingSavedLater) {
+                          setViewingSavedLater(false);
+                          clearRetainedLabels();
+                        } else if (filterState.historyMode) exitAllSessions();
                         else exitPhoneTasks();
                       }}
                       className="min-h-12 flex-1 flex-row items-center gap-1.5 px-2 active:opacity-70"
@@ -3973,6 +4034,7 @@ export function SessionCenterScreen(props: {
                           if (id === "bots") {
                             if (!selected) {
                               void Haptics.selectionAsync().catch(() => {});
+                              clearRetainedLabels();
                               setBots(true);
                             }
                           } else if (selected) {

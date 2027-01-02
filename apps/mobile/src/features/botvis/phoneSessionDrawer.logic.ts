@@ -339,6 +339,33 @@ export function shouldClearUnreadOnBadgeRelease(input: {
   return upwardDistance >= 16 && input.velocityY <= BADGE_DRAG_CLEAR_VELOCITY;
 }
 
+export type PhoneDrawerTransitionSource = "js" | "ui";
+
+export interface PhoneDrawerTransitionToken {
+  readonly source: PhoneDrawerTransitionSource;
+  readonly seq: number;
+}
+
+/**
+ * Returns true when a UI-thread gesture transition observed at `seenJsEpoch`
+ * has not been superseded by a newer JS-initiated `reveal()` or `close()`.
+ */
+export function isPhoneDrawerUiEventCurrent(seenJsEpoch: number, currentJsEpoch: number): boolean {
+  return seenJsEpoch >= currentJsEpoch;
+}
+
+/**
+ * Returns true only when a settled spring callback or fallback timer still owns
+ * the drawer's latest active transition. Prevents stale close callbacks from
+ * clobbering `open`/`active` after a newer `reveal()` or swipe-open.
+ */
+export function matchesPhoneDrawerTransition(
+  active: PhoneDrawerTransitionToken | null,
+  incoming: PhoneDrawerTransitionToken,
+): boolean {
+  return active !== null && active.source === incoming.source && active.seq === incoming.seq;
+}
+
 export const SWIPE_UP_SEARCH_THRESHOLD = 44;
 export const SWIPE_UP_SEARCH_COMMIT_VELOCITY = -360;
 export const SWIPE_UP_SEARCH_CANCEL_VELOCITY = 220;

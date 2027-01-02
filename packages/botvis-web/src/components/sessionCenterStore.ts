@@ -7,6 +7,7 @@ import type {
   SessionCenterGroupingMode,
   SessionCenterSourceFilter,
   SessionCenterStatusFilter,
+  SessionCenterStickyLabel,
 } from "@t3tools/client-runtime/state/session-center";
 import { useSyncExternalStore } from "react";
 
@@ -41,7 +42,7 @@ export interface SessionCenterState {
   readonly expandedRead: boolean;
   readonly focusedProjectKey: string | null;
   readonly scrollTop: number;
-  readonly retainedIds: ReadonlyArray<string>;
+  readonly retainedLabels: Readonly<Record<string, SessionCenterStickyLabel>>;
 }
 
 interface PersistedEnvSlice {
@@ -206,7 +207,7 @@ let state: SessionCenterState = {
   expandedRead: false,
   focusedProjectKey: null,
   scrollTop: 0,
-  retainedIds: [],
+  retainedLabels: {},
 };
 
 const listeners = new Set<() => void>();
@@ -272,7 +273,7 @@ export function syncSessionCenterEnvironment(environmentId: string | null): void
       expandedRead: restored.expandedRead ?? false,
       focusedProjectKey: null,
       scrollTop: restored.scrollTop ?? 0,
-      retainedIds: [],
+      retainedLabels: {},
     }),
     { persistEnv: false },
   );
@@ -304,7 +305,7 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
           ...prev,
           open: false,
           pinned: false,
-          retainedIds: [],
+          retainedLabels: {},
         };
       }
       return {
@@ -313,7 +314,7 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
         statusFilter: "all",
         groupingMode: prev.lastGroupingMode,
         ...(prev.statusFilter !== "all" ? { collapsedProjectKeys: [], collapsedBotIds: [] } : {}),
-        retainedIds: [],
+        retainedLabels: {},
       };
     });
     return;
@@ -347,7 +348,7 @@ export function openSessionCenter(options: OpenSessionCenterOptions = {}): void 
       collapsedProjectKeys,
       ...(statusFilterChanged ? { collapsedBotIds: [] } : {}),
       focusedProjectKey: options.projectKey ?? null,
-      retainedIds: [],
+      retainedLabels: {},
     };
   });
 }
@@ -374,7 +375,7 @@ export function closeSessionCenter(): void {
     open: false,
     pinned: false,
     focusedProjectKey: null,
-    retainedIds: [],
+    retainedLabels: {},
   }));
 }
 
@@ -404,7 +405,7 @@ export function setSessionCenterStatusFilter(statusFilter: SessionCenterStatusFi
     ...resolveSessionCenterStatusFilterUpdate(prev, statusFilter),
     collapsedProjectKeys: [],
     collapsedBotIds: [],
-    retainedIds: [],
+    retainedLabels: {},
   }));
 }
 
@@ -414,7 +415,7 @@ export function setSessionCenterSourceFilter(sourceFilter: SessionCenterSourceFi
     sourceFilter,
     collapsedProjectKeys: [],
     collapsedBotIds: [],
-    retainedIds: [],
+    retainedLabels: {},
   }));
 }
 
@@ -427,6 +428,7 @@ export function setSessionCenterActiveShelf(activeShelf: SessionCenterShelf): vo
             ...prev,
             activeShelf,
             ...(activeShelf !== null ? { searchQuery: "" } : {}),
+            retainedLabels: {},
           },
     { persistEnv: false },
   );
@@ -444,9 +446,9 @@ export function setSessionCenterGroupingMode(groupingMode: SessionCenterGrouping
           statusFilter: "all" as const,
           collapsedProjectKeys: [],
           collapsedBotIds: [],
-          retainedIds: [],
         }
       : {}),
+    retainedLabels: {},
     focusedProjectKey: null,
   }));
 }
@@ -457,7 +459,7 @@ export function setSessionCenterSearchQuery(searchQuery: string): void {
     searchQuery,
     collapsedProjectKeys: [],
     collapsedBotIds: [],
-    retainedIds: [],
+    retainedLabels: {},
   }));
 }
 
@@ -467,7 +469,7 @@ export function setSessionCenterOnlyCurrentBot(onlyCurrentBot: boolean): void {
     onlyCurrentBot,
     collapsedProjectKeys: [],
     collapsedBotIds: [],
-    retainedIds: [],
+    retainedLabels: {},
   }));
 }
 
@@ -519,40 +521,65 @@ export function setSessionCenterScrollTop(scrollTop: number): void {
   updateState((prev) => (prev.scrollTop === safe ? prev : { ...prev, scrollTop: safe }));
 }
 
-export function retainJustReadSession(id: string): void {
-  if (!state.open || state.statusFilter === "all") return;
-  if (state.retainedIds.includes(id)) return;
+export function retainJustReadSession(id: string, label: SessionCenterStickyLabel = "read"): void {
+  if (!state.open) return;
+  if (state.retainedLabels[id] === label) return;
   updateState(
     (prev) => ({
       ...prev,
-      retainedIds: [...prev.retainedIds, id],
+      retainedLabels: {
+        ...prev.retainedLabels,
+        [id]: label,
+      },
     }),
     { persistEnv: false },
   );
 }
 
-export function retainJustReadSessions(ids: ReadonlyArray<string>): void {
-  if (!state.open || state.statusFilter === "all" || ids.length === 0) return;
+export function retainJustReadSessions(
+  ids: ReadonlyArray<string>,
+  label: SessionCenterStickyLabel = "read",
+): void {
+  if (!state.open || ids.length === 0) return;
   updateState(
     (prev) => {
-      const merged = new Set(prev.retainedIds);
       let changed = false;
+      const next: Record<string, SessionCenterStickyLabel> = { ...prev.retainedLabels };
       for (const id of ids) {
-        if (!merged.has(id)) {
-          merged.add(id);
+        if (next[id] !== label) {
+          next[id] = label;
           changed = true;
         }
       }
       if (!changed) return prev;
-      return { ...prev, retainedIds: Array.from(merged) };
+      return { ...prev, retainedLabels: next };
+    },
+    { persistEnv: false },
+  );
+}
+
+export function unretainJustReadSessions(ids: ReadonlyArray<string>): void {
+  if (ids.length === 0) return;
+  updateState(
+    (prev) => {
+      let changed = false;
+      const next: Record<string, SessionCenterStickyLabel> = { ...prev.retainedLabels };
+      for (const id of ids) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      return { ...prev, retainedLabels: next };
     },
     { persistEnv: false },
   );
 }
 
 export function clearRetainedSessions(): void {
-  if (state.retainedIds.length === 0) return;
-  updateState((prev) => ({ ...prev, retainedIds: [] }), { persistEnv: false });
+  if (Object.keys(state.retainedLabels).length === 0) return;
+  updateState((prev) => ({ ...prev, retainedLabels: {} }), { persistEnv: false });
 }
 
 export function handlePrimaryBotSwitched(): void {
@@ -560,7 +587,7 @@ export function handlePrimaryBotSwitched(): void {
   updateState((prev) => ({
     ...prev,
     open: false,
-    retainedIds: [],
+    retainedLabels: {},
   }));
 }
 
@@ -594,7 +621,7 @@ export function resetSessionCenterStoreForTest(): void {
     expandedRead: false,
     focusedProjectKey: null,
     scrollTop: 0,
-    retainedIds: [],
+    retainedLabels: {},
   };
   emit();
 }

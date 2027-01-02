@@ -13,7 +13,7 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import { threadAttentionPriorityRank } from "@t3tools/client-runtime/state/thread-attention-badge";
+import { compareStableProjectSessionOrder } from "@t3tools/client-runtime/state/session-center";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
   extractBotvisConversationId,
@@ -120,13 +120,6 @@ export function isProjectSessionPriority(
   return classifyProjectSession(thread, options) !== "idle";
 }
 
-function categoryRank(category: ProjectSessionCategory): number {
-  return threadAttentionPriorityRank(
-    category === "abnormal" ? "attention" : category,
-    "attention_unread_running",
-  );
-}
-
 function parseMs(iso: string | null | undefined): number {
   if (!iso) return 0;
   const parsed = Date.parse(iso);
@@ -137,18 +130,22 @@ export function sortProjectSessions(
   threads: ReadonlyArray<EnvironmentThreadShell>,
   options?: { readonly now?: string },
 ): EnvironmentThreadShell[] {
-  return [...threads].sort((left, right) => {
-    const leftRank = categoryRank(classifyProjectSession(left, options));
-    const rightRank = categoryRank(classifyProjectSession(right, options));
-    if (leftRank !== rightRank) {
-      return leftRank - rightRank;
-    }
-    const timeDelta = parseMs(right.updatedAt) - parseMs(left.updatedAt);
-    if (timeDelta !== 0) {
-      return timeDelta;
-    }
-    return left.id.localeCompare(right.id);
-  });
+  return [...threads].sort((left, right) =>
+    compareStableProjectSessionOrder(
+      {
+        isPriority: classifyProjectSession(left, options) !== "idle",
+        createdAt: left.createdAt,
+        fallbackTimestamp: left.updatedAt,
+        id: left.id,
+      },
+      {
+        isPriority: classifyProjectSession(right, options) !== "idle",
+        createdAt: right.createdAt,
+        fallbackTimestamp: right.updatedAt,
+        id: right.id,
+      },
+    ),
+  );
 }
 
 export interface ProjectInlineSessionsSummary {

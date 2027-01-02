@@ -146,12 +146,7 @@ function buildProjectSearchTerms(project: ProjectInstance): string[] {
   return Array.from(terms);
 }
 
-/**
- * Mirrors desktop `buildBotvisComposerRecipients` (`packages/botvis-web`):
- * - Bot Mode: enabled Bots (excluding self), active Projects (managed enabled, unmanaged disabled),
- *   and Schedules (owned enabled, unmanaged disabled), all as inline mentions.
- * - Project Mode: enabled Bots (inline-mention) and other active Projects (reroute cross-project dispatch).
- */
+/** Mirrors desktop `buildBotvisComposerRecipients` (`packages/botvis-web`): inline mentions for Bots/Projects (plus Schedules in Bot Mode). */
 function pickLocaleText(locale: BotvisMobileLocale, en: string, zh: string): string {
   return locale === "zh" ? zh : en;
 }
@@ -345,19 +340,14 @@ export function buildMobileBotvisComposerRecipients(
     now,
   );
   for (const project of otherProjects) {
-    const baseDescription =
-      input.locale === "zh" ? "跨项目派发任务" : "Dispatch cross-project task";
-    const description = project.workspaceRoot
-      ? `${baseDescription} (${project.workspaceRoot})`
-      : baseDescription;
     recipients.push({
       id: `botvis-project:${project.id}`,
       targetId: project.id,
       name: project.name,
-      description,
+      description: project.workspaceRoot || project.realPath,
       group: "project",
       searchTerms: buildProjectSearchTerms(project),
-      behavior: "reroute",
+      behavior: "inline-mention",
       ...resolveProjectIconFields(project),
     });
   }
@@ -384,14 +374,23 @@ function scoreRecipientMatch(recipient: MobileComposerRecipient, needle: string)
   return null;
 }
 
+export interface MatchMobileComposerRecipientsOptions {
+  /**
+   * Optional per-group quota override. Pass `null` when browsing inside a full scrollable picker
+   * sheet so projects and Bots are never silently truncated.
+   */
+  readonly maxPerGroup?: number | null | undefined;
+}
+
 /**
  * Matches desktop `matchComposerRecipients` (`apps/web/src/composerRecipients/composerRecipients.logic.ts`):
- * prefix > word boundary > substring > searchTerm prefix > searchTerm substring,
- * with a balanced per-group quota (6 per group) so one group never crowds out another.
+ * prefix > word boundary > substring > searchTerm prefix > searchTerm substring.
+ * Defaults to a balanced per-group quota (6 per group); pass `maxPerGroup: null` for full sheets.
  */
 export function matchMobileComposerRecipients(
   recipients: ReadonlyArray<MobileComposerRecipient>,
   query: string,
+  options?: MatchMobileComposerRecipientsOptions,
 ): MobileComposerRecipient[] {
   const needle = fold(query.trim());
   const seenIds = new Set<string>();
@@ -414,17 +413,21 @@ export function matchMobileComposerRecipients(
   const sorted = [...scored].sort(
     (left, right) => left.score - right.score || left.index - right.index,
   );
+  if (options?.maxPerGroup === null) {
+    return sorted.map(({ recipient }) => recipient);
+  }
   const hasGroups = sorted.some((entry) => Boolean(entry.recipient.group));
   if (!hasGroups) {
     return sorted.slice(0, MAX_MENU_RECIPIENTS).map(({ recipient }) => recipient);
   }
 
+  const limitPerGroup = options?.maxPerGroup ?? MAX_MENU_RECIPIENTS_PER_GROUP;
   const groupCounts = new Map<string, number>();
   const balanced: MobileComposerRecipient[] = [];
   for (const { recipient } of sorted) {
     const groupKey = recipient.group ?? "__default__";
     const count = groupCounts.get(groupKey) ?? 0;
-    if (count >= MAX_MENU_RECIPIENTS_PER_GROUP) continue;
+    if (count >= limitPerGroup) continue;
     groupCounts.set(groupKey, count + 1);
     balanced.push(recipient);
   }

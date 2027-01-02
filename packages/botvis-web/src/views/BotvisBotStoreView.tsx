@@ -54,7 +54,7 @@ import { canAccessDeveloperCenter } from "@t3tools/client-runtime/developer-cent
 import { AppTelemetryPrivacyCard } from "../components/AppTelemetryPrivacyCard.tsx";
 import { BotvisBotAvatar } from "../components/BotvisBotAvatar.tsx";
 import { BotvisShell } from "../components/BotvisShell.tsx";
-import { syncStoreUpdates } from "@t3tools/client-runtime/bot-store";
+import { filterStoreCatalogItems, syncStoreUpdates } from "@t3tools/client-runtime/bot-store";
 import {
   bumpBotvisEventVersion,
   openBotvisAppDiagnosticModal,
@@ -92,12 +92,10 @@ import {
   cloudListingToBotTemplate,
   formatStoreLocalesLabel,
   matchesStoreLocale,
-  resolveStoreTemplateCategory,
 } from "./botStoreCatalog.logic.ts";
 import { type BotStorePromptMode, buildBotStoreAssistantPrompt } from "./botStorePrompts.logic.ts";
 import {
   type StorePublisherFilter,
-  matchesPublisherFilter,
   partitionExportableBots,
   resolveListingReviewDisplay,
   resolveStorePublishCapability,
@@ -200,6 +198,7 @@ function BotvisBotStoreContent({
   const [category, setCategory] = useState<StoreCategoryFilter>("all");
   const [publisherFilter, setPublisherFilter] = useState<StorePublisherFilter>("all");
   const [localeScope, setLocaleScope] = useState<"current" | "all">("current");
+  const [updatesOnly, setUpdatesOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [failedInstallListingId, setFailedInstallListingId] = useState<string | null>(null);
@@ -599,35 +598,70 @@ function BotvisBotStoreContent({
     [activeUiLocale, allTemplates],
   );
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return allTemplates.filter((tpl) => {
-      if (localeScope === "current" && !matchesStoreLocale(tpl.availableLocales, activeUiLocale)) {
-        return false;
+  const installViewStateByTemplateId = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof resolveStoreItemInstallState<BotPackLockRecord, LocalBotStoreLink>> & {
+        readonly installedBotId: string | null;
       }
-      if (!matchesPublisherFilter(tpl, publisherFilter)) return false;
-      if (category === "clusters") {
-        if (tpl.kind !== "cluster") return false;
-      } else if (category !== "all") {
-        const cat = resolveStoreTemplateCategory(tpl);
-        if (cat !== category) return false;
-      }
-      if (!q) return true;
-      const hay = [
-        tpl.name,
-        tpl.customRoleLabel,
-        tpl.description,
-        tpl.overview ?? "",
-        tpl.authorName ?? "",
-        tpl.storeSlug ?? "",
-        ...(tpl.suggestedTags ?? []),
-        ...(tpl.searchKeywords ?? []),
-      ]
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(q);
-    });
-  }, [activeUiLocale, allTemplates, category, localeScope, publisherFilter, query]);
+    >();
+    for (const tpl of allTemplates) {
+      const isCloud = tpl.source === "cloud";
+      const isCluster = tpl.kind === "cluster";
+      const installedCloudLink =
+        isCloud && tpl.storeSlug ? (installedLinkBySlug.get(tpl.storeSlug) ?? null) : null;
+      const installState = resolveStoreItemInstallState({
+        item: {
+          source: isCloud ? "cloud" : "builtin",
+          storeSlug: tpl.storeSlug ?? "",
+          storeListingId: tpl.storeListingId ?? "",
+          version: tpl.version ?? "",
+        },
+        installedPacks,
+        installedCloudLink,
+      });
+      const installedBotId =
+        Object.values(installState.matchingPack?.memberMap ?? {})[0]?.botId ??
+        installState.installedCloudLink?.botId ??
+        (!isCluster ? (existingBotByName.get(tpl.name.trim().toLowerCase()) ?? null) : null);
+      map.set(tpl.id, {
+        ...installState,
+        installedBotId,
+      });
+    }
+    return map;
+  }, [allTemplates, existingBotByName, installedLinkBySlug, installedPacks]);
+
+  const updatableCount = useMemo(() => {
+    let count = 0;
+    for (const state of installViewStateByTemplateId.values()) {
+      if (state.hasUpdate) count += 1;
+    }
+    return count;
+  }, [installViewStateByTemplateId]);
+
+  const filtered = useMemo(
+    () =>
+      filterStoreCatalogItems(allTemplates, {
+        category,
+        publisherFilter,
+        localeScope,
+        activeLocale: activeUiLocale,
+        query,
+        updatesOnly,
+        hasUpdate: (tpl) => Boolean(installViewStateByTemplateId.get(tpl.id)?.hasUpdate),
+      }),
+    [
+      activeUiLocale,
+      allTemplates,
+      category,
+      installViewStateByTemplateId,
+      localeScope,
+      publisherFilter,
+      query,
+      updatesOnly,
+    ],
+  );
 
   const selectedTemplate = useMemo(
     () => allTemplates.find((tpl) => tpl.id === selectedTemplateId) ?? null,
@@ -885,6 +919,8 @@ function BotvisBotStoreContent({
   };
 
   const resolveTemplateInstallViewState = (tpl: BotTemplate) => {
+    const cached = installViewStateByTemplateId.get(tpl.id);
+    if (cached) return cached;
     const isCloud = tpl.source === "cloud";
     const isCluster = tpl.kind === "cluster";
     const installedCloudLink =
@@ -1425,6 +1461,33 @@ function BotvisBotStoreContent({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-bot-store-updates-filter-btn=""
+              aria-pressed={updatesOnly}
+              onClick={() => setUpdatesOnly((prev) => !prev)}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
+                updatesOnly
+                  ? "border-primary bg-primary/10 font-medium text-primary shadow-xs"
+                  : updatableCount > 0
+                    ? "border-amber-500/40 bg-amber-500/10 font-medium text-amber-700 hover:bg-amber-500/15 dark:text-amber-300"
+                    : "border-border/75 bg-muted/35 text-muted-foreground hover:bg-background/60 hover:text-foreground"
+              }`}
+            >
+              <ArrowUpCircleIcon className="size-3.5" />
+              <span>{t("Updates", "待更新")}</span>
+              {updatableCount > 0 ? (
+                <span
+                  className={`inline-flex min-w-4 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] leading-none font-semibold tabular-nums ${
+                    updatesOnly
+                      ? "bg-primary/15 text-primary"
+                      : "bg-amber-500/20 text-amber-700 dark:text-amber-200"
+                  }`}
+                >
+                  {updatableCount}
+                </span>
+              ) : null}
+            </button>
             <div
               data-bot-store-publisher-filter=""
               className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs"
@@ -1535,14 +1598,43 @@ function BotvisBotStoreContent({
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-xs text-muted-foreground">
           <span>
-            {localeScope === "current" && allTemplates.length > 0 && localeMatchedCount === 0
-              ? t(
-                  "No AI Apps match your current app language yet.",
-                  "当前软件语言下暂无匹配的 AI 应用。",
-                )
-              : t("No matching AI Apps found.", "暂无匹配的 AI 应用。")}
+            {updatesOnly
+              ? updatableCount === 0
+                ? t("All installed AI Apps are up to date.", "已安装的 AI 应用均已是最新版本。")
+                : t(
+                    "No pending updates match your current search or filters.",
+                    "当前筛选条件下暂无待更新的 AI 应用。",
+                  )
+              : localeScope === "current" && allTemplates.length > 0 && localeMatchedCount === 0
+                ? t(
+                    "No AI Apps match your current app language yet.",
+                    "当前软件语言下暂无匹配的 AI 应用。",
+                  )
+                : t("No matching AI Apps found.", "暂无匹配的 AI 应用。")}
           </span>
-          {localeScope === "current" && allTemplates.length > localeMatchedCount ? (
+          {updatesOnly && updatableCount > 0 ? (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                setCategory("all");
+                setPublisherFilter("all");
+                setQuery("");
+              }}
+            >
+              <ArrowUpCircleIcon className="size-3.5" />
+              <span>
+                {t(
+                  `Show All Pending Updates (${updatableCount})`,
+                  `查看全部待更新应用（${updatableCount}）`,
+                )}
+              </span>
+            </Button>
+          ) : updatesOnly ? (
+            <Button size="xs" variant="outline" onClick={() => setUpdatesOnly(false)}>
+              <span>{t("Show All Apps", "查看全部应用")}</span>
+            </Button>
+          ) : localeScope === "current" && allTemplates.length > localeMatchedCount ? (
             <Button size="xs" variant="outline" onClick={() => setLocaleScope("all")}>
               <GlobeIcon className="size-3.5" />
               <span>

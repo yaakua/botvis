@@ -20,7 +20,9 @@ import {
   computePullToSearchProgress,
   decidePhoneDrawerPanMove,
   decidePullToSearchPanMove,
+  isPhoneDrawerUiEventCurrent,
   matchesPhoneDrawerTouchClaim,
+  matchesPhoneDrawerTransition,
   mergePhoneDrawerLockMode,
   resolveHorizontalScrollLockMode,
   shouldClearUnreadOnBadgeRelease,
@@ -437,6 +439,27 @@ describe("phoneSessionDrawer.logic", () => {
           canceled: true,
         }),
       ).toBe(false);
+    });
+  });
+
+  describe("drawer transition guards", () => {
+    it("rejects stale spring/timer completions superseded by a newer reveal or swipe", () => {
+      const staleClose = { source: "js", seq: 1 } as const;
+      const newerReveal = { source: "js", seq: 2 } as const;
+      const newerSwipe = { source: "ui", seq: 1 } as const;
+
+      expect(matchesPhoneDrawerTransition(null, staleClose)).toBe(false);
+      expect(matchesPhoneDrawerTransition(staleClose, staleClose)).toBe(true);
+      expect(matchesPhoneDrawerTransition(newerReveal, staleClose)).toBe(false);
+      expect(matchesPhoneDrawerTransition(newerSwipe, newerReveal)).toBe(false);
+      expect(matchesPhoneDrawerTransition(newerSwipe, { source: "ui", seq: 1 })).toBe(true);
+      expect(matchesPhoneDrawerTransition(newerSwipe, { source: "ui", seq: 2 })).toBe(false);
+    });
+
+    it("drops queued UI gesture transitions superseded by a newer JS reveal or close", () => {
+      expect(isPhoneDrawerUiEventCurrent(0, 0)).toBe(true);
+      expect(isPhoneDrawerUiEventCurrent(2, 2)).toBe(true);
+      expect(isPhoneDrawerUiEventCurrent(1, 2)).toBe(false);
     });
   });
 });

@@ -87,6 +87,7 @@ import {
   retainJustReadSession,
   retainJustReadSessions,
   syncSessionCenterEnvironment,
+  unretainJustReadSessions,
 } from "./sessionCenterStore.ts";
 import {
   getTaskRunReadState,
@@ -578,6 +579,7 @@ export function useSessionCenterModel() {
         occurrenceId: null,
         startedAt: thread?.latestRun?.startedAt ?? null,
         scheduledAt: null,
+        createdAt: conv.createdAt,
         lastActivityAt,
         lastVisitedAt: visitedIso,
         isCurrent,
@@ -715,6 +717,7 @@ export function useSessionCenterModel() {
         occurrenceId: null,
         startedAt: thread.latestRun?.startedAt ?? null,
         scheduledAt: null,
+        createdAt: thread.createdAt,
         lastActivityAt,
         lastVisitedAt: visitedIso,
         isCurrent,
@@ -786,6 +789,7 @@ export function useSessionCenterModel() {
         occurrenceId: null,
         startedAt: null,
         scheduledAt: null,
+        createdAt: task.createdAt,
         lastActivityAt: task.updatedAt || task.createdAt,
         lastVisitedAt: task.readAt ?? null,
         isCurrent: false,
@@ -881,6 +885,7 @@ export function useSessionCenterModel() {
         scheduleRunKey: run.key,
         startedAt: run.startedAt ?? run.scheduledAt,
         scheduledAt: run.scheduledAt,
+        createdAt: run.scheduledAt ?? run.startedAt ?? activityAt,
         lastActivityAt: activityAt,
         lastVisitedAt: run.threadLastVisitedAt,
         isCurrent: Boolean(run.conversationId && activeConversationId === run.conversationId),
@@ -991,8 +996,10 @@ export function useSessionCenterModel() {
     async (item: SessionCenterItem): Promise<boolean> => {
       const openReadPlan = buildSessionCenterOpenItemReadPlan(item);
       const retainIfTracked = () => {
-        if (item.status === "unread" || item.status === "running") {
-          retainJustReadSession(item.id);
+        if (item.status === "unread") {
+          retainJustReadSession(item.id, "read");
+        } else if (item.status === "running") {
+          retainJustReadSession(item.id, "completed");
         }
       };
 
@@ -1000,6 +1007,8 @@ export function useSessionCenterModel() {
         if (item.sourceKind === "schedule" && item.occurrenceId) {
           const run = runByOccurrenceKey.get(item.occurrenceId);
           if (item.conversationId && item.botId) {
+            retainIfTracked();
+            applySessionReadPlan(openReadPlan);
             setBotvisDraftConversation(item.botId, false);
             selectBotvisBot(item.botId);
             selectBotvisConversation(item.botId, item.conversationId);
@@ -1010,6 +1019,8 @@ export function useSessionCenterModel() {
             }
           } else if (run?.source === "botvis") {
             const ensured = await api.ensureScheduleOccurrenceSession(item.occurrenceId);
+            retainIfTracked();
+            applySessionReadPlan(openReadPlan);
             upsertBotvisConversation(ensured.conversation);
             bumpBotvisEventVersion();
             setBotvisSettingsOpen(false);
@@ -1021,12 +1032,17 @@ export function useSessionCenterModel() {
               await navigate({ to: "/$", params: { _splat: "botvis" } });
             }
           } else if (item.scheduleId && run?.source === "host" && item.environmentId) {
+            retainIfTracked();
+            applySessionReadPlan(openReadPlan);
             openBotvisHostScheduleDrawer(item.scheduleId, item.environmentId);
           } else if (item.scheduleId) {
+            retainIfTracked();
+            applySessionReadPlan(openReadPlan);
             openBotvisScheduleDrawer(item.scheduleId);
+          } else {
+            retainIfTracked();
+            applySessionReadPlan(openReadPlan);
           }
-          retainIfTracked();
-          applySessionReadPlan(openReadPlan);
           return true;
         }
 
@@ -1114,7 +1130,7 @@ export function useSessionCenterModel() {
       });
     const prevRunOverrides = { ...getTaskRunReadState() };
 
-    retainJustReadSessions(plan.itemIds);
+    retainJustReadSessions(plan.itemIds, "read");
     applySessionReadPlan(plan);
 
     const markedCount = plan.itemIds.length;
@@ -1130,6 +1146,7 @@ export function useSessionCenterModel() {
         onClick: () => {
           if (undone) return;
           undone = true;
+          unretainJustReadSessions(plan.itemIds);
           const currentUiState = useUiStateStore.getState();
           for (const entry of prevThreadVisits) {
             currentUiState.markThreadUnread(entry.scopedKey, entry.activityAt);

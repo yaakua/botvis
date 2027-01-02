@@ -22,8 +22,11 @@ import {
   EMPTY_PHONE_DRAWER_TOUCH_CLAIM,
   PHONE_DRAWER_LOCK_NONE,
   decidePhoneDrawerPanMove,
+  isPhoneDrawerUiEventCurrent,
   matchesPhoneDrawerTouchClaim,
+  matchesPhoneDrawerTransition,
   type PhoneDrawerTouchClaim,
+  type PhoneDrawerTransitionToken,
 } from "./phoneSessionDrawer.logic";
 import { CurrentDrawerThread, SessionCenterScreen } from "./SessionCenterScreen";
 import { useBotvisMobileText } from "./i18n";
@@ -50,7 +53,10 @@ export function PhoneSessionDrawer({
   const [active, setActive] = useState(false);
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
-  const closeFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jsSeqRef = useRef(0);
+  const activeTransitionRef = useRef<PhoneDrawerTransitionToken | null>(null);
+  const settleFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const drawerBackHandlerRef = useRef<(() => boolean) | null>(null);
   const drawerResetRef = useRef<(() => void) | null>(null);
   const drawerOpenSearchRef = useRef<(() => void) | null>(null);
@@ -58,6 +64,8 @@ export function PhoneSessionDrawer({
   const progress = useSharedValue(0);
   const start = useSharedValue(0);
   const isOpenShared = useSharedValue(false);
+  const jsEpochShared = useSharedValue(0);
+  const uiSeqShared = useSharedValue(0);
   const gestureLockClaim = useSharedValue<PhoneDrawerTouchClaim>(EMPTY_PHONE_DRAWER_TOUCH_CLAIM);
   const touchId = useSharedValue(-1);
   const touchStartX = useSharedValue(0);
@@ -65,10 +73,17 @@ export function PhoneSessionDrawer({
   const touchDecided = useSharedValue(false);
   const activateOriginX = useSharedValue(0);
 
-  const clearCloseFallbackTimer = useCallback(() => {
-    if (closeFallbackTimerRef.current !== null) {
-      clearTimeout(closeFallbackTimerRef.current);
-      closeFallbackTimerRef.current = null;
+  const clearSettleFallbackTimer = useCallback(() => {
+    if (settleFallbackTimerRef.current !== null) {
+      clearTimeout(settleFallbackTimerRef.current);
+      settleFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const clearOpenSearchTimer = useCallback(() => {
+    if (openSearchTimerRef.current !== null) {
+      clearTimeout(openSearchTimerRef.current);
+      openSearchTimerRef.current = null;
     }
   }, []);
 
@@ -79,64 +94,136 @@ export function PhoneSessionDrawer({
     });
     return () => {
       cancelAnimationFrame(raf);
-      clearCloseFallbackTimer();
+      clearSettleFallbackTimer();
+      clearOpenSearchTimer();
     };
-  }, [clearCloseFallbackTimer]);
+  }, [clearOpenSearchTimer, clearSettleFallbackTimer]);
 
-  const beginInteraction = useCallback(() => {
-    clearCloseFallbackTimer();
-    Keyboard.dismiss();
-    setWarm(true);
-    setActive(true);
-  }, [clearCloseFallbackTimer]);
-
-  const finish = useCallback(
-    (next: boolean) => {
-      clearCloseFallbackTimer();
+  const finishTransition = useCallback(
+    (next: boolean, token: PhoneDrawerTransitionToken, snapProgress: boolean) => {
+      if (!matchesPhoneDrawerTransition(activeTransitionRef.current, token)) {
+        return;
+      }
+      clearSettleFallbackTimer();
       openRef.current = next;
       isOpenShared.set(next);
+      if (snapProgress) {
+        progress.set(next ? 1 : 0);
+      }
       setOpen(next);
       setActive(next);
       if (!next) {
+        clearOpenSearchTimer();
         drawerResetRef.current?.();
       }
     },
-    [clearCloseFallbackTimer, isOpenShared],
+    [clearOpenSearchTimer, clearSettleFallbackTimer, isOpenShared, progress],
   );
 
-  // Guarantee the full-screen close scrim unmounts even if a close spring callback is cancelled.
-  const scheduleCloseFallback = useCallback(() => {
-    clearCloseFallbackTimer();
-    closeFallbackTimerRef.current = setTimeout(() => {
-      closeFallbackTimerRef.current = null;
-      if (!openRef.current) {
-        progress.set(0);
-        finish(false);
+  // Guarantee both open and close transitions settle even if a Reanimated spring callback is cancelled.
+  const scheduleSettleFallback = useCallback(
+    (next: boolean, token: PhoneDrawerTransitionToken) => {
+      clearSettleFallbackTimer();
+      settleFallbackTimerRef.current = setTimeout(() => {
+        settleFallbackTimerRef.current = null;
+        finishTransition(next, token, true);
+      }, 450);
+    },
+    [clearSettleFallbackTimer, finishTransition],
+  );
+
+  const beginGestureInteraction = useCallback(
+    (uiSeq: number, seenJsEpoch: number) => {
+      if (!isPhoneDrawerUiEventCurrent(seenJsEpoch, jsSeqRef.current)) {
+        return;
       }
-    }, 450);
-  }, [clearCloseFallbackTimer, finish, progress]);
+      clearSettleFallbackTimer();
+      clearOpenSearchTimer();
+      activeTransitionRef.current = { source: "ui", seq: uiSeq };
+      Keyboard.dismiss();
+      setWarm(true);
+      setActive(true);
+    },
+    [clearOpenSearchTimer, clearSettleFallbackTimer],
+  );
+
+  const commitGestureDeactivate = useCallback(
+    (next: boolean, uiSeq: number, seenJsEpoch: number) => {
+      if (!isPhoneDrawerUiEventCurrent(seenJsEpoch, jsSeqRef.current)) {
+        return;
+      }
+      const token: PhoneDrawerTransitionToken = { source: "ui", seq: uiSeq };
+      activeTransitionRef.current = token;
+      openRef.current = next;
+      setWarm(true);
+      setActive(true);
+      setOpen(next);
+      if (!next) {
+        clearOpenSearchTimer();
+        Keyboard.dismiss();
+      }
+      scheduleSettleFallback(next, token);
+    },
+    [clearOpenSearchTimer, scheduleSettleFallback],
+  );
 
   const reveal = useCallback(() => {
-    clearCloseFallbackTimer();
+    clearSettleFallbackTimer();
+    clearOpenSearchTimer();
+    const seq = jsSeqRef.current + 1;
+    jsSeqRef.current = seq;
+    jsEpochShared.set(seq);
+    const token: PhoneDrawerTransitionToken = { source: "js", seq };
+    activeTransitionRef.current = token;
     openRef.current = true;
     isOpenShared.set(true);
-    beginInteraction();
+    Keyboard.dismiss();
+    setWarm(true);
+    setActive(true);
     setOpen(true);
-    progress.set(withSpring(1, DRAWER_SPRING));
-  }, [beginInteraction, clearCloseFallbackTimer, isOpenShared, progress]);
+    scheduleSettleFallback(true, token);
+    progress.set(
+      withSpring(1, DRAWER_SPRING, (done) => {
+        if (done) runOnJS(finishTransition)(true, token, false);
+      }),
+    );
+  }, [
+    clearOpenSearchTimer,
+    clearSettleFallbackTimer,
+    finishTransition,
+    isOpenShared,
+    jsEpochShared,
+    progress,
+    scheduleSettleFallback,
+  ]);
 
   const close = useCallback(() => {
+    clearSettleFallbackTimer();
+    clearOpenSearchTimer();
+    const seq = jsSeqRef.current + 1;
+    jsSeqRef.current = seq;
+    jsEpochShared.set(seq);
+    const token: PhoneDrawerTransitionToken = { source: "js", seq };
+    activeTransitionRef.current = token;
     openRef.current = false;
     isOpenShared.set(false);
     Keyboard.dismiss();
     setOpen(false);
-    scheduleCloseFallback();
+    scheduleSettleFallback(false, token);
     progress.set(
       withSpring(0, DRAWER_SPRING, (done) => {
-        if (done) runOnJS(finish)(false);
+        if (done) runOnJS(finishTransition)(false, token, false);
       }),
     );
-  }, [isOpenShared, progress, finish, scheduleCloseFallback]);
+  }, [
+    clearOpenSearchTimer,
+    clearSettleFallbackTimer,
+    finishTransition,
+    isOpenShared,
+    jsEpochShared,
+    progress,
+    scheduleSettleFallback,
+  ]);
 
   const handleBack = useCallback(() => {
     if (!openRef.current) return false;
@@ -169,8 +256,11 @@ export function PhoneSessionDrawer({
     if (drawerOpenSearchRef.current) {
       pendingOpenSearchRef.current = false;
       // Wait a tick for the drawer container to become active before focusing the input.
-      setTimeout(() => {
-        drawerOpenSearchRef.current?.();
+      openSearchTimerRef.current = setTimeout(() => {
+        openSearchTimerRef.current = null;
+        if (openRef.current) {
+          drawerOpenSearchRef.current?.();
+        }
       }, 60);
     }
   }, [reveal]);
@@ -257,16 +347,22 @@ export function PhoneSessionDrawer({
         gestureLockClaim.set(EMPTY_PHONE_DRAWER_TOUCH_CLAIM);
       }
     },
-    onTouchesCancel: () => {
+    onTouchesCancel: (event) => {
       "worklet";
-      touchDecided.set(true);
+      if (!touchDecided.get()) {
+        touchDecided.set(true);
+        GestureStateManager.fail(event.handlerTag);
+      }
       gestureLockClaim.set(EMPTY_PHONE_DRAWER_TOUCH_CLAIM);
     },
     onActivate: (event) => {
       "worklet";
       start.set(progress.get());
       activateOriginX.set(event.translationX);
-      runOnJS(beginInteraction)();
+      const nextUiSeq = uiSeqShared.get() + 1;
+      uiSeqShared.set(nextUiSeq);
+      const seenJsEpoch = jsEpochShared.get();
+      runOnJS(beginGestureInteraction)(nextUiSeq, seenJsEpoch);
     },
     onUpdate: (event) => {
       "worklet";
@@ -282,13 +378,15 @@ export function PhoneSessionDrawer({
           ? event.velocityX > 0
           : progress.get() > (wasOpen ? 0.68 : 0.26);
       isOpenShared.set(next);
-      if (!next) {
-        runOnJS(scheduleCloseFallback)();
-      }
+      const nextUiSeq = uiSeqShared.get() + 1;
+      uiSeqShared.set(nextUiSeq);
+      const seenJsEpoch = jsEpochShared.get();
+      const token: PhoneDrawerTransitionToken = { source: "ui", seq: nextUiSeq };
+      runOnJS(commitGestureDeactivate)(next, nextUiSeq, seenJsEpoch);
       const velocity = Math.max(-6, Math.min(6, event.velocityX / Math.max(width, 1)));
       progress.set(
         withSpring(next ? 1 : 0, { ...DRAWER_SPRING, velocity }, (done) => {
-          if (done) runOnJS(finish)(next);
+          if (done) runOnJS(finishTransition)(next, token, false);
         }),
       );
     },
@@ -326,6 +424,7 @@ export function PhoneSessionDrawer({
               <View className="flex-1 overflow-hidden bg-screen" collapsable={false}>
                 {warm ? (
                   <Animated.View
+                    collapsable={false}
                     style={[
                       { position: "absolute", left: 0, top: 0, bottom: 0, width },
                       panelStyle,
@@ -354,6 +453,7 @@ export function PhoneSessionDrawer({
                   </Animated.View>
                 ) : null}
                 <Animated.View
+                  collapsable={false}
                   className={cn(
                     "flex-1 overflow-hidden bg-screen",
                     active && "border border-border-subtle shadow-lg",

@@ -162,6 +162,7 @@ export function PhoneSidebarTabDeck(props: {
         return (
           <Reanimated.View
             key={tab}
+            collapsable={false}
             pointerEvents={isActive ? "auto" : "none"}
             accessibilityElementsHidden={!isActive}
             importantForAccessibility={isActive ? "yes" : "no-hide-descendants"}

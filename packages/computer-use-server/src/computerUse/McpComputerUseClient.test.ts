@@ -5,7 +5,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { onTestFinished, test } from "vite-plus/test";
 
-import type { ComputerUseSettings } from "@t3tools/computer-use-contracts/settings";
+import {
+  DEFAULT_FAST_EXECUTION_SETTINGS,
+  type ComputerUseSettings,
+} from "@t3tools/computer-use-contracts/settings";
 import { McpComputerUseClient } from "./McpComputerUseClient.ts";
 
 // A stdio MCP server whose `crash` tool kills the process and whose `pid` tool
@@ -44,6 +47,7 @@ test("a crashed sidecar is started again on the next call, without retrying the 
     allowCoordinateFallback: false,
     allowedApps: [],
     preferCodexNative: true,
+    fastExecution: DEFAULT_FAST_EXECUTION_SETTINGS,
   } satisfies ComputerUseSettings;
   const client = new McpComputerUseClient();
   onTestFinished(() => client.stop());

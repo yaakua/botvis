@@ -340,6 +340,7 @@ export function useComposerCommandMenu({
   isBotMode = false,
   activeTriggerOverride = null,
   recipients = EMPTY_RECIPIENTS,
+  isLoadingRecipients = false,
   disableWorkspacePathSearch = false,
 }: {
   readonly draftMessage: string;
@@ -372,6 +373,7 @@ export function useComposerCommandMenu({
   /** When the popup sheet is open, drives live queries and keeps the captured trigger range even if the editor blurs. */
   readonly activeTriggerOverride?: ComposerTrigger | null;
   readonly recipients?: ReadonlyArray<MobileComposerRecipient>;
+  readonly isLoadingRecipients?: boolean;
   readonly disableWorkspacePathSearch?: boolean;
 }) {
   const gt = useGT();
@@ -600,9 +602,12 @@ export function useComposerCommandMenu({
     }
 
     if (trigger.kind === "path") {
+      // Mobile presents `@` results inside a full scrollable bottom sheet with category tabs,
+      // so do not truncate projects/Bots to 6 items per group.
       const recipientItems: ComposerCommandItem[] = matchMobileComposerRecipients(
         recipients,
         trigger.query,
+        { maxPerGroup: null },
       ).map((recipient) => ({
         id: `recipient:${recipient.id}`,
         type: "recipient" as const,
@@ -847,7 +852,9 @@ export function useComposerCommandMenu({
     isLoading:
       trigger?.kind === "pull-request"
         ? pullRequestSearch.isPending
-        : !disableWorkspacePathSearch && pathSearch.isPending,
+        : trigger?.kind === "path"
+          ? isLoadingRecipients || (!disableWorkspacePathSearch && pathSearch.isPending)
+          : false,
     error:
       trigger?.kind === "pull-request"
         ? pullRequestProjectId === null || pullRequestRepository === null

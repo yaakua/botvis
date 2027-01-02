@@ -517,8 +517,25 @@ export function formatStoreLocalesLabel(
   return uiLocale === "zh" ? `${normalized.length} 种语言` : `${normalized.length} Languages`;
 }
 
+export interface StoreCatalogFilterableItem {
+  readonly id: string;
+  readonly kind?: "bot" | "cluster" | undefined;
+  readonly name: string;
+  readonly customRoleLabel: string;
+  readonly description: string;
+  readonly overview?: string | undefined;
+  readonly category?: string | undefined;
+  readonly availableLocales?: ReadonlyArray<string> | undefined;
+  readonly searchKeywords?: ReadonlyArray<string> | undefined;
+  readonly suggestedTags?: ReadonlyArray<string> | undefined;
+  readonly source?: "cloud" | "builtin" | undefined;
+  readonly storeSlug?: string | undefined;
+  readonly authorName?: string | undefined;
+  readonly publisherType?: StorePublisherType | undefined;
+}
+
 export function resolveStorePublisherType(
-  item: Pick<StoreCatalogItem, "source" | "publisherType" | "authorName">,
+  item: Pick<StoreCatalogFilterableItem, "source" | "publisherType" | "authorName">,
 ): StorePublisherType {
   if (item.publisherType === "official") return "official";
   if (item.publisherType === "developer") return "developer";
@@ -536,7 +553,7 @@ export function resolveStoreProtectionMode(
 }
 
 function matchesStorePublisherFilter(
-  item: Pick<StoreCatalogItem, "source" | "publisherType" | "authorName">,
+  item: Pick<StoreCatalogFilterableItem, "source" | "publisherType" | "authorName">,
   filter: StorePublisherFilter,
 ): boolean {
   if (filter === "all") return true;
@@ -873,7 +890,7 @@ export function normalizeCloudListingToStoreItem(
   };
 }
 
-export function filterStoreCatalogItems<T extends StoreCatalogItem>(
+export function filterStoreCatalogItems<T extends StoreCatalogFilterableItem>(
   items: ReadonlyArray<T>,
   params: {
     readonly category: StoreCategoryFilter;
@@ -881,11 +898,18 @@ export function filterStoreCatalogItems<T extends StoreCatalogItem>(
     readonly localeScope: StoreLocaleScope;
     readonly activeLocale: "en" | "zh";
     readonly query: string;
+    readonly updatesOnly?: boolean | undefined;
+    readonly hasUpdate?: ((item: T) => boolean) | undefined;
   },
 ): T[] {
   const q = params.query.trim().toLowerCase();
+  const updatesOnly = Boolean(params.updatesOnly);
   return items.filter((tpl) => {
+    if (updatesOnly && !params.hasUpdate?.(tpl)) {
+      return false;
+    }
     if (
+      !updatesOnly &&
       params.localeScope === "current" &&
       !matchesStoreLocale(tpl.availableLocales, params.activeLocale)
     ) {

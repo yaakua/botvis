@@ -65,6 +65,7 @@ export interface SessionCenterItem {
   readonly scheduleRunKey?: string | null | undefined;
   readonly startedAt: string | null;
   readonly scheduledAt: string | null;
+  readonly createdAt?: string | null | undefined;
   readonly lastActivityAt: string;
   readonly lastVisitedAt: string | null;
   readonly isCurrent: boolean;
@@ -237,6 +238,123 @@ function compareIsoDesc(a: string | null | undefined, b: string | null | undefin
     return Number.isFinite(aMs) ? -1 : 1;
   }
   return 0;
+}
+
+function firstValidIso(...values: ReadonlyArray<string | null | undefined>): string | null {
+  for (const value of values) {
+    if (value && Number.isFinite(parseMs(value))) {
+      return value;
+    }
+  }
+  return null;
+}
+
+function latestActivityIso(
+  items: ReadonlyArray<Pick<SessionCenterItem, "lastActivityAt">>,
+): string | null {
+  let latest: string | null = null;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    const ms = parseMs(item.lastActivityAt);
+    if (Number.isFinite(ms) && ms > latestMs) {
+      latestMs = ms;
+      latest = item.lastActivityAt;
+    }
+  }
+  return latest;
+}
+
+function isSessionCenterBucketPriorityItem(
+  item: Pick<SessionCenterItem, "status" | "isSilent" | "stickySettledLabel">,
+): boolean {
+  if (item.stickySettledLabel !== undefined) return true;
+  switch (item.status) {
+    case "attention":
+    case "running":
+    case "waiting":
+      return true;
+    case "unread":
+      return !item.isSilent;
+    case "idle":
+      return false;
+  }
+}
+
+export interface StableProjectOrderEntry {
+  readonly hasPriority: boolean;
+  readonly name: string;
+  readonly key: string;
+  readonly archived?: boolean | undefined;
+}
+
+/**
+ * Orders non-archived active projects (running/unread/attention) above idle projects and
+ * sorts active projects stably by name; returns `0` when both projects are idle.
+ */
+export function compareStableProjectOrder(
+  left: StableProjectOrderEntry,
+  right: StableProjectOrderEntry,
+): number {
+  const leftArchived = left.archived === true ? 1 : 0;
+  const rightArchived = right.archived === true ? 1 : 0;
+  if (leftArchived !== rightArchived) {
+    return leftArchived - rightArchived;
+  }
+  if (left.hasPriority !== right.hasPriority) {
+    return left.hasPriority ? -1 : 1;
+  }
+  if (left.hasPriority && right.hasPriority) {
+    return (
+      left.name.localeCompare(right.name, undefined, { sensitivity: "base" }) ||
+      left.key.localeCompare(right.key)
+    );
+  }
+  return 0;
+}
+
+export interface StableProjectSessionOrderEntry {
+  readonly isPriority: boolean;
+  readonly createdAt: string | null | undefined;
+  readonly fallbackTimestamp?: string | null | undefined;
+  readonly id: string;
+}
+
+/**
+ * Orders priority sessions (running/unread/attention) above idle sessions, sorting each
+ * tier stably by `createdAt` descending with an ID tiebreak.
+ */
+export function compareStableProjectSessionOrder(
+  left: StableProjectSessionOrderEntry,
+  right: StableProjectSessionOrderEntry,
+): number {
+  if (left.isPriority !== right.isPriority) {
+    return left.isPriority ? -1 : 1;
+  }
+  const createdDiff = compareIsoDesc(
+    firstValidIso(left.createdAt, left.fallbackTimestamp),
+    firstValidIso(right.createdAt, right.fallbackTimestamp),
+  );
+  if (createdDiff !== 0) {
+    return createdDiff;
+  }
+  return left.id.localeCompare(right.id);
+}
+
+function sortProjectBucketItemsStable(a: SessionCenterItem, b: SessionCenterItem): number {
+  return compareStableProjectSessionOrder(
+    {
+      isPriority: isSessionCenterBucketPriorityItem(a),
+      createdAt: a.createdAt,
+      fallbackTimestamp: firstValidIso(a.startedAt, a.scheduledAt, a.lastActivityAt),
+      id: a.id,
+    },
+    {
+      isPriority: isSessionCenterBucketPriorityItem(b),
+      createdAt: b.createdAt,
+      fallbackTimestamp: firstValidIso(b.startedAt, b.scheduledAt, b.lastActivityAt),
+      id: b.id,
+    },
+  );
 }
 
 function sessionCenterStatusPriorityRank(
@@ -609,27 +727,81 @@ export function filterSessionCenterItems(
   });
 }
 
+function isStickyLabelMap(
+  value: ReadonlySet<string> | ReadonlyMap<string, SessionCenterStickyLabel>,
+): value is ReadonlyMap<string, SessionCenterStickyLabel> {
+  return "get" in value && typeof value.get === "function";
+}
+
 /**
- * Keeps recently opened/settled rows visible in place while top counts drop immediately.
- * Cleared whenever the user changes filters or closes the panel.
+ * Keeps recently opened/settled rows visible in place while counts drop immediately.
+ * Works in both the default grouped view (`statusFilter === "all"`) and filtered views
+ * (`"unread"` / `"running"`). Cleared whenever the user switches tabs, shelves, filters,
+ * or closes/reopens the panel.
  */
 export function applyStickyReadRetention(input: {
   readonly filteredItems: ReadonlyArray<SessionCenterItem>;
   readonly allItemsById: ReadonlyMap<string, SessionCenterItem>;
-  readonly retainedIds: ReadonlySet<string>;
+  readonly retainedIds: ReadonlySet<string> | ReadonlyMap<string, SessionCenterStickyLabel>;
   readonly statusFilter?: SessionCenterStatusFilter | undefined;
 }): SessionCenterItem[] {
   const { filteredItems, allItemsById, retainedIds, statusFilter = "all" } = input;
-  if (retainedIds.size === 0 || statusFilter === "all") {
+  if (retainedIds.size === 0) {
     return [...filteredItems];
   }
-  const presentIds = new Set(filteredItems.map((item) => item.id));
-  const result = [...filteredItems];
-  for (const id of retainedIds) {
+
+  const labelMap = isStickyLabelMap(retainedIds) ? retainedIds : null;
+  const resolveLabel = (id: string): SessionCenterStickyLabel | undefined => {
+    if (labelMap !== null) {
+      return labelMap.get(id);
+    }
+    return (retainedIds as ReadonlySet<string>).has(id)
+      ? statusFilter === "running"
+        ? "completed"
+        : "read"
+      : undefined;
+  };
+
+  const presentIds = new Set<string>();
+  const result: SessionCenterItem[] = [];
+  for (const item of filteredItems) {
+    presentIds.add(item.id);
+    const label = resolveLabel(item.id);
+    if (label !== undefined && item.status === "idle") {
+      result.push({
+        ...item,
+        stickySettledLabel: label,
+      });
+    } else {
+      result.push(item);
+    }
+  }
+
+  if (statusFilter === "all") {
+    return result;
+  }
+
+  const retainedEntries: Array<readonly [string, SessionCenterStickyLabel]> =
+    labelMap !== null
+      ? Array.from(labelMap.entries())
+      : Array.from(retainedIds as ReadonlySet<string>, (id) => [
+          id,
+          statusFilter === "running" ? "completed" : "read",
+        ]);
+
+  for (const [id, label] of retainedEntries) {
     if (presentIds.has(id)) continue;
     const item = allItemsById.get(id);
     if (!item || item.isArchived) continue;
-    const label: SessionCenterStickyLabel = statusFilter === "running" ? "completed" : "read";
+    if (statusFilter === "running") {
+      if (label !== "completed") continue;
+      if (item.status !== "idle" && item.status !== "unread") continue;
+    } else if (statusFilter === "unread") {
+      if (label !== "read") continue;
+      if (item.status !== "idle") continue;
+    } else {
+      continue;
+    }
     result.push({
       ...item,
       stickySettledLabel: label,
@@ -731,6 +903,7 @@ export interface CappedSessionCenterBucketResult {
 function isPrioritySessionItem(item: SessionCenterItem): boolean {
   return (
     item.isCurrent ||
+    item.stickySettledLabel !== undefined ||
     item.status === "attention" ||
     item.status === "running" ||
     item.status === "unread" ||
@@ -968,21 +1141,35 @@ export function resolveSessionCenterBotDefaultExpanded(input: {
 function compareProjectBucketPriority(
   a: {
     readonly items: ReadonlyArray<SessionCenterItem>;
-    readonly project: Pick<SessionCenterProjectLike, "pinned">;
+    readonly project: Pick<SessionCenterProjectLike, "pinned" | "name" | "projectKey" | "archived">;
     readonly index: number;
   },
   b: {
     readonly items: ReadonlyArray<SessionCenterItem>;
-    readonly project: Pick<SessionCenterProjectLike, "pinned">;
+    readonly project: Pick<SessionCenterProjectLike, "pinned" | "name" | "projectKey" | "archived">;
     readonly index: number;
   },
 ): number {
+  const stableCmp = compareStableProjectOrder(
+    {
+      hasPriority: a.items.some(isSessionCenterBucketPriorityItem),
+      name: a.project.name,
+      key: a.project.projectKey,
+      archived: a.project.archived,
+    },
+    {
+      hasPriority: b.items.some(isSessionCenterBucketPriorityItem),
+      name: b.project.name,
+      key: b.project.projectKey,
+      archived: b.project.archived,
+    },
+  );
+  if (stableCmp !== 0) return stableCmp;
+
   const aTop = a.items[0];
   const bTop = b.items[0];
   if (aTop && bTop) {
-    const rankDiff = sessionCenterStatusPriorityRank(aTop) - sessionCenterStatusPriorityRank(bTop);
-    if (rankDiff !== 0) return rankDiff;
-    const activityDiff = compareIsoDesc(aTop.lastActivityAt, bTop.lastActivityAt);
+    const activityDiff = compareIsoDesc(latestActivityIso(a.items), latestActivityIso(b.items));
     if (activityDiff !== 0) return activityDiff;
   } else if (aTop || bTop) {
     return aTop ? -1 : 1;
@@ -1066,7 +1253,7 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
     const project = eligibleProjects[index]!;
     const bucketItems = itemsByProjectKey.get(project.projectKey) ?? [];
     if (bucketItems.length > 0) {
-      bucketItems.sort(sortByStatusThenActivityDesc);
+      bucketItems.sort(sortProjectBucketItemsStable);
       indexedProjectBuckets.push({
         index,
         bucket: {
@@ -1110,9 +1297,9 @@ export function groupSessionCenterByProject<TProject extends SessionCenterProjec
   );
   const projectBuckets = indexedProjectBuckets.map((entry) => entry.bucket);
 
-  crossProjectItems.sort(sortByStatusThenActivityDesc);
-  noProjectItems.sort(sortByStatusThenActivityDesc);
-  unlinkedBotItems.sort(sortByStatusThenActivityDesc);
+  crossProjectItems.sort(sortProjectBucketItemsStable);
+  noProjectItems.sort(sortProjectBucketItemsStable);
+  unlinkedBotItems.sort(sortProjectBucketItemsStable);
 
   return {
     projectBuckets,
@@ -1310,7 +1497,7 @@ export function groupSessionCenterByBot<
       if (pruning && owned.length === 0 && !projectNameMatches) {
         continue;
       }
-      owned.sort(sortByStatusThenActivityDesc);
+      owned.sort(sortProjectBucketItemsStable);
       scopedProjects.push({
         projectKey: project.projectKey,
         project,
@@ -1325,7 +1512,7 @@ export function groupSessionCenterByBot<
       if (seenProjectKeys.has(pk)) continue;
       const project = projectByKey.get(pk);
       if (!project) continue;
-      owned.sort(sortByStatusThenActivityDesc);
+      owned.sort(sortProjectBucketItemsStable);
       scopedProjects.push({
         projectKey: pk,
         project,
@@ -1497,7 +1684,7 @@ export function groupSessionCenterByBot<
 
   const directProjectGroups: SessionCenterDirectProjectBucket<TProject>[] = [];
   for (const [pk, list] of directByProjectKey) {
-    list.sort(sortByStatusThenActivityDesc);
+    list.sort(sortProjectBucketItemsStable);
     const project = pk ? (projectByKey.get(pk) ?? null) : null;
     directProjectGroups.push({
       projectKey: pk,
@@ -1509,12 +1696,24 @@ export function groupSessionCenterByBot<
   directProjectGroups.sort((a, b) => {
     if (a.project === null && b.project !== null) return 1;
     if (a.project !== null && b.project === null) return -1;
-    const aFirst = a.items[0];
-    const bFirst = b.items[0];
-    if (aFirst && bFirst) {
-      return sortByStatusThenActivityDesc(aFirst, bFirst);
+    if (a.project !== null && b.project !== null) {
+      const stableCmp = compareStableProjectOrder(
+        {
+          hasPriority: a.items.some(isSessionCenterBucketPriorityItem),
+          name: a.project.name,
+          key: a.project.projectKey,
+          archived: a.project.archived,
+        },
+        {
+          hasPriority: b.items.some(isSessionCenterBucketPriorityItem),
+          name: b.project.name,
+          key: b.project.projectKey,
+          archived: b.project.archived,
+        },
+      );
+      if (stableCmp !== 0) return stableCmp;
     }
-    return compareIsoDesc(aFirst?.lastActivityAt, bFirst?.lastActivityAt);
+    return compareIsoDesc(latestActivityIso(a.items), latestActivityIso(b.items));
   });
 
   return {
