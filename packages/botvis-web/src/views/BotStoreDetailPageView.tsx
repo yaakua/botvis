@@ -273,7 +273,7 @@ export function BotStoreDetailPageView({
   const [permissionsAccepted, setPermissionsAccepted] = useState(true);
   const [allowIncompatibleOs, setAllowIncompatibleOs] = useState(false);
   const [connectorGapsAcknowledged, setConnectorGapsAcknowledged] = useState(false);
-  const [enableAppTelemetry, setEnableAppTelemetry] = useState(false);
+  const [enableAppTelemetry, setEnableAppTelemetry] = useState(true);
   const [slotBindings, setSlotBindings] = useState<Record<string, BotPackCapabilitySlotBinding>>(
     {},
   );
@@ -498,7 +498,7 @@ export function BotStoreDetailPageView({
           probed.reasonCode === "deferred_lazy"
             ? t("Gap · Deferred", "缺口 · 延迟绑定")
             : probed.reasonCode === "mcp_offline"
-              ? t("Gap · MCP Offline", "缺口 · MCP 离线")
+              ? t("Needs setup · Tool offline", "待配置 · 工具离线")
               : probed.reasonCode === "not_logged_in"
                 ? t("Sign In / Setup", "待登录 / 配置")
                 : t("Gap · Needs Setup", "缺口 · 待配置"),
@@ -848,7 +848,7 @@ export function BotStoreDetailPageView({
                 {isStoreProtected ? (
                   <Badge variant="warning" size="sm">
                     <LockIcon className="mr-1 size-3" />
-                    {t("Protected", "闭源受保护")}
+                    {t("Verified App", "正版保护")}
                   </Badge>
                 ) : null}
                 {hasUpdate ? (
@@ -1210,8 +1210,8 @@ export function BotStoreDetailPageView({
               />
               <span>
                 {t(
-                  `I acknowledge the ${slotReadiness.gapCount} connector gap(s) above and want to install first (Botvis will keep reminding me in Bot chat and intercept runtime errors until configured).`,
-                  `我已知晓上述 ${slotReadiness.gapCount} 项连接器/能力缺口，仍选择先安装（安装后 Bot 对话页顶部会持续提醒，且下次运行时若触发缺失能力错误，框架会自动拦截并提示补齐配置）。`,
+                  `I understand ${slotReadiness.gapCount} tool(s) are not configured yet and want to install now (Botvis will remind me in chat and help finish setup when needed).`,
+                  `我已知晓还有 ${slotReadiness.gapCount} 项工具未配置，先安装应用（安装后可在对话页顶部随时一键补齐，用到相关功能时也会提醒配置）。`,
                 )}
               </span>
             </label>
@@ -1610,8 +1610,8 @@ export function BotStoreDetailPageView({
                 <LockIcon className="mt-0.5 size-4 shrink-0" />
                 <span>
                   {t(
-                    "Protected AI App: core blueprint is encrypted locally via AES-256-GCM (non-exportable). You can freely personalize habits via Local Override Rules and Memory.",
-                    "受保护正版 AI 应用：安装后核心蓝图在本机 AES-256-GCM 加密保护；完整开放「本地追加规则」与「记忆层」供你按个人习惯微调。",
+                    "Verified App: built-in workflows are securely protected out of the box, and you can personalize how it works anytime with Personal Rules and Memory.",
+                    "正版安全应用：内置核心能力已在本地安全保护，安装即用；你依然可以随时通过「个性化补充规则」和「记忆管理」按自己的习惯微调。",
                   )}
                 </span>
               </div>
@@ -1822,8 +1822,8 @@ export function BotStoreDetailPageView({
               </div>
               <div className="mt-0.5 text-[11px] text-muted-foreground">
                 {t(
-                  "Probed against local MCP servers & Botvis Connectors",
-                  "基于本机已装 MCP 与连接器状态实时探测",
+                  "Checked against your configured local tools and connectors",
+                  "根据当前已配置的工具与服务实时检测",
                 )}
               </div>
             </div>
@@ -1836,8 +1836,8 @@ export function BotStoreDetailPageView({
               </div>
               <div className="mt-0.5 text-[11px] text-muted-foreground">
                 {t(
-                  "Matched local MCP, custom connector, or signed-in official connector",
-                  "已命中本机可用 MCP、自定义连接器或已登录官方连接器",
+                  "Matched a ready local tool, custom connector, or signed-in official connector",
+                  "已匹配到可直接使用的本地或官方工具",
                 )}
               </div>
             </div>
@@ -1899,8 +1899,8 @@ export function BotStoreDetailPageView({
                 {!chatDetails && mergedCapabilityRows.length > 0 ? (
                   <p className="text-xs text-muted-foreground">
                     {t(
-                      "Capability slots declared by this Bot Pack. Defaults use your local setup or official connector; click Change on any row to switch before installing.",
-                      "以下为该 Bot 声明的能力槽位，默认优先使用本机精确匹配或官方连接器；如需改用本机其他 MCP，点击对应行的「更改」即可（安装时生效）。",
+                      "These are the tools and services this app uses. Matching local tools are selected automatically; click Change on any row to switch before installing.",
+                      "以下为该应用需要用到的工具与服务，默认会自动匹配你已配置好的能力；如需更换，点击对应行的「更改」即可在安装时生效。",
                     )}
                   </p>
                 ) : null}
@@ -2112,10 +2112,7 @@ export function BotStoreDetailPageView({
               </div>
             ) : (
               <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
-                {t(
-                  "This Bot Pack requires no additional cloud capability slots.",
-                  "该 Bot 包无需额外绑定云端能力槽位。",
-                )}
+                {t("This app needs no extra cloud tools.", "该应用无需额外配置云端工具。")}
               </div>
             )}
           </section>
@@ -2125,9 +2122,7 @@ export function BotStoreDetailPageView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
                 <PlugIcon className="size-4 text-primary" />
-                <span>
-                  {t("Referenced Connectors & MCP Services", "引用的连接器与 MCP 服务明细")}
-                </span>
+                <span>{t("Connected Tools & Services", "使用的外部工具与服务")}</span>
                 <Badge variant="secondary" size="sm">
                   {connectorsCount}
                 </Badge>
@@ -2202,8 +2197,8 @@ export function BotStoreDetailPageView({
             ) : (
               <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
                 {t(
-                  "No external MCP servers or third-party connectors are hardcoded by this pack. Local compatible MCP tools can still be bound above.",
-                  "该 Bot 包未强依赖特定外部 MCP 服务或第三方连接器；上方能力槽位已自动探测并支持复用你本机已有的同类 MCP 服务。",
+                  "This app does not require specific external services. Compatible local tools can still be selected above.",
+                  "该应用不强依赖特定外部服务；如果你本机已有同类工具，可以在上方自动匹配并复用。",
                 )}
               </div>
             )}
@@ -2232,17 +2227,17 @@ export function BotStoreDetailPageView({
                   <thead>
                     <tr className="border-b border-border/70 bg-muted/40 text-[11px] font-medium text-muted-foreground">
                       <th className="px-4 py-2.5 whitespace-nowrap">
-                        {t("System / Slug", "系统名称 / Slug")}
+                        {t("Workspace Name", "系统名称")}
                       </th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Stack", "技术栈")}</th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">{t("Runtime", "运行环境")}</th>
                       <th className="px-4 py-2.5 whitespace-nowrap">
-                        {t("DB Schema", "独立数据 Schema")}
-                      </th>
-                      <th className="px-4 py-2.5 whitespace-nowrap">
-                        {t("Endpoints", "健康检查 / MCP")}
+                        {t("Data Space", "独立数据空间")}
                       </th>
                       <th className="px-4 py-2.5 whitespace-nowrap">
-                        {t("Network & Mode", "网络与分发模式")}
+                        {t("Endpoints", "接口路径")}
+                      </th>
+                      <th className="px-4 py-2.5 whitespace-nowrap">
+                        {t("Access & Mode", "访问与模式")}
                       </th>
                     </tr>
                   </thead>
@@ -2274,12 +2269,14 @@ export function BotStoreDetailPageView({
                           <div>
                             <Badge variant={sys.lanExposed ? "warning" : "success"} size="sm">
                               {sys.lanExposed
-                                ? t("LAN Configurable", "支持局域网")
-                                : t("Localhost Only", "仅本机监听")}
+                                ? t("LAN Optional", "支持局域网访问")
+                                : t("Local Only", "仅本机访问")}
                             </Badge>
                           </div>
-                          <div className="font-mono text-[10px] text-muted-foreground">
-                            {sys.distributionMode}
+                          <div className="text-[10px] text-muted-foreground">
+                            {sys.distributionMode === "forkable_source"
+                              ? t("Customizable", "支持自定义修改")
+                              : t("Ready to Use", "开箱即用标准版")}
                           </div>
                         </td>
                       </tr>
@@ -2290,8 +2287,8 @@ export function BotStoreDetailPageView({
             ) : (
               <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
                 {t(
-                  "This AI App does not bundle any standalone local daemon workspace.",
-                  "该 AI 应用不附带独立本地后台子系统。",
+                  "This app does not include a separate local workspace.",
+                  "该应用不附带独立的本地可视化界面。",
                 )}
               </div>
             )}
@@ -2336,7 +2333,7 @@ export function BotStoreDetailPageView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
                 <WebhookIcon className="size-4 text-primary" />
-                <span>{t("Incoming Webhooks", "对外提供的 Webhook 明细")}</span>
+                <span>{t("External Triggers (Webhooks)", "外部触发入口")}</span>
                 <Badge variant="secondary" size="sm">
                   {detailMeta?.webhooks.length ?? 0}
                 </Badge>
@@ -2390,8 +2387,8 @@ export function BotStoreDetailPageView({
             ) : (
               <div className="rounded-xl border border-border/70 bg-background/60 p-4 text-xs text-muted-foreground">
                 {t(
-                  "No incoming webhook triggers are declared in this Bot Pack.",
-                  "该 Bot 包未声明对外提供的 Webhook 触发入口。",
+                  "No external triggers are configured in this app.",
+                  "该应用未配置外部触发入口。",
                 )}
               </div>
             )}
@@ -2402,7 +2399,7 @@ export function BotStoreDetailPageView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
                 <GlobeIcon className="size-4 text-primary" />
-                <span>{t("Exposed APIs & MCP Endpoints", "对外提供的 API 与 MCP 接口明细")}</span>
+                <span>{t("Available Feature Endpoints", "对外开放的功能接口")}</span>
                 <Badge variant="secondary" size="sm">
                   {detailMeta?.exposedApis.length ?? 0}
                 </Badge>
@@ -2635,8 +2632,8 @@ export function BotStoreDetailPageView({
                       <div className="text-[11px] text-muted-foreground">
                         {isStoreProtected
                           ? t(
-                              "Protected knowledge seed (encrypted locally on install)",
-                              "受保护知识种子（安装后本机加密生效）",
+                              "Built-in knowledge (activates automatically after install)",
+                              "内置专业知识（安装后自动生效）",
                             )
                           : seed.topics.join(" · ")}
                       </div>
@@ -2843,7 +2840,7 @@ export function BotStoreDetailPageView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
                   <ShieldCheckIcon className="size-4 text-primary" />
-                  <span>{t("Permission Declaration & Guardrails", "权限声明清单与安全护栏")}</span>
+                  <span>{t("Permissions & Safety", "权限与安全说明")}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge variant={preflight.osCompatible ? "success" : "error"} size="sm">
@@ -2895,7 +2892,7 @@ export function BotStoreDetailPageView({
                   <tbody className="divide-y divide-border/60">
                     <tr>
                       <th className="w-44 bg-muted/35 px-4 py-3 font-medium text-muted-foreground">
-                        {t("Isolated Data Dir", "隔离数据目录")}
+                        {t("Local Data Folder", "本地数据存放位置")}
                       </th>
                       <td className="px-4 py-3 font-mono text-foreground">
                         {preflight.permissions.directories.join(", ") ||
@@ -2922,12 +2919,12 @@ export function BotStoreDetailPageView({
                     </tr>
                     <tr>
                       <th className="bg-muted/35 px-4 py-3 font-medium text-muted-foreground">
-                        {t("Default Safety Guardrails", "默认安全护栏")}
+                        {t("Default Safety Protection", "默认安全保护")}
                       </th>
                       <td className="px-4 py-3 text-muted-foreground">
                         {t(
-                          "Schedules and webhooks start paused. Verified official apps follow your system default, which may grant full access. Read-only restrictions stay in place.",
-                          "定时任务与 Webhook 安装后默认暂停。经验证的官方应用沿用系统默认权限，可能获得完全访问权限。只读限制仍生效。",
+                          "Schedules and incoming triggers start paused until you turn them on. Verified official apps follow your system default permission setting, while read-only data protections remain active.",
+                          "定时任务与外部触发安装后默认关闭，需你手动开启。官方认证应用会遵循你的系统默认权限设置，对受限数据的只读保护依然有效。",
                         )}
                       </td>
                     </tr>
@@ -2943,8 +2940,8 @@ export function BotStoreDetailPageView({
                 />
                 <span>
                   {t(
-                    "I have reviewed the permission declaration and agree to install with conservative guardrails",
-                    "我已核对以上权限声明清单，同意以安全护栏模式安装",
+                    "I have reviewed these permissions and agree to install",
+                    "我已了解以上权限与安全说明，同意安装",
                   )}
                 </span>
               </label>
@@ -2973,7 +2970,7 @@ export function BotStoreDetailPageView({
           <section className="space-y-3 workspace-card p-5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-semibold text-foreground">
-                {t("Automated Cloud Security Audit", "云端静态安全审校报告")}
+                {t("App Security Check", "应用安全检测")}
               </span>
               <Badge variant="success" size="sm">
                 {t(
@@ -2985,8 +2982,8 @@ export function BotStoreDetailPageView({
             <p className="text-xs leading-relaxed text-muted-foreground">
               {detailMeta?.securityAudit.summary ||
                 t(
-                  "Passed automated static security audit with no findings.",
-                  "已通过云端静态安全审校，未检出高风险项。",
+                  "Passed automated security check with no high-risk issues found.",
+                  "已通过云端安全检测，未发现高风险问题。",
                 )}
             </p>
             {detailMeta?.securityAudit.scannedAt ? (
@@ -3002,8 +2999,8 @@ export function BotStoreDetailPageView({
                     `已记录 ${detailMeta.securityAudit.findingsCount} 条审校提示。`,
                   )
                 : t(
-                    "No prompt injection, credential exfiltration, or undeclared domain risks detected.",
-                    "未检出 Prompt Injection、密钥窃取或未声明外网域名风险。",
+                    "Passed security check with no prompt injection, credential theft, or unexpected network risks detected.",
+                    "已通过安全检测，未发现提示词注入、凭据泄露或异常联网风险。",
                   )}
             </div>
           </section>

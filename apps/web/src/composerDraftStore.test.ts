@@ -2044,6 +2044,15 @@ describe("composerDraftStore per-model sticky options", () => {
         "gpt-5.4": toSelections({ reasoningEffort: "high" }),
       },
     );
+
+    store.setStickyModelSelection(modelSelection(CODEX_DRIVER, "gpt-5.4"));
+    expect(
+      useComposerDraftStore.getState().stickyModelSelectionByProvider[CODEX_INSTANCE]?.options,
+    ).toEqual(toSelections({ reasoningEffort: "high" }));
+    store.setStickyModelSelection(modelSelection(CODEX_DRIVER, "unseen"));
+    expect(
+      useComposerDraftStore.getState().stickyModelSelectionByProvider[CODEX_INSTANCE]?.options,
+    ).toBeUndefined();
   });
 
   it("keeps the sticky model's own traits when traits change on another shown model", () => {

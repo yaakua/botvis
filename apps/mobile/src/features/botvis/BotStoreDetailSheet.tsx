@@ -163,7 +163,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
   const [installError, setInstallError] = useState<string | null>(null);
   const [permissionsAccepted, setPermissionsAccepted] = useState(true);
   const [allowIncompatibleOs, setAllowIncompatibleOs] = useState(false);
-  const [enableAppTelemetry, setEnableAppTelemetry] = useState(false);
+  const [enableAppTelemetry, setEnableAppTelemetry] = useState(true);
   const [slotBindings, setSlotBindings] = useState<
     Record<string, MobileBotPackCapabilitySlotBinding>
   >({});
@@ -453,7 +453,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                         {isProtected ? (
                           <View className="rounded-md bg-black/70 px-2 py-0.5">
                             <Text textRole="micro" className="font-t3-medium text-amber-300">
-                              {t("Protected", "加密受保护")}
+                              {t("Verified", "正版认证")}
                             </Text>
                           </View>
                         ) : null}
@@ -748,7 +748,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                           <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
                             <View className="flex-row items-center justify-between">
                               <Text textRole="caption" className="font-t3-semibold text-foreground">
-                                {t("Host Preflight Check", "本机安装前预检")}
+                                {t("Pre-Install Check", "安装前环境检测")}
                               </Text>
                               {checkingPreflight ? (
                                 <AppActivityIndicator />
@@ -779,8 +779,8 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                             {preflightError ? (
                               <Text textRole="caption" className="text-adaptive-amber-700-300">
                                 {t(
-                                  `Preflight unavailable: ${preflightError}`,
-                                  `预检暂不可用：${preflightError}`,
+                                  `Environment check unavailable: ${preflightError}`,
+                                  `环境检测暂不可用：${preflightError}`,
                                 )}
                               </Text>
                             ) : preflight ? (
@@ -839,8 +839,8 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                                 </Text>
                                 <Text textRole="micro" className="text-foreground-muted">
                                   {t(
-                                    "Verified official apps use your system default, which may allow full access. Other apps require approval. Read-only restrictions stay in place. Schedules and webhooks start paused.",
-                                    "经验证的官方应用沿用系统默认权限，可能获得完全访问权限。其他应用需审批。只读限制仍生效。定时任务和 Webhook 默认暂停。",
+                                    "Schedules and external triggers start paused until you turn them on. Verified official apps follow your system default permissions; other apps ask for approval, and read-only data protections stay active.",
+                                    "定时任务和外部触发安装后默认关闭，需你手动开启。官方认证应用会遵循你的系统默认权限设置，其他应用关键操作需你确认，受限数据的只读保护依然有效。",
                                   )}
                                 </Text>
                               </View>
@@ -880,7 +880,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                         <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
                           <View className="flex-row items-center justify-between gap-2">
                             <Text textRole="caption" className="font-t3-semibold text-foreground">
-                              {t("Capability Slots & MCP Bindings", "所需能力与 MCP 连接绑定")}
+                              {t("Required Tools & Services", "所需工具与服务")}
                             </Text>
                             {onOpenConnectors ? (
                               <Pressable
@@ -1102,8 +1102,8 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                                             : cand.source === "mcp" &&
                                                 cand.compatibility === "same_domain"
                                               ? t(
-                                                  `Compatible MCP · ${cand.label}`,
-                                                  `同类 MCP · ${cand.label}`,
+                                                  `Compatible tool · ${cand.label}`,
+                                                  `同类工具 · ${cand.label}`,
                                                 )
                                               : t(`Local · ${cand.label}`, `本机 · ${cand.label}`);
                                         return (
@@ -1416,8 +1416,8 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                             {isProtected ? (
                               <Text textRole="micro" className="text-foreground-muted">
                                 {t(
-                                  "Protected Store Pack: blueprints and built-in skills are encrypted locally and only loaded in memory at runtime.",
-                                  "商城加密受保护包：蓝图指令与内置技能在本机加密封存，仅运行态内存按需加载。",
+                                  "Verified app: built-in workflows are maintained and protected by the developer out of the box. You can still personalize behavior anytime with preferences and memory.",
+                                  "正版安全应用：核心能力由开发者维护并安全保护，安装即用；你依然可以随时通过个性化设置和记忆按习惯微调。",
                                 )}
                               </Text>
                             ) : null}
@@ -1534,7 +1534,7 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                           installing
                             ? t("Installing...", "正在安装...")
                             : checkingPreflight
-                              ? t("Checking Host...", "预检主机中...")
+                              ? t("Checking...", "检测环境中...")
                               : t("Get & Install", "一键获取并安装")
                         }
                         icon="tray.and.arrow.down"

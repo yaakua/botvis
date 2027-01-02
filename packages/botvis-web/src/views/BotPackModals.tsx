@@ -155,8 +155,8 @@ export function BotPackUpdateMergeModal({
             <ArrowUpCircleIcon className="size-4 text-primary" />
             <h3 className="text-sm font-semibold text-foreground">
               {t(
-                `3-Way Semantic Update · ${pack.name} (v${plan.currentVersion} → v${plan.targetVersion})`,
-                `四层智能更新与三路语义合并 · ${pack.name}（v${plan.currentVersion} → v${plan.targetVersion}）`,
+                `Update App · ${pack.name} (v${plan.currentVersion} → v${plan.targetVersion})`,
+                `更新应用 · ${pack.name}（v${plan.currentVersion} → v${plan.targetVersion}）`,
               )}
             </h3>
           </div>
@@ -178,14 +178,14 @@ export function BotPackUpdateMergeModal({
               <div>
                 <div className="font-semibold">
                   {t(
-                    "Encrypted Protected Blueprint Merge (Source Hidden)",
-                    "加密受保护蓝图内存合并（不暴露作者原文）",
+                    "Verified App Update (Your Settings & Data Stay Safe)",
+                    "官方正版安全更新（你的个人设置与数据保持不变）",
                   )}
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed">
                   {t(
-                    "The encrypted blueprint will be decrypted in local server memory to merge upstream updates while keeping your Local Override rules and Memory 100% untouched. Detaching stops future updates but keeps the package non-exportable.",
-                    "本次升级将在本地服务端内存中解密加密蓝图并完成增量融合，你的「本地追加规则 (Local Override)」与「Memory 记忆层」100% 保留。脱离上游仅停止同步更新，不会转为可导出的明文包。",
+                    "This update upgrades the app's built-in capabilities while keeping your Personal Rules, memories, and local data intact. Turning off store updates only stops future upgrades without affecting your current setup.",
+                    "本次更新只会升级应用本身的内置能力，你的「个性化补充规则」、对话记忆与本地数据都会完整保留。如果选择停止接收更新，只是不再同步商店新版，不会影响现有使用。",
                   )}
                 </p>
               </div>
@@ -237,10 +237,7 @@ export function BotPackUpdateMergeModal({
           {/* Layer 1: User-Private Protection */}
           <section className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
             <div className="font-semibold text-emerald-700 dark:text-emerald-300">
-              {t(
-                "Layer 1 · User-Private Zone (100% Skipped & Protected)",
-                "第一层 · 用户私有保护区（100% 跳过不覆盖）",
-              )}
+              {t("Preserved During Update (Never Overwritten)", "以下内容会完整保留，更新不会覆盖")}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {plan.userPrivateProtected.map((item) => (
@@ -255,13 +252,20 @@ export function BotPackUpdateMergeModal({
           <section className="rounded-xl border border-border bg-background/60 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-foreground">
-                {t(
-                  `Layer 2 & 3 · Auto-merged ${plan.autoMergedSectionsCount} sections · ${plan.conflicts.length} conflict(s)`,
-                  `第二/三层 · 已无冲突自动融合 ${plan.autoMergedSectionsCount} 个段落，检出 ${plan.conflicts.length} 处互斥冲突`,
-                )}
+                {plan.conflicts.length > 0
+                  ? t(
+                      `Update preview: ${plan.autoMergedSectionsCount} item(s) ready to update automatically, ${plan.conflicts.length} change(s) need your choice`,
+                      `更新预览：已自动准备 ${plan.autoMergedSectionsCount} 项内容更新，另有 ${plan.conflicts.length} 处改动需要你选择保留方式`,
+                    )
+                  : t(
+                      `Update preview: ${plan.autoMergedSectionsCount} item(s) ready to update automatically with no conflicts`,
+                      `更新预览：已自动准备 ${plan.autoMergedSectionsCount} 项内容更新，无冲突可直接更新`,
+                    )}
               </span>
               <Badge variant="outline" size="sm">
-                {plan.mergeEngine === "llm_semantic" ? "AI Semantic Merge" : "Section 3-Way Merge"}
+                {plan.mergeEngine === "llm_semantic"
+                  ? t("Smart Merge", "智能合并")
+                  : t("Auto Merge", "自动合并")}
               </Badge>
             </div>
           </section>
@@ -289,9 +293,9 @@ export function BotPackUpdateMergeModal({
                       <div className="flex flex-wrap gap-1">
                         {(
                           [
-                            { value: "keep_local", label: t("Keep Local", "保留本地") },
-                            { value: "use_upstream", label: t("Use Upstream", "采用上游") },
-                            { value: "merge_both", label: t("Merge Both", "合并两者") },
+                            { value: "keep_local", label: t("Keep Mine", "保留我的") },
+                            { value: "use_upstream", label: t("Use New Version", "使用新版") },
+                            { value: "merge_both", label: t("Keep Both", "合并保留") },
                             { value: "custom", label: t("Custom", "自定义") },
                           ] as const
                         ).map((opt) => (
@@ -314,7 +318,7 @@ export function BotPackUpdateMergeModal({
                     <div className="grid gap-2 md:grid-cols-2">
                       <div className="rounded-lg border border-border bg-muted/30 p-2">
                         <div className="mb-1 text-[10px] font-semibold text-muted-foreground">
-                          {t("Local Version", "你的本地版本")}
+                          {t("Your Current Version", "你当前的设置")}
                         </div>
                         <pre className="max-h-36 overflow-auto whitespace-pre-wrap font-mono text-[11px]">
                           {conflict.localText || "(empty)"}
@@ -322,7 +326,7 @@ export function BotPackUpdateMergeModal({
                       </div>
                       <div className="rounded-lg border border-border bg-primary/5 p-2">
                         <div className="mb-1 text-[10px] font-semibold text-primary">
-                          {t("Upstream Version", "上游新版内容")}
+                          {t("New Store Version", "商店新版内容")}
                         </div>
                         <pre className="max-h-36 overflow-auto whitespace-pre-wrap font-mono text-[11px]">
                           {conflict.upstreamText || "(empty)"}
@@ -350,27 +354,25 @@ export function BotPackUpdateMergeModal({
             <section className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/8 p-3.5">
               <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
                 <ShieldAlertIcon className="size-4" />
-                <span>
-                  {t("Layer 4 · Structural & Permission Changes", "第四层 · 结构与权限变更确认")}
-                </span>
+                <span>{t("Review New Changes", "新版变更确认")}</span>
               </div>
               {plan.structuralChanges.addedRequiredConnectors.length > 0 ? (
                 <div>
-                  {t("Added required connectors: ", "新增必选连接器：")}
+                  {t("New required tools or connectors: ", "新增所需工具或连接器：")}
                   {plan.structuralChanges.addedRequiredConnectors.join(", ")}
                 </div>
               ) : null}
               {plan.structuralChanges.addedPermissions.length > 0 ? (
                 <div>
-                  {t("Permission changes: ", "新增权限声明：")}
+                  {t("New permissions: ", "新增权限说明：")}
                   {plan.structuralChanges.addedPermissions.join(", ")}
                 </div>
               ) : null}
               {plan.structuralChanges.upstreamRemovedMembers.length > 0 ? (
                 <div>
                   {t(
-                    "Upstream removed members (will NOT be deleted locally; marked as archived suggestion): ",
-                    "上游已移除以下成员（绝不会自动删除你的本地 Bot，仅标记「上游已移除/建议归档」）：",
+                    "Removed in this version (your existing Bots will NOT be deleted; you can keep or remove them anytime): ",
+                    "新版已下线以下助手成员（不会自动删除你本地已有的助手，可自行决定保留或移除）：",
                   )}
                   {plan.structuralChanges.upstreamRemovedMembers.map((m) => m.name).join("、")}
                 </div>
@@ -382,10 +384,7 @@ export function BotPackUpdateMergeModal({
                   onChange={(e) => setConfirmStructural(e.target.checked)}
                 />
                 <span>
-                  {t(
-                    "I have reviewed and confirm these structural changes",
-                    "我已核对并确认以上结构/权限变更",
-                  )}
+                  {t("I have reviewed and approve these changes", "我已了解并同意以上新版变更")}
                 </span>
               </label>
             </section>
@@ -402,7 +401,7 @@ export function BotPackUpdateMergeModal({
                 onClick={() => void handleRollback()}
               >
                 <RotateCcwIcon className="size-3.5" />
-                <span>{t("1-Click Rollback", "一键回滚上一版")}</span>
+                <span>{t("Restore Previous Version", "恢复到上一版本")}</span>
               </Button>
             ) : null}
             <Button
@@ -412,7 +411,7 @@ export function BotPackUpdateMergeModal({
               onClick={() => void handleDetach()}
             >
               <UnlinkIcon className="size-3.5" />
-              <span>{t("Detach from Upstream", "脱离上游转本地维护")}</span>
+              <span>{t("Stop Store Updates", "停止接收商店更新")}</span>
             </Button>
           </div>
           <div className="flex items-center gap-2">
@@ -431,8 +430,8 @@ export function BotPackUpdateMergeModal({
               <ArrowUpCircleIcon className="size-3.5" />
               <span>
                 {busy === "apply"
-                  ? t("Applying & Snapshotting...", "正在备份并应用更新...")
-                  : t("Snapshot & Apply Update", "打回滚快照并应用更新")}
+                  ? t("Backing up & updating...", "正在备份并更新...")
+                  : t("Update Now", "立即更新")}
               </span>
             </Button>
           </div>
@@ -486,7 +485,7 @@ export function BotPackUninstallModal({
           <div className="flex items-center gap-2">
             <Trash2Icon className="size-4 text-destructive" />
             <h3 className="text-sm font-semibold text-foreground">
-              {t(`Clean Uninstall · ${plan.packName}`, `引用计数干净卸载 · ${plan.packName}`)}
+              {t(`Uninstall App · ${plan.packName}`, `卸载应用 · ${plan.packName}`)}
             </h3>
           </div>
           <Button size="icon-xs" variant="ghost" onClick={onClose}>
@@ -501,7 +500,7 @@ export function BotPackUninstallModal({
         ) : null}
 
         <div className="space-y-2 rounded-lg border border-border bg-background/60 p-3">
-          <div>{t("Will remove exclusive resources:", "将自动清理该 Pack 专属资源：")}</div>
+          <div>{t("Will remove this app's resources:", "将移除该应用专属内容：")}</div>
           <ul className="list-disc pl-4 space-y-1 text-muted-foreground">
             <li>
               {t(`Bots (${plan.botNames.length}): `, `专属 Bot（${plan.botNames.length} 个）：`)}
@@ -509,8 +508,8 @@ export function BotPackUninstallModal({
             </li>
             <li>
               {t(
-                `Schedules: ${plan.scheduleCount}, Quick Commands: ${plan.quickCommandCount}, Webhooks: ${plan.webhookCount}`,
-                `定时任务 ${plan.scheduleCount} 个、快捷命令 ${plan.quickCommandCount} 个、Webhook ${plan.webhookCount} 个`,
+                `Schedules: ${plan.scheduleCount}, Quick Commands: ${plan.quickCommandCount}, External Triggers: ${plan.webhookCount}`,
+                `定时任务 ${plan.scheduleCount} 个、快捷命令 ${plan.quickCommandCount} 个、外部触发 ${plan.webhookCount} 个`,
               )}
             </li>
           </ul>
@@ -519,15 +518,15 @@ export function BotPackUninstallModal({
         {plan.connectors.length > 0 ? (
           <div className="space-y-1.5 rounded-lg border border-border bg-background/60 p-3">
             <div className="font-medium text-foreground">
-              {t("Connector Reference Count Check", "连接器引用计数判定")}
+              {t("Connected Tools & Connectors", "关联工具与连接器处理方式")}
             </div>
             {plan.connectors.map((c) => (
               <div key={c.connectorRef} className="flex items-center justify-between gap-2">
                 <span className="font-mono">{c.connectorRef}</span>
                 <Badge variant={c.action === "keep_shared" ? "success" : "secondary"} size="sm">
                   {c.action === "keep_shared"
-                    ? t(`Keep (shared x${c.totalRefCount})`, `共用保留（引用 ${c.totalRefCount}）`)
-                    : t("Remove (exclusive)", "独占清理")}
+                    ? t("Kept (used by other apps)", "其他应用也在用，继续保留")
+                    : t("Removed (only used here)", "仅本应用使用，一并清理")}
                 </Badge>
               </div>
             ))}
@@ -537,7 +536,7 @@ export function BotPackUninstallModal({
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1.5 rounded-lg border border-border p-2.5">
             <div className="font-medium text-foreground">
-              {t("Isolated Business Data", "隔离业务数据目录")}
+              {t("App Local Data", "应用本地业务数据")}
             </div>
             <label className="flex items-center gap-1.5">
               <input
@@ -591,9 +590,7 @@ export function BotPackUninstallModal({
           >
             <Trash2Icon className="size-3.5" />
             <span>
-              {busy
-                ? t("Uninstalling...", "正在卸载...")
-                : t("Confirm Clean Uninstall", "确认一键卸载")}
+              {busy ? t("Uninstalling...", "正在卸载...") : t("Confirm Uninstall", "确认卸载")}
             </span>
           </Button>
         </div>
@@ -626,7 +623,7 @@ export function BotPackSmokeTestModal({
           <div className="flex items-center gap-2">
             <PlayIcon className="size-4 text-primary" />
             <h3 className="text-sm font-semibold text-foreground">
-              {t(`Smoke Test · ${packName}`, `1 分钟冒烟试跑报告 · ${packName}`)}
+              {t(`App Health Check · ${packName}`, `应用运行自检报告 · ${packName}`)}
             </h3>
             <Badge variant={result.ok ? "success" : "error"} size="sm">
               {result.ok ? t("PASSED", "全部通过") : t("ISSUES FOUND", "存在异常")}
@@ -762,7 +759,7 @@ export function BotPackExportPublishModal({
       a.remove();
       URL.revokeObjectURL(url);
       await onPublished(
-        t(`Exported ${res.filename} successfully.`, `已脱敏并导出离线包 ${res.filename}。`),
+        t(`Exported ${res.filename} successfully.`, `已清理隐私信息并导出离线包 ${res.filename}。`),
       );
       onClose();
     } catch (err) {
@@ -785,8 +782,8 @@ export function BotPackExportPublishModal({
             <CloudUploadIcon className="size-4 text-primary" />
             <h3 className="text-sm font-semibold text-foreground">
               {t(
-                "Packager & Sanitizer · Export .botpack or Publish to Store",
-                "一键脱敏打包器 · 导出 .botpack 离线分享 / 上架云端商城",
+                "Export & Share · Save Offline Package or Publish to Store",
+                "打包分享 · 导出离线包或上架应用商店",
               )}
             </h3>
           </div>
@@ -812,8 +809,8 @@ export function BotPackExportPublishModal({
             {exportable.length === 0 ? (
               <div className="rounded-lg border border-border bg-muted/30 p-2.5 text-[11px] text-muted-foreground">
                 {t(
-                  "No exportable local Bots available. Protected store packages cannot be exported or republished.",
-                  "暂无可导出的本地自建 Bot（商城受保护包禁止导出或二次发布）。",
+                  "No exportable local Bots available. Verified store apps cannot be exported or republished.",
+                  "暂无可导出的本地自建助手（商店正版应用不支持导出或再次发布）。",
                 )}
               </div>
             ) : (
@@ -840,7 +837,7 @@ export function BotPackExportPublishModal({
               >
                 <span className="inline-flex items-center gap-1 font-medium">
                   <LockIcon className="size-3 text-amber-500" />
-                  {t("Locked Store Packs (Non-Exportable):", "商城受保护包（禁止导出/再发布）：")}
+                  {t("Store Apps (Cannot Be Exported):", "商店正版应用（不支持导出或再发布）：")}
                 </span>
                 {protectedBots.map((bot) => (
                   <Badge key={bot.id} variant="outline" size="sm" className="opacity-70">
@@ -908,13 +905,13 @@ export function BotPackExportPublishModal({
               size="sm"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={t("Pack Name (optional)", "包名称（留空沿用主 Bot）")}
+              placeholder={t("App Name (optional)", "应用名称（留空沿用当前名称）")}
             />
             <Input
               size="sm"
               value={slug}
               onChange={(e) => setSlug(e.target.value)}
-              placeholder={t("Slug (e.g. ecom-pack)", "Slug（如 ecom-pack）")}
+              placeholder={t("Short ID (e.g. ecom-pack)", "英文标识（如 ecom-pack）")}
             />
             <Input
               size="sm"
@@ -943,21 +940,21 @@ export function BotPackExportPublishModal({
             <div>
               <div className="font-medium text-foreground">
                 {t(
-                  "Step 1 · Run Privacy Sanitizer & Diff Preview",
-                  "第一步 · 扫描私人路径、密钥、内部地址并生成脱敏预览",
+                  "Step 1 · Check & Hide Private Info",
+                  "第一步 · 自动检查并隐藏个人路径、密钥等隐私信息",
                 )}
               </div>
               <div className="text-[11px] text-muted-foreground">
                 {t(
-                  "Abstracts author model to model tier and converts secrets/paths into portable slots.",
-                  "自动脱敏 /Users 路径、私有项目名、邮箱、密钥，并将作者特定模型抽象为建议档位。",
+                  "Automatically hides personal paths, private names, emails, and keys, and converts model choices into recommended tiers.",
+                  "自动隐藏本机路径、私有项目名、邮箱与密钥，并将你的模型选择转为通用推荐档位。",
                 )}
               </div>
             </div>
             <Button size="xs" disabled={busy !== null} onClick={() => void handleRunSanitize()}>
               {busy === "sanitize"
-                ? t("Scanning...", "扫描中...")
-                : t("Preview Sanitize Diff", "执行脱敏扫描")}
+                ? t("Checking...", "检查中...")
+                : t("Run Privacy Check", "开始隐私检查")}
             </Button>
           </div>
 
@@ -966,14 +963,14 @@ export function BotPackExportPublishModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-semibold text-foreground">
                   {t(
-                    `Sanitized Manifest v2 Ready (${preview.manifest.kind}, ${preview.manifest.bots.length} Bot(s), model tier: ${preview.abstractedModelTier})`,
-                    `脱敏清单就绪（${preview.manifest.kind === "cluster" ? "多 Bot 集群" : "单 Bot"} · ${preview.manifest.bots.length} 成员 · 建议档位 ${preview.abstractedModelTier}）`,
+                    `Ready to Export (${preview.manifest.kind === "cluster" ? "Multi-Bot Suite" : "Single Bot"}, ${preview.manifest.bots.length} member(s), recommended tier: ${preview.abstractedModelTier})`,
+                    `隐私检查已通过（${preview.manifest.kind === "cluster" ? "多助手套件" : "单助手"} · ${preview.manifest.bots.length} 个成员 · 推荐档位 ${preview.abstractedModelTier}）`,
                   )}
                 </div>
                 <Badge variant="success" size="sm">
                   {t(
-                    `${preview.findings.length} sanitized items`,
-                    `已脱敏 ${preview.findings.length} 处敏感项`,
+                    `${preview.findings.length} private item(s) hidden`,
+                    `已隐藏 ${preview.findings.length} 处隐私信息`,
                   )}
                 </Badge>
               </div>
@@ -1003,8 +1000,8 @@ export function BotPackExportPublishModal({
               ) : (
                 <div className="text-[11px] text-muted-foreground">
                   {t(
-                    "No private paths or raw secrets detected.",
-                    "未检出明文密钥或个人路径，可直接导出/发布。",
+                    "No private paths or secrets detected. Safe to export or publish.",
+                    "未发现个人隐私或密钥泄露风险，可直接导出或发布。",
                   )}
                 </div>
               )}

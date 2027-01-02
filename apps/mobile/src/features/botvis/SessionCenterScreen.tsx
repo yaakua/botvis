@@ -110,7 +110,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { MessageId, ThreadId, type EnvironmentId } from "@t3tools/contracts";
 
 import { useThreadListActions } from "../home/useThreadListActions";
 import {
@@ -1572,7 +1572,7 @@ export function SessionCenterScreen(props: {
       }
     }
     if (bookmark.messageId) {
-      requestThreadMessageJump(bookmark.threadKey, bookmark.messageId);
+      requestThreadMessageJump(bookmark.threadKey, MessageId.make(bookmark.messageId));
     }
     navigateToChat(bookmark.environmentId, bookmark.threadId);
   };
@@ -2783,7 +2783,7 @@ export function SessionCenterScreen(props: {
             merged.push({
               item: matched,
               snippet: normalizeReplyExcerptText(hit.snippet, 260),
-              messageId: hit.messageId,
+              messageId: hit.messageId ?? null,
             });
           }
           for (const item of model.items) {
@@ -3037,7 +3037,7 @@ export function SessionCenterScreen(props: {
               onPress={() => {
                 Keyboard.dismiss();
                 if (messageId && item.environmentId && item.threadId) {
-                  requestThreadMessageJump(threadKey, messageId);
+                  requestThreadMessageJump(threadKey, MessageId.make(messageId));
                 }
                 void handleSelectItem(item);
               }}

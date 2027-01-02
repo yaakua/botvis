@@ -23,6 +23,7 @@ import {
   installEmbeddedSystemsForPack,
 } from "./botPackEngine.ts";
 import { sanitizeCloudListingForClient } from "./botPackProtection.ts";
+import { installLocalDevApp } from "./localDevAppInstaller.ts";
 import { setTreeReadOnly } from "./goldenAppScaffold.ts";
 import { BotvisControlPlane } from "./runtime.ts";
 
@@ -296,6 +297,9 @@ describe("botStorePublisher", () => {
     const cleanAudit = auditBotPackForStore(baseManifest);
     expect(cleanAudit.blocked).toBe(false);
     expect(cleanAudit.riskLevel).toBe("low");
+    expect(
+      auditBotPackForStore({ ...baseManifest, avatar: "data:text/html;base64,QQ==" }).blocked,
+    ).toBe(true);
     // Missing video/poster produces only a non-blocking warning
     expect(cleanAudit.warnings.some((w) => w.includes("No demo video"))).toBe(true);
 
@@ -372,7 +376,7 @@ describe("botStorePublisher", () => {
     }
 
     // 3. Prepare pack draft (with sanitization + bilingual i18n + optional poster, no video required)
-    const prepared = prepareStorePackDraft(cp, {
+    const prepared = await prepareStorePackDraft(cp, {
       mode: "publish",
       botIds: [bot.id],
       slug: "content-growth-studio",
@@ -439,6 +443,9 @@ describe("botStorePublisher", () => {
       enabled: true,
     });
 
+    const dev = await installLocalDevApp(cp, "content-growth-studio", { autoStartSystems: false });
+    cp.updateBot(dev.primaryBotId, { name: "新内容工坊" });
+    cp.updateBot(bot.id, { avatar: "rocket" });
     const inspected = await inspectBotsForStorePublish(cp, {
       cloudSlug: "content-growth-studio",
     });
@@ -449,10 +456,40 @@ describe("botStorePublisher", () => {
     expect(diff.suggestedNextVersion).toBe("1.1.0");
     expect((diff.changes as Record<string, unknown>).addedSkills).toEqual(["seo-meta-optimizer"]);
 
-    // 6. Prepare & submit automated version update
-    const updateDraft = prepareStorePackDraft(cp, {
-      mode: "update",
+    expect(diff.changes).toMatchObject({ nameChanged: true, avatarChanged: true });
+    expect(diff.suggestedIdentity).toMatchObject({ name: "新内容工坊", avatar: "rocket" });
+    const fromDev = await inspectBotsForStorePublish(cp, { botIds: [dev.primaryBotId] });
+    expect(fromDev.botIds).toEqual([bot.id]);
+    expect(fromDev.updateDiff?.cloudSlug).toBe("content-growth-studio");
+
+    const previous = {
+      mode: "update" as const,
       botIds: [bot.id],
+      cloudSlug: "content-growth-studio",
+      version: "1.1.0",
+      i18n: { zh: { name: "内容增长助手", description: "自动分析热点选题" } },
+    };
+    const kept = await prepareStorePackDraft(cp, {
+      ...previous,
+      keepListingName: true,
+      keepListingAvatar: true,
+    });
+    expect(kept.summary.zhName).toBe("内容增长助手");
+    expect(kept.avatar).toBe("file-text");
+    const icon = `data:image/svg+xml;base64,${Buffer.from("<svg><circle r='4'/></svg>").toString("base64")}`;
+    const custom = await prepareStorePackDraft(cp, {
+      ...previous,
+      avatar: icon,
+      i18n: { zh: { ...previous.i18n.zh, name: "自选品牌" } },
+    });
+    expect(custom.summary.zhName).toBe("自选品牌");
+    expect(custom.avatar).toBe(icon);
+    expect(custom.readyToSubmit).toBe(true);
+
+    // 6. Prepare & submit automated version update
+    const updateDraft = await prepareStorePackDraft(cp, {
+      mode: "update",
+      botIds: [dev.primaryBotId],
       cloudSlug: "content-growth-studio",
       version: bumpSemver("1.0.0", "minor"),
       category: "general",
@@ -473,6 +510,11 @@ describe("botStorePublisher", () => {
       },
     });
     expect(updateDraft.readyToSubmit).toBe(true);
+    expect(updateDraft.summary).toMatchObject({
+      zhName: "新内容工坊",
+      enName: "Content Growth Studio",
+    });
+    expect(updateDraft.avatar).toBe("rocket");
 
     const updated = await submitStorePack(cp, {
       draftId: updateDraft.draftId,
@@ -482,8 +524,23 @@ describe("botStorePublisher", () => {
     expect(updated.ok).toBe(true);
     expect(updated.artifactUpload?.ok).toBe(true);
     expect(updated.mode).toBe("update");
+    expect(
+      cp.gateway
+        .getLocalBotStoreLinks()
+        .filter((link) => link.role === "published")
+        .map((link) => link.botId),
+    ).toEqual([bot.id]);
     expect(updated.version.version).toBe("1.1.0");
     expect(updated.listing.pendingVersion).toBe("1.1.0");
+    const initial = postBody.manifest as { bots: { logicalKey: string }[] };
+    expect(mockCloud.fetchRequests.find((r) => r.method === "PUT")?.body).toMatchObject({
+      name: "新内容工坊",
+      avatar: "rocket",
+      i18n: { zh: { name: "新内容工坊" }, en: { name: "Content Growth Studio" } },
+      manifest: {
+        bots: [{ logicalKey: initial.bots[0]!.logicalKey, name: "新内容工坊", avatar: "rocket" }],
+      },
+    });
   });
 
   it("serializes cluster topology, permissions, and demo chapters into cloud schema v2", () => {
@@ -600,7 +657,7 @@ describe("botStorePublisher", () => {
         autoStartNow: false,
       });
 
-      const prepared = prepareStorePackDraft(publisher, {
+      const prepared = await prepareStorePackDraft(publisher, {
         recommendedModelHint: "gpt-6.3-astra",
         mode: "publish",
         botIds: [bot.id],
@@ -912,7 +969,7 @@ describe("botStorePublisher", () => {
         enabled: true,
       });
 
-      const prepared = prepareStorePackDraft(cp, {
+      const prepared = await prepareStorePackDraft(cp, {
         mode: "publish",
         botIds: [bot.id],
         slug: "xhs-editorial-helper",
@@ -1005,7 +1062,7 @@ describe("botStorePublisher", () => {
       expect(inspected.portability.detectedRuntimeDependencies).toContain("ffmpeg");
       expect(inspected.portability.detectedRuntimeDependencies).toContain("python3");
 
-      const prepared = prepareStorePackDraft(cp, {
+      const prepared = await prepareStorePackDraft(cp, {
         mode: "publish",
         botIds: [bot.id],
         slug: "clipcraft-portable-test",

@@ -1,5 +1,6 @@
 import {
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   useCallback,
   useLayoutEffect,
   useRef,
@@ -118,6 +119,8 @@ function parseCreatedMs(createdAt: string): number {
 }
 
 interface BotConversationTabBarProps {
+  readonly onOpenWindow?: (conversationId: string | null) => void;
+  readonly sessionStrip?: ReactNode;
   readonly conversations: ReadonlyArray<Conversation>;
   readonly hiddenConversations?: ReadonlyArray<Conversation> | undefined;
   readonly latestActivityAtByConversationId?: ReadonlyMap<string, string> | undefined;
@@ -144,6 +147,8 @@ interface BotConversationTabBarProps {
 }
 
 export function BotConversationTabBar({
+  onOpenWindow,
+  sessionStrip,
   conversations,
   hiddenConversations = [],
   latestActivityAtByConversationId,
@@ -469,7 +474,7 @@ export function BotConversationTabBar({
     };
   }, [revealActiveTab, syncOverflow, syncTabFit]);
 
-  const showConversationMenu = overflow.isOverflowing || hasHistoryEntries;
+  const showConversationMenu = Boolean(sessionStrip) || overflow.isOverflowing || hasHistoryEntries;
   const menuBadgeCount = computeConversationMenuBadgeCount({
     autoHiddenTabCount: effectiveAutoHiddenIds.size,
     overflowTabCount: overflow.scrolledOutTabCount,
@@ -508,11 +513,17 @@ export function BotConversationTabBar({
     });
 
     const action = await localApi.contextMenu.show(
-      items,
+      onOpenWindow
+        ? [{ id: "open-window" as const, label: gt("Open in new window") }, ...items]
+        : items,
       { x: event.clientX, y: event.clientY },
       "mouse",
     );
     if (!action) return;
+    if (action === "open-window") {
+      onOpenWindow?.(tab.isDraft ? null : tab.id);
+      return;
+    }
 
     const plan = resolveConversationTabBatchClose({
       action,
@@ -590,8 +601,9 @@ export function BotConversationTabBar({
         </div>
       </div>
 
+      {sessionStrip}
       <div ref={availableRef} className="flex min-w-0 items-center gap-1">
-        <div className="relative min-w-0">
+        <div hidden={Boolean(sessionStrip)} className="relative min-w-0">
           <div
             ref={viewportRef}
             onScroll={syncOverflow}

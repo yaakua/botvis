@@ -1,3 +1,4 @@
+import type { ReadLaterSyncInput, ReadLaterSyncResult } from "@t3tools/contracts";
 import { normalizeStoreAppRef } from "@t3tools/client-runtime/bot-store";
 import { pendingProactiveChatItems } from "@t3tools/shared/botvisProactive";
 import type {
@@ -473,6 +474,14 @@ export const botvisMobileApi = {
     return unwrapArray<Record<string, unknown>>(raw, "bots").map((item, idx) =>
       normalizeBotRosterItem(item, idx),
     );
+  },
+
+  async syncReadLater(environmentId: EnvironmentId, input: ReadLaterSyncInput) {
+    return requestEnvironmentJson<ReadLaterSyncResult>(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/read-later/sync`,
+      method: "POST",
+      body: input,
+    });
   },
 
   async getBotSidebarPreferences(

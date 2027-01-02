@@ -93,8 +93,8 @@ export function BotSystemOnboardingCard({
           </div>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
             {t(
-              "Golden Stack with isolated DB schema, embedded UI, cross-Bot /mcp tools, repo/ vs releases/current/ isolation & one-click release/rollback.",
-              "黄金栈底盘：独立隔离数据库与自动备份、同源内嵌管理界面、全工作区跨 Bot /mcp 调用、源码与线上物理隔离并支持一键发布与回滚。",
+              "Ready-to-use local business app with dedicated data storage, automatic backups, built-in interface, cross-Bot integration, and one-click publish or restore.",
+              "开箱即用的完整业务应用：自带独立数据存储与自动备份、内置操作界面、可与所有助手联动，并支持一键发布和随时恢复旧版。",
             )}
           </p>
         </button>
@@ -111,8 +111,8 @@ export function BotSystemOnboardingCard({
           </div>
           <p className="text-[11px] leading-relaxed text-muted-foreground">
             {t(
-              "Generate a temporary script or single-use HTML page directly in chat without background hosting or cross-Bot MCP registration.",
-              "仅在当前对话生成单次脚本或临时页面，不常驻后台运行，不分配独立数据库，也不注册跨 Bot MCP 工具。",
+              "Quickly generate a temporary script or single-use page in this chat without running in the background or creating a separate database.",
+              "仅在当前对话快速生成临时小工具或展示页面，不占后台资源，也不创建独立数据库。",
             )}
           </p>
         </button>

@@ -1,3 +1,5 @@
+// @effect-diagnostics globalTimers:off - React subscriptions own the sync timers outside the Effect runtime.
+import type { ReadLaterChange, ReadLaterSyncInput, ReadLaterSyncResult } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 // Shared state and domain helpers for "Read Later" (稍后看), "Recently Viewed" (最近看过),
@@ -63,13 +65,20 @@ export interface AnchoredSavedReplyState {
   readonly hasNewerReply: boolean;
 }
 
+interface Removal {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly at: number;
+}
 export interface ReadLaterPersistedDocument {
+  readonly removals?: readonly Removal[];
   readonly version: typeof READ_LATER_SCHEMA_VERSION;
   readonly bookmarks: ReadonlyArray<SavedReplyBookmark>;
   readonly recentlyViewed: ReadonlyArray<RecentlyViewedReply>;
 }
 
 export interface ReadLaterSnapshot {
+  readonly removals: readonly Removal[];
   readonly bookmarks: ReadonlyArray<SavedReplyBookmark>;
   readonly bookmarksByThreadKey: Readonly<Record<string, SavedReplyBookmark>>;
   readonly recentlyViewed: ReadonlyArray<RecentlyViewedReply>;
@@ -517,9 +526,24 @@ export function parseReadLaterDocument(raw: unknown): ReadLaterPersistedDocument
   recentlyViewed.sort(
     (a, b) => (parseTimestampMs(b.viewedAt) || 0) - (parseTimestampMs(a.viewedAt) || 0),
   );
+  const removals: Removal[] = [];
+  if (Array.isArray(obj.removals)) {
+    for (const item of obj.removals) {
+      if (
+        typeof item?.threadId === "string" &&
+        typeof item.environmentId === "string" &&
+        Number.isSafeInteger(item.at) &&
+        item.at > 0
+      ) {
+        removals.push({ environmentId: item.environmentId, threadId: item.threadId, at: item.at });
+      }
+      if (removals.length >= 512) break;
+    }
+  }
   return {
     version: READ_LATER_SCHEMA_VERSION,
     bookmarks,
+    removals,
     recentlyViewed,
   };
 }
@@ -590,7 +614,7 @@ export interface ReadLaterStore {
   readonly enterAnchoredSavedView: (bookmark: SavedReplyBookmark, hasNewerReply: boolean) => void;
   readonly exitAnchoredSavedView: (threadKey: string) => void;
   readonly isVisitWatermarkSuppressed: (threadKey: string | null | undefined) => boolean;
-  readonly hydrate: (doc: ReadLaterPersistedDocument) => void;
+  readonly hydrate: (doc: ReadLaterPersistedDocument, persist?: boolean) => void;
   readonly clearAll: () => void;
 }
 
@@ -602,6 +626,7 @@ export function createReadLaterStore(options?: {
   const nowIso = () => options?.now?.() ?? DateTime.formatIso(DateTime.nowUnsafe());
   const initialDoc = parseReadLaterDocument(options?.load?.() ?? null);
 
+  let removals = initialDoc.removals ?? [];
   let bookmarks: ReadonlyArray<SavedReplyBookmark> = initialDoc.bookmarks;
   let recentlyViewed: ReadonlyArray<RecentlyViewedReply> = initialDoc.recentlyViewed;
   let previewByThreadKey: Record<string, ReplyPreviewSnapshot> = seedPreviewsFromDoc(initialDoc);
@@ -609,6 +634,7 @@ export function createReadLaterStore(options?: {
 
   let snapshot: ReadLaterSnapshot = {
     bookmarks,
+    removals,
     bookmarksByThreadKey: indexBookmarks(bookmarks),
     recentlyViewed,
     recentlyViewedByThreadKey: indexRecentlyViewed(recentlyViewed),
@@ -616,11 +642,19 @@ export function createReadLaterStore(options?: {
     anchoredByThreadKey: { ...anchoredByThreadKey },
   };
 
+  const after = (previous: number) => Math.max(parseTimestampMs(nowIso()), previous + 1);
+  const nextSaveTime = (key: string) => {
+    const removed = removals.find((r) => r.environmentId + ":" + r.threadId === key);
+    const previous = parseTimestampMs(snapshot.bookmarksByThreadKey[key]?.savedAt) || 0;
+    const at = after(Math.max(previous, removed?.at ?? 0));
+    return DateTime.formatIso(DateTime.makeUnsafe(at));
+  };
   const listeners = new Set<() => void>();
 
   const emit = (persist: boolean) => {
     snapshot = {
       bookmarks,
+      removals,
       bookmarksByThreadKey: indexBookmarks(bookmarks),
       recentlyViewed,
       recentlyViewedByThreadKey: indexRecentlyViewed(recentlyViewed),
@@ -631,6 +665,7 @@ export function createReadLaterStore(options?: {
       options.save({
         version: READ_LATER_SCHEMA_VERSION,
         bookmarks,
+        removals,
         recentlyViewed,
       });
     }
@@ -648,7 +683,8 @@ export function createReadLaterStore(options?: {
     },
     getSnapshot: () => snapshot,
     saveForLater: (input) => {
-      const savedAt = input.savedAt ?? nowIso();
+      const savedAt = input.savedAt ?? nextSaveTime(input.threadKey);
+      removals = removals.filter((r) => r.environmentId + ":" + r.threadId !== input.threadKey);
       const replyText = normalizeReplyExcerptText(input.replyText, READ_LATER_MAX_REPLY_CHARS);
       const bookmark: SavedReplyBookmark = {
         id: input.id ?? `saved:${input.threadKey}:${input.messageId ?? savedAt}`,
@@ -695,6 +731,14 @@ export function createReadLaterStore(options?: {
       const index = bookmarks.findIndex((item) => item.threadKey === threadKey);
       if (index < 0) return null;
       const bookmark = bookmarks[index]!;
+      removals = [
+        {
+          environmentId: bookmark.environmentId,
+          threadId: bookmark.threadId,
+          at: after(parseTimestampMs(bookmark.savedAt) || 0),
+        },
+        ...removals,
+      ].slice(0, 512);
       const wasAnchored = anchoredByThreadKey[threadKey] ?? null;
       bookmarks = bookmarks.filter((item) => item.threadKey !== threadKey);
 
@@ -719,18 +763,18 @@ export function createReadLaterStore(options?: {
       return { bookmark, index, wasAnchored };
     },
     restoreBookmark: (token) => {
-      const without = bookmarks.filter((item) => item.threadKey !== token.bookmark.threadKey);
-      const insertAt = Math.max(0, Math.min(token.index, without.length));
-      bookmarks = [...without.slice(0, insertAt), token.bookmark, ...without.slice(insertAt)].slice(
-        0,
-        READ_LATER_MAX_BOOKMARKS,
-      );
+      const restored = { ...token.bookmark, savedAt: nextSaveTime(token.bookmark.threadKey) };
+      removals = removals.filter((r) => r.environmentId + ":" + r.threadId !== restored.threadKey);
+      bookmarks = [
+        restored,
+        ...bookmarks.filter((item) => item.threadKey !== restored.threadKey),
+      ].slice(0, READ_LATER_MAX_BOOKMARKS);
       if (token.wasAnchored) {
         anchoredByThreadKey = {
           ...anchoredByThreadKey,
           [token.bookmark.threadKey]: {
             ...token.wasAnchored,
-            bookmark: token.bookmark,
+            bookmark: restored,
             heldAfterRemove: false,
           },
         };
@@ -842,18 +886,26 @@ export function createReadLaterStore(options?: {
       const state = anchoredByThreadKey[threadKey];
       return state?.hasNewerReply === true;
     },
-    hydrate: (doc) => {
+    hydrate: (doc, persist = false) => {
       const parsed = parseReadLaterDocument(doc);
-      // Merge persisted records underneath newer in-memory entries so live user actions win.
-      const mergedBookmarks = [...bookmarks];
-      const bookmarkKeys = new Set(mergedBookmarks.map((b) => b.threadKey));
-      for (const item of parsed.bookmarks) {
-        if (!bookmarkKeys.has(item.threadKey)) {
-          mergedBookmarks.push(item);
-          bookmarkKeys.add(item.threadKey);
-        }
+      const removed = new Map<string, Removal>();
+      for (const item of [...removals, ...(parsed.removals ?? [])]) {
+        const key = item.environmentId + ":" + item.threadId;
+        if (item.at > (removed.get(key)?.at ?? 0)) removed.set(key, item);
       }
-      bookmarks = mergedBookmarks.slice(0, READ_LATER_MAX_BOOKMARKS);
+      const merged = new Map<string, SavedReplyBookmark>();
+      for (const item of [...bookmarks, ...parsed.bookmarks]) {
+        const key = item.threadKey;
+        const at = parseTimestampMs(item.savedAt);
+        if ((removed.get(key)?.at ?? 0) >= at) continue;
+        if (!merged.has(key) || at > parseTimestampMs(merged.get(key)?.savedAt))
+          merged.set(key, item);
+      }
+      for (const key of merged.keys()) removed.delete(key);
+      removals = [...removed.values()].sort((a, b) => b.at - a.at).slice(0, 512);
+      bookmarks = [...merged.values()]
+        .sort((a, b) => parseTimestampMs(b.savedAt) - parseTimestampMs(a.savedAt))
+        .slice(0, READ_LATER_MAX_BOOKMARKS);
 
       const mergedViewedMap = new Map<string, RecentlyViewedReply>();
       for (const item of parsed.recentlyViewed) {
@@ -875,12 +927,14 @@ export function createReadLaterStore(options?: {
       const seeded = seedPreviewsFromDoc({
         version: READ_LATER_SCHEMA_VERSION,
         bookmarks,
+        removals,
         recentlyViewed,
       });
       previewByThreadKey = { ...seeded, ...previewByThreadKey };
-      emit(false);
+      emit(persist);
     },
     clearAll: () => {
+      removals = [];
       bookmarks = [];
       recentlyViewed = [];
       previewByThreadKey = {};
@@ -888,4 +942,129 @@ export function createReadLaterStore(options?: {
       emit(true);
     },
   };
+}
+
+export function createReadLaterSync(
+  store: ReadLaterStore,
+  environmentId: string,
+  request: (input: ReadLaterSyncInput) => Promise<ReadLaterSyncResult>,
+) {
+  let revision = 0;
+  let initialized = false;
+  const known = new Map<string, number>();
+  let applyingRemote = false;
+  let running = false;
+  let pending = false;
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const refresh = async () => {
+    if (disposed) return;
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        pending = false;
+        const snapshot = store.getSnapshot();
+        const changes: ReadLaterChange[] = [];
+        for (const item of [
+          ...snapshot.bookmarks,
+          ...snapshot.recentlyViewed,
+          ...snapshot.removals,
+        ]) {
+          if (item.environmentId !== environmentId) continue;
+          const kind = "viewedAt" in item ? "view" : "bookmark";
+          const at =
+            "at" in item
+              ? item.at
+              : parseTimestampMs("savedAt" in item ? item.savedAt : item.viewedAt);
+          if (!Number.isSafeInteger(at) || at <= (known.get(kind + ":" + item.threadId) ?? 0))
+            continue;
+          changes.push({
+            kind,
+            at,
+            threadId: item.threadId,
+            value: "at" in item ? null : { ...item },
+          });
+        }
+        const sent = initialized ? changes.slice(0, 64) : [];
+        if (changes.length > sent.length) pending = true;
+        const result = await request({ since: revision, changes: sent });
+        if (disposed || !Array.isArray(result?.changes) || !Number.isSafeInteger(result.revision))
+          return;
+        initialized = true;
+        for (const item of [...sent, ...result.changes]) {
+          known.set(item.kind + ":" + item.threadId, item.at);
+        }
+        revision = result.revision;
+        const incoming = result.changes.filter(
+          (change) =>
+            !sent.some(
+              (item) =>
+                item.kind === change.kind &&
+                item.threadId === change.threadId &&
+                item.at === change.at &&
+                (item.value === null) === (change.value === null),
+            ),
+        );
+        if (!incoming.length) continue;
+        const bookmarks = [],
+          recentlyViewed = [],
+          removals = [];
+        for (const { kind, threadId, value, at } of incoming) {
+          if (value === null) {
+            removals.push({ environmentId, threadId, at });
+            continue;
+          }
+          const entry = {
+            ...value,
+            environmentId,
+            threadId,
+            threadKey: environmentId + ":" + threadId,
+          };
+          if (kind === "bookmark") bookmarks.push(entry);
+          else recentlyViewed.push(entry);
+        }
+        applyingRemote = true;
+        try {
+          store.hydrate(parseReadLaterDocument({ bookmarks, recentlyViewed, removals }), true);
+        } finally {
+          applyingRemote = false;
+        }
+      } while (pending);
+    } catch {
+      // Offline changes remain in the local document until the next refresh.
+    } finally {
+      running = false;
+    }
+  };
+  function start() {
+    disposed = false;
+    let previous = store.getSnapshot();
+    const unsubscribe = store.subscribe(() => {
+      const next = store.getSnapshot();
+      const changed =
+        previous.bookmarks !== next.bookmarks ||
+        previous.recentlyViewed !== next.recentlyViewed ||
+        previous.removals !== next.removals;
+      previous = next;
+      if (applyingRemote || !changed || timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void refresh();
+      }, 200);
+    });
+    void refresh();
+    const interval = setInterval(() => void refresh(), 10000);
+    return () => {
+      disposed = true;
+      unsubscribe();
+      clearTimeout(timer);
+      timer = undefined;
+      clearInterval(interval);
+    };
+  }
+  return { start, refresh };
 }

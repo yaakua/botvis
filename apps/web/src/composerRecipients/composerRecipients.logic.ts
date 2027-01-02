@@ -28,15 +28,24 @@ function scoreRecipientMatch(recipient: NamedRecipient, needle: string): number 
   return null;
 }
 
+export interface MatchComposerRecipientsOptions {
+  /**
+   * Optional per-group quota override. Pass `null` when browsing inside a scrollable categorized
+   * menu so projects, Bots, and schedules are never silently truncated.
+   */
+  readonly maxPerGroup?: number | null | undefined;
+}
+
 /**
  * The recipients an `@` query names, best first: names that start with it, then names with a
  * word that does, then names that contain it, then matching search terms (aliases/ids/paths).
  * When recipients declare `group` (e.g. "bot" vs "project"), each group receives its own
- * balanced quota so one group never crowds out another.
+ * balanced quota unless `maxPerGroup: null` is passed for a full scrollable picker.
  */
 export function matchComposerRecipients<R extends NamedRecipient>(
   recipients: ReadonlyArray<R>,
   query: string,
+  options?: MatchComposerRecipientsOptions,
 ): R[] {
   const needle = fold(query.trim());
   const seenIds = new Set<string>();
@@ -58,17 +67,21 @@ export function matchComposerRecipients<R extends NamedRecipient>(
   const sorted = scored.toSorted(
     (left, right) => left.score - right.score || left.index - right.index,
   );
+  if (options?.maxPerGroup === null) {
+    return sorted.map(({ recipient }) => recipient);
+  }
   const hasGroups = sorted.some((entry) => Boolean(entry.recipient.group));
   if (!hasGroups) {
     return sorted.slice(0, MAX_MENU_RECIPIENTS).map(({ recipient }) => recipient);
   }
 
+  const limitPerGroup = options?.maxPerGroup ?? MAX_MENU_RECIPIENTS_PER_GROUP;
   const groupCounts = new Map<string, number>();
   const balanced: R[] = [];
   for (const { recipient } of sorted) {
     const groupKey = recipient.group ?? "__default__";
     const count = groupCounts.get(groupKey) ?? 0;
-    if (count >= MAX_MENU_RECIPIENTS_PER_GROUP) continue;
+    if (count >= limitPerGroup) continue;
     groupCounts.set(groupKey, count + 1);
     balanced.push(recipient);
   }

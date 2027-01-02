@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_BOT_PROFILE_ID,
+  buildBotDeleteConfirmationCopy,
+  formatBotDeleteConfirmationMessage,
   isDevLocalAiApp,
   isStoreInstalledAiApp,
   resolveBotOriginKind,
@@ -128,5 +130,48 @@ describe("botSource", () => {
     };
     expect(isDevLocalAiApp(byTag)).toBe(true);
     expect(isStoreInstalledAiApp(byTag)).toBe(false);
+  });
+
+  it("builds structured delete confirmation copy with removed vs kept items for Store-installed AI Apps", () => {
+    const storeBot = {
+      id: "bot-duoduopu",
+      name: "多多铺",
+      storeApp: { role: "installed" },
+    };
+
+    const copy = buildBotDeleteConfirmationCopy(storeBot);
+    expect(copy.isStoreApp).toBe(true);
+    expect(copy.title).toBe('Remove Store App "多多铺"?');
+    expect(copy.confirmLabel).toBe("Remove");
+    expect(copy.willRemoveItems.length).toBeGreaterThanOrEqual(3);
+    expect(copy.willKeepItems.length).toBeGreaterThanOrEqual(3);
+
+    const message = formatBotDeleteConfirmationMessage(copy);
+    expect(message).toContain("Will be removed\n• ");
+    expect(message).toContain("Will be kept\n• ");
+    expect(message).toContain("Data Hub");
+  });
+
+  it("keeps standard delete confirmation copy for regular local Bots and dev-local builds", () => {
+    const localBot = {
+      id: "bot-ops",
+      name: "Ops Helper",
+      protectionMode: "local_share",
+    };
+    const devBot = {
+      id: "dev_demo_main",
+      name: "Demo App",
+      appInstallChannel: "dev_local",
+      protectionMode: "store_protected",
+    };
+
+    for (const bot of [localBot, devBot]) {
+      const copy = buildBotDeleteConfirmationCopy(bot);
+      expect(copy.isStoreApp).toBe(false);
+      expect(copy.willRemoveItems).toEqual([]);
+      expect(copy.willKeepItems).toEqual([]);
+      expect(copy.confirmLabel).toBe("Delete");
+      expect(formatBotDeleteConfirmationMessage(copy)).toBe(copy.description);
+    }
   });
 });

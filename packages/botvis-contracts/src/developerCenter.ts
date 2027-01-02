@@ -323,6 +323,7 @@ export interface DeveloperAppOverviewItem {
   readonly latestVersion: string;
   readonly status: string;
   readonly reviewStatus: string;
+  readonly publishedAt?: string | null | undefined;
   readonly historicalPullCount: number;
   readonly collectionStartedAt: string | null;
   readonly newInstalls: number;
@@ -361,6 +362,7 @@ export interface DeveloperOverviewResponse {
 
 export interface DeveloperDailyMetricPoint {
   readonly dayUtc: string;
+  readonly pulls?: number | undefined;
   readonly newInstalls: number;
   readonly installAttempts: number;
   readonly installOk: number;
@@ -408,6 +410,7 @@ export interface DeveloperAppAnalyticsResponse {
   readonly asOf: string;
   readonly todayIncomplete: boolean;
   readonly coverage: "opted_in_instances";
+  readonly publishedAt?: string | null | undefined;
   readonly collectionStartedAt: string | null;
   readonly historicalPullCount: number;
   readonly hasManagedSystems: boolean;

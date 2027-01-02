@@ -1,3 +1,4 @@
+import { recordModelOptions, withRememberedEffort } from "@t3tools/client-runtime/model-traits";
 import {
   composerFileAttachmentMimeType,
   composerImageDedupKey,
@@ -245,10 +246,12 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
   removeItem: (name) => composerDebouncedStorage.removeItem(name),
 };
 
+export function flushComposerDrafts() {
+  composerDebouncedStorage.flush();
+}
+
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  window.addEventListener("beforeunload", () => {
-    composerDebouncedStorage.flush();
-  });
+  window.addEventListener("beforeunload", flushComposerDrafts);
 }
 
 export const PersistedComposerImageAttachment = Schema.Struct({
@@ -3316,11 +3319,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               return state;
             }
             const current = state.stickyModelSelectionByProvider[normalized.instanceId];
-            // Model-only updates omit options; preserve sticky traits across model switches and new chats.
             const nextSelection =
               normalized.options !== undefined
                 ? normalized
-                : createModelSelection(normalized.instanceId, normalized.model, current?.options);
+                : withRememberedEffort(
+                    createModelSelection(normalized.instanceId, normalized.model, current?.options),
+                    state.stickyOptionsByModelByProvider,
+                    current?.model !== normalized.model,
+                  );
             const nextMap: Partial<Record<ProviderInstanceId, ModelSelection>> = {
               ...state.stickyModelSelectionByProvider,
               [normalized.instanceId]: nextSelection,
@@ -3351,6 +3357,12 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const existing = state.draftsByThreadKey[threadKey];
             const base = existing ?? createEmptyThreadDraft();
             const nextMap = compactModelSelectionByProvider(stickyMap);
+            const active = stickyActiveProvider && nextMap[stickyActiveProvider];
+            if (active) {
+              nextMap[active.instanceId] = cloneModelSelection(
+                withRememberedEffort(active, state.stickyOptionsByModelByProvider),
+              );
+            }
             if (
               Equal.equals(base.modelSelectionByProvider, nextMap) &&
               base.activeProvider === stickyActiveProvider &&
@@ -3550,13 +3562,12 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                     providerOpts,
                   );
                 }
-                nextOptionsByModel = {
-                  ...state.stickyOptionsByModelByProvider,
-                  [instanceKey]: {
-                    ...state.stickyOptionsByModelByProvider[instanceKey],
-                    [rememberedModel]: providerOpts,
-                  },
-                };
+                nextOptionsByModel = recordModelOptions(
+                  state.stickyOptionsByModelByProvider,
+                  instanceKey,
+                  rememberedModel,
+                  providerOpts,
+                );
               } else {
                 if (appliesToSticky && (stickyBase.options?.length ?? 0) > 0) {
                   const { options: _, ...rest } = stickyBase;

@@ -22,6 +22,7 @@ var validBatchTaskActions = map[string]bool{
 
 func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+botvisBasePath+"/bots", s.handleListBots)
+	mux.HandleFunc("POST "+botvisBasePath+"/read-later/sync", s.handleSyncReadLater)
 	mux.HandleFunc("GET "+botvisBasePath+"/bot-sidebar-preferences", s.handleGetBotSidebarPreferences)
 	mux.HandleFunc("PUT "+botvisBasePath+"/bot-sidebar-preferences", s.handleUpdateBotSidebarPreferences)
 	mux.HandleFunc("GET "+botvisBasePath+"/bot-templates", s.handleListBotTemplates)
@@ -1142,4 +1143,20 @@ func parseNonNegativeIntOrDefault(raw string, def int) int {
 		return def
 	}
 	return n
+}
+
+func (s *Server) handleSyncReadLater(w http.ResponseWriter, r *http.Request) {
+	if !s.requireControlPlane(w) {
+		return
+	}
+	var input domain.ReadLaterSyncInput
+	if !decodeJSONObject(w, r, &input) {
+		return
+	}
+	result, err := s.cp.SyncReadLater(r.Context(), input)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }

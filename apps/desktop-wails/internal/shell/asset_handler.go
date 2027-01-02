@@ -101,7 +101,7 @@ type NativeShellHooks struct {
 	PickThemeFiles                func(ctx context.Context) ([]string, error)
 	SaveFile                      func(ctx context.Context, defaultFilename string, defaultDirectory string) (string, error)
 	RevealWindow                  func()
-	OpenNewWindow                 func(windowName string)
+	OpenNewWindow                 func(windowName, route string)
 	ToggleWindowMaximise          func(windowName string)
 	SetTheme                      func(windowName, theme string)
 	GetNotificationPermission     func() string
@@ -1348,8 +1348,16 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "openNewWindow":
+		var req struct {
+			Route string `json:"route"`
+		}
+		if decodeOptionalJSON(body, &req) != nil || (req.Route != "" &&
+			(!strings.HasPrefix(req.Route, "/") || strings.HasPrefix(req.Route, "//") || strings.ContainsAny(req.Route, "\\#\r\n"))) {
+			writeJSONError(w, http.StatusBadRequest, "invalid window route")
+			return
+		}
 		if hooks.OpenNewWindow != nil {
-			hooks.OpenNewWindow(r.Header.Get("X-Wails-Window-Name"))
+			hooks.OpenNewWindow(r.Header.Get("X-Wails-Window-Name"), req.Route)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 

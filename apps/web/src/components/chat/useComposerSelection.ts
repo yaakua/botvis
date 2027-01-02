@@ -1,3 +1,4 @@
+import { withRememberedEffort } from "@t3tools/client-runtime/model-traits";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { UnifiedSettings } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
@@ -235,8 +236,8 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
-    const rememberedOptions =
-      useComposerDraftStore.getState().stickyOptionsByModelByProvider[instanceId]?.[resolvedModel];
+    const memory = useComposerDraftStore.getState().stickyOptionsByModelByProvider;
+    const rememberedOptions = memory[instanceId]?.[resolvedModel];
     const threadSelection = activeThread.modelSelection;
     // This pick replaces the stored options, so the thread's own model carries them over.
     const pickOptions =
@@ -251,10 +252,12 @@ export function useComposerSelection(input: ComposerSelectionInput) {
             )
           ? threadSelection.options
           : undefined;
-    const nextModelSelection: ModelSelection =
+    const nextModelSelection = withRememberedEffort(
       pickOptions !== undefined && pickOptions.length > 0
         ? { instanceId, model: resolvedModel, options: [...pickOptions] }
-        : { instanceId, model: resolvedModel };
+        : { instanceId, model: resolvedModel },
+      memory,
+    );
     const modelChangeBlockReason = getStartedThreadModelChangeBlockReason({
       hasStartedSession: activeRuntime !== null,
       supportsProviderSwitchingViaHandoff,

@@ -622,6 +622,7 @@ function rewriteBundledLocalPaths(text: string, rewrites: ReadonlyMap<string, st
 export function buildSanitizedBotPack(
   cp: BotvisControlPlane,
   input: BotPackSanitizePreviewInput,
+  existingSingleMemberKey?: string,
 ): BotPackSanitizePreviewResult {
   // C2: Hard-block any store_protected Bot (including detached store packs) from sanitization/export.
   assertBotsExportable(cp, input.botIds);
@@ -646,7 +647,11 @@ export function buildSanitizedBotPack(
   const logicalKeyByBotId = new Map<string, string>();
   const usedKeys = new Set<string>();
   for (const [idx, bot] of bots.entries()) {
-    let key = slugify(bot.packLogicalKey || bot.name || `member-${idx + 1}`).replace(/-/gu, "_");
+    // Renaming a published app must not turn an upgrade into a member removal and addition.
+    let key =
+      bots.length === 1 && existingSingleMemberKey
+        ? existingSingleMemberKey
+        : slugify(bot.packLogicalKey || bot.name || `member-${idx + 1}`).replace(/-/gu, "_");
     if (usedKeys.has(key)) key = `${key}_${idx + 1}`;
     usedKeys.add(key);
     logicalKeyByBotId.set(bot.id, key);

@@ -15,11 +15,13 @@ import type {
 } from "@botvis/contracts";
 import { isDevLocalAiApp } from "@t3tools/client-runtime/bot-source";
 import {
+  extractUtcDayFromIso,
   formatMetricPercent,
   formatMetricRatio,
   getAvailableIssueTransitions,
   getControlledIssueTitle,
   getControlledSourceLabel,
+  prepareDeveloperDailyTrend,
 } from "@t3tools/client-runtime/developer-center";
 
 export type DeveloperCenterTab = "overview" | "versions" | "issues";
@@ -115,10 +117,12 @@ export function rangeLabel(range: AppAnalyticsRange, locale: "zh" | "en"): strin
 }
 
 export {
+  extractUtcDayFromIso,
   formatMetricPercent,
   formatMetricRatio,
   getAvailableIssueTransitions,
   getControlledSourceLabel,
+  prepareDeveloperDailyTrend,
 };
 
 export function failureCodeLabel(code: AppErrorCode, locale: "zh" | "en"): string {

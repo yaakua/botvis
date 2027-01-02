@@ -82,6 +82,7 @@ export function composerCommandKeyHandler(input: {
   readonly setComposerHighlightedItemId: Dispatch<SetStateAction<string | null>>;
   readonly dismissComposerTrigger: (trigger: ComposerTrigger | null) => void;
   readonly nudgeComposerMenuHighlight: (key: "ArrowDown" | "ArrowUp") => void;
+  readonly cycleComposerMentionCategory?: () => boolean;
   readonly onSelectComposerItem: (item: ComposerCommandItem) => void;
   readonly resolveActiveComposerTrigger: () => { trigger: ComposerTrigger | null };
   readonly readComposerSnapshot: () => { value: string };
@@ -132,6 +133,7 @@ export function composerCommandKeyHandler(input: {
     setComposerHighlightedItemId,
     dismissComposerTrigger,
     nudgeComposerMenuHighlight,
+    cycleComposerMentionCategory,
     onSelectComposerItem,
     resolveActiveComposerTrigger,
     readComposerSnapshot,
@@ -232,12 +234,15 @@ export function composerCommandKeyHandler(input: {
       sendShortcut,
       prompt: promptRef.current,
     });
-    if (key === "Tab" && event.shiftKey && submissionIntent === null) {
-      return applyListEdit(event, listOutdentForTab);
-    }
     const { trigger } = resolveActiveComposerTrigger();
     const menuIsActive =
       !isLiteralPendingAnswer && (composerMenuOpenRef.current || trigger !== null);
+    if (key === "Tab" && event.shiftKey && submissionIntent === null) {
+      if (menuIsActive && cycleComposerMentionCategory?.()) {
+        return true;
+      }
+      return applyListEdit(event, listOutdentForTab);
+    }
     if (key === "Escape") {
       if (event.isComposing || event.keyCode === 229) return false;
       if (!menuIsActive && promptSuggestion !== null && promptRef.current.length === 0) {

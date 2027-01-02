@@ -734,7 +734,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                 </div>
                 <div className="min-w-0 rounded-lg bg-muted/35 p-3">
                   <div className="text-[11px] text-muted-foreground">
-                    {t("Encrypted Vault File (0600)", "加密保险箱文件 (0600)")}
+                    {t("Local Encrypted Vault File", "本地加密密钥文件")}
                   </div>
                   <div className="mt-1 truncate font-mono text-xs text-foreground">
                     {dataDirStatus.vaultFilePath}
@@ -783,8 +783,8 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
               </div>
               <p className="text-muted-foreground">
                 {t(
-                  "Export or import Bots, layered memories, skills, schedules, and project registry. Plaintext secrets are never included; only secret:// references are carried.",
-                  "导出或导入 Bot、分层记忆、Skills、定时任务与项目注册表。绝不包含明文密钥，仅保留 secret:// 引用句柄。",
+                  "Export or import Bots, memories, skills, schedules, and projects. Real secret values are never included; only safe secret:// references are saved.",
+                  "导出或导入助手配置、记忆、技能、定时任务与项目列表。不会包含真实密钥内容，仅保留安全引用，防止泄露。",
                 )}
               </p>
             </div>
@@ -958,8 +958,8 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
 
           <p className="text-muted-foreground">
             {t(
-              "Saved plaintext values are never displayed again. Copy the secret:// reference chip into Skills, Bot config, or runtime parameters for ephemeral just-in-time decryption.",
-              "已保存的密钥明文绝不再明文回显。请复制 secret:// 引用芯片到 Skill 或参数槽中，执行时按权限边界临时解密注入并自动脱敏。",
+              "Saved secret values are never shown again. Copy the secret:// reference where needed, and Botvis will securely apply it at runtime while hiding sensitive values.",
+              "密钥保存后不会再次显示原文。需要时可复制下方的 secret:// 安全引用，运行任务时系统会安全调用并自动隐藏敏感内容。",
             )}
           </p>
 
@@ -1322,8 +1322,8 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             </DialogTitle>
             <DialogDescription>
               {t(
-                "Values are encrypted at rest with AES-256-GCM and never shown in plaintext after saving.",
-                "密钥值将通过 AES-256-GCM 独立加密保存，保存后绝不再显示明文。",
+                "Values are strongly encrypted on your device and never shown again after saving.",
+                "密钥会在本机高强度加密保存，保存后不再显示原文。",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -1332,9 +1332,7 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             <DialogPanel className="max-h-[68vh] space-y-3 overflow-y-auto text-xs">
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="space-y-1">
-                  <span className="font-medium text-foreground">
-                    {t("Logical Key", "逻辑键名")}
-                  </span>
+                  <span className="font-medium text-foreground">{t("Secret Key", "密钥名称")}</span>
                   <Input
                     size="sm"
                     font="mono"
@@ -1363,13 +1361,13 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
                     ? editingSecret.hasValue === false
                       ? t(
                           "Secret Value (currently missing, enter a value to restore)",
-                          "密钥明文值（当前未设值，请输入以补全）",
+                          "密钥内容（当前未设值，请输入以补全）",
                         )
                       : t(
                           "New Secret Value (leave blank to keep existing)",
-                          "新密钥值（留空则保持不变）",
+                          "新密钥内容（留空则保持不变）",
                         )
-                    : t("Secret Value", "密钥明文值")}
+                    : t("Secret Value", "密钥内容")}
                 </span>
                 <Input
                   size="sm"
@@ -1631,8 +1629,8 @@ export function BotvisVaultContent({ embedded = true }: { readonly embedded?: bo
             </DialogTitle>
             <DialogDescription>
               {t(
-                "Set a dedicated migration passphrase. Botvis derives an encryption key via scrypt and encrypts with AES-256-GCM. Plaintext export is disabled.",
-                "请设置独立的迁移口令。系统将使用 scrypt + AES-256-GCM 生成加密文件，禁止裸明文导出。",
+                "Set a dedicated backup password. Botvis creates an encrypted backup file and never exports unencrypted secrets.",
+                "请设置一个单独的备份密码。系统会生成加密备份文件，不会以未加密形式导出。",
               )}
             </DialogDescription>
           </DialogHeader>

@@ -236,6 +236,9 @@ func (m *mockControlPlane) ListBotRoster(ctx context.Context) ([]domain.BotRoste
 	return []domain.BotRosterItem{}, nil
 }
 
+func (m *mockControlPlane) SyncReadLater(context.Context, domain.ReadLaterSyncInput) (domain.ReadLaterSyncResult, error) {
+	return domain.ReadLaterSyncResult{}, nil
+}
 func (m *mockControlPlane) GetBotSidebarPreferences(ctx context.Context) (domain.BotSidebarPreferences, error) {
 	return domain.BotSidebarPreferences{
 		PinnedBotIDs: []string{"bot-default"},

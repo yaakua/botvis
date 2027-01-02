@@ -43,15 +43,6 @@ import {
 } from "~/adaptiveSidebar/adaptiveSidebar";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { clearSessionNavStack } from "~/state/sessionNavStack";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "~/components/ui/alert-dialog";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -80,6 +71,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import type { BotRosterItem } from "../api.ts";
 import { pickConversationForBot } from "../hubSelection.ts";
 import { BotvisBotAvatar, StoreSourceLabel } from "./BotvisBotAvatar.tsx";
+import { BotDeleteConfirmDialog } from "./BotDeleteConfirmDialog.tsx";
 
 const LazyBotvisTasksSidebarSection = lazy(() =>
   import("./BotvisTasksSidebarSection.tsx").then((module) => ({
@@ -752,48 +744,16 @@ function BotvisBotsSidebarSection() {
   };
 
   const deleteBotDialog = (
-    <AlertDialog
-      open={confirmDeleteBot !== null}
-      onOpenChange={(open) => {
-        if (!open && !deletingBot) {
-          setConfirmDeleteBot(null);
-          setDeleteError(null);
-        }
+    <BotDeleteConfirmDialog
+      bot={confirmDeleteBot}
+      deleting={deletingBot}
+      error={deleteError}
+      onClose={() => {
+        setConfirmDeleteBot(null);
+        setDeleteError(null);
       }}
-    >
-      <AlertDialogPopup>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {t(
-              `Delete Bot "${confirmDeleteBot?.name ?? ""}"?`,
-              `删除 Bot「${confirmDeleteBot?.name ?? ""}」？`,
-            )}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {t(
-              "This permanently removes the Bot configuration and cannot be undone.",
-              "删除后将永久移除该 Bot 的配置，此操作无法撤销。",
-            )}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {deleteError ? (
-          <div className="px-6 pb-2 text-xs text-destructive-foreground">{deleteError}</div>
-        ) : null}
-        <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" size="sm" disabled={deletingBot} />}>
-            {t("Cancel", "取消")}
-          </AlertDialogClose>
-          <Button
-            variant="destructive"
-            size="sm"
-            disabled={deletingBot}
-            onClick={() => void handleConfirmDeleteBot()}
-          >
-            {deletingBot ? t("Deleting...", "删除中...") : t("Delete", "删除")}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogPopup>
-    </AlertDialog>
+      onConfirm={() => void handleConfirmDeleteBot()}
+    />
   );
 
   const level1Groups = useMemo(

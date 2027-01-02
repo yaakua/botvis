@@ -5780,7 +5780,7 @@ const BotvisAppDevGuideTool = Tool.dynamic("botvis_app_dev_guide", {
 
 const BotvisAppCreateTool = Tool.dynamic("botvis_app_create", {
   description:
-    "Deterministically scaffold and create a Managed System with isolated Multi-Schema DB, repo/ Git repository, read-only releases/current/ slot, and built-in /mcp endpoint.",
+    "Create a Managed System with a private database schema, Git repo, read-only release and /mcp endpoint. Before creation, identify private data and any data shared by related apps within one environment. For shared data, consult botvis_app_dev_guide.",
   parameters: APP_CREATE_SCHEMA,
   success: McpSchema.CallToolResult,
   failure: OrchestratorMcpFailure,
@@ -6051,19 +6051,17 @@ const STORE_PREPARE_PACK_SCHEMA: JsonSchema.JsonSchema = {
     },
     avatar: {
       type: "string",
-      enum: [
-        "sparkles",
-        "video",
-        "store",
-        "image",
-        "code",
-        "rocket",
-        "search",
-        "file-text",
-        "shield-check",
-        "globe",
-      ],
-      description: "Bot icon identifier.",
+      description: "Built-in icon identifier or base64 image data URL. Omit to use the local icon.",
+    },
+    keepListingName: {
+      type: "boolean",
+      description:
+        "Use the confirmed primary i18n name even when it matches the old listing instead of syncing a local rename.",
+    },
+    keepListingAvatar: {
+      type: "boolean",
+      description:
+        "Use the confirmed avatar (or keep the live icon if omitted) instead of syncing a local icon change.",
     },
     changelog: {
       type: "string",
@@ -9933,7 +9931,8 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
         );
       }),
       botvis_store_prepare_pack: McpToolAccess.writes((rawArgs: unknown) =>
-        Effect.map(readPublishingModels, (models) => {
+        Effect.gen(function* () {
+          const models = yield* readPublishingModels;
           const raw = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<
             string,
             unknown
@@ -9968,56 +9967,63 @@ const BotvisMcpToolkitHandlersLive = McpToolAccess.toLayer(
               ],
             });
           }
-          const tried = trySyncValue(() =>
-            prepareStorePackDraft(cp, {
-              recommendedModelHint: requirePublishingModel(models, raw.recommendedModelHint),
-              mode,
-              botIds,
-              cloudSlug: typeof raw.cloudSlug === "string" ? raw.cloudSlug : undefined,
-              slug: typeof raw.slug === "string" ? raw.slug : undefined,
-              version,
-              category: typeof raw.category === "string" ? raw.category : undefined,
-              avatar: typeof raw.avatar === "string" ? raw.avatar : undefined,
-              changelog: typeof raw.changelog === "string" ? raw.changelog : undefined,
-              supportedLocales,
-              highlights: Array.isArray(raw.highlights)
-                ? raw.highlights.filter((x): x is string => typeof x === "string")
-                : undefined,
-              tags: Array.isArray(raw.tags)
-                ? raw.tags.filter((x): x is string => typeof x === "string")
-                : undefined,
-              demoVideo:
-                raw.demoVideo && typeof raw.demoVideo === "object"
-                  ? (raw.demoVideo as BotTemplateDemoVideo)
+          return yield* Effect.tryPromise({
+            try: () =>
+              prepareStorePackDraft(cp, {
+                recommendedModelHint: requirePublishingModel(models, raw.recommendedModelHint),
+                mode,
+                keepListingName: raw.keepListingName === true,
+                keepListingAvatar: raw.keepListingAvatar === true,
+                botIds,
+                cloudSlug: typeof raw.cloudSlug === "string" ? raw.cloudSlug : undefined,
+                slug: typeof raw.slug === "string" ? raw.slug : undefined,
+                version,
+                category: typeof raw.category === "string" ? raw.category : undefined,
+                avatar: typeof raw.avatar === "string" ? raw.avatar : undefined,
+                changelog: typeof raw.changelog === "string" ? raw.changelog : undefined,
+                supportedLocales,
+                highlights: Array.isArray(raw.highlights)
+                  ? raw.highlights.filter((x): x is string => typeof x === "string")
                   : undefined,
-              i18n,
-              extraOutboundDomains: Array.isArray(raw.extraOutboundDomains)
-                ? raw.extraOutboundDomains.filter((x): x is string => typeof x === "string")
-                : undefined,
-              includeSkills: raw.includeSkills !== false,
-              includeSchedules: raw.includeSchedules !== false,
-              includeQuickCommands: raw.includeQuickCommands !== false,
-              managedFiles: Array.isArray(raw.managedFiles)
-                ? (raw.managedFiles as BotPackManagedFileSpec[])
-                : undefined,
-              bundlePaths: Array.isArray(raw.bundlePaths)
-                ? (raw.bundlePaths as BotPackBundlePathSpec[])
-                : undefined,
-              dependencies: Array.isArray(raw.dependencies)
-                ? (raw.dependencies as BotTemplateDependency[])
-                : undefined,
+                tags: Array.isArray(raw.tags)
+                  ? raw.tags.filter((x): x is string => typeof x === "string")
+                  : undefined,
+                demoVideo:
+                  raw.demoVideo && typeof raw.demoVideo === "object"
+                    ? (raw.demoVideo as BotTemplateDemoVideo)
+                    : undefined,
+                i18n,
+                extraOutboundDomains: Array.isArray(raw.extraOutboundDomains)
+                  ? raw.extraOutboundDomains.filter((x): x is string => typeof x === "string")
+                  : undefined,
+                includeSkills: raw.includeSkills !== false,
+                includeSchedules: raw.includeSchedules !== false,
+                includeQuickCommands: raw.includeQuickCommands !== false,
+                managedFiles: Array.isArray(raw.managedFiles)
+                  ? (raw.managedFiles as BotPackManagedFileSpec[])
+                  : undefined,
+                bundlePaths: Array.isArray(raw.bundlePaths)
+                  ? (raw.bundlePaths as BotPackBundlePathSpec[])
+                  : undefined,
+                dependencies: Array.isArray(raw.dependencies)
+                  ? (raw.dependencies as BotTemplateDependency[])
+                  : undefined,
+              }),
+            catch: (error) => (error instanceof Error ? error.message : String(error)),
+          }).pipe(
+            Effect.match({
+              onFailure: (message) =>
+                new McpSchema.CallToolResult({
+                  isError: true,
+                  content: [{ type: "text", text: message }],
+                }),
+              onSuccess: (draft) =>
+                new McpSchema.CallToolResult({
+                  isError: false,
+                  content: [{ type: "text", text: JSON.stringify(draft, null, 2) }],
+                }),
             }),
           );
-          if (!tried.ok) {
-            return new McpSchema.CallToolResult({
-              isError: true,
-              content: [{ type: "text", text: tried.error.message }],
-            });
-          }
-          return new McpSchema.CallToolResult({
-            isError: false,
-            content: [{ type: "text", text: JSON.stringify(tried.value, null, 2) }],
-          });
         }),
       ),
       botvis_store_render_assets: McpToolAccess.writes((rawArgs: unknown) => {

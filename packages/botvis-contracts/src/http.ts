@@ -49,6 +49,7 @@ export const BOTVIS_HTTP_ROUTES = {
   taskBatch: `${BOTVIS_HTTP_BASE_PATH}/tasks/batch`,
   taskTimeline: `${BOTVIS_HTTP_BASE_PATH}/tasks/:taskId/timeline`,
   bots: `${BOTVIS_HTTP_BASE_PATH}/bots`,
+  readLaterSync: `${BOTVIS_HTTP_BASE_PATH}/read-later/sync`,
   botSidebarPreferences: `${BOTVIS_HTTP_BASE_PATH}/bot-sidebar-preferences`,
   botById: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId`,
   botRead: `${BOTVIS_HTTP_BASE_PATH}/bots/:botId/read`,

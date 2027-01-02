@@ -1,3 +1,4 @@
+import { withRememberedEffort } from "@t3tools/client-runtime/model-traits";
 import {
   scopedProjectKey,
   scopeProjectRef,
@@ -243,14 +244,18 @@ export function createNewThreadHandler(router: AnyRouter) {
       ? fallbackResolution.selection
       : configuredDefaultModelSelection;
     const defaultRuntimeMode = projectSettings.settings.defaultRuntimeMode;
-    const resolveModelSelectionOverride = (destinationDraftId: DraftId) =>
-      resolveNewThreadModelSelectionOverride({
+    const resolveModelSelectionOverride = (destinationDraftId: DraftId) => {
+      const selection = resolveNewThreadModelSelectionOverride({
         projectDefaultSelection: projectDefaultModelSelection ?? null,
         carrySelection: runnableCarryModelSelection,
         carrySourceDraftId:
           currentRouteTarget?.kind === "draft" ? currentRouteTarget.draftId : null,
         destinationDraftId,
       });
+      return (
+        selection && withRememberedEffort(selection, draftStoreState.stickyOptionsByModelByProvider)
+      );
+    };
     const resolveDefaultEnvMode = async (): Promise<DraftThreadEnvMode> => {
       // Environment queries wait for a connection, so reading the project file on an
       // offline machine would never settle and the draft would never open.

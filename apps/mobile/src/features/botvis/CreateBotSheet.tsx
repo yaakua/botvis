@@ -12,6 +12,10 @@ import {
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
+import {
+  buildBotDeleteConfirmationCopy,
+  formatBotDeleteConfirmationMessage,
+} from "@t3tools/client-runtime/bot-source";
 import { inferModelVendor } from "@t3tools/client-runtime/model-vendor";
 import { ModelVendorIcon } from "../../components/ModelVendorIcon";
 import { ProviderIcon } from "../../components/ProviderIcon";
@@ -20,6 +24,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import { buildModelOptions, groupByProvider, type ModelOption } from "../../lib/modelOptions";
 import {
@@ -413,14 +418,12 @@ function CreateBotSheetContent(props: {
 
   const handleDelete = () => {
     if (!editingBot || !props.environmentId || props.submitting || props.isDefaultBot) return;
+    const copy = buildBotDeleteConfirmationCopy(editingBot, m);
     Dialog.confirm({
-      title: t("Delete Bot", "删除 Bot"),
-      message: t(
-        `Delete "${editingBot.name}"? Its configuration will be removed.`,
-        `确定删除「${editingBot.name}」吗？删除后将移除该 Bot 配置。`,
-      ),
+      title: copy.title,
+      message: formatBotDeleteConfirmationMessage(copy),
       cancelText: t("Cancel", "取消"),
-      confirmText: t("Delete", "删除"),
+      confirmText: copy.confirmLabel,
       destructive: true,
       onConfirm: () => {
         if (!props.environmentId) return;
@@ -1124,8 +1127,8 @@ function CreateBotSheetContent(props: {
                         placeholder={
                           isProtectedInstructions
                             ? t(
-                                "Protected store instructions cannot be edited directly.",
-                                "商店加密应用的工作指令受保护，不可直接修改。",
+                                "This store app's core instructions are maintained by the developer and cannot be edited directly.",
+                                "该商店应用的核心工作流由开发者维护，暂不支持直接修改。",
                               )
                             : t(
                                 "Standing rules, tone, or workflow preferences...",

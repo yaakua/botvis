@@ -39,14 +39,14 @@ export function BotPackInstallConfirmCard({
           <div>
             <div className="font-semibold text-foreground">
               {t(
-                `Confirm Permissions before Installing "${preview.manifest.name}"`,
-                `安装前权限与资源确认：「${preview.manifest.name}」`,
+                `Confirm Before Installing "${preview.manifest.name}"`,
+                `安装前确认：「${preview.manifest.name}」`,
               )}
             </div>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
               {t(
-                `Pack v${preview.manifest.version} includes ${preview.permissionSummary.systems.length} managed system(s). Review local runtime permissions below before running the 5-step install pipeline.`,
-                `该 Bot Pack (v${preview.manifest.version}) 内嵌 ${preview.permissionSummary.systems.length} 个关联系统，确认后将执行 5 步即运行流水线。`,
+                `This app (v${preview.manifest.version}) includes ${preview.permissionSummary.systems.length} built-in local workspace(s). Confirm to install and start it automatically.`,
+                `该应用（v${preview.manifest.version}）自带 ${preview.permissionSummary.systems.length} 个本地可视化界面，确认后将自动安装并启动，马上可用。`,
               )}
             </p>
           </div>
@@ -61,8 +61,8 @@ export function BotPackInstallConfirmCard({
           <ServerIcon className="size-3.5 text-primary" />
           <span>
             {t(
-              "Will start local detached daemon service(s) on auto-allocated localhost port(s)",
-              "将启动本地常驻服务进程（自动分配内部空闲端口）",
+              "Runs the app interface locally on your computer with automatic setup",
+              "会在你的电脑本地运行应用界面，无需手动配置网络或端口",
             )}
           </span>
         </div>
@@ -70,8 +70,8 @@ export function BotPackInstallConfirmCard({
           <DatabaseIcon className="size-3.5 text-primary" />
           <span>
             {t(
-              `Will allocate isolated database Schema(s): ${preview.permissionSummary.allocatesDatabaseSchemas.join(", ")}`,
-              `将分配独立数据库 Schema：${preview.permissionSummary.allocatesDatabaseSchemas.join("、")}`,
+              "Creates a dedicated local data space isolated from your other apps",
+              "会为该应用创建独立的数据存储空间，与其他应用互不干扰",
             )}
           </span>
         </div>
@@ -79,8 +79,8 @@ export function BotPackInstallConfirmCard({
           <LockIcon className="size-3.5" />
           <span>
             {t(
-              "Localhost-only by default (LAN exposure disabled: lanExposed = false)",
-              "默认仅本机可访问，局域网访问默认关闭（lanExposed = false）",
+              "Private to this device by default (not exposed on your local network)",
+              "默认仅限本机访问，不对外公开，保障数据私密安全",
             )}
           </span>
         </div>
@@ -100,8 +100,8 @@ export function BotPackInstallConfirmCard({
             </div>
             <Badge variant="secondary" size="sm">
               {sys.distributionMode === "forkable_source"
-                ? t("Dual-Artifact (dist + Git repo)", "双交付物 (dist + 本地 Git 源码)")
-                : t("Prebuilt Only (managed_prebuilt)", "闭源预编译 (仅 dist)")}
+                ? t("Customizable", "支持自定义修改")
+                : t("Ready to Use", "开箱即用标准版")}
             </Badge>
           </div>
         ))}
@@ -115,8 +115,8 @@ export function BotPackInstallConfirmCard({
         />
         <span>
           {t(
-            "I confirm starting local service(s) and creating isolated database Schema(s).",
-            "我已确认以上权限与资源声明，允许启动本地服务并初始化独立 Schema。",
+            "I understand and allow installing and running this app locally.",
+            "我已了解以上说明，允许在本机安装并运行该应用。",
           )}
         </span>
       </label>
@@ -135,7 +135,7 @@ export function BotPackInstallConfirmCard({
           <PackageCheckIcon className="size-3.5" />
           {installing
             ? t("Installing & Starting...", "安装并启动中...")
-            : t("Confirm & Run 5-Step Install", "确认并一键安装运行")}
+            : t("Install & Start", "确认安装并启动")}
         </Button>
       </div>
     </div>

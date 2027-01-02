@@ -1,3 +1,4 @@
+import { withRememberedEffort } from "@t3tools/client-runtime/model-traits";
 import type { ScopedProjectRef } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelectionWithAutoSwitch } from "@t3tools/shared/providerAccountSwitch";
@@ -57,5 +58,10 @@ export function seedDraftModelSelection(draftId: DraftId, projectRef: ScopedProj
     now: Date.now(),
   });
   const selection = resolution.fallback ? resolution.selection : defaultSelection;
-  if (selection) store.setModelSelection(draftId, selection, { replaceOptions: true });
+  if (selection)
+    store.setModelSelection(
+      draftId,
+      withRememberedEffort(selection, draftStoreState.stickyOptionsByModelByProvider),
+      { replaceOptions: true },
+    );
 }

@@ -1,3 +1,8 @@
+import {
+  type ComposerMentionCategory,
+  type ComposerMentionCategoryTabDescriptor,
+  type ComposerMentionSection,
+} from "@t3tools/client-runtime/composer-mention-categories";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
 import {
@@ -18,9 +23,14 @@ import {
 import {
   ArrowUpCircleIcon,
   BlocksIcon,
+  BotIcon,
+  ClockIcon,
   CloudUploadIcon,
+  FileTextIcon,
   FolderIcon,
   MessagesSquareIcon,
+  MonitorIcon,
+  MoreHorizontalIcon,
   NetworkIcon,
   PackageIcon,
   SettingsIcon,
@@ -33,7 +43,7 @@ import { memo, useLayoutEffect, useRef, useState, type ComponentType } from "rea
 import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../composer-logic";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
-import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
+import { Command, CommandGroup, CommandGroupLabel, CommandItem, CommandList } from "../ui/command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PierreEntryIcon } from "./PierreEntryIcon";
@@ -113,6 +123,7 @@ export type ComposerCommandItem =
       type: "recipient";
       recipientId: string;
       name: string;
+      group?: string | undefined;
       icon: ComponentType<{ readonly className?: string }> | undefined;
       label: string;
       description: string;
@@ -130,10 +141,63 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   activeItemId: string | null;
   onHighlightedItemChange: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;
+  mentionCategoryTabs?: ReadonlyArray<ComposerMentionCategoryTabDescriptor> | undefined;
+  activeMentionCategory?: ComposerMentionCategory | undefined;
+  onMentionCategoryChange?: ((category: ComposerMentionCategory) => void) | undefined;
+  mentionSections?: ReadonlyArray<ComposerMentionSection<ComposerCommandItem>> | undefined;
+  showRecipientCategoryBadge?: boolean | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const listRef = useRef<HTMLDivElement>(null);
+
+  const showMentionTabs =
+    props.triggerKind === "path" &&
+    props.mentionCategoryTabs !== undefined &&
+    props.mentionCategoryTabs.length > 2;
+  const activeMentionCategory = props.activeMentionCategory ?? "all";
+  const mentionSections =
+    props.triggerKind === "path" &&
+    props.mentionSections !== undefined &&
+    props.mentionSections.length > 0
+      ? props.mentionSections
+      : null;
+
+  const mentionTabLabel = (tab: ComposerMentionCategoryTabDescriptor): string => {
+    switch (tab.value) {
+      case "all":
+        return m(MENTION_CATEGORY_LABEL.all);
+      case "project":
+        return m(MENTION_CATEGORY_LABEL.project);
+      case "file":
+        return m(MENTION_CATEGORY_LABEL.file);
+      case "bot":
+        return m(MENTION_CATEGORY_LABEL.bot);
+      case "schedule":
+        return m(MENTION_CATEGORY_LABEL.schedule);
+      case "more":
+        return tab.moreLabelKind === "devices"
+          ? m(MENTION_CATEGORY_LABEL.devices)
+          : m(MENTION_CATEGORY_LABEL.more);
+    }
+  };
+
+  const mentionSectionLabel = (section: ComposerMentionSection<ComposerCommandItem>): string => {
+    switch (section.key) {
+      case "project":
+        return m(MENTION_CATEGORY_LABEL.project);
+      case "bot":
+        return m(MENTION_CATEGORY_LABEL.bot);
+      case "file":
+        return m(MENTION_CATEGORY_LABEL.projectFiles);
+      case "schedule":
+        return m(MENTION_CATEGORY_LABEL.schedule);
+      case "more":
+        return section.moreLabelKind === "devices"
+          ? m(MENTION_CATEGORY_LABEL.devices)
+          : m(MENTION_CATEGORY_LABEL.more);
+    }
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the highlighted menu item's DOM node into view
   useLayoutEffect(() => {
@@ -159,28 +223,112 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
         className="flex min-h-0 w-full flex-col overflow-hidden pb-(--chat-composer-attachment-overlap) **:data-[slot=command-item]:rounded-lg **:data-[slot=scroll-area-scrollbar]:data-[orientation=vertical]:my-4"
         data-composer-command-drawer="true"
       >
+        {showMentionTabs ? (
+          <div
+            className="flex items-center justify-between gap-2 border-b border-border/60 px-2.5 py-2"
+            data-testid="composer-mention-category-tabs"
+          >
+            <div
+              role="tablist"
+              aria-label={gt("Mention categories", {
+                $context: "aria label for desktop composer mention category tabs",
+              })}
+              className="flex min-w-0 items-center gap-1 overflow-x-auto"
+            >
+              {props.mentionCategoryTabs!.map((tab) => {
+                const selected = tab.value === activeMentionCategory;
+                const TabIcon = resolveMentionCategoryIcon(tab.value, tab.moreLabelKind);
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    data-mention-category={tab.value}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                    }}
+                    onClick={() => props.onMentionCategoryChange?.(tab.value)}
+                    className={cn(
+                      "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-xs transition-colors",
+                      selected
+                        ? "bg-accent text-accent-foreground shadow-2xs"
+                        : "text-secondary-label hover:bg-foreground/[0.05] hover:text-foreground",
+                    )}
+                  >
+                    {TabIcon ? <TabIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+                    <span>{mentionTabLabel(tab)}</span>
+                    <span
+                      className={cn(
+                        "text-2xs tabular-nums",
+                        selected ? "text-accent-foreground/75" : "text-secondary-label/75",
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="hidden shrink-0 items-center gap-1 text-2xs text-secondary-label/80 sm:inline-flex">
+              <kbd className="rounded bg-foreground/[0.07] px-1.5 py-0.5 font-sans text-3xs font-medium text-secondary-label">
+                Shift+Tab
+              </kbd>
+            </span>
+          </div>
+        ) : null}
         {props.items.length > 0 ? (
           <CommandList
             id={props.listId}
             aria-label={
               props.triggerKind ? m(LISTBOX_LABEL_BY_TRIGGER[props.triggerKind]) : undefined
             }
-            className="max-h-72 min-h-0 scroll-pb-6"
+            className={cn(
+              "min-h-0 scroll-pb-6",
+              props.triggerKind === "path" ? "max-h-80" : "max-h-72",
+            )}
           >
-            <CommandGroup>
-              {props.items.map((item) => (
-                <ComposerCommandMenuItem
-                  key={item.id}
-                  optionId={composerSuggestionOptionId(props.listId, item.id)}
-                  item={item}
-                  triggerKind={props.triggerKind}
-                  resolvedTheme={props.resolvedTheme}
-                  isActive={props.activeItemId === item.id}
-                  onHighlight={props.onHighlightedItemChange}
-                  onSelect={props.onSelect}
-                />
-              ))}
-            </CommandGroup>
+            {mentionSections ? (
+              mentionSections.map((section) => (
+                <CommandGroup key={section.key}>
+                  <CommandGroupLabel>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>{mentionSectionLabel(section)}</span>
+                      <span className="tabular-nums opacity-70">{section.items.length}</span>
+                    </span>
+                  </CommandGroupLabel>
+                  {section.items.map((item) => (
+                    <ComposerCommandMenuItem
+                      key={item.id}
+                      optionId={composerSuggestionOptionId(props.listId, item.id)}
+                      item={item}
+                      triggerKind={props.triggerKind}
+                      resolvedTheme={props.resolvedTheme}
+                      isActive={props.activeItemId === item.id}
+                      showRecipientCategoryBadge={false}
+                      onHighlight={props.onHighlightedItemChange}
+                      onSelect={props.onSelect}
+                    />
+                  ))}
+                </CommandGroup>
+              ))
+            ) : (
+              <CommandGroup>
+                {props.items.map((item) => (
+                  <ComposerCommandMenuItem
+                    key={item.id}
+                    optionId={composerSuggestionOptionId(props.listId, item.id)}
+                    item={item}
+                    triggerKind={props.triggerKind}
+                    resolvedTheme={props.resolvedTheme}
+                    isActive={props.activeItemId === item.id}
+                    showRecipientCategoryBadge={props.showRecipientCategoryBadge === true}
+                    onHighlight={props.onHighlightedItemChange}
+                    onSelect={props.onSelect}
+                  />
+                ))}
+              </CommandGroup>
+            )}
           </CommandList>
         ) : (
           <div className="px-5 pt-3.5 pb-7">
@@ -211,10 +359,19 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   triggerKind: ComposerTriggerKind | null;
   resolvedTheme: "light" | "dark";
   isActive: boolean;
+  showRecipientCategoryBadge: boolean;
   onHighlight: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;
 }) {
   const m = useMessages();
+  const recipientGroupBadgeLabel =
+    props.showRecipientCategoryBadge && props.item.type === "recipient"
+      ? props.item.group === "project"
+        ? m(RECIPIENT_GROUP_BADGE_LABEL.project)
+        : props.item.group === "schedule"
+          ? m(RECIPIENT_GROUP_BADGE_LABEL.schedule)
+          : m(RECIPIENT_GROUP_BADGE_LABEL.bot)
+      : null;
   const skillSourceKind =
     props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
   const isFleet = props.item.type === "slash-command" && props.item.command === "fleet";
@@ -341,6 +498,10 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             kind={skillSourceKind}
             showSkillSuffix={props.triggerKind === "skill"}
           />
+        ) : recipientGroupBadgeLabel ? (
+          <Badge className="ms-auto shrink-0" variant="secondary">
+            {recipientGroupBadgeLabel}
+          </Badge>
         ) : null}
       </span>
     </CommandItem>
@@ -361,6 +522,43 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
 export function composerSuggestionOptionId(listId: string, itemId: string): string {
   // JSON escapes lone UTF-16 surrogates before URI encoding without losing identity.
   return `${listId}-${encodeURIComponent(JSON.stringify(itemId))}`;
+}
+
+const MENTION_CATEGORY_LABEL = {
+  all: msg("All", { $context: "composer mention category tab" }),
+  project: msg("Projects", { $context: "composer mention category tab" }),
+  file: msg("Files", { $context: "composer mention category tab" }),
+  projectFiles: msg("Project files", { $context: "composer mention section heading" }),
+  bot: msg("Bots", { $context: "composer mention category tab" }),
+  schedule: msg("Schedules", { $context: "composer mention category tab" }),
+  devices: msg("Devices", { $context: "composer mention category tab" }),
+  more: msg("More", { $context: "composer mention category tab" }),
+} as const;
+
+const RECIPIENT_GROUP_BADGE_LABEL = {
+  project: msg("Project", { $context: "composer mention item category badge" }),
+  bot: msg("Bot", { $context: "composer mention item category badge" }),
+  schedule: msg("Schedule", { $context: "composer mention item category badge" }),
+} as const;
+
+function resolveMentionCategoryIcon(
+  category: ComposerMentionCategory,
+  moreLabelKind?: "devices" | "more",
+): LucideIcon | null {
+  switch (category) {
+    case "all":
+      return null;
+    case "project":
+      return FolderIcon;
+    case "bot":
+      return BotIcon;
+    case "file":
+      return FileTextIcon;
+    case "schedule":
+      return ClockIcon;
+    case "more":
+      return moreLabelKind === "devices" ? MonitorIcon : MoreHorizontalIcon;
+  }
 }
 
 const LISTBOX_LABEL_BY_TRIGGER: Record<ComposerTriggerKind, string> = {

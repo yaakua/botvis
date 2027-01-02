@@ -700,7 +700,10 @@ export function SchedulesTabScreen(
         Dialog.alert(
           t("Trigger skipped", "本次未执行"),
           res.occurrence?.error ??
-            t("This schedule was skipped by its concurrency policy.", "本次触发因并发策略被跳过。"),
+            t(
+              "Skipped because the previous run is still in progress.",
+              "上一次任务仍在运行中，本次定时执行已自动跳过。",
+            ),
         );
       } else {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});

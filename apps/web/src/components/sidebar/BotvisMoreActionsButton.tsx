@@ -181,7 +181,7 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
       onNavigateConnectors={handleConnectorsClick}
       onNavigateSchedules={handleSchedulesClick}
       onNavigateVault={handleVaultClick}
-      onOpenNewWindow={handleOpenNewWindow}
+      {...(handleOpenNewWindow ? { onOpenNewWindow: handleOpenNewWindow } : {})}
       onNavigateUsage={handleUsageClick}
       onNavigateFeedback={handleFeedbackClick}
       onNavigatePullRequests={handlePullRequestsClick}

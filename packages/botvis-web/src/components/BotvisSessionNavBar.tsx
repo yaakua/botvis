@@ -50,6 +50,7 @@ import {
   extractTaskIdFromHostThreadId,
 } from "../scheduledTasksAdapter.ts";
 import { useBotvisSharedSnapshot } from "./BotvisThreadIntegration.tsx";
+import { ProjectSessionTabs } from "./SessionTabs.tsx";
 import { TaskStatusBadge } from "./StatusBadges.tsx";
 
 function entryDisplayLabel(entry: SessionNavEntry): string {
@@ -85,6 +86,15 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 }
 
 export function BotvisSessionNavBar(props: ExperimentalWebChatTopBannerProps) {
+  return (
+    <>
+      {props.isBotMode ? null : <ProjectSessionTabs {...props} />}
+      <SessionNavigation {...props} />
+    </>
+  );
+}
+
+function SessionNavigation(props: ExperimentalWebChatTopBannerProps) {
   const navigate = useNavigate();
   const t = useBotvisText();
   const api = useBotvisApi(props.environmentId);

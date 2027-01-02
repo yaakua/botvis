@@ -97,6 +97,29 @@ export function formatMetricPercent(
   return `${(metric.ratio * 100).toFixed(1)}%`;
 }
 
+export function extractUtcDayFromIso(iso: string | null | undefined): string | null {
+  if (!iso || typeof iso !== "string") return null;
+  const trimmed = iso.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  return new Date(parsed).toISOString().slice(0, 10);
+}
+
+/**
+ * Normalizes Developer Center daily trend rows so Day 1 is never earlier than the app's
+ * publish date (`publishedAt`, when known) and rows are always ordered descending (newest first).
+ */
+export function prepareDeveloperDailyTrend<T extends { readonly dayUtc: string }>(
+  daily: ReadonlyArray<T>,
+  publishedAt?: string | null | undefined,
+): ReadonlyArray<T> {
+  const publishDay = extractUtcDayFromIso(publishedAt);
+  const filtered = publishDay ? daily.filter((row) => row.dayUtc >= publishDay) : [...daily];
+  const base = filtered.length > 0 ? filtered : daily.slice(-1);
+  return [...base].sort((a, b) => b.dayUtc.localeCompare(a.dayUtc));
+}
+
 const CODE_TITLES_ZH: Readonly<Record<AppErrorCodeLike, string>> = {
   DEPENDENCY_MISSING: "缺少运行依赖",
   DEPENDENCY_INSTALL_FAILED: "依赖安装失败",

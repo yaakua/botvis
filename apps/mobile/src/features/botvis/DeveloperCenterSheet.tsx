@@ -1,8 +1,10 @@
 import {
+  extractUtcDayFromIso,
   formatMetricPercent,
   formatMetricRatio,
   getAvailableIssueTransitions,
   getControlledIssueTitle,
+  prepareDeveloperDailyTrend,
   type AppIssueStatusLike,
 } from "@t3tools/client-runtime/developer-center";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -488,6 +490,11 @@ export function DeveloperCenterSheet(props: DeveloperCenterSheetProps) {
                           <Text textRole="title" className="font-mono font-t3-bold text-foreground">
                             {analytics.newInstalls}
                           </Text>
+                          {typeof analytics.historicalPullCount === "number" ? (
+                            <Text textRole="micro" className="text-foreground-muted">
+                              {t("Pulls", "历史拉取")}: {analytics.historicalPullCount}
+                            </Text>
+                          ) : null}
                         </View>
                         <View className="flex-1 gap-1 rounded-2xl border border-border-subtle bg-card p-3.5">
                           <Text textRole="micro" className="text-foreground-muted">
@@ -543,6 +550,65 @@ export function DeveloperCenterSheet(props: DeveloperCenterSheetProps) {
                           </Text>
                         </View>
                       </View>
+                      {analytics.daily && analytics.daily.length > 0
+                        ? (() => {
+                            const selectedOverviewApp = overview?.apps.find(
+                              (app) => app.listingId === analytics.listingId,
+                            );
+                            const publishedAt =
+                              analytics.publishedAt ?? selectedOverviewApp?.publishedAt ?? null;
+                            const dailyRows = prepareDeveloperDailyTrend(
+                              analytics.daily,
+                              publishedAt,
+                            );
+                            const publishedDay = extractUtcDayFromIso(publishedAt);
+                            const hasPulls = dailyRows.some((d) => typeof d.pulls === "number");
+                            return (
+                              <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5">
+                                <View className="flex-row items-center justify-between gap-2">
+                                  <Text
+                                    textRole="footnote"
+                                    className="font-t3-semibold text-foreground"
+                                  >
+                                    {t("Daily Trend (UTC)", "按日趋势 (UTC)")}
+                                  </Text>
+                                  {publishedDay ? (
+                                    <Text
+                                      textRole="micro"
+                                      className="font-mono text-foreground-muted"
+                                    >
+                                      {t("Launched", "上架首日")}: {publishedDay}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                                <View className="gap-1.5">
+                                  {dailyRows.map((d) => (
+                                    <View
+                                      key={d.dayUtc}
+                                      className="flex-row items-center justify-between border-t border-border-subtle/70 pt-1.5"
+                                    >
+                                      <Text
+                                        textRole="caption"
+                                        className="font-mono text-foreground"
+                                      >
+                                        {d.dayUtc}
+                                      </Text>
+                                      <Text
+                                        textRole="micro"
+                                        className="font-mono text-foreground-muted"
+                                      >
+                                        {hasPulls ? `${t("Pull", "拉取")} ${d.pulls ?? 0} · ` : ""}
+                                        {t("Inst", "安装")} {d.newInstalls} · {t("Act", "活跃")}{" "}
+                                        {d.activeInstances} · {d.interactiveOk}/
+                                        {d.interactiveFailed}
+                                      </Text>
+                                    </View>
+                                  ))}
+                                </View>
+                              </View>
+                            );
+                          })()
+                        : null}
                     </View>
                   ) : tab === "versions" && analytics ? (
                     <View className="gap-2.5">

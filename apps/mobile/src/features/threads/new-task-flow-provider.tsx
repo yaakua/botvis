@@ -1,3 +1,4 @@
+import { withRememberedEffort } from "@t3tools/client-runtime/model-traits";
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages } from "gt-react-native";
@@ -55,6 +56,7 @@ import {
   type ComposerDraftInsertion,
   type ComposerDraftWorkspaceSelection,
   composerDraftsLoadedAtom,
+  modelOptionMemoryAtom,
   createNewTaskDraft,
   getComposerDraftSnapshot,
   isNewTaskDraftKey,
@@ -322,6 +324,7 @@ export function NewTaskFlowProvider(
   const storedFlowState = useAtomValue(
     mounted ? newTaskFlowStateAtom(flowKey) : IDLE_NEW_TASK_FLOW_STATE_ATOM,
   );
+  const memory = useAtomValue(modelOptionMemoryAtom);
   const draftsLoaded = useAtomValue(mounted ? composerDraftsLoadedAtom : IDLE_DRAFTS_LOADED_ATOM);
   // A draft route opened from a list row, a deep link, or restored state binds
   // its draft here until the flow's first write stores the binding.
@@ -582,7 +585,7 @@ export function NewTaskFlowProvider(
     stickySelection: stickyModelSelection,
     modelOptions,
   });
-  const selectedModel = resolveNewThreadModelSelectionWithAutoSwitch({
+  const resolvedModel = resolveNewThreadModelSelectionWithAutoSwitch({
     defaultSelection: selectedDefaultModel,
     explicitSelection:
       draftModelSelection ?? (projectDefaultModelSelection ? null : stickyModelSelection),
@@ -594,6 +597,10 @@ export function NewTaskFlowProvider(
     projectId: selectedProject?.id ?? null,
     now: modelSelectionNow,
   }).selection;
+  const selectedModel =
+    resolvedModel && !draftModelSelection
+      ? withRememberedEffort(resolvedModel, memory)
+      : resolvedModel;
   const selectedModelKey = selectedModel
     ? `${selectedModel.instanceId}:${selectedModel.model}`
     : null;

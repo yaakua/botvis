@@ -689,3 +689,194 @@ func TestSupervisorBuildChildEnvPassesWebDistDir(t *testing.T) {
 		}
 	}
 }
+
+func TestSupervisorOwnsSchedulingLifecycle(t *testing.T) {
+	t.Setenv("BOTVIS_UPSTREAM_URL", "")
+	tmp := t.TempDir()
+	dummyEntry := filepath.Join(tmp, "bin.mjs")
+	if err := os.WriteFile(dummyEntry, []byte("export {};\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Standalone mode never delegates scheduling to upstream, even if an entry or URL is present.
+	standaloneSup := NewSupervisor(Options{
+		Standalone:  true,
+		EntryPath:   dummyEntry,
+		ExternalURL: "http://127.0.0.1:19999",
+		BaseDir:     tmp,
+	})
+	if standaloneSup.OwnsScheduling() {
+		t.Fatal("expected OwnsScheduling() == false in standalone mode before Start")
+	}
+	if err := standaloneSup.Start(context.Background()); err != nil {
+		t.Fatalf("standalone Start: %v", err)
+	}
+	if standaloneSup.OwnsScheduling() {
+		t.Fatal("expected OwnsScheduling() == false in standalone mode after Start")
+	}
+
+	// 2. Non-standalone with no external URL and missing entry falls back to unavailable (no upstream).
+	unavailSup := NewSupervisor(Options{
+		Standalone: false,
+		EntryPath:  filepath.Join(tmp, "missing-bin.mjs"),
+		BaseDir:    tmp,
+	})
+	if unavailSup.OwnsScheduling() {
+		t.Fatal("expected OwnsScheduling() == false when upstream entry is missing")
+	}
+	if err := unavailSup.Start(context.Background()); err != nil {
+		t.Fatalf("unavailable Start: %v", err)
+	}
+	if unavailSup.OwnsScheduling() {
+		t.Fatal("expected OwnsScheduling() == false in unavailable mode after Start")
+	}
+
+	// 3. Configured external upstream owns scheduling before Start, while Ready, after Stop, and on error.
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/t3/environment" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"environmentId":"env-owns","serverVersion":"26.1.1"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockSrv.Close()
+
+	extSup := NewSupervisor(Options{
+		ExternalURL:      mockSrv.URL,
+		BaseDir:          tmp,
+		ReadinessTimeout: 3 * time.Second,
+		PollInterval:     20 * time.Millisecond,
+	})
+	if extSup.IsReady() || !extSup.OwnsScheduling() {
+		t.Fatalf("expected external supervisor before Start: IsReady=false, OwnsScheduling=true (got ready=%v owns=%v)", extSup.IsReady(), extSup.OwnsScheduling())
+	}
+	if err := extSup.Start(context.Background()); err != nil {
+		t.Fatalf("external Start: %v", err)
+	}
+	if !extSup.IsReady() || !extSup.OwnsScheduling() {
+		t.Fatalf("expected external supervisor ready: ready=%v owns=%v", extSup.IsReady(), extSup.OwnsScheduling())
+	}
+	if err := extSup.Stop(context.Background()); err != nil {
+		t.Fatalf("external Stop: %v", err)
+	}
+	if extSup.IsReady() || !extSup.OwnsScheduling() {
+		t.Fatalf("expected external supervisor after Stop to stay scheduling owner: ready=%v owns=%v", extSup.IsReady(), extSup.OwnsScheduling())
+	}
+
+	// Unreachable external upstream still owns scheduling even in error status.
+	deadSrv := httptest.NewServer(http.NotFoundHandler())
+	deadURL := deadSrv.URL
+	deadSrv.Close()
+	errExtSup := NewSupervisor(Options{
+		ExternalURL:      deadURL,
+		BaseDir:          tmp,
+		ReadinessTimeout: 80 * time.Millisecond,
+		PollInterval:     20 * time.Millisecond,
+	})
+	_ = errExtSup.Start(context.Background())
+	if errExtSup.IsReady() || !errExtSup.OwnsScheduling() {
+		t.Fatalf("expected errored external supervisor to stay scheduling owner: ready=%v owns=%v mode=%s", errExtSup.IsReady(), errExtSup.OwnsScheduling(), errExtSup.Status().Mode)
+	}
+
+	// 4. Managed upstream owns scheduling before Start, while Ready, and across Stop / OTA restart gap.
+	managedSup := NewSupervisor(Options{
+		EntryPath: dummyEntry,
+		BaseDir:   tmp,
+	})
+	if managedSup.IsReady() || !managedSup.OwnsScheduling() {
+		t.Fatalf("expected managed supervisor before Start: ready=%v owns=%v", managedSup.IsReady(), managedSup.OwnsScheduling())
+	}
+	// Simulate an OTA/restart transition where IsReady drops to false after Stop.
+	if err := managedSup.Stop(context.Background()); err != nil {
+		t.Fatalf("managed Stop: %v", err)
+	}
+	if managedSup.IsReady() || !managedSup.OwnsScheduling() {
+		t.Fatalf("expected managed supervisor after Stop to keep OwnsScheduling=true: ready=%v owns=%v", managedSup.IsReady(), managedSup.OwnsScheduling())
+	}
+
+	// Also verify with a real Node subprocess hot-swap if node is available.
+	if _, err := exec.LookPath("node"); err != nil {
+		return
+	}
+	writeFakeServer := func(name, version string) string {
+		p := filepath.Join(tmp, name)
+		script := `
+import http from "node:http";
+import fs from "node:fs";
+import readline from "node:readline";
+const fdArgIdx = process.argv.indexOf("--bootstrap-fd");
+const bootFd = fdArgIdx >= 0 ? Number(process.argv[fdArgIdx + 1]) : 0;
+const streamFd = fs.openSync("/dev/fd/" + bootFd, "r");
+const bootStream = fs.createReadStream("", { fd: streamFd, encoding: "utf8", autoClose: true });
+const rl = readline.createInterface({ input: bootStream, crlfDelay: Infinity });
+rl.once("line", (line) => {
+  const boot = JSON.parse(line);
+  rl.close();
+  bootStream.destroy();
+  const server = http.createServer((req, res) => {
+    if (req.url === "/.well-known/t3/environment") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ environmentId: "env-managed-owns", serverVersion: "` + version + `" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(boot.port, boot.host);
+  if (boot.desktopTelemetryFd) {
+    try {
+      const tStream = fs.createReadStream("", { fd: fs.openSync("/dev/fd/" + boot.desktopTelemetryFd, "r"), encoding: "utf8" });
+      tStream.on("data", (chunk) => {
+        if (String(chunk).includes("desktopShutdownRequest")) {
+          server.close(() => process.exit(0));
+        }
+      });
+    } catch {}
+  }
+});
+`
+		if err := os.WriteFile(p, []byte(script), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	v1 := writeFakeServer("owns-v1.mjs", "26.1.1")
+	v2 := writeFakeServer("owns-v2.mjs", "26.1.2")
+
+	liveSup := NewSupervisor(Options{
+		EntryPath:        v1,
+		BaseDir:          tmp,
+		BootstrapSecret:  "owns-secret",
+		ReadinessTimeout: 5 * time.Second,
+		PollInterval:     20 * time.Millisecond,
+		StopGraceTimeout: 1 * time.Second,
+	})
+	defer func() { _ = liveSup.Stop(context.Background()) }()
+
+	if err := liveSup.Start(context.Background()); err != nil {
+		t.Fatalf("liveSup Start: %v", err)
+	}
+	if !liveSup.IsReady() || !liveSup.OwnsScheduling() {
+		t.Fatalf("expected live managed supervisor ready and owning scheduling")
+	}
+
+	// Poll OwnsScheduling concurrently during RestartWithEntry; it must never flip to false.
+	doneRestart := make(chan error, 1)
+	go func() {
+		doneRestart <- liveSup.RestartWithEntry(context.Background(), v2)
+	}()
+	for {
+		if !liveSup.OwnsScheduling() {
+			t.Fatal("OwnsScheduling() dipped to false during managed upstream OTA restart")
+		}
+		select {
+		case err := <-doneRestart:
+			if err != nil {
+				t.Fatalf("RestartWithEntry: %v", err)
+			}
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}

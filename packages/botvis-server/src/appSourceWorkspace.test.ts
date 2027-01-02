@@ -182,6 +182,13 @@ function createMockArtifactCloud(role: "admin" | "developer" | "user" = "develop
       );
     }
 
+    if (method === "GET" && /^\/v1\/bot-store\/bots\/[^/]+$/u.test(parsedUrl.pathname)) {
+      const listing = [...listings.values()].find(
+        (item) => item.slug === parsedUrl.pathname.split("/").pop(),
+      );
+      if (listing) return Response.json({ listing, versions: [] });
+    }
+
     const versionsMatch = /^\/v1\/bot-store\/developer\/apps\/([^/]+)\/versions$/u.exec(
       parsedUrl.pathname,
     );
@@ -966,7 +973,7 @@ describe("AppSourceWorkspaceService", () => {
       description: "Video studio",
     });
 
-    const draft1 = prepareStorePackDraft(cp, {
+    const draft1 = await prepareStorePackDraft(cp, {
       mode: "publish",
       botIds: [bot.id],
       slug: "clipcraft-404",
@@ -992,7 +999,7 @@ describe("AppSourceWorkspaceService", () => {
     legacyMeta.lastArtifactError = "Failed to upload source artifact for v1.0.0 (HTTP 404)";
     NodeFS.writeFileSync(metaPath, JSON.stringify(legacyMeta, null, 2));
 
-    const draft2 = prepareStorePackDraft(cp, {
+    const draft2 = await prepareStorePackDraft(cp, {
       mode: "update",
       cloudSlug: "clipcraft-404",
       botIds: [bot.id],

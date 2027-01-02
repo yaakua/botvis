@@ -1,13 +1,23 @@
 package bootstrap
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/config"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/domain"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/inbox"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/scheduler"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/store"
 	"github.com/yaakua/botvis/apps/desktop-wails/internal/updater"
+	"github.com/yaakua/botvis/apps/desktop-wails/internal/upstream"
 )
 
 func TestResolveUpstreamEntryFromExecDir(t *testing.T) {
@@ -155,4 +165,258 @@ func TestResolveWebAndServerOTAForHomeWithNonExistentDefaultPaths(t *testing.T) 
 	if got, _ := ResolveUpstreamEntryForHome(localSrvEntry, baseDir, shellVer); filepath.Clean(got) != filepath.Clean(localSrvEntry) {
 		t.Fatalf("expected existing local server entry %q to override OTA, got %q", localSrvEntry, got)
 	}
+}
+
+func TestBootstrapSchedulerSkipsDuringUpstreamUnreadyAndRunsInStandalone(t *testing.T) {
+	t.Setenv("BOTVIS_UPSTREAM_URL", "")
+	ctx := context.Background()
+
+	openTestStore := func(t *testing.T) *store.Store {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := store.Open(ctx, store.Options{
+			DBPath:       filepath.Join(dir, "botvis.db"),
+			DataDir:      dir,
+			AssetsDir:    filepath.Join(dir, "assets"),
+			BackupsDir:   filepath.Join(dir, "backups"),
+			ArtifactsDir: filepath.Join(dir, "artifacts"),
+		})
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	}
+
+	// 1. Managed upstream in unready/restart window (IsReady == false) must still skip Go background ticks.
+	t.Run("managed upstream unready skips Go scheduler tick", func(t *testing.T) {
+		st := openTestStore(t)
+		inboxSvc := inbox.NewService(st)
+		entryPath := filepath.Join(t.TempDir(), "bin.mjs")
+		if err := os.WriteFile(entryPath, []byte("export {};\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sup := upstream.NewSupervisor(upstream.Options{
+			Standalone: false,
+			EntryPath:  entryPath,
+			BaseDir:    t.TempDir(),
+		})
+		if sup.IsReady() {
+			t.Fatal("expected IsReady() == false before Start")
+		}
+		if !sup.OwnsScheduling() {
+			t.Fatal("expected OwnsScheduling() == true for configured managed upstream")
+		}
+
+		checked := make(chan struct{}, 8)
+		dueTime := time.Date(2026, 5, 1, 11, 5, 0, 0, time.UTC)
+		schedSvc := scheduler.NewService(
+			st,
+			inboxSvc,
+			scheduler.WithClock(func() time.Time { return dueTime }),
+			scheduler.WithPollInterval(10*time.Millisecond),
+			scheduler.WithSkipBackgroundTick(func() bool {
+				select {
+				case checked <- struct{}{}:
+				default:
+				}
+				return sup.OwnsScheduling()
+			}),
+		)
+
+		enabled := true
+		sched, err := schedSvc.CreateSchedule(ctx, domain.CreateScheduleInput{
+			Name:           "Managed Restart Guard",
+			PromptTemplate: "Should be owned by Node upstream",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Enabled:        &enabled,
+			BotID:          "bot-default",
+		})
+		if err != nil {
+			t.Fatalf("CreateSchedule: %v", err)
+		}
+		// Force next_run_at into the past relative to dueTime.
+		if _, err := st.DB().ExecContext(ctx, `UPDATE schedules SET next_run_at = ? WHERE id = ?`, "2026-05-01T11:00:00Z", sched.ID); err != nil {
+			t.Fatalf("backdate next_run_at: %v", err)
+		}
+
+		schedSvc.Start(ctx)
+		defer schedSvc.Stop()
+
+		for i := 0; i < 3; i++ {
+			select {
+			case <-checked:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for scheduler background tick check")
+			}
+		}
+
+		occs, err := schedSvc.ListScheduleOccurrences(ctx, sched.ID, 10)
+		if err != nil {
+			t.Fatalf("ListScheduleOccurrences: %v", err)
+		}
+		if len(occs) != 0 {
+			t.Fatalf("expected 0 Go scheduler occurrences while managed upstream is unready, got %d", len(occs))
+		}
+	})
+
+	// 2. External upstream bootstrapped via bootstrap.Start keeps skipping even after Stop() drops IsReady to false.
+	t.Run("external upstream restart window skips Go scheduler tick", func(t *testing.T) {
+		mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/.well-known/t3/environment" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"environmentId":"env-boot-ext","serverVersion":"26.1.1"}`))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer mockUpstream.Close()
+
+		baseDir := t.TempDir()
+		cfg := config.Config{
+			BaseDir:    baseDir,
+			Standalone: false,
+		}
+		rt, err := Start(ctx, Options{
+			Cfg:              &cfg,
+			ExternalUpstream: mockUpstream.URL,
+		})
+		if err != nil {
+			t.Fatalf("bootstrap.Start external: %v", err)
+		}
+		defer func() { _ = rt.Stop(context.Background()) }()
+
+		if !rt.Upstream.IsReady() || !rt.Upstream.OwnsScheduling() {
+			t.Fatalf("expected external upstream ready and owning scheduling: ready=%v owns=%v", rt.Upstream.IsReady(), rt.Upstream.OwnsScheduling())
+		}
+
+		// Simulate upstream going down during an OTA/restart window.
+		if err := rt.Upstream.Stop(ctx); err != nil {
+			t.Fatalf("rt.Upstream.Stop: %v", err)
+		}
+		if rt.Upstream.IsReady() {
+			t.Fatal("expected IsReady() == false after Stop")
+		}
+		if !rt.Upstream.OwnsScheduling() {
+			t.Fatal("expected OwnsScheduling() == true during external upstream stop/restart window")
+		}
+
+		checked := make(chan struct{}, 8)
+		dueTime := time.Date(2026, 5, 1, 11, 5, 0, 0, time.UTC)
+		fastSched := scheduler.NewService(
+			rt.Store,
+			rt.Inbox,
+			scheduler.WithClock(func() time.Time { return dueTime }),
+			scheduler.WithPollInterval(10*time.Millisecond),
+			scheduler.WithSkipBackgroundTick(func() bool {
+				select {
+				case checked <- struct{}{}:
+				default:
+				}
+				return rt.Upstream.OwnsScheduling()
+			}),
+		)
+		enabled := true
+		sched, err := fastSched.CreateSchedule(ctx, domain.CreateScheduleInput{
+			Name:           "External Restart Guard",
+			PromptTemplate: "Should stay skipped during upstream restart",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Enabled:        &enabled,
+			BotID:          "bot-default",
+		})
+		if err != nil {
+			t.Fatalf("CreateSchedule: %v", err)
+		}
+		if _, err := rt.Store.DB().ExecContext(ctx, `UPDATE schedules SET next_run_at = ? WHERE id = ?`, "2026-05-01T11:00:00Z", sched.ID); err != nil {
+			t.Fatalf("backdate next_run_at: %v", err)
+		}
+
+		fastSched.Start(ctx)
+		defer fastSched.Stop()
+
+		for i := 0; i < 3; i++ {
+			select {
+			case <-checked:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for external scheduler background tick check")
+			}
+		}
+
+		occs, err := fastSched.ListScheduleOccurrences(ctx, sched.ID, 10)
+		if err != nil {
+			t.Fatalf("ListScheduleOccurrences: %v", err)
+		}
+		if len(occs) != 0 {
+			t.Fatalf("expected 0 occurrences during external upstream restart window, got %d", len(occs))
+		}
+	})
+
+	// 3. Pure standalone mode via bootstrap.Start allows Go scheduler background ticks to fire.
+	t.Run("standalone mode triggers due schedule", func(t *testing.T) {
+		baseDir := t.TempDir()
+		cfg := config.Config{
+			BaseDir:    baseDir,
+			Standalone: true,
+		}
+		rt, err := Start(ctx, Options{Cfg: &cfg})
+		if err != nil {
+			t.Fatalf("bootstrap.Start standalone: %v", err)
+		}
+		defer func() { _ = rt.Stop(context.Background()) }()
+
+		if rt.Upstream.OwnsScheduling() {
+			t.Fatal("expected OwnsScheduling() == false in standalone mode")
+		}
+
+		triggered := make(chan struct{}, 2)
+		dueTime := time.Date(2026, 5, 1, 11, 5, 0, 0, time.UTC)
+		fastSched := scheduler.NewService(
+			rt.Store,
+			rt.Inbox,
+			scheduler.WithClock(func() time.Time { return dueTime }),
+			scheduler.WithPollInterval(10*time.Millisecond),
+			scheduler.WithSkipBackgroundTick(rt.Upstream.OwnsScheduling),
+			scheduler.WithOnTriggered(func(context.Context, domain.TriggerScheduleResult) {
+				select {
+				case triggered <- struct{}{}:
+				default:
+				}
+			}),
+		)
+
+		enabled := true
+		sched, err := fastSched.CreateSchedule(ctx, domain.CreateScheduleInput{
+			Name:           "Standalone Scheduled Job",
+			PromptTemplate: "Runs in Go standalone mode",
+			Cron:           "0 * * * *",
+			Timezone:       "UTC",
+			Enabled:        &enabled,
+			BotID:          "bot-default",
+		})
+		if err != nil {
+			t.Fatalf("CreateSchedule: %v", err)
+		}
+		if _, err := rt.Store.DB().ExecContext(ctx, `UPDATE schedules SET next_run_at = ? WHERE id = ?`, "2026-05-01T11:00:00Z", sched.ID); err != nil {
+			t.Fatalf("backdate next_run_at: %v", err)
+		}
+
+		fastSched.Start(ctx)
+		defer fastSched.Stop()
+
+		select {
+		case <-triggered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for standalone Go scheduler to trigger due schedule")
+		}
+
+		occs, err := fastSched.ListScheduleOccurrences(ctx, sched.ID, 10)
+		if err != nil {
+			t.Fatalf("ListScheduleOccurrences: %v", err)
+		}
+		if len(occs) != 1 {
+			t.Fatalf("expected 1 occurrence in standalone mode, got %d", len(occs))
+		}
+	})
 }

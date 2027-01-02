@@ -829,17 +829,17 @@ export function BotvisApprovalsAndOpsContent({
           <div className="flex flex-col">
             <div className="border-b border-border bg-card px-4 py-2.5">
               <h3 className="font-semibold text-foreground">
-                {t("Projections & Backup Export", "投影重建与备份导出")}
+                {t("Data Repair & Backup Export", "数据修复与备份导出")}
               </h3>
             </div>
             <div className="space-y-3 p-4">
               <p className="leading-relaxed text-muted-foreground">
                 {t(
-                  "Rebuild read-model projections deterministically from the append-only event log, or export a secret-free ",
-                  "从仅追加事件日志确定性重建读模型投影，或导出不含明文密钥的 ",
+                  "If lists look out of sync, rebuild your local index from history, or export a backup (without secret values) as a ",
+                  "当列表显示异常时，可从历史记录重新整理本地数据索引，或导出不含真实密钥的 ",
                 )}
                 <code className="font-mono text-foreground">botvis-backup-v1</code>
-                {t(" bundle.", " 备份包。")}
+                {t(" bundle.", " 备份文件。")}
               </p>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -851,8 +851,8 @@ export function BotvisApprovalsAndOpsContent({
                 >
                   <RefreshCwIcon className="size-3.5" />
                   {busyKey === "rebuild"
-                    ? t("Rebuilding...", "重建中...")
-                    : t("Rebuild Projections", "重建投影")}
+                    ? t("Rebuilding...", "整理中...")
+                    : t("Rebuild Data Index", "重新整理索引")}
                 </Button>
                 <Button
                   size="xs"
@@ -869,7 +869,7 @@ export function BotvisApprovalsAndOpsContent({
               {rebuildResult ? (
                 <div className="rounded-md border border-success/30 bg-success/8 px-3 py-2.5">
                   <div className="font-medium text-foreground">
-                    {t("Projections Rebuilt", "投影重建完成")}
+                    {t("Data Index Rebuilt", "索引整理完成")}
                   </div>
                   <div className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
                     {t(

@@ -1,4 +1,8 @@
-import type { ModelSelection, ProviderOptionDescriptor } from "@t3tools/contracts";
+import type {
+  ModelSelection,
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from "@t3tools/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
@@ -13,6 +17,64 @@ const REASONING_DESCRIPTOR_IDS: ReadonlySet<string> = new Set([
   ...REASONING_EFFORT_OPTION_IDS,
   "thinking",
 ]);
+
+type OptionMemory = {
+  readonly [instance: string]:
+    | { readonly [model: string]: readonly ProviderOptionSelection[] | undefined }
+    | undefined;
+};
+
+function isEffort(option: ProviderOptionSelection) {
+  return REASONING_DESCRIPTOR_IDS.has(option.id);
+}
+
+export function recordModelOptions<T extends OptionMemory>(
+  memory: T,
+  instanceId: string,
+  model: string,
+  options: readonly ProviderOptionSelection[],
+): T {
+  const next = { ...memory, [instanceId]: { ...memory[instanceId], [model]: options } };
+  const effort = options.find(isEffort);
+  if (!effort) return next;
+  // Keep older account records consistent without copying speed or other account settings.
+  for (const [id, models] of Object.entries(memory)) {
+    const prior = models?.[model];
+    if (id === instanceId || !prior?.some(isEffort)) continue;
+    Object.assign(next, {
+      [id]: {
+        ...models,
+        [model]: prior.map((option) =>
+          isEffort(option) ? { ...option, value: effort.value } : option,
+        ),
+      },
+    });
+  }
+  return next;
+}
+
+export function withRememberedEffort(
+  selection: ModelSelection,
+  memory: OptionMemory | undefined,
+  changingModel = false,
+): ModelSelection {
+  const effort =
+    memory?.[selection.instanceId]?.[selection.model]?.find(isEffort) ??
+    Object.values(memory ?? {})
+      .find((models) => models?.[selection.model]?.some(isEffort))
+      ?.[selection.model]?.find(isEffort);
+  const current = selection.options?.find(isEffort);
+  if (effort && !changingModel && current?.value === effort.value) return selection;
+  if (!effort && !changingModel) return selection;
+  const options = (selection.options ?? []).filter(
+    (option) => !REASONING_DESCRIPTOR_IDS.has(option.id),
+  );
+  if (effort)
+    options.push(current && !changingModel ? { ...current, value: effort.value } : effort);
+  return options.length
+    ? { ...selection, options }
+    : { instanceId: selection.instanceId, model: selection.model };
+}
 
 /** The model's reasoning control: a known effort id, or a select its agent marked as reasoning. */
 export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolean {

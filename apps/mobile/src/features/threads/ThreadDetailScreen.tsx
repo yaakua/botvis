@@ -47,7 +47,6 @@ import {
 } from "../../lib/reserved-regions";
 import type {
   EnvironmentId,
-  MessageId,
   OrchestrationV2PendingBackgroundTask,
   RuntimeRequestId,
   ScopedThreadRef,
@@ -80,7 +79,7 @@ import {
   type ProviderSubagentStatus,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
-import { isProviderNativeSubagentThread } from "@t3tools/contracts";
+import { isProviderNativeSubagentThread, MessageId } from "@t3tools/contracts";
 import type { QueuedRunEdit } from "../../state/queued-run-edit";
 import type { FollowUpBehavior } from "../../lib/followUpBehavior";
 import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -89,6 +88,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -1391,7 +1391,7 @@ function ThreadDetailBody(
     }
     if (entry.message.text.trim().length === 0) continue;
     latestAssistantId = String(entry.message.id);
-    latestAssistantRunId = entry.runId ? String(entry.runId) : null;
+    latestAssistantRunId = entry.message.runId;
     latestAssistantText = entry.message.text;
     latestAssistantCreatedAt = entry.message.createdAt;
     for (let j = i - 1; j >= 0; j -= 1) {
@@ -2212,7 +2212,7 @@ function ThreadDetailBody(
                       accessibilityRole="button"
                       onPress={() => {
                         mobileReadLaterStore.exitAnchoredSavedView(selectedThreadKey);
-                        scrollMessageToEnd(true);
+                        void scrollMessageToEnd({ animated: !reduceMotion, closeKeyboard: false });
                       }}
                       className="min-h-[38px] flex-row items-center gap-1.5 rounded-full border border-emerald-500/40 bg-adaptive-emerald-500-a12-a16 px-3.5 py-1.5 active:opacity-75"
                     >
@@ -2243,7 +2243,11 @@ function ThreadDetailBody(
                       accessibilityRole="button"
                       onPress={() => {
                         mobileReadLaterStore.enterAnchoredSavedView(savedBookmark, true);
-                        requestThreadMessageJump(selectedThreadKey, savedBookmark.messageId!);
+                        if (savedBookmark.messageId)
+                          requestThreadMessageJump(
+                            selectedThreadKey,
+                            MessageId.make(savedBookmark.messageId),
+                          );
                       }}
                       className="min-h-[36px] flex-row items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-3 py-1 active:opacity-75"
                     >

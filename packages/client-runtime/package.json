@@ -43,6 +43,10 @@
       "types": "./src/composerModelMentions.ts",
       "default": "./src/composerModelMentions.ts"
     },
+    "./composer-mention-categories": {
+      "types": "./src/composerMentionCategories.ts",
+      "default": "./src/composerMentionCategories.ts"
+    },
     "./contract-labels": {
       "types": "./src/contractLabels.ts",
       "default": "./src/contractLabels.ts"
@@ -426,6 +430,10 @@
     "./state/workspace-badges": {
       "types": "./src/state/workspaceBadges.ts",
       "default": "./src/state/workspaceBadges.ts"
+    },
+    "./state/session-tabs": {
+      "types": "./src/state/sessionTabs.ts",
+      "default": "./src/state/sessionTabs.ts"
     },
     "./state/session-quick-switch": {
       "types": "./src/state/sessionQuickSwitch.ts",

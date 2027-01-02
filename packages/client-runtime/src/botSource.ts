@@ -1,3 +1,6 @@
+import { mFallback, msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
 export const DEFAULT_BOT_PROFILE_ID = "bot-default" as const;
 
 export type BotOriginKind = "builtin" | "store_app" | "local_bot";
@@ -101,4 +104,95 @@ export function isStoreInstalledAiApp(bot: BotOriginLike | null | undefined): bo
   return bot?.storeApp
     ? bot.storeApp.role === "installed"
     : resolveBotOriginKind(bot) === "store_app";
+}
+
+export interface BotDeleteConfirmationTarget extends BotOriginLike {
+  readonly name?: string | null | undefined;
+}
+
+export interface BotDeleteConfirmationCopy {
+  readonly isStoreApp: boolean;
+  readonly title: string;
+  readonly description: string;
+  readonly willRemoveTitle: string;
+  readonly willRemoveItems: ReadonlyArray<string>;
+  readonly willKeepTitle: string;
+  readonly willKeepItems: ReadonlyArray<string>;
+  readonly confirmLabel: string;
+  readonly pendingLabel: string;
+}
+
+/**
+ * Builds accurate, localized delete confirmation copy for both Store-installed AI Apps
+ * and regular local Bots, keeping web/desktop and mobile surfaces aligned.
+ */
+export function buildBotDeleteConfirmationCopy(
+  bot: BotDeleteConfirmationTarget | null | undefined,
+  resolve: MFunctionType = mFallback,
+): BotDeleteConfirmationCopy {
+  const name = bot?.name?.trim() ?? "";
+  const isStoreApp = isStoreInstalledAiApp(bot);
+
+  if (isStoreApp) {
+    return {
+      isStoreApp: true,
+      title: resolve(msg('Remove Store App "{name}"?'), { name }),
+      description: resolve(
+        msg(
+          "This will not delete your user data. You can reinstall this app anytime from the AI App Store and re-grant data access.",
+        ),
+      ),
+      willRemoveTitle: resolve(msg("Will be removed")),
+      willRemoveItems: [
+        resolve(msg("This app's Bot configuration and sidebar entry")),
+        resolve(msg("This Bot's private memories")),
+        resolve(msg("This app's Data Hub access permissions and store install link")),
+      ],
+      willKeepTitle: resolve(msg("Will be kept")),
+      willKeepItems: [
+        resolve(msg("Data Hub spaces, tables, business records, and Asset Hub files")),
+        resolve(msg("Conversation history, shared project memories, and global memories")),
+        resolve(msg("Local project files, Secret Vault credentials, and shared connectors")),
+      ],
+      confirmLabel: resolve(msg("Remove", { $context: "verb, confirms removing a store app" })),
+      pendingLabel: resolve(msg("Removing...")),
+    };
+  }
+
+  return {
+    isStoreApp: false,
+    title: resolve(msg('Delete Bot "{name}"?'), { name }),
+    description: resolve(
+      msg(
+        "This permanently removes the Bot configuration and its private memories, and cannot be undone. Data Hub records, conversation history, shared project memories, and local files will be kept.",
+      ),
+    ),
+    willRemoveTitle: resolve(msg("Will be removed")),
+    willRemoveItems: [],
+    willKeepTitle: resolve(msg("Will be kept")),
+    willKeepItems: [],
+    confirmLabel: resolve(msg("Delete", { $context: "verb, confirms deleting a Bot" })),
+    pendingLabel: resolve(msg("Deleting...")),
+  };
+}
+
+/**
+ * Formats delete confirmation copy into a multi-line plain-text message for native mobile alerts.
+ */
+export function formatBotDeleteConfirmationMessage(copy: BotDeleteConfirmationCopy): string {
+  if (!copy.isStoreApp || (copy.willRemoveItems.length === 0 && copy.willKeepItems.length === 0)) {
+    return copy.description;
+  }
+  const sections: string[] = [copy.description];
+  if (copy.willRemoveItems.length > 0) {
+    sections.push(
+      [copy.willRemoveTitle, ...copy.willRemoveItems.map((item) => `• ${item}`)].join("\n"),
+    );
+  }
+  if (copy.willKeepItems.length > 0) {
+    sections.push(
+      [copy.willKeepTitle, ...copy.willKeepItems.map((item) => `• ${item}`)].join("\n"),
+    );
+  }
+  return sections.join("\n\n");
 }

@@ -132,6 +132,13 @@ describe("thread settings sheet state", () => {
       remembered,
     );
     expect(pending?.selection).toEqual(withRememberedModelOptions(pressed.selection));
+    const other = { ...pressed.selection, instanceId: ProviderInstanceId.make("codex_work") };
+    expect(withRememberedModelOptions(other).options).toEqual([remembered[0]]);
+    rememberModelOptions(other.instanceId, other.model, [{ id: "effort", value: "low" }]);
+    expect(withRememberedModelOptions(pressed.selection).options).toEqual([
+      { id: "effort", value: "low" },
+      remembered[1],
+    ]);
   });
 
   it("keeps catalog defaults for scheduled-task picks even when options are remembered", () => {

@@ -1086,3 +1086,26 @@ func TestValidateBotAvatar(t *testing.T) {
 		}
 	}
 }
+
+func TestReadLaterSync(t *testing.T) {
+	env := setupRouterTestEnv(t)
+	ctx := context.Background()
+	entry := domain.ReadLaterChange{Kind: "bookmark", ThreadID: "thread", At: 100, Value: map[string]any{"title": "test"}}
+	syncEntry := func(since int64, change domain.ReadLaterChange) domain.ReadLaterSyncResult {
+		t.Helper()
+		result, err := env.svc.SyncReadLater(ctx, domain.ReadLaterSyncInput{Since: since, Changes: []domain.ReadLaterChange{change}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	first := syncEntry(0, entry)
+	removed := entry
+	removed.At++
+	removed.Value = nil
+	syncEntry(first.Revision, removed)
+	latest := syncEntry(first.Revision, entry)
+	if len(latest.Changes) != 1 || latest.Changes[0].Value != nil || latest.Revision != 2 {
+		t.Fatalf("stale save resurrected bookmark: %+v", latest)
+	}
+}

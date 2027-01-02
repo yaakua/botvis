@@ -186,6 +186,7 @@ import {
 import type { SidebarThreadSummary } from "../types";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { cn } from "~/lib/utils";
+import { openSessionWindow } from "~/lib/openSessionWindow";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
 import {
@@ -3428,6 +3429,13 @@ export default function Sidebar({
         );
         if (clicked._tag === "Failure") return;
         switch (clicked.value) {
+          case "open-window":
+            await openSessionWindow({
+              environmentId: session.environmentId,
+              threadId: session.threadId,
+              draftId,
+            });
+            return;
           case "project-settings":
             if (projectGroup)
               openProjectSettings(projectGroup, {
@@ -3565,6 +3573,9 @@ export default function Sidebar({
           return;
         }
         switch (clicked.value) {
+          case "open-window":
+            await openSessionWindow(threadRef);
+            return;
           case "project-settings":
             if (threadProjectGroup)
               openProjectSettings(threadProjectGroup, {

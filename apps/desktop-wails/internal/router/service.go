@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -102,8 +103,9 @@ const botSelectCols = `id, name, role, enabled, avatar, description, instruction
 
 // Service implements domain.RouterService backed by store.Store and optional domain.DiscoveryService.
 type Service struct {
-	st   *store.Store
-	disc domain.DiscoveryService
+	readingMu sync.Mutex
+	st        *store.Store
+	disc      domain.DiscoveryService
 }
 
 // NewService constructs a RouterService using st and disc (disc may be nil, falling back to SQLite).

@@ -558,8 +558,8 @@ export default function BotvisFeedbackView() {
                   </h2>
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     {t(
-                      "Track sanitized diagnostic snapshots sent to app developers, check fixes, or withdraw samples before expiry.",
-                      "跟踪你主动发送给应用开发者的脱敏诊断回执，查看修复进展，或在样本到期前一键撤回。",
+                      "Track issue reports you sent to app developers, check fix progress, or withdraw them before expiry.",
+                      "跟踪你主动发送给应用开发者的问题诊断回执，查看修复进展，或在到期前一键撤回。",
                     )}
                   </p>
                 </div>
@@ -590,8 +590,8 @@ export default function BotvisFeedbackView() {
               ) : receipts.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-border bg-muted/20 px-4 py-8 text-center text-xs text-muted-foreground">
                   {t(
-                    "No app diagnostic reports submitted yet. When a store AI app fails, use Report to Developer to preview and send a sanitized snapshot.",
-                    "暂无应用诊断回执。当商店 AI 应用出现异常时，可点击「上报给开发者」预览并发送脱敏快照。",
+                    "No app issue reports submitted yet. When a store AI app fails, click Report to Developer to preview and send a privacy-safe report.",
+                    "暂无应用诊断回执。当商店 AI 应用出现异常时，可点击「上报给开发者」预览并发送隐私安全诊断报告。",
                   )}
                 </div>
               ) : (

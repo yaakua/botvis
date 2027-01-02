@@ -103,7 +103,7 @@ export function StoreAppConversationBar({ activeBot, onRefreshHub }: StoreAppCon
           ),
         );
       } else if (nextModel.updateState === "detached") {
-        setNotice(t("Updates are disabled for this app", "当前应用已脱离商店更新"));
+        setNotice(t("Store updates are turned off for this app", "当前应用已停止商店更新"));
       } else if (nextModel.updateState === "current") {
         setNotice(t("Already up to date", "已是最新版本"));
       }
@@ -283,7 +283,7 @@ export function StoreAppConversationBar({ activeBot, onRefreshHub }: StoreAppCon
             </span>
           ) : model.updateState === "detached" ? (
             <span className="text-[11px] text-muted-foreground">
-              {t("Updates disabled", "已脱离更新")}
+              {t("Updates off", "已停止更新")}
             </span>
           ) : checking ? (
             <span className="text-[11px] text-muted-foreground">
@@ -400,11 +400,11 @@ export function StoreAppConversationBar({ activeBot, onRefreshHub }: StoreAppCon
           }}
           onRolledBack={async () => {
             await refreshAfterMutation();
-            setNotice(t("Rolled back to previous version", "已回滚至上一版本"));
+            setNotice(t("Restored to previous version", "已恢复至上一版本"));
           }}
           onDetached={async () => {
             await refreshAfterMutation();
-            setNotice(t("Detached from store updates", "已脱离商店更新"));
+            setNotice(t("Stopped store updates", "已停止商店更新"));
           }}
         />
       ) : null}

@@ -4,12 +4,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 import { BOTVIS_HTTP_BASE_PATH, BOTVIS_HTTP_ROUTES, BOTVIS_RPC_NAMESPACE } from "@botvis/contracts";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 import { HttpRouter } from "effect/http";
 import {
   ProjectStoreV2,
+  ProviderRegistry,
   ServerProduct,
   ThreadManagementService,
   composeExperimentalServerFeatures,
@@ -19,9 +24,11 @@ import {
 import { ServerConfig } from "../../../apps/server/src/config.ts";
 import { ProjectService } from "../../../apps/server/src/project/ProjectService.ts";
 import { PUBLIC_SERVER_PRODUCT } from "../../../apps/server/src/product/publicProduct.ts";
+import { hasHostChatRuntime } from "./chatBridge.ts";
 import { isBotvisTurnContextRegistered } from "./turnContext.ts";
 import {
   BotvisControlPlane,
+  BotvisControlPlaneLive,
   BotvisControlPlaneService,
   makeBotvisControlPlaneLayer,
 } from "./runtime.ts";
@@ -1814,4 +1821,123 @@ describe("BOTVIS_SERVER_FEATURE end-to-end", () => {
       seedCp.close();
     }
   });
+
+  it.effect(
+    "runs BOTVIS_SERVER_FEATURE schedule runner with host chat runtime even after BotvisControlPlaneLive is memoized below host services",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "botvis-sched-memoize-"));
+        const originalArgv = process.argv;
+        vi.stubEnv("BOTVIS_DATA_DIR", "");
+        vi.stubEnv("BOTVIS_HOME", "");
+        process.argv = ["node", "bin.mjs", "serve", "--base-dir", tempDir];
+
+        class EarlyControlPlaneConsumer extends Context.Service<
+          EarlyControlPlaneConsumer,
+          { readonly cp: BotvisControlPlane }
+        >()("@botvis/test/EarlyControlPlaneConsumer") {}
+
+        // Mirror apps/server/src/server.ts where RemoteTransport memoizes
+        // BotvisControlPlaneLive BELOW ProviderRegistry and layerOrchestrationApplication.
+        const earlyConsumerLayer = Layer.effect(
+          EarlyControlPlaneConsumer,
+          Effect.map(BotvisControlPlaneService, (cp) => ({ cp })),
+        ).pipe(Layer.provide(BotvisControlPlaneLive));
+
+        const providersQueried = yield* Deferred.make<void>();
+        const fakeThreads = Layer.mock(ThreadManagementService)({
+          streamDomainEvents: Stream.empty,
+          hasReceipt: () => Effect.succeed(false),
+          getThreadShell: () => Effect.succeed(null),
+          getShellSnapshot: () => Effect.succeed({ threads: [], projects: [] } as never),
+          listMemoryHistoryPage: () => Effect.succeed({ items: [], nextCursor: null } as never),
+          dispatch: () => Effect.succeed({ sequence: 1 } as never),
+        });
+        const fakeProjectSvc = Layer.mock(ProjectService)({
+          bootstrap: (input) =>
+            Effect.succeed({
+              project: {
+                id: input.projectId,
+                title: input.title,
+                workspaceRoot: input.workspaceRoot,
+              },
+              created: true,
+            } as never),
+        });
+        const fakeProviders = Layer.mock(ProviderRegistry)({
+          getProviders: Deferred.succeed(providersQueried, undefined).pipe(Effect.as([])),
+        });
+
+        const composed = composeExperimentalServerFeatures([BOTVIS_SERVER_FEATURE]);
+        const stackedLayer = productFeatureLayer.pipe(
+          Layer.provideMerge(Layer.mergeAll(fakeThreads, fakeProjectSvc, fakeProviders)),
+          Layer.provideMerge(earlyConsumerLayer),
+          Layer.provide(
+            Layer.succeed(ServerConfig, {
+              baseDir: tempDir,
+              stateDir: tempDir,
+              port: 0,
+            } as unknown as ServerConfig["Service"]),
+          ),
+          Layer.provide(Layer.succeed(ServerProduct, composed)),
+        );
+
+        try {
+          yield* Effect.gen(function* () {
+            const early = yield* EarlyControlPlaneConsumer;
+            const featureCpOpt = yield* Effect.serviceOption(BotvisControlPlaneService);
+            expect(featureCpOpt._tag).toBe("Some");
+            if (featureCpOpt._tag !== "Some") return;
+            const featureCp = featureCpOpt.value;
+            // Confirm both layers share the single memoized control plane instance.
+            expect(featureCp).toBe(early.cp);
+            expect(yield* hasHostChatRuntime).toBe(true);
+
+            const schedule = featureCp.store.schedules.createSchedule({
+              name: "Memoized Layer Regression Check",
+              botId: "bot-default",
+              cron: "* * * * *",
+              promptTemplate: "Verify schedule runner sees host runtime.",
+            });
+            featureCp.store.sqliteHandle
+              .prepare("UPDATE schedules SET next_run_at = ? WHERE id = ?")
+              .run("2020-01-01T00:00:00.000Z", schedule.id);
+
+            const triggered = yield* Deferred.make<{
+              readonly scheduleId: string;
+              readonly occurrenceId: string;
+            }>();
+            const unsub = featureCp.subscribe((event) => {
+              if (event.type !== "schedule.triggered" || event.aggregateId !== schedule.id) return;
+              const payload = event.payload as { occurrenceId?: string } | undefined;
+              if (payload?.occurrenceId) {
+                Deferred.doneUnsafe(
+                  triggered,
+                  Effect.succeed({
+                    scheduleId: event.aggregateId,
+                    occurrenceId: payload.occurrenceId,
+                  }),
+                );
+              }
+            });
+
+            try {
+              yield* TestClock.adjust("6 seconds");
+              const result = yield* Deferred.await(triggered);
+              yield* Deferred.await(providersQueried);
+              expect(result.scheduleId).toBe(schedule.id);
+              expect(
+                featureCp.store.schedules.listScheduleOccurrences(schedule.id).length,
+              ).toBeGreaterThan(0);
+            } finally {
+              unsub();
+            }
+          }).pipe(Effect.provide(stackedLayer));
+        } finally {
+          process.argv = originalArgv;
+          vi.unstubAllEnvs();
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
 });

@@ -41,8 +41,8 @@ export function BotSystemUpgradeDecisionCard({
           <GitBranchIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
           <span>
             {t(
-              `Upstream Upgrade Conflict (${session.fromVersion ?? "local"} → v${session.targetVersion})`,
-              `上游更新冲突待裁决（${session.fromVersion ?? "本地"} → v${session.targetVersion}）`,
+              `App Update Needs Your Choice (${session.fromVersion ?? "local"} → v${session.targetVersion})`,
+              `应用更新有内容需要你选择（${session.fromVersion ?? "当前版本"} → v${session.targetVersion}）`,
             )}
           </span>
         </div>
@@ -53,8 +53,8 @@ export function BotSystemUpgradeDecisionCard({
 
       <p className="text-[11px] leading-relaxed text-muted-foreground">
         {t(
-          "Your running system is completely untouched and a pre-upgrade Schema backup was saved. Choose how to resolve this shadow 3-way merge:",
-          "当前运行中的旧版服务纹丝不动，且已自动完成升级前 Schema 备份。请在以下 3 选 1 方案中裁决：",
+          "Your running app is untouched and a backup was saved before updating. Choose how you want to proceed:",
+          "当前运行中的版本不受影响，且已自动备份数据。请选择你希望的更新方式：",
         )}
       </p>
 
@@ -63,8 +63,8 @@ export function BotSystemUpgradeDecisionCard({
           <ShieldCheckIcon className="size-3.5 shrink-0" />
           <span>
             {t(
-              `Pre-upgrade Schema backup locked: ${session.preUpgradeBackupId}`,
-              `升级前 Schema 快照已备份：${session.preUpgradeBackupId}`,
+              `Backup saved before updating: ${session.preUpgradeBackupId}`,
+              `更新前数据已自动备份：${session.preUpgradeBackupId}`,
             )}
           </span>
         </div>
@@ -88,7 +88,7 @@ export function BotSystemUpgradeDecisionCard({
                       setSelectedSideByFile((prev) => ({ ...prev, [conflict.file]: "ours" }))
                     }
                   >
-                    {t("Keep Local (ours)", "保留本地")}
+                    {t("Keep Mine", "保留我的")}
                   </Button>
                   <Button
                     type="button"
@@ -98,7 +98,7 @@ export function BotSystemUpgradeDecisionCard({
                       setSelectedSideByFile((prev) => ({ ...prev, [conflict.file]: "theirs" }))
                     }
                   >
-                    {t("Use Upstream (theirs)", "采用上游")}
+                    {t("Use New Version", "使用新版")}
                   </Button>
                 </div>
               ) : null}
@@ -119,7 +119,7 @@ export function BotSystemUpgradeDecisionCard({
           onClick={() => void onResolve({ choice: "ai_intent_replay" })}
         >
           <SparklesIcon className="size-3" />
-          {t("A. AI Intent Replay", "A. AI 意图重放")}
+          {t("A. Let AI Merge Automatically", "A. 让 AI 自动智能合并")}
         </Button>
 
         {showManualDiff ? (
@@ -135,7 +135,7 @@ export function BotSystemUpgradeDecisionCard({
               })
             }
           >
-            {t("Apply Selected Diffs & Run Gates", "应用所选裁决并执行门禁")}
+            {t("Apply Choices & Verify", "应用所选方案并检查更新")}
           </Button>
         ) : (
           <Button
@@ -145,7 +145,7 @@ export function BotSystemUpgradeDecisionCard({
             disabled={busy}
             onClick={() => setShowManualDiff(true)}
           >
-            {t("B. Resolve Conflict Diffs", "B. 冲突 Diff 逐项裁决")}
+            {t("B. Choose File by File", "B. 逐项手动选择")}
           </Button>
         )}
 
@@ -156,7 +156,7 @@ export function BotSystemUpgradeDecisionCard({
           disabled={busy}
           onClick={() => void onResolve({ choice: "defer_or_detach", detach: false })}
         >
-          {t("C. Defer Upgrade", "C. 暂缓升级")}
+          {t("C. Update Later", "C. 暂缓更新")}
         </Button>
 
         <Button
@@ -167,7 +167,7 @@ export function BotSystemUpgradeDecisionCard({
           onClick={() => void onResolve({ choice: "defer_or_detach", detach: true })}
         >
           <UnlinkIcon className="size-3" />
-          {t("Detach Upstream", "解除上游关联")}
+          {t("Stop Store Updates", "停止接收更新")}
         </Button>
       </div>
     </div>

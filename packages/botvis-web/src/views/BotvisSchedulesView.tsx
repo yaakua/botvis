@@ -470,8 +470,8 @@ export function BotvisSchedulesContent({
         setError(
           localizeBotvisError(res.occurrence?.error, locale) ??
             t(
-              "Schedule trigger was skipped due to concurrency policy.",
-              "本次触发因并发策略被跳过。",
+              "Skipped because the previous run is still in progress.",
+              "上一次任务仍在运行中，本次定时执行已自动跳过。",
             ),
         );
       } else {

@@ -5042,13 +5042,17 @@ export class BotvisGatewayService {
    * Requires a signed-in Botvis account. Falls back to `GET /v1/bot-store/bots/:slugOrId` only if
    * `/pull` is unavailable on a legacy deployment (never on 401/403).
    */
-  async fetchCloudBotStorePullPayload(slugOrId: string): Promise<{
+  async fetchCloudBotStorePullPayload(
+    slugOrId: string,
+    options?: { readonly purpose?: "install" | "update" | "update_plan" | undefined },
+  ): Promise<{
     readonly verifiedOfficialInstall: boolean;
     readonly listing: CloudBotStoreListing;
   }> {
     this.requireSignedInForBotStoreInstall();
+    const purposeQs = options?.purpose ? `?purpose=${encodeURIComponent(options.purpose)}` : "";
     const { response, payload } = await this.fetchBotStoreAuthenticated(
-      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull`,
+      `/v1/bot-store/bots/${encodeURIComponent(slugOrId)}/pull${purposeQs}`,
       { method: "POST" },
     );
     if (response.ok && payload.listing) {

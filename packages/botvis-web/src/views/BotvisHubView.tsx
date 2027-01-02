@@ -45,23 +45,22 @@ import type {
   ProjectRootGroup,
 } from "@botvis/contracts";
 
-import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { SessionErrorBoundary } from "~/components/SessionErrorBoundary";
 import { Button } from "~/components/ui/button";
 import { SlidingTabIndicator } from "~/components/ui/motion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { openSessionWindow } from "~/lib/openSessionWindow";
 import { subscribeDocumentReturn } from "~/lib/documentActivity";
-import { isTerminalFocused } from "~/lib/terminalFocus";
-import { isModelPickerOpen } from "~/modelPickerVisibility";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import { useProjects } from "~/state/entities";
 import { useUiStateStore } from "~/uiStateStore";
 
 import { sortBotsByCreatedAt } from "../sorting.ts";
 import type { BotRosterItem } from "../api.ts";
+import { sessionTabs, type SessionTab } from "@t3tools/client-runtime/state/session-tabs";
+import { canCloseSessionWithShortcut, useSessionTabs } from "../components/SessionTabs.tsx";
 import { BotConversationTabBar } from "../components/BotConversationTabBar.tsx";
 import {
-  matchesCloseConversationShortcut,
   resolveAfterClosingConversationTabs,
   resolveCloseActiveConversationTabAction,
 } from "../components/BotConversationTabBar.logic.ts";
@@ -668,6 +667,15 @@ function BotvisHubViewContent() {
         preferredFallbackId: input.preferredFallbackId,
       });
 
+      sessionTabs.removeWhere(
+        (tab) =>
+          tab.environmentId === activeEnvironmentId &&
+          tab.kind === "bot" &&
+          tab.botId === botId &&
+          (tab.conversationId
+            ? result.closedConversationIds.includes(tab.conversationId)
+            : Boolean(input.closeDraft)),
+      );
       if (result.closedConversationIds.length > 0) {
         const closedSet = new Set(result.closedConversationIds);
         setClosedConversationIds((prev) => {
@@ -687,6 +695,7 @@ function BotvisHubViewContent() {
       }
     },
     [
+      activeEnvironmentId,
       activeBotConversations,
       baseConversationStatusById,
       isDraftConversation,
@@ -707,6 +716,12 @@ function BotvisHubViewContent() {
       if (!activeBot) return;
       try {
         await api.archiveConversation(convId);
+        sessionTabs.removeWhere(
+          (tab) =>
+            tab.environmentId === activeEnvironmentId &&
+            tab.kind === "bot" &&
+            tab.conversationId === convId,
+        );
         setConversations((prev) => {
           const next = prev.filter((c) => c.id !== convId);
           syncBotvisConversations(next);
@@ -728,7 +743,7 @@ function BotvisHubViewContent() {
         );
       }
     },
-    [activeBot, activeBotConversations, api, selectedConversationId, t],
+    [activeBot, activeBotConversations, activeEnvironmentId, api, selectedConversationId, t],
   );
 
   const handleUnarchiveConversation = useCallback(
@@ -775,6 +790,13 @@ function BotvisHubViewContent() {
         });
         if (res.archivedIds.length === 0) return;
         const archivedSet = new Set(res.archivedIds);
+        sessionTabs.removeWhere(
+          (tab) =>
+            tab.environmentId === activeEnvironmentId &&
+            tab.kind === "bot" &&
+            tab.conversationId !== null &&
+            archivedSet.has(tab.conversationId),
+        );
         setConversations((prev) => {
           const next = prev.filter((c) => !archivedSet.has(c.id));
           syncBotvisConversations(next);
@@ -797,7 +819,7 @@ function BotvisHubViewContent() {
         );
       }
     },
-    [activeBot, activeBotConversations, api, selectedConversationId, t],
+    [activeBot, activeBotConversations, activeEnvironmentId, api, selectedConversationId, t],
   );
 
   const handleOpenHistoryConversation = useCallback(
@@ -942,27 +964,78 @@ function BotvisHubViewContent() {
     closeBotvisCreateDialog();
   };
 
+  const isFlushBotWorkspace = workspaceMode === "bot" && activeBot !== null;
+
+  const selectedBotConversation = useMemo(
+    () =>
+      !isDraftConversation && selectedConversationId
+        ? (effectiveConversations.find((conv) => conv.id === selectedConversationId) ?? null)
+        : null,
+    [effectiveConversations, isDraftConversation, selectedConversationId],
+  );
+  const isSelectedConversationCompactedArchive = Boolean(
+    selectedBotConversation?.compactedAt && selectedBotConversation?.archivedAt,
+  );
+  const activeBotThreadRef = useMemo(() => {
+    if (!activeEnvironmentId || !activeBot) return null;
+    const rawThreadId =
+      isDraftConversation || !selectedConversationId
+        ? `botvis:draft:${activeBot.id}`
+        : botConversationThreadId(selectedConversationId);
+    return scopeThreadRef(activeEnvironmentId, ThreadId.make(rawThreadId));
+  }, [activeBot, activeEnvironmentId, isDraftConversation, selectedConversationId]);
+
+  const currentSessionTab = useMemo(
+    (): SessionTab | null =>
+      isFlushBotWorkspace &&
+      activeBot &&
+      activeBotThreadRef &&
+      !settingsOpen &&
+      !isSelectedConversationCompactedArchive &&
+      (!loading || selectedBotConversation || draftConversationByBot[activeBot.id])
+        ? {
+            ...activeBotThreadRef,
+            kind: "bot",
+            botId: activeBot.id,
+            conversationId: currentTabId,
+            title: selectedBotConversation?.title?.trim() || gt("New Chat"),
+            owner: activeBot.name,
+          }
+        : null,
+    [
+      isFlushBotWorkspace,
+      activeBot,
+      activeBotThreadRef,
+      settingsOpen,
+      isSelectedConversationCompactedArchive,
+      loading,
+      selectedBotConversation,
+      draftConversationByBot,
+      currentTabId,
+      gt,
+    ],
+  );
+  const globalTabs = useSessionTabs(currentSessionTab);
+
   const handleCloseConversationShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.keyCode === 229 ||
       workspaceMode !== "bot" ||
       settingsOpen ||
       !activeBot ||
       historyDialogOpen ||
       editorOpen ||
       changedFilesOpen ||
-      !matchesCloseConversationShortcut(event, navigator.platform) ||
-      isCommandPaletteOpen() ||
-      isModelPickerOpen() ||
-      isTerminalFocused() ||
-      (event.target instanceof HTMLElement && event.target.closest("[data-keybinding-capture]")) ||
-      document.querySelector('[data-slot="dialog-popup"][data-open], [aria-modal="true"]') !== null
+      !canCloseSessionWithShortcut(event)
     ) {
       return;
     }
 
+    if (globalTabs) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) globalTabs.closeCurrent();
+      return;
+    }
     const action = resolveCloseActiveConversationTabAction({
       isDraftConversation,
       selectedConversationId,
@@ -976,7 +1049,7 @@ function BotvisHubViewContent() {
     if (event.repeat) return;
 
     if (action.kind === "close-draft") {
-      setBotvisDraftConversation(activeBot.id, false);
+      closeConversationTabs(activeBot.id, { conversationIds: [], closeDraft: true });
     } else if (action.kind === "close-conversation") {
       closeConversationTab(activeBot.id, action.conversationId);
     }
@@ -1048,6 +1121,17 @@ function BotvisHubViewContent() {
       const targetBotId = conv.botId || activeBot?.id;
       reopenConversationTab(conv.id);
       if (targetBotId) {
+        if (isDraftConversation && activeEnvironmentId) {
+          sessionTabs.promoteDraft({
+            environmentId: activeEnvironmentId,
+            threadId: ThreadId.make(botConversationThreadId(conv.id)),
+            kind: "bot",
+            botId: targetBotId,
+            conversationId: conv.id,
+            title: conv.title,
+            owner: activeBot?.name ?? "",
+          });
+        }
         setBotvisDraftConversation(targetBotId, false);
         selectBotvisConversation(targetBotId, conv.id);
       }
@@ -1056,7 +1140,13 @@ function BotvisHubViewContent() {
         prev.some((existing) => existing.id === conv.id) ? prev : [...prev, conv],
       );
     },
-    [activeBot?.id, reopenConversationTab],
+    [
+      activeBot?.id,
+      activeBot?.name,
+      activeEnvironmentId,
+      isDraftConversation,
+      reopenConversationTab,
+    ],
   );
 
   const handleChatAboutProject = (project: ProjectInstance) => {
@@ -1109,26 +1199,6 @@ function BotvisHubViewContent() {
     };
   }, [activeBot]);
 
-  const isFlushBotWorkspace = workspaceMode === "bot" && activeBot !== null;
-
-  const selectedBotConversation = useMemo(
-    () =>
-      !isDraftConversation && selectedConversationId
-        ? (effectiveConversations.find((conv) => conv.id === selectedConversationId) ?? null)
-        : null,
-    [effectiveConversations, isDraftConversation, selectedConversationId],
-  );
-  const isSelectedConversationCompactedArchive = Boolean(
-    selectedBotConversation?.compactedAt && selectedBotConversation?.archivedAt,
-  );
-  const activeBotThreadRef = useMemo(() => {
-    if (!activeEnvironmentId || !activeBot) return null;
-    const rawThreadId =
-      isDraftConversation || !selectedConversationId
-        ? `botvis:draft:${activeBot.id}`
-        : botConversationThreadId(selectedConversationId);
-    return scopeThreadRef(activeEnvironmentId, ThreadId.make(rawThreadId));
-  }, [activeBot, activeEnvironmentId, isDraftConversation, selectedConversationId]);
   const isBotRightPanelOpen = useRightPanelStore((state) =>
     activeBotThreadRef
       ? selectThreadRightPanelState(state.byThreadKey, activeBotThreadRef).isOpen
@@ -1264,6 +1334,15 @@ function BotvisHubViewContent() {
             />
           ) : null}
           <BotConversationTabBar
+            sessionStrip={globalTabs?.strip}
+            onOpenWindow={(conversationId) => {
+              if (activeEnvironmentId)
+                void openSessionWindow({
+                  environmentId: activeEnvironmentId,
+                  botId: activeBot.id,
+                  conversationId,
+                });
+            }}
             conversations={activeBotConversations}
             hiddenConversations={hiddenBotConversations}
             latestActivityAtByConversationId={latestActivityAtByConversationId}
@@ -1286,7 +1365,9 @@ function BotvisHubViewContent() {
             }}
             onOpenHistory={() => setHistoryDialogOpen(true)}
             onOpenNewChat={() => setBotvisDraftConversation(activeBot.id, true)}
-            onCloseNewChat={() => setBotvisDraftConversation(activeBot.id, false)}
+            onCloseNewChat={() =>
+              closeConversationTabs(activeBot.id, { conversationIds: [], closeDraft: true })
+            }
           />
 
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">

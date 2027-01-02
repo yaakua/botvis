@@ -68,6 +68,7 @@ import {
   DEFAULT_DEVELOPER_ISSUE_FILTERS,
   type DeveloperCenterTab,
   type DeveloperIssueFilterState,
+  extractUtcDayFromIso,
   failureCodeLabel,
   filterRelinkableBots,
   formatArtifactBytes,
@@ -79,6 +80,7 @@ import {
   getControlledSourceLabel,
   isWorkspaceLocallyLinked,
   issueStatusLabel,
+  prepareDeveloperDailyTrend,
   rangeLabel,
   resetFiltersForAppSwitch,
   resolveDefaultCheckoutVersion,
@@ -689,6 +691,13 @@ export default function BotvisDeveloperCenterView() {
     }
     return rows;
   }, [analytics?.versions, appVersions, artifactVersionByVer]);
+
+  const effectivePublishedAt = analytics?.publishedAt ?? selectedApp?.publishedAt ?? null;
+  const dailyRows = analytics
+    ? prepareDeveloperDailyTrend(analytics.daily, effectivePublishedAt)
+    : [];
+  const publishedDay = extractUtcDayFromIso(effectivePublishedAt);
+  const hasDailyPulls = dailyRows.some((d) => typeof d.pulls === "number");
 
   return (
     <BotvisShell
@@ -1522,15 +1531,32 @@ export default function BotvisDeveloperCenterView() {
                   </div>
                 ) : null}
 
+                {analytics.historicalPullCount > 0 && analytics.newInstalls === 0 ? (
+                  <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-[11px] text-muted-foreground">
+                    {t(
+                      `Historical pulls (${analytics.historicalPullCount}) include all store downloads before telemetry was enabled or when anonymous usage sharing was unchecked. Opted-in installs and active runs appear as users install/run with usage statistics enabled.`,
+                      `历史拉取次数（${analytics.historicalPullCount}）统计所有商店下载拉取；上方「新增成功安装 / 活跃」仅统计开启匿名使用统计的实例，历史未开启统计的拉取不会计入其中。`,
+                    )}
+                  </div>
+                ) : null}
+
                 {/* Daily UTC Trend Table */}
                 <div className="overflow-x-auto rounded-xl border border-border bg-card">
-                  <div className="border-b border-border px-4 py-2.5 text-xs font-medium text-foreground">
-                    {t("Daily Trend (UTC)", "按日趋势 (UTC)")}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5 text-xs font-medium text-foreground">
+                    <span>{t("Daily Trend (UTC)", "按日趋势 (UTC)")}</span>
+                    {publishedDay ? (
+                      <span className="font-mono text-[11px] font-normal text-muted-foreground">
+                        {t("Launched", "上架首日")}: {publishedDay}
+                      </span>
+                    ) : null}
                   </div>
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-border bg-muted/40 text-[11px] text-muted-foreground">
                       <tr>
                         <th className="px-4 py-2 font-medium">{t("Day", "日期")}</th>
+                        {hasDailyPulls ? (
+                          <th className="px-3 py-2 font-medium">{t("Pulls", "拉取次数")}</th>
+                        ) : null}
                         <th className="px-3 py-2 font-medium">{t("New Installs", "新增安装")}</th>
                         <th className="px-3 py-2 font-medium">{t("Active", "活跃")}</th>
                         <th className="px-3 py-2 font-medium">
@@ -1543,9 +1569,10 @@ export default function BotvisDeveloperCenterView() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border tabular-nums">
-                      {analytics.daily.map((d) => (
+                      {dailyRows.map((d) => (
                         <tr key={d.dayUtc}>
                           <td className="px-4 py-2 font-mono">{d.dayUtc}</td>
+                          {hasDailyPulls ? <td className="px-3 py-2">{d.pulls ?? 0}</td> : null}
                           <td className="px-3 py-2">{d.newInstalls}</td>
                           <td className="px-3 py-2">{d.activeInstances}</td>
                           <td className="px-3 py-2">

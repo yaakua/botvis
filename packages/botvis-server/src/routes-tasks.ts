@@ -24,6 +24,7 @@ import {
   type ThreadBotvisContextResponse,
   type ThreadBotvisCardContextResponse,
 } from "@botvis/contracts";
+import type { ReadLaterSyncInput } from "@t3tools/contracts";
 import { ChatAttachment } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -95,6 +96,9 @@ const VALID_BATCH_ACTIONS = new Set<string>([
 const decodeChatAttachments = Schema.decodeUnknownOption(Schema.Array(ChatAttachment));
 
 export const BOTVIS_TASK_ROUTES: ReadonlyArray<HttpRouteContribution> = [
+  defineBotvisRoute("reading.sync", "POST", BOTVIS_HTTP_ROUTES.readLaterSync, (ctx) =>
+    jsonResponse(ctx.cp.syncReadLater(ctx.readBody<ReadLaterSyncInput>())),
+  ),
   defineBotvisRoute("bots.list", "GET", BOTVIS_HTTP_ROUTES.bots, ({ cp }) =>
     jsonResponse({ bots: cp.listBotRoster() }),
   ),

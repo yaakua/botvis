@@ -89,7 +89,7 @@ export function StoreAppConversationBar({ environmentId, bot }: StoreAppConversa
           ),
         );
       } else if (nextModel.updateState === "detached") {
-        setNotice(t("Updates disabled", "已脱离商店更新"));
+        setNotice(t("Store updates are off", "已停止商店更新"));
       } else if (nextModel.updateState === "current") {
         setNotice(t("Up to date", "已是最新版本"));
       }
@@ -138,8 +138,8 @@ export function StoreAppConversationBar({ environmentId, bot }: StoreAppConversa
         if (!canDirectApplyBotPackUpdate(plan)) {
           setError(
             t(
-              "This update requires confirming changes in the Store.",
-              "该版本包含结构或冲突变更，请前往应用商店确认更新。",
+              "This update has new permissions or changes to review in the Store.",
+              "该版本有新的权限或内容变更，请前往应用商店确认后更新。",
             ),
           );
           return;
@@ -230,7 +230,7 @@ export function StoreAppConversationBar({ environmentId, bot }: StoreAppConversa
               </Text>
             ) : model.updateState === "detached" ? (
               <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
-                {t("Updates disabled", "已脱离更新")}
+                {t("Updates off", "已停止更新")}
               </Text>
             ) : null}
           </View>

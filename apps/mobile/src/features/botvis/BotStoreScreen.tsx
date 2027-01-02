@@ -658,8 +658,8 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
       await loadStore({ silent: true });
       setNotice(
         t(
-          `Rolled back "${pack.name}" to v${res.pack.version}.`,
-          `已将「${pack.name}」回滚至 v${res.pack.version}。`,
+          `Restored "${pack.name}" to v${res.pack.version}.`,
+          `已将「${pack.name}」恢复至 v${res.pack.version}。`,
         ),
       );
     } catch (err) {
@@ -1135,7 +1135,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                             {pack.protectionMode === "store_protected" ? (
                               <View className="rounded-md bg-amber-500/15 px-2 py-0.5">
                                 <Text textRole="micro" className="text-adaptive-amber-700-300">
-                                  {t("Protected", "加密受保护")}
+                                  {t("Verified", "正版认证")}
                                 </Text>
                               </View>
                             ) : null}
@@ -1149,7 +1149,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                               className="rounded-lg border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
                             >
                               <Text textRole="micro" className="font-t3-medium text-foreground">
-                                {t("Smoke Test", "冒烟试跑")}
+                                {t("Health Check", "运行自检")}
                               </Text>
                             </Pressable>
                             {!pack.detached && pack.source === "cloud" ? (
@@ -1160,7 +1160,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                                 className="rounded-lg border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
                               >
                                 <Text textRole="micro" className="font-t3-medium text-foreground">
-                                  {t("Smart Update", "语义升级")}
+                                  {t("Check Update", "检查更新")}
                                 </Text>
                               </Pressable>
                             ) : null}
@@ -1172,7 +1172,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                                 className="rounded-lg border border-border-subtle bg-card px-2.5 py-1.5 active:opacity-75"
                               >
                                 <Text textRole="micro" className="font-t3-medium text-foreground">
-                                  {t("Rollback", "回滚")}
+                                  {t("Restore", "恢复旧版")}
                                 </Text>
                               </Pressable>
                             ) : null}
@@ -1600,7 +1600,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
               <SafeAreaView edges={["bottom", "left", "right"]} style={{ flexShrink: 1 }}>
                 <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
                   <Text textRole="headline" className="font-t3-bold text-foreground">
-                    {t("Smoke Test Result", "冒烟试跑结果")} · {smokeResult?.packName}
+                    {t("App Health Check", "应用运行自检")} · {smokeResult?.packName}
                   </Text>
                   <Pressable
                     accessibilityRole="button"
@@ -1671,7 +1671,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
               <SafeAreaView edges={["bottom", "left", "right"]} style={{ flexShrink: 1 }}>
                 <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3.5">
                   <Text textRole="headline" className="font-t3-bold text-foreground">
-                    {t("Smart Update", "语义升级")} · {updateModal?.pack.name}
+                    {t("Update App", "更新应用")} · {updateModal?.pack.name}
                   </Text>
                   <Pressable
                     accessibilityRole="button"
@@ -1688,16 +1688,21 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                         v{updateModal.plan.currentVersion} → v{updateModal.plan.targetVersion}
                       </Text>
                       <Text textRole="caption" className="text-foreground-muted">
-                        {t(
-                          `Auto-merged sections: ${updateModal.plan.autoMergedSectionsCount} · Conflicts: ${updateModal.plan.conflicts.length}`,
-                          `自动合并章节：${updateModal.plan.autoMergedSectionsCount} · 冲突项：${updateModal.plan.conflicts.length}`,
-                        )}
+                        {updateModal.plan.conflicts.length > 0
+                          ? t(
+                              `${updateModal.plan.autoMergedSectionsCount} item(s) ready · ${updateModal.plan.conflicts.length} change(s) to merge`,
+                              `已自动准备 ${updateModal.plan.autoMergedSectionsCount} 项内容更新 · ${updateModal.plan.conflicts.length} 项将合并保留`,
+                            )
+                          : t(
+                              `${updateModal.plan.autoMergedSectionsCount} item(s) ready with no conflicts`,
+                              `已自动准备 ${updateModal.plan.autoMergedSectionsCount} 项内容更新，无冲突可直接更新`,
+                            )}
                       </Text>
                       {updateModal.plan.conflicts.length > 0 ? (
                         <Text textRole="micro" className="text-adaptive-amber-700-300">
                           {t(
-                            "Conflicts will preserve both local and upstream changes automatically.",
-                            "存在冲突章节将默认采用双向合并，且自动生成 1 秒回滚快照。",
+                            "Your personal settings and the new version will both be preserved, with an automatic backup so you can restore anytime.",
+                            "更新时会同时保留你的个人设置与新版内容，并自动备份旧版本，随时可恢复。",
                           )}
                         </Text>
                       ) : null}
@@ -1707,8 +1712,8 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                       <View className="flex-row items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
                         <Text textRole="caption" className="flex-1 text-foreground">
                           {t(
-                            "Confirm structural changes (new permissions, connectors, or roles).",
-                            "确认本次升级包含的结构变更（新增权限、连接器或成员角色）。",
+                            "Confirm new version changes (new permissions, tools, or assistant roles).",
+                            "确认新版变更（包含新增权限、工具连接或助手成员）。",
                           )}
                         </Text>
                         <Switch value={confirmStructural} onValueChange={setConfirmStructural} />
@@ -1723,7 +1728,7 @@ export function BotStoreScreen(props: { readonly initialSlug?: string | undefine
                         updateModal.plan.structuralChanges.requiresExplicitConfirm &&
                         !confirmStructural
                       }
-                      label={t("Apply Update", "确认升级")}
+                      label={t("Update Now", "立即更新")}
                       onPress={() => void handleApplyUpdate()}
                     />
                   </ScrollView>

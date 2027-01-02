@@ -21,6 +21,8 @@ import type {
   MemoryProposal,
   OntologyContextHighlight,
 } from "@botvis/contracts";
+import { createReadLaterSync } from "@t3tools/client-runtime/state/read-later";
+import { webReadLaterStore } from "~/state/readLaterStore";
 import { ThreadId } from "@t3tools/contracts";
 
 import { Badge } from "~/components/ui/badge";
@@ -46,6 +48,7 @@ import {
   setBotvisWorkspaceMode,
   useBotvisApi,
   useBotvisLiveSync,
+  useBotvisEnvironmentId,
   useBotvisStore,
   useBotvisRefreshEffect,
 } from "../context/BotvisContext.tsx";
@@ -206,7 +209,24 @@ function useBotvisSidebarAppearanceSync() {
 export function BotvisCoordinator() {
   useBotvisLiveSync();
   useBotvisSidebarAppearanceSync();
-  const api = useBotvisApi();
+  const environmentId = useBotvisEnvironmentId();
+  const api = useBotvisApi(environmentId);
+  const reading = useMemo(
+    () =>
+      environmentId
+        ? createReadLaterSync(webReadLaterStore, environmentId, api.syncReadLater)
+        : null,
+    [api, environmentId],
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bind reading updates to this environment's connection
+  useEffect(() => reading?.start(), [reading]);
+  const refreshReading = useCallback(
+    async (reason: "mount" | "event") => {
+      if (reason === "event") await reading?.refresh();
+    },
+    [reading],
+  );
+  useBotvisRefreshEffect(refreshReading, environmentId, { eventTypes: ["bot.reading_updated"] });
   const navigate = useNavigate();
   const handledDeepLinkRef = useRef<string | null>(null);
   const syncAssetHubStatus = useCallback(async () => {

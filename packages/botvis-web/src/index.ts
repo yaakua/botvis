@@ -7,6 +7,7 @@ export {
   type BotvisBrandMarkProps,
   type BotvisBrandMarkSize,
 } from "./components/BotvisBrandMark.tsx";
+export { useSessionTabs } from "./components/SessionTabs.tsx";
 export { BotConversationTabBar } from "./components/BotConversationTabBar.tsx";
 export { BotvisHubView } from "./views/BotvisHubView.tsx";
 export { default as BotvisHubRoute } from "./views/BotvisHubRoute.tsx";

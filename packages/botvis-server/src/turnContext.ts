@@ -38,6 +38,7 @@ import type {
   TurnContextInput,
 } from "../../../apps/server/src/orchestration-v2/TurnContext.ts";
 import { buildBotProjectActionGuidance } from "./botProjectAction.ts";
+import { resolvePublishedStoreLink } from "./botStorePublisher.ts";
 import { findInstalledPackForBot } from "./botPackEngine.ts";
 import { listInstalledBotManagedFiles } from "./botPackScriptRunner.ts";
 import { CONNECTOR_TOOL_TO_SLOT_KEY } from "./botToolPruning.ts";
@@ -1213,27 +1214,24 @@ export const resolveBotvisTurnContext = Effect.fn("BotvisTurnContext.resolve")(f
         : "Select a managed projectId for each task via botvis_list_projects.";
     dynamicSections.fleet = `[Botvis Fleet requested for this turn] Use botvis_swarm for the following goal. ${scope} If the goal is missing ask for it. If it cannot be split safely, explain why.`;
   }
-  if (explicitPublishBot) {
-    const currentBot = target.kind === "bot" ? target.bot : null;
-    const isSpecificCustomBot = Boolean(currentBot && currentBot.id !== "bot-default");
-    const targetHint = isSpecificCustomBot
-      ? `Default target Bot for this conversation: ${currentBot!.name} (botId: ${currentBot!.id}), unless the user specified other Bot(s) after /publish-bot.`
+  const currentBot = target.kind === "bot" && target.bot?.id !== "bot-default" ? target.bot : null;
+  const linkedPublish =
+    currentBot &&
+    (explicitUpdateBot || (explicitPublishBot && currentBot.appInstallChannel === "dev_local"))
+      ? resolvePublishedStoreLink(currentBot, cp.gateway.getLocalBotStoreLinks())
+      : undefined;
+  if (explicitPublishBot && !linkedPublish) {
+    const targetHint = currentBot
+      ? `Default target Bot for this conversation: ${currentBot.name} (botId: ${currentBot.id}), unless the user specified other Bot(s) after /publish-bot.`
       : "If the user did not name specific Bot(s) after /publish-bot, list exportable local Bots from botvis_store_status and let them choose (single Bot or multi-Bot cluster).";
     dynamicSections.store = `[Botvis Bot Store Publish Command (/publish-bot)] Execute the built-in first-time AI App Store publishing workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot. Strictly follow the Storefront Listing & Visual Design Standard in botvis_store_publish_guide: concise App Store brand name (ZH 2-6 chars / EN 1-2 words) + squircle-friendly icon, explicit target languages via supportedLocales & i18n (single-language ['zh']/['en'] or multi-language), 3-4 clean plain-text highlights (rendered as HTML), and optional 1600x640 low-density HD local close-up banner (NO tiny dense text; upload via R2 or ImgTo.link, demo video optional). Confirm in one botvis_ask_form card, run botvis_store_prepare_pack, and submit via botvis_store_submit (mode: "publish").`;
-  } else if (explicitUpdateBot) {
-    const currentBot = target.kind === "bot" ? target.bot : null;
-    const isSpecificCustomBot = Boolean(currentBot && currentBot.id !== "bot-default");
-    const linkedPublish = isSpecificCustomBot
-      ? cp.gateway
-          .getLocalBotStoreLinks()
-          .find((link) => link.role === "published" && link.botId === currentBot!.id)
-      : undefined;
+  } else if (explicitUpdateBot || linkedPublish) {
     const targetHint = linkedPublish
-      ? `Current conversation Bot ${currentBot!.name} (botId: ${currentBot!.id}) is linked to published Cloud Store listing slug "${linkedPublish.slug}" (last synced v${linkedPublish.version}). Pass both botIds: ["${currentBot!.id}"] and cloudSlug: "${linkedPublish.slug}" to botvis_store_inspect_bot unless the user specified another listing.`
-      : isSpecificCustomBot
-        ? `Current conversation Bot: ${currentBot!.name} (botId: ${currentBot!.id}). Check botvis_store_status to match its published cloudSlug (or let the user pick which published listing to update).`
+      ? `Pass cloudSlug: "${linkedPublish.slug}" (last synced v${linkedPublish.version}) to botvis_store_inspect_bot unless the user specified another listing. Use all returned source botIds for the draft, never a DEV test copy.`
+      : currentBot
+        ? `Current conversation Bot: ${currentBot.name} (botId: ${currentBot.id}). Check botvis_store_status to match its published cloudSlug (or let the user pick which published listing to update).`
         : "Check botvis_store_status to list published cloud listings and match the target listing/slug specified by the user (or ask them to pick one).";
-    dynamicSections.store = `[Botvis Bot Store Auto-Update Command (/update-bot)] Execute the built-in automated version update workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot (with cloudSlug) to auto-diff local changes against the live version and recommend the next SemVer bump. Preserve/update supportedLocales & i18n copy, concise highlights, and (if refreshed) a 1600x640 low-density HD local close-up banner per botvis_store_publish_guide. Confirm in one botvis_ask_form card, run botvis_store_prepare_pack (mode: "update"), and submit via botvis_store_submit (mode: "update").`;
+    dynamicSections.store = `[Botvis Bot Store Auto-Update Command (/update-bot)] Execute the built-in automated version update workflow. ${targetHint} Start by calling botvis_store_publish_guide and botvis_store_status, then botvis_store_inspect_bot (with cloudSlug) to auto-diff local changes against the live version and recommend the next SemVer bump. Confirm suggestedIdentity name and icon changes separately, including any publisher overrides. Update old brand mentions in localized copy, concise highlights, and (if refreshed) a 1600x640 low-density HD local close-up banner per botvis_store_publish_guide. Confirm in one botvis_ask_form card, run botvis_store_prepare_pack (mode: "update"), and submit via botvis_store_submit (mode: "update").`;
   } else if (
     input.createdBy === "user" &&
     /(?:botvis_store_publish_guide|上架.*(?:bot|应用)|(?:bot|应用).*上架|发布.*(?:商城|应用商店)|(?:商城|应用商店).*发布|(?:bot|应用).*发新版|更新.*(?:商城|应用商店).*版本|publish.*(?:bot|app).*store|update.*(?:bot|app).*store)/iu.test(

@@ -7,6 +7,7 @@ import {
   formatMetricRatio,
   getAvailableIssueTransitions,
   getControlledIssueTitle,
+  prepareDeveloperDailyTrend,
   resolveDeveloperAppForBot,
   resolveReceiptDisplayStatus,
   resolveVisibleSidebarGroupsForDeveloperDirectory,
@@ -21,6 +22,26 @@ describe("client-runtime developer-center helpers", () => {
       "75.0% (3/4)",
     );
     expect(formatMetricPercent({ numerator: 1, denominator: 2, ratio: 0.5 }, "-")).toBe("50.0%");
+  });
+
+  it("clamps daily trend to app publish day and sorts descending (newest first)", () => {
+    const daily = [
+      { dayUtc: "2026-12-29", newInstalls: 0 },
+      { dayUtc: "2026-12-30", newInstalls: 0 },
+      { dayUtc: "2026-12-31", newInstalls: 1 },
+      { dayUtc: "2027-01-01", newInstalls: 2 },
+      { dayUtc: "2027-01-02", newInstalls: 3 },
+    ];
+    expect(
+      prepareDeveloperDailyTrend(daily, "2026-12-31T01:38:46.099Z").map((d) => d.dayUtc),
+    ).toEqual(["2027-01-02", "2027-01-01", "2026-12-31"]);
+    expect(prepareDeveloperDailyTrend(daily, null).map((d) => d.dayUtc)).toEqual([
+      "2027-01-02",
+      "2027-01-01",
+      "2026-12-31",
+      "2026-12-30",
+      "2026-12-29",
+    ]);
   });
 
   it("maps controlled issue titles and valid transitions", () => {

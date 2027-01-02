@@ -1088,7 +1088,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       manifest = builtinTemplateToManifestV2(ctx.cp.getBotTemplate(body.templateId));
       source = "builtin";
     } else if (body.cloudSlug) {
-      const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(body.cloudSlug);
+      const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(body.cloudSlug, {
+        purpose: "install",
+      });
       verifiedOfficialInstall = pulled.verifiedOfficialInstall;
       manifest = cloudListingToManifestV2(pulled.listing);
       source = "cloud";
@@ -1152,6 +1154,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           anySystemUnhealthy ? "system_unhealthy" : "ready",
           anySystemUnhealthy ? "SYSTEM_HEALTH_FAILED" : undefined,
         );
+        void ctx.cp.appTelemetry.flushNow().catch(() => {});
       }
       return jsonResponse(
         {
@@ -1173,6 +1176,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           durationMs: Date.now() - installStartedMs,
           enableConsentIfRequested: body.enableAppTelemetry,
         });
+        void ctx.cp.appTelemetry.flushNow().catch(() => {});
         ctx.cp.appDiagnostics.recordIncident({
           listingId: cloudListing.id,
           slug: cloudListing.slug,
@@ -1201,7 +1205,9 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
       let targetManifest = body.targetManifest;
       if (!targetManifest) {
         const slug = body.cloudSlug?.trim() || lock.slug;
-        const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug);
+        const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug, {
+          purpose: "update_plan",
+        });
         targetManifest = cloudListingToManifestV2(pulled.listing);
       }
       const plan = await planBotPackUpdate(ctx.cp, packInstanceId, targetManifest);
@@ -1232,12 +1238,16 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
           targetManifest = cached;
         } else if (!targetManifest || targetManifest.bots.every((m) => !m.instructions.trim())) {
           const slug = body.cloudSlug?.trim() || lock.slug;
-          const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug);
+          const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug, {
+            purpose: "update",
+          });
           targetManifest = cloudListingToManifestV2(pulled.listing);
         }
       } else if (!targetManifest) {
         const slug = body.cloudSlug?.trim() || lock.slug;
-        const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug);
+        const pulled = await ctx.cp.gateway.fetchCloudBotStorePullPayload(slug, {
+          purpose: "update",
+        });
         targetManifest = cloudListingToManifestV2(pulled.listing);
       }
       const updateAttemptId = NodeCrypto.randomUUID();
@@ -1273,6 +1283,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
             fromVersion: lock.version,
             targetVersion: result.pack.version,
           });
+          void ctx.cp.appTelemetry.flushNow().catch(() => {});
         }
         return jsonResponse(
           {
@@ -1324,6 +1335,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         fromVersion: before?.version,
         targetVersion: result.pack.version,
       });
+      void ctx.cp.appTelemetry.flushNow().catch(() => {});
     }
     return jsonResponse(result, 200);
   }),
@@ -1364,6 +1376,7 @@ export const BOTVIS_GATEWAY_ROUTES: ReadonlyArray<HttpRouteContribution> = [
         outcome: "ok",
         fromVersion: existingLock.version,
       });
+      void ctx.cp.appTelemetry.flushNow().catch(() => {});
     }
     const result = uninstallBotPack(ctx.cp, packInstanceId, {
       dataDisposition: body.dataDisposition === "purge" ? "purge" : "backup",

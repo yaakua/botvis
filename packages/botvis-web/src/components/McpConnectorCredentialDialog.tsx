@@ -289,8 +289,8 @@ export function McpConnectorCredentialDialog({
                         "配置该官方连接器的全局默认模型、分辨率/时长或自定义 BYOK 密钥；单个 Bot 仍可在「Bot 设置」中绑定专属覆盖模型。",
                       )
                     : t(
-                        "This MCP is backed by a managed exclusive upstream service. You can adjust its official default model here, while custom external API keys are disabled by policy.",
-                        "该 MCP 依赖官方托管的专属上游服务，可在此调整默认模型；按 MCP 配置策略，暂不支持填写外部自定义密钥。",
+                        "This tool is powered by an official managed service. You can choose its default model here without providing a separate API key.",
+                        "该工具由官方直接提供服务，可在此切换默认模型，无需额外填写 API 密钥。",
                       )}
               </DialogDescription>
             </DialogHeader>

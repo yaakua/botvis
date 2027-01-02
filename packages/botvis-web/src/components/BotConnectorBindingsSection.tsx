@@ -434,8 +434,8 @@ export function BotConnectorBindingsSection({
           </div>
           <p className="text-[11px] text-muted-foreground">
             {t(
-              "Replace any Bot capability slot with your own local MCP server of the same category. Local bindings are preserved across Bot Store updates.",
-              "可将该 Bot 的任意能力槽位替换为本机同分类 MCP 服务；替换配置仅存于本机，商城升级 Bot 时自动保留不被覆盖。",
+              "Replace any tool used by this Bot with another compatible tool on your device. Local choices stay intact when the app updates.",
+              "可将这里用到的工具替换为你本机已配置的其他同类工具；替换仅在本机生效，应用更新时会自动保留。",
             )}
           </p>
         </div>
@@ -507,8 +507,8 @@ export function BotConnectorBindingsSection({
       ) : (
         <div className="rounded-lg border border-dashed border-border/80 px-3 py-2.5 text-[11px] text-muted-foreground">
           {t(
-            "No explicit capability slot bindings yet. Add a slot below to bind or replace a built-in connector with your own MCP server.",
-            "当前尚未绑定特定能力槽位。可在下方添加槽位，将该 Bot 的官方能力或第三方 MCP 替换为本机已有连接器。",
+            "No custom tool replacements yet. Add a tool below to switch a built-in service to one configured on your device.",
+            "当前尚未单独替换工具。可在下方添加，将内置服务切换为你本机已配置的其他工具。",
           )}
         </div>
       )}

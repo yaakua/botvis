@@ -141,6 +141,7 @@ import {
   threadRouteIsHydrating,
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
+import { useMobileSessionTabs } from "./SessionTabs";
 import { ThreadHeader } from "./ThreadHeader";
 import { buildThreadHeaderActions } from "./threadHeader.logic";
 import { botvisMobileApi } from "../botvis/api";
@@ -1922,6 +1923,16 @@ function ThreadRouteContent(
     connectionStatusLabel !== null ? connectionStatusLabel : threadSyncLabel,
   );
   const conversationTitle = isBotThread ? activeBotConversation?.title?.trim() : undefined;
+  const sessionStrip = useMobileSessionTabs({
+    thread:
+      !props.inspectorPresentation && selectedThread
+        ? { environmentId: selectedThread.environmentId, threadId: selectedThread.id }
+        : null,
+    title: conversationTitle || selectedThread?.title || gt("Thread"),
+    owner: botConversationId ? (activeBot?.name ?? "") : (selectedThreadProject?.title ?? ""),
+    conversationId: botConversationId,
+    botId: activeBot?.id,
+  });
   const chatSubtitle =
     isBotThread &&
     activeBot?.storeApp?.version &&
@@ -2026,12 +2037,17 @@ function ThreadRouteContent(
             isBotThread &&
             activeBot &&
             isStoreInstalledAiApp(activeBot) ? (
-              <StoreAppConversationBar
-                key={activeBot.id}
-                environmentId={environmentId}
-                bot={activeBot}
-              />
-            ) : undefined
+              <>
+                {sessionStrip}
+                <StoreAppConversationBar
+                  key={activeBot.id}
+                  environmentId={environmentId}
+                  bot={activeBot}
+                />
+              </>
+            ) : (
+              sessionStrip
+            )
           }
           onLatestReplyChange={setLatestReplyForDock}
           bottomQuickDock={
@@ -2051,8 +2067,8 @@ function ThreadRouteContent(
                 onSelectGlobalSession={handleQuickSwitchToGlobalSession}
                 onSelectSavedBookmark={(bookmark) => {
                   const targetThreadKey = scopedThreadKey(
-                    bookmark.environmentId,
-                    bookmark.threadId,
+                    EnvironmentId.make(bookmark.environmentId),
+                    ThreadId.make(bookmark.threadId),
                   );
                   const hasNewer =
                     bookmark.threadKey ===
@@ -2069,7 +2085,7 @@ function ThreadRouteContent(
                     mobileReadLaterStore.exitAnchoredSavedView(targetThreadKey);
                   }
                   if (bookmark.messageId) {
-                    requestThreadMessageJump(targetThreadKey, bookmark.messageId);
+                    requestThreadMessageJump(targetThreadKey, MessageId.make(bookmark.messageId));
                   }
                   if (
                     bookmark.environmentId !== String(selectedThread.environmentId) ||
@@ -2604,7 +2620,7 @@ function SessionChatBottomDockHost(props: {
         onJumpToBookmark={() => {
           if (savedBookmark && savedBookmark.messageId) {
             mobileReadLaterStore.enterAnchoredSavedView(savedBookmark, true);
-            requestThreadMessageJump(targetKey, savedBookmark.messageId);
+            requestThreadMessageJump(targetKey, MessageId.make(savedBookmark.messageId));
           }
         }}
       />
@@ -2617,7 +2633,7 @@ function SessionChatBottomDockHost(props: {
           setSheetFastClose(false);
           setSheetVisible(false);
         }}
-        onDismiss={sheetDismiss.notifyDismiss}
+        onDismiss={sheetDismiss.onDismiss}
         onSelectSession={(item) => {
           setSheetFastClose(true);
           setSheetVisible(false);

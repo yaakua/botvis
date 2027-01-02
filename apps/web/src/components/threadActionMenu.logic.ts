@@ -5,6 +5,7 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 
 export type ThreadActionMenuId =
+  | "open-window"
   | "find"
   | "new-thread-on-branch"
   | "turn-into-project"
@@ -34,6 +35,7 @@ export type ThreadActionMenuId =
   | `feature:${string}`;
 
 export type DraftActionMenuId =
+  | "open-window"
   | "copy"
   | "copy-path"
   | "copy-branch"
@@ -49,6 +51,7 @@ export function buildDraftActionMenuItems(
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<DraftActionMenuId>> {
   return [
+    { id: "open-window", label: resolve(msg("Open in new window")) },
     {
       id: "copy",
       label: resolve(msg("Copy", { $context: "submenu of things to copy" })),
@@ -137,6 +140,7 @@ export interface ThreadActionMenuState {
 /** Local navigation, read markers, and copying remain available to read-only clients. */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
+    "open-window",
     "find",
     "new-thread-on-branch",
     "project-settings",
@@ -156,6 +160,7 @@ export function buildThreadActionMenuItems(
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    { id: "open-window", label: resolve(msg("Open in new window")) },
     ...(state.canFind
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),

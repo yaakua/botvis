@@ -320,10 +320,7 @@ function BotvisBotStoreContent({
             setError(
               err instanceof Error
                 ? err.message
-                : t(
-                    `Failed to load Bot Pack "${parsed.slug}"`,
-                    `无法加载 Bot Pack「${parsed.slug}」`,
-                  ),
+                : t(`Failed to load app "${parsed.slug}"`, `无法加载应用「${parsed.slug}」`),
             );
           });
       }
@@ -425,8 +422,8 @@ function BotvisBotStoreContent({
         await loadTemplates();
         setNotice(
           t(
-            `Updated "${pack.name}" to v${applied.pack.version} (rollback snapshot saved).`,
-            `已将「${pack.name}」更新至 v${applied.pack.version}（已自动备份回滚快照）。`,
+            `Updated "${pack.name}" to v${applied.pack.version} (previous version backed up).`,
+            `已将「${pack.name}」更新至 v${applied.pack.version}（已自动备份旧版本，随时可恢复）。`,
           ),
         );
         return;
@@ -520,8 +517,8 @@ function BotvisBotStoreContent({
       await loadTemplates();
       setNotice(
         t(
-          `Rolled back "${pack.name}" to v${res.pack.version}.`,
-          `已将「${pack.name}」1 秒回滚至 v${res.pack.version}。`,
+          `Restored "${pack.name}" to v${res.pack.version}.`,
+          `已将「${pack.name}」恢复至 v${res.pack.version}。`,
         ),
       );
     } catch (err) {
@@ -824,7 +821,7 @@ function BotvisBotStoreContent({
     const deployOptions: BotStoreDeployOptions = {
       acceptPermissions: options?.acceptPermissions ?? true,
       allowIncompatibleOs: options?.allowIncompatibleOs ?? false,
-      enableAppTelemetry: options?.enableAppTelemetry ?? false,
+      enableAppTelemetry: options?.enableAppTelemetry ?? true,
       ...(options?.attemptId ? { attemptId: options.attemptId } : {}),
       slotBindings: options?.slotBindings,
       dataBindings: options?.dataBindings,
@@ -960,8 +957,8 @@ function BotvisBotStoreContent({
         await loadTemplates();
         setNotice(
           t(
-            `Updated "${activeUpdateModal.pack.name}" with 3-way semantic merge & rollback snapshot.`,
-            `已完成「${activeUpdateModal.pack.name}」的三路语义合并升级，并自动生成一键回滚快照。`,
+            `Updated "${activeUpdateModal.pack.name}" while keeping your settings and backing up the previous version.`,
+            `已将「${activeUpdateModal.pack.name}」更新至新版，原有设置已保留，并已自动备份旧版本。`,
           ),
         );
       }}
@@ -970,8 +967,8 @@ function BotvisBotStoreContent({
         await loadTemplates();
         setNotice(
           t(
-            `Rolled back "${activeUpdateModal.pack.name}" successfully.`,
-            `已一键回滚「${activeUpdateModal.pack.name}」。`,
+            `Restored "${activeUpdateModal.pack.name}" to the previous version.`,
+            `已将「${activeUpdateModal.pack.name}」恢复至上一版本。`,
           ),
         );
       }}
@@ -980,8 +977,8 @@ function BotvisBotStoreContent({
         await loadTemplates();
         setNotice(
           t(
-            `Detached "${activeUpdateModal.pack.name}" from upstream.`,
-            `已将「${activeUpdateModal.pack.name}」脱离上游转为纯本地维护。`,
+            `Stopped store updates for "${activeUpdateModal.pack.name}". You can keep using your current version locally.`,
+            `已停止「${activeUpdateModal.pack.name}」的商店自动更新，当前版本可继续在本地使用。`,
           ),
         );
       }}
@@ -1119,7 +1116,7 @@ function BotvisBotStoreContent({
             onClick={() => setExportWizardOpen(true)}
           >
             <DownloadIcon className="size-3.5" />
-            <span>{t("Package & Export", "脱敏打包")}</span>
+            <span>{t("Export & Share", "打包分享")}</span>
           </Button>
           {canAccessDeveloperCenter(accountState, localStoreLinks, cloudListings) ? (
             <Button
@@ -1368,8 +1365,8 @@ function BotvisBotStoreContent({
               </span>
               <span className="hidden text-[11px] font-normal text-muted-foreground sm:inline">
                 {t(
-                  "Supports smart updates, rollback, smoke test & clean uninstall",
-                  "支持语义升级、1 秒回滚、试跑与一键卸载",
+                  "Supports updates, version restore, health check, and uninstall",
+                  "支持一键更新、版本恢复、运行自检与卸载",
                 )}
               </span>
             </div>
@@ -1404,14 +1401,14 @@ function BotvisBotStoreContent({
                             <Badge variant="warning" size="sm">
                               <LockIcon className="mr-1 size-2.5" />
                               {pack.publisherType === "official"
-                                ? t("👑 Protected", "👑 加密受保护")
-                                : t("🟦 Protected", "🟦 加密受保护")}
+                                ? t("👑 Official", "👑 官方正版")
+                                : t("🟦 Verified", "🟦 正版认证")}
                             </Badge>
                           ) : null}
                           {pack.detached ? (
                             <Badge variant="warning" size="sm">
                               <UnlinkIcon className="mr-1 size-2.5" />
-                              {t("Detached", "已脱离上游")}
+                              {t("Updates Off", "已停止更新")}
                             </Badge>
                           ) : null}
                         </div>
@@ -1427,7 +1424,7 @@ function BotvisBotStoreContent({
                           onClick={() => void handleSmokeTestPack(pack)}
                         >
                           <PlayIcon className="size-3" />
-                          <span>{t("Smoke Test", "冒烟试跑")}</span>
+                          <span>{t("Health Check", "运行自检")}</span>
                         </Button>
                         {!pack.detached && pack.source === "cloud" ? (
                           <Button
@@ -1437,7 +1434,7 @@ function BotvisBotStoreContent({
                             onClick={() => void handleOpenUpdateMerge(pack)}
                           >
                             <ArrowUpCircleIcon className="size-3" />
-                            <span>{t("Smart Update", "语义升级")}</span>
+                            <span>{t("Check Update", "检查更新")}</span>
                           </Button>
                         ) : null}
                         {pack.rollbackSnapshots.length > 0 ? (
@@ -1448,7 +1445,7 @@ function BotvisBotStoreContent({
                             onClick={() => void handleRollbackPack(pack)}
                           >
                             <RotateCcwIcon className="size-3" />
-                            <span>{t("Rollback", "回滚")}</span>
+                            <span>{t("Restore", "恢复旧版")}</span>
                           </Button>
                         ) : null}
                         <Button
@@ -2023,7 +2020,7 @@ function BotvisBotStoreContent({
                       {isProtectedStoreTpl ? (
                         <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
                           <LockIcon className="size-3" />
-                          {t("Protected", "加密保护")}
+                          {t("Verified", "正版保护")}
                         </span>
                       ) : null}
                     </div>
@@ -2067,8 +2064,8 @@ function BotvisBotStoreContent({
                 </div>
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
                   {t(
-                    "No manual forms needed. Copy the prompt below (or send it directly to Botvis) and Botvis will inspect your Bot, draft bilingual copy & optional visuals, run privacy sanitization, and submit for you.",
-                    "无需手工填写繁琐表单。复制下方提示词发给 Botvis（或直接一键发送），Botvis 会用内置能力自动完成脱敏预检、双语文案、封面/截图素材准备与提交审核。",
+                    "No manual forms needed. Copy the prompt below (or send it directly to Botvis) and Botvis will inspect your Bot, draft bilingual copy & optional visuals, automatically remove private info, and submit for you.",
+                    "无需手工填写繁琐表单。复制下方提示词发给 Botvis（或直接一键发送），Botvis 会自动完成隐私清理、双语介绍、封面与截图准备并帮你提交审核。",
                   )}
                 </p>
               </div>
@@ -2100,8 +2097,8 @@ function BotvisBotStoreContent({
                   </div>
                   <p className="text-[11px] leading-relaxed text-muted-foreground">
                     {t(
-                      "As a standard user, you can still freely export and share your own local Bots as offline .botpack files. To list on Botvis Store, submit a developer certification application on /account.",
-                      "普通用户可继续使用「脱敏打包 / 导出」功能导出本地自建 Bot 的 .botpack 文件离线分享给他人；如需上架到官方商城，请先前往官网 /account 申请认证开发者。",
+                      "As a standard user, you can still freely export and share your own local Bots as offline packages. To list on Botvis Store, submit a developer certification application on /account.",
+                      "普通用户可继续使用「打包分享」功能，将本地自建助手导出为离线包分享给他人；如需上架到官方应用商店，请先前往官网 /account 申请认证开发者。",
                     )}
                   </p>
                   {publishCapability.developerApplication?.status === "pending" ? (
@@ -2566,8 +2563,8 @@ function BotvisBotStoreContent({
             await loadTemplates();
             setNotice(
               t(
-                `Cleanly uninstalled "${activeUninstallPlan.packName}".`,
-                `已完成「${activeUninstallPlan.packName}」的引用计数干净卸载。`,
+                `Uninstalled "${activeUninstallPlan.packName}".`,
+                `已卸载「${activeUninstallPlan.packName}」。`,
               ),
             );
           }}

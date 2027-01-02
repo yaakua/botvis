@@ -638,6 +638,34 @@ func (s *Supervisor) IsReady() bool {
 	return s.status.Ready && s.baseURL != nil && s.proxy != nil
 }
 
+// OwnsScheduling reports whether a managed or external upstream Node server is
+// configured to own background schedule execution. Unlike IsReady, it stays true
+// across startup, transient unready windows, and OTA/restart transitions so the
+// embedded Go scheduler does not race ahead and fire schedules while upstream
+// restarts. Returns false in standalone mode or when no upstream is configured.
+func (s *Supervisor) OwnsScheduling() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.opts.Standalone {
+		return false
+	}
+	if strings.TrimSpace(s.opts.ExternalURL) != "" {
+		return true
+	}
+	switch s.status.Mode {
+	case "managed", "external":
+		return true
+	case "standalone", "unavailable":
+		return false
+	default:
+		// e.g. "error" after a configured managed upstream failed to start or crashed.
+		return s.status.Enabled || fileExists(s.opts.EntryPath)
+	}
+}
+
 // ReverseProxy returns an http.Handler forwarding HTTP & WebSocket upgrade requests to upstream,
 // or returning 503 Service Unavailable in standalone / unready states.
 func (s *Supervisor) ReverseProxy() http.Handler {

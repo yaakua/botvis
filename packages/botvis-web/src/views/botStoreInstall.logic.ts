@@ -622,7 +622,7 @@ export function buildBotPackInstallPayload(
       listingId: tpl.storeListingId ?? null,
       acceptPermissions: options.acceptPermissions,
       allowIncompatibleOs: options.allowIncompatibleOs,
-      enableAppTelemetry: options.enableAppTelemetry ?? false,
+      enableAppTelemetry: options.enableAppTelemetry ?? true,
       ...(options.attemptId ? { attemptId: options.attemptId } : {}),
       slotBindings,
       locale: options.locale,

@@ -69,6 +69,7 @@ import {
 } from "../botAvatar.ts";
 import { hashAvatarKey, processCustomBotAvatarFile } from "../customBotAvatar.ts";
 import { BotAvatarCustomControls } from "./BotAvatarCustomControls.tsx";
+import { BotDeleteConfirmDialog } from "./BotDeleteConfirmDialog.tsx";
 import { BotGroupPicker, useBotGroupSelection } from "./BotGroupPicker.tsx";
 import {
   bumpBotvisEventVersion,
@@ -267,6 +268,7 @@ export function BotEditorForm({
   const [submitting, setSubmitting] = useState(false);
   const [savedNotice, setSavedNotice] = useState(initialSavedNotice);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const groupSelection = useBotGroupSelection(!bot);
   const isDefaultBot = bot?.id === DEFAULT_BOT_ID;
@@ -486,14 +488,19 @@ export function BotEditorForm({
   const handleDelete = async () => {
     if (!bot || isDefaultBot) return;
     setSubmitting(true);
+    setDeleteError(null);
     setError(null);
     try {
       await api.deleteBot(bot.id);
+      setConfirmDelete(false);
       bumpBotvisEventVersion();
       onDeleted?.(bot.id);
       onClose?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Failed to delete Bot", "删除 Bot 失败"));
+      const message =
+        err instanceof Error ? err.message : t("Failed to delete Bot", "删除 Bot 失败");
+      setDeleteError(message);
+      setError(message);
     } finally {
       setSubmitting(false);
     }
@@ -945,8 +952,8 @@ export function BotEditorForm({
               <LockIcon className="size-3.5 text-amber-600 dark:text-amber-400" />
               <span>
                 {t(
-                  "Protected Store Blueprint (Read-Only · Source Hidden)",
-                  "受保护商城蓝图（只读不可见原文）",
+                  "Built-in App Capabilities (Managed by Developer)",
+                  "商店正版应用核心能力（由作者维护）",
                 )}
               </span>
               <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
@@ -965,14 +972,14 @@ export function BotEditorForm({
             <div className="mt-2 space-y-1.5 border-t border-amber-500/20 pt-2 text-[11px] leading-relaxed text-muted-foreground">
               <p>
                 {t(
-                  "This Bot was installed from Botvis Store as a closed-source protected package. Original instructions, bundled SKILL.md files, and scripts are AES-256-GCM encrypted on disk and decrypted only in memory at runtime.",
-                  "该 Bot 来自 Botvis 商城闭源受保护包：原版系统指令、内置 Skill 与脚本在本机采用 AES-256-GCM 加密封存，仅运行态内存中按需解密执行，不支持查看、复制、导出 .botpack 或二次上架。",
+                  "This app comes from the Botvis Store. Its built-in workflows are maintained and updated by the developer, so core instructions cannot be edited directly, exported, or republished.",
+                  "该应用来自 Botvis 应用商店，内置工作流与核心能力由开发者统一维护和更新，因此不支持直接修改原版设定、导出或二次上架。",
                 )}
               </p>
               <p className="text-foreground">
                 {t(
-                  "Want to personalize behavior? Use Local Override Rules below and the Memory tab: both remain 100% editable and upgrade-safe.",
-                  "如需按个人习惯微调，请直接使用下方「本地追加规则（Local Override）」与「Memory 记忆层」，两者 100% 开放且升级无冲突保留。",
+                  "To tailor how it responds to your style or workflow, add your preferences in Personal Rules below or in the Memory tab. Both are always kept when the app updates.",
+                  "如果你想按自己的习惯微调回复风格或工作方式，可以直接在下方「个性化补充规则」和「记忆管理」中添加，后续应用更新时都会完整保留。",
                 )}
               </p>
             </div>
@@ -995,8 +1002,8 @@ export function BotEditorForm({
       {bot?.packUpstreamRemoved ? (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
           {t(
-            "Upstream Pack removed this member in a newer version. Botvis preserved your local Bot safely; you may keep maintaining it locally or archive/delete it.",
-            "上游 Bot Pack 新版本已移除该成员。系统已为你完整保留本机 Bot，可继续本地自维护或按需归档。",
+            "The newer version of this app removed this assistant. Your local copy and history were kept safely so you can keep using or remove it anytime.",
+            "该应用的新版本已下线此助手。系统已为你完整保留本地记录，你可以继续使用或按需删除。",
           )}
         </div>
       ) : null}
@@ -1009,18 +1016,15 @@ export function BotEditorForm({
         <span className="flex flex-wrap items-center justify-between gap-1 font-medium text-foreground">
           <span className="inline-flex items-center gap-1.5">
             {isStoreProtected ? <SparklesIcon className="size-3.5 text-primary" /> : null}
-            {t(
-              "Local Override Rules (Upgrade-Safe)",
-              "本地追加规则区（Local Override · 升级无冲突保留）",
-            )}
+            {t("Personal Rules (Kept on Updates)", "个性化补充规则（更新时自动保留）")}
           </span>
           <span className="text-[11px] font-normal text-muted-foreground">
             {isStoreProtected
               ? t(
-                  "Recommended way to customize + Memory layer",
-                  "推荐在此微调个人习惯，并配合 Memory 记忆层使用",
+                  "Best place for personal preferences, always kept on updates",
+                  "推荐在这里补充你的个人偏好，更新不会被覆盖",
                 )
-              : t("Preserved 100% during Bot Pack updates", "上游更新时 100% 跳过保留")}
+              : t("Always kept when this app updates", "应用更新时自动保留")}
           </span>
         </span>
         <Textarea
@@ -1028,15 +1032,15 @@ export function BotEditorForm({
           value={localOverride}
           onChange={(e) => setLocalOverride(e.target.value)}
           placeholder={t(
-            "Put personal tuning rules, tone tweaks, or private conventions here so upstream Bot Pack updates never conflict...",
-            "把你的个人调教规则、语气偏好、输出格式或专属约束写在这里；运行态优先级高于商城默认蓝图，且后续升级 100% 保留...",
+            "Add your personal preferences, tone, output format, or custom rules here. They take priority over app defaults and stay intact across updates...",
+            "在这里写下你的个人习惯、回复语气、常用格式或专属要求；生效优先级高于应用默认设定，后续更新也不会覆盖...",
           )}
         />
         {isStoreProtected ? (
           <p className="text-[11px] text-muted-foreground">
             {t(
-              "Tip: Pair Local Override with the Bot's Memory tab to persist long-term preferences, glossary, and workflow habits.",
-              "提示：搭配该 Bot 的「Memory 记忆层」标签页，可持续沉淀你的长期偏好、业务术语与工作流习惯。",
+              "Tip: Pair Personal Rules with the Memory tab so this app remembers your long-term preferences, terms, and workflow habits.",
+              "提示：搭配「记忆管理」标签页，还可以让应用长期记住你的业务背景、常用术语和工作习惯。",
             )}
           </p>
         ) : null}
@@ -1399,8 +1403,8 @@ export function BotEditorForm({
               </div>
               <div className="text-[11px] text-muted-foreground">
                 {t(
-                  "Read cross-Bot global memories and guardrails when assembling context.",
-                  "组装上下文时自动读取全部 Bot 共享的全局记忆与护栏。",
+                  "Automatically apply shared global preferences and rules during conversations.",
+                  "对话时自动读取所有助手共享的全局偏好与规则。",
                 )}
               </div>
             </div>
@@ -1485,33 +1489,16 @@ export function BotEditorForm({
             <span className="text-xs text-muted-foreground">
               {t("Default global Bot cannot be deleted.", "默认全局 Bot 不可删除。")}
             </span>
-          ) : confirmDelete ? (
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="xs"
-                variant="destructive"
-                disabled={submitting}
-                onClick={() => void handleDelete()}
-              >
-                {t("Confirm Delete", "确认删除")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => setConfirmDelete(false)}
-              >
-                {t("Cancel", "取消")}
-              </Button>
-            </div>
           ) : (
             <Button
               type="button"
               size="xs"
               variant="destructive-outline"
               disabled={submitting}
-              onClick={() => setConfirmDelete(true)}
+              onClick={() => {
+                setDeleteError(null);
+                setConfirmDelete(true);
+              }}
             >
               <Trash2Icon className="size-3.5" />
               {t("Delete Bot", "删除 Bot")}
@@ -1537,24 +1524,43 @@ export function BotEditorForm({
     </div>
   );
 
+  const deleteDialog = (
+    <BotDeleteConfirmDialog
+      bot={confirmDelete && bot && !isDefaultBot ? bot : null}
+      deleting={submitting}
+      error={deleteError}
+      onClose={() => {
+        setConfirmDelete(false);
+        setDeleteError(null);
+      }}
+      onConfirm={() => void handleDelete()}
+    />
+  );
+
   if (inline) {
     return (
-      <form onSubmit={(e) => void handleSubmit(e)} className="flex h-full min-h-0 flex-col">
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-4 wrap-anywhere scrollbar-gutter-both sm:px-6">
-          {formBody}
-        </div>
-        <div className="shrink-0 border-t border-border bg-background px-3 py-3 sm:px-6">
-          {footerActions}
-        </div>
-      </form>
+      <>
+        <form onSubmit={(e) => void handleSubmit(e)} className="flex h-full min-h-0 flex-col">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-4 wrap-anywhere scrollbar-gutter-both sm:px-6">
+            {formBody}
+          </div>
+          <div className="shrink-0 border-t border-border bg-background px-3 py-3 sm:px-6">
+            {footerActions}
+          </div>
+        </form>
+        {deleteDialog}
+      </>
     );
   }
 
   return (
-    <form className="flex min-h-0 flex-col" onSubmit={(e) => void handleSubmit(e)}>
-      <DialogPanel>{formBody}</DialogPanel>
-      <DialogFooter>{footerActions}</DialogFooter>
-    </form>
+    <>
+      <form className="flex min-h-0 flex-col" onSubmit={(e) => void handleSubmit(e)}>
+        <DialogPanel>{formBody}</DialogPanel>
+        <DialogFooter>{footerActions}</DialogFooter>
+      </form>
+      {deleteDialog}
+    </>
   );
 }
 

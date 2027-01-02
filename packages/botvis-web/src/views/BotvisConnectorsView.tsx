@@ -678,7 +678,7 @@ export function BotvisConnectorsContent({
             res.backupFiles.length > 0
               ? t(
                   `Uninstalled "${item.name}" from ${res.modifiedCount} config source(s) (backup saved locally).`,
-                  `已从 ${res.modifiedCount} 个配置文件中卸载删除「${item.name}」（已自动保存本地 0600 备份）。`,
+                  `已从 ${res.modifiedCount} 个配置文件中移除「${item.name}」（修改前已自动做好本地备份）。`,
                 )
               : t(
                   `Removed "${item.name}" from ${res.modifiedCount} config source(s).`,
@@ -780,8 +780,8 @@ export function BotvisConnectorsContent({
         kind: "ok",
         text: enabled
           ? t(
-              "Auto-repair enabled. Botvis will automatically repair broken MCP executable paths with local 0600 backups.",
-              "已开启自动修复：Botvis 扫描连接器时将自动修复失效的 MCP 启动路径（修改前自动本地 0600 备份）。",
+              "Auto-repair enabled. Botvis will automatically fix broken local tool paths and save a backup first.",
+              "已开启自动修复：发现本机工具配置失效时会自动修复（修改前自动做好本地备份）。",
             )
           : t(
               "Auto-repair paused. Broken paths will still be detected for manual 1-click repair.",
@@ -829,8 +829,8 @@ export function BotvisConnectorsContent({
         setNotice({
           kind: "ok",
           text: t(
-            `Repaired ${res.appliedCount} broken MCP config(s) with local 0600 backup(s).`,
-            `已自动修复 ${res.appliedCount} 项失效的 MCP 路径，并在修改前保存了本地 0600 备份。`,
+            `Repaired ${res.appliedCount} broken tool config(s) with a local backup saved first.`,
+            `已自动修复 ${res.appliedCount} 项失效的工具配置，修改前已保存本地备份。`,
           ),
         });
       }
@@ -900,8 +900,8 @@ export function BotvisConnectorsContent({
         />
         <TooltipPopup>
           {t(
-            "Automatically repair broken local MCP executable paths on scan (0600 backup saved before any edit).",
-            "感知连接器时自动修复失效的本机 MCP 启动路径（任何修改前均自动保存 0600 备份）。",
+            "Automatically fix broken local tool paths on scan (saves a local backup before any edit).",
+            "检测连接器时自动修复失效的本机工具启动路径（修改前均自动保存本地备份）。",
           )}
         </TooltipPopup>
       </Tooltip>
@@ -994,8 +994,8 @@ export function BotvisConnectorsContent({
               <WrenchIcon className="size-3.5 shrink-0" />
               <span>
                 {t(
-                  `Botvis automatically repaired ${recentAutoRepairs.length} broken MCP path(s) (0600 backup saved):`,
-                  `Botvis 已自动修复 ${recentAutoRepairs.length} 个失效的 MCP 启动路径（修改前已自动本地 0600 备份）：`,
+                  `Botvis automatically repaired ${recentAutoRepairs.length} broken tool path(s) (local backup saved):`,
+                  `Botvis 已自动修复 ${recentAutoRepairs.length} 项失效的工具启动路径（修改前已自动保存本地备份）：`,
                 )}
               </span>
             </div>
@@ -1049,8 +1049,8 @@ export function BotvisConnectorsContent({
               <WrenchIcon className="size-3.5 shrink-0" />
               <span>
                 {t(
-                  `Detected ${repairIssues.length} broken MCP executable path(s) (os error 2 / ENOENT)`,
-                  `检测到 ${repairIssues.length} 项 MCP 启动路径异常（os error 2 / 文件不存在）`,
+                  `Detected ${repairIssues.length} broken tool path(s) (program file not found)`,
+                  `检测到 ${repairIssues.length} 项工具配置失效（找不到对应程序文件）`,
                 )}
               </span>
             </div>
@@ -2241,7 +2241,7 @@ export function BotvisConnectorsContent({
                       <div className="space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-foreground">
                           <LayersIcon className="size-3.5 text-primary" />
-                          <span>{t("Managed Lazy-Loading Gateway", "统一懒加载网关托管")}</span>
+                          <span>{t("On-Demand Managed Service", "按需自动启用（节省资源）")}</span>
                           <Badge
                             variant={
                               managedLifecycleMeta(
@@ -2581,8 +2581,8 @@ export function BotvisConnectorsContent({
             <DialogTitle>{t("Add Custom MCP Connector", "添加自定义 MCP 连接器")}</DialogTitle>
             <DialogDescription>
               {t(
-                "Register a custom STDIO, HTTP, or SSE MCP server in Botvis. Credentials are stored locally with 0600 permissions.",
-                "在 Botvis 中登记你的自定义 STDIO / HTTP / SSE MCP 服务，凭据仅以 0600 权限保存在本机。",
+                "Register a custom STDIO, HTTP, or SSE MCP server in Botvis. Credentials are stored securely on your device.",
+                "在 Botvis 中登记你的自定义 STDIO / HTTP / SSE MCP 服务，凭据仅安全保存在本机。",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -2827,8 +2827,8 @@ export function BotvisConnectorsContent({
                 </DialogTitle>
                 <DialogDescription>
                   {t(
-                    "This removes the entry from the listed client config file(s). A local 0600 backup is saved automatically before modifying any file.",
-                    "将从以下客户端配置文件中移除该 MCP 条目；修改前会自动在 Botvis 本地保存 0600 权限备份。",
+                    "This removes the entry from the listed client config file(s). A local backup is saved automatically before modifying any file.",
+                    "将从以下客户端配置文件中移除该项；修改前会自动在本地保存备份。",
                   )}
                 </DialogDescription>
               </DialogHeader>

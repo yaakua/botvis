@@ -1,7 +1,11 @@
-import type { ProviderOptionDescriptor } from "@t3tools/contracts";
+import { ProviderInstanceId, type ProviderOptionDescriptor } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildTraitsTriggerDisplay, getDescriptorStringValue } from "./modelTraits.ts";
+import {
+  buildTraitsTriggerDisplay,
+  getDescriptorStringValue,
+  withRememberedEffort,
+} from "./modelTraits.ts";
 
 describe("buildTraitsTriggerDisplay", () => {
   it.each([
@@ -32,4 +36,29 @@ describe("buildTraitsTriggerDisplay", () => {
     ).toBe(input.label);
     expect(getDescriptorStringValue(descriptor)).toBe(input.value);
   });
+});
+
+it("restores only the chosen model's effort over a new thread preset", () => {
+  const preset = {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "astra",
+    options: [
+      { id: "reasoningEffort", value: "low" },
+      { id: "serviceTier", value: "priority" },
+    ],
+  };
+  const memory = {
+    codex: {
+      astra: [
+        { id: "reasoningEffort", value: "medium" },
+        { id: "serviceTier", value: "standard" },
+      ],
+    },
+  };
+  expect(withRememberedEffort(preset, memory).options).toEqual([
+    { id: "serviceTier", value: "priority" },
+    { id: "reasoningEffort", value: "medium" },
+  ]);
+  const unseen = { ...preset, model: "other" };
+  expect(withRememberedEffort(unseen, memory)).toBe(unseen);
 });

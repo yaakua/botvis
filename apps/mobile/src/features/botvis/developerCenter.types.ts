@@ -101,6 +101,7 @@ export interface MobileDeveloperAppOverviewItem {
   readonly latestVersion: string;
   readonly status: string;
   readonly reviewStatus: string;
+  readonly publishedAt?: string | null | undefined;
   readonly historicalPullCount: number;
   readonly collectionStartedAt: string | null;
   readonly newInstalls: number;
@@ -149,6 +150,18 @@ export interface MobileDeveloperVersionBreakdownItem {
   readonly reviewStatus: string | null;
 }
 
+export interface MobileDeveloperDailyMetricPoint {
+  readonly dayUtc: string;
+  readonly pulls?: number | undefined;
+  readonly newInstalls: number;
+  readonly activeInstances: number;
+  readonly interactiveOk: number;
+  readonly interactiveFailed: number;
+  readonly autoOk: number;
+  readonly autoFailed: number;
+  readonly reportsReceived: number;
+}
+
 export interface MobileDeveloperAppAnalyticsResponse {
   readonly listingId: string;
   readonly slug: string;
@@ -156,6 +169,8 @@ export interface MobileDeveloperAppAnalyticsResponse {
   readonly latestVersion: string;
   readonly range: MobileAppAnalyticsRange;
   readonly todayIncomplete: boolean;
+  readonly publishedAt?: string | null | undefined;
+  readonly historicalPullCount?: number | undefined;
   readonly newInstalls: number;
   readonly updatesOk: number;
   readonly uninstalls: number;
@@ -172,6 +187,7 @@ export interface MobileDeveloperAppAnalyticsResponse {
   readonly systemStartFailure: RatioMetricLike;
   readonly reportsReceived: number;
   readonly unresolvedIssues: number;
+  readonly daily?: ReadonlyArray<MobileDeveloperDailyMetricPoint> | undefined;
   readonly versions: ReadonlyArray<MobileDeveloperVersionBreakdownItem>;
   readonly suppressedDimensions: ReadonlyArray<string>;
 }

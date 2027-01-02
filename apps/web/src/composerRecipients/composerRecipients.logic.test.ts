@@ -57,6 +57,13 @@ describe("matchComposerRecipients", () => {
     expect(bare.filter((r) => r.group === "project")).toHaveLength(6);
     expect(new Set(bare.map((r) => r.id)).size).toBe(12);
 
+    const uncapped = matchComposerRecipients([...bots, bots[0]!, ...projects], "", {
+      maxPerGroup: null,
+    });
+    expect(uncapped.filter((r) => r.group === "bot")).toHaveLength(8);
+    expect(uncapped.filter((r) => r.group === "project")).toHaveLength(8);
+    expect(new Set(uncapped.map((r) => r.id)).size).toBe(16);
+
     const byAlias = matchComposerRecipients([...bots, ...projects], "alias-7");
     expect(byAlias).toEqual([projects[7]]);
   });

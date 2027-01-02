@@ -857,3 +857,15 @@ describe("botSidebarPreferences appearance sync", () => {
     expect(cp.getBotSidebarPreferences().appearance).toEqual(second.appearance);
   });
 });
+
+it("returns reading changes since the cursor and rejects stale bookmark resurrection", () => {
+  const { cp } = createTestStore();
+  const entry = { kind: "bookmark" as const, threadId: "one", at: 100, value: { title: "test" } };
+  const first = cp.syncReadLater({ since: 0, changes: [entry] });
+  expect(first.changes).toHaveLength(1);
+  const removed = { ...entry, at: 101, value: null };
+  cp.syncReadLater({ since: first.revision, changes: [removed] });
+  const result = cp.syncReadLater({ since: first.revision, changes: [entry] });
+  expect(result.changes).toEqual([removed]);
+  expect(cp.syncReadLater({ since: result.revision, changes: [] }).changes).toEqual([]);
+});

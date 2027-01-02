@@ -29,7 +29,10 @@ import { ScheduledTaskService } from "../../../apps/server/src/scheduledTasks/Sc
 import { migrateAllChatsToGlobalMemory } from "./allChatsMemoryMigration.ts";
 import {
   makeBotWebhookHandler,
+  reconcileStaleBotvisChatMessages,
+  startBotvisScheduleRunner,
   watchBotvisHostThreads,
+  watchBotvisRestartContinuations,
   watchCoreProjectMetadataUpdates,
 } from "./chatBridge.ts";
 import { watchBotvisConversationMaintenance } from "./conversationMaintenance.ts";
@@ -219,6 +222,25 @@ const BotvisHostThreadWatcherLive = Layer.effectDiscard(
         cp.memoryHistory.watch((input) => threads.value.listMemoryHistoryPage(input)),
       );
     }
+    yield* forkParked(
+      reconcileStaleBotvisChatMessages(cp).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Botvis stale chat message reconciliation failed", { cause }),
+        ),
+      ),
+    );
+    yield* forkParked(
+      watchBotvisRestartContinuations(cp).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Botvis restart continuations watcher failed", { cause }),
+        ),
+      ),
+    );
+    yield* forkParked(
+      startBotvisScheduleRunner(cp).pipe(
+        Effect.catchCause((cause) => Effect.logError("Botvis schedule runner failed", { cause })),
+      ),
+    );
     yield* forkParked(
       watchBotvisHostThreads(cp).pipe(
         Effect.catch((cause) => Effect.logError("Botvis host thread watcher failed", { cause })),

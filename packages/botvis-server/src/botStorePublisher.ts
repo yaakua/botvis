@@ -33,6 +33,8 @@ import {
   assertManifestExportable,
   isStoreProtectedBot,
 } from "./botPackProtection.ts";
+import { getDevStoreIdentityEdits } from "./botPackEngine.ts";
+import { validateBotAvatarValue } from "./runtime-helpers.ts";
 import { buildMcpConnectorsInventory } from "./mcpConnectors.ts";
 import type { BotvisControlPlane } from "./runtime.ts";
 
@@ -527,6 +529,8 @@ export function auditBotPackForStore(manifest: BotPackManifestV2): StorePackAudi
   if (!parseSemverTuple(manifest.version)) {
     errors.push(`Invalid SemVer version "${manifest.version}" (expected e.g. 1.0.0).`);
   }
+  const avatarError = validateBotAvatarValue(manifest.avatar);
+  if (avatarError) errors.push(avatarError);
   if (!manifest.name.trim()) {
     errors.push("Pack name is required.");
   }
@@ -707,7 +711,7 @@ export function buildStorePublishGuideMarkdown(): string {
     "   - **Subtitle (`customRoleLabel`)**: One short scannable tagline (Chinese: **8–16 chars**; English: **3–6 words**), e.g. `4K 全平台视频制作与质感封面工作室`.",
     "   - **User-Facing Terminology**: In Chinese UI copy, refer to products as **「AI 应用 / 应用 / 多角色套件」** instead of technical jargon like `Bot` or `机器人`.",
     "   - **Customer-Value-First Copywriting (站在终端用户/店家视角写收益与优势)**: Write `description`, `overview`, and `highlights` from the target user's perspective: lead with concrete outcomes, time/cost savings, reduced risk, and why the app matches what they want, rather than dumping a dry feature checklist. Avoid internal or engineering jargon (e.g. `网关密钥`, `SKU`, `图床编码`, `Token`, `快照同步`, `Webhook`) unless the target audience is explicitly developers. Format `overview` with short readable paragraphs and `- ` bullet lines using real line breaks (never literal `\\n`).",
-    "   - **App Icon (`avatar`)**: Prefer a clean, high-contrast, squircle-friendly custom SVG data URL (`data:image/svg+xml;base64,...`, `128×128`, centered bold symbol, zero tiny text) or a clear built-in icon (`sparkles` | `video` | `store` | `image` | `code` | `rocket` | `search` | `file-text` | `shield-check` | `globe`). Note: keep `templatePayload.bots[].avatar` as a short built-in icon token if targeting legacy servers while setting top-level listing `avatar` to the custom icon.",
+    "   - **App Icon (`avatar`)**: Prefer a clean, high-contrast, squircle-friendly custom SVG data URL (`data:image/svg+xml;base64,...`, `128×128`, centered bold symbol, zero tiny text) or a clear built-in icon (`sparkles` | `video` | `store` | `image` | `code` | `rocket` | `search` | `file-text` | `shield-check` | `globe`). Single apps use the confirmed listing name and icon after installation.",
     "2. **Low-Density HD Local Close-Up Banner (`demoVideo.posterUrl`)**:",
     "   - **Canvas Ratio**: Use **`1600×640` (2.5:1 wide banner)** tailored for the storefront card's compact `h-[184px]` top strip, and compress to **JPEG/WebP (~150–250 KB)** for instant storefront loading.",
     "   - **Strict Anti-Clutter Rule (严禁图内密密麻麻小字)**: NEVER cram a full shrunk-down app window, dense bullet lists, or tiny unreadable text into the banner image. On a 184px-tall card, tiny text has zero value and hurts visual clarity.",
@@ -753,7 +757,7 @@ export function buildStorePublishGuideMarkdown(): string {
     "2. If the user hasn't specified which AI App(s) to publish, ask them via `botvis_ask_form` (supporting single App or multi-role Suite selection).",
     "3. Call `botvis_store_inspect_bot` with `botIds` to read full instructions, skills, schedules, quick commands, capability slots, and managed systems.",
     "4. Draft the complete listing package following the **Storefront Listing & Visual Design Standard** above:",
-    "   - `slug` (lowercase `a-z0-9-_`, 2–64 chars), `version` (`1.0.0`), `category` (`media` | `ecommerce` | `engineering` | `general`), concise brand `name`, short `customRoleLabel`, and squircle-friendly `avatar`.",
+    "   - `slug` (lowercase `a-z0-9-_`, 2–64 chars), `version` (`1.0.0`), `category` (`media` | `ecommerce` | `engineering` | `general`), concise brand `name`, short `customRoleLabel`, and squircle-friendly `avatar`. Start with the local app name and icon and let the publisher change them.",
     "   - **Target languages (`supportedLocales` + `i18n`)**: Confirm single-language (e.g. `['zh']` for China-only or `['en']` for English-only) vs multi-language (`['zh', 'en']`, etc.). Provide complete `name`, `customRoleLabel`, `description`, `overview`, 3–4 clean `highlights` (no `skill-slug:` prefixes), 3–4 `starterPrompts`, and `demoVideo.chapters` for every declared locale.",
     "   - Ask the user via `botvis_ask_form` to review the drafted name/slug/category/version/target languages/copy and choose demo media preference: (a) generate/upload a clean `1600×640` low-density HD local close-up banner + walkthrough steps (Recommended), (b) attach my own screenshot/video or render a short demo video, (c) pure text walkthrough only.",
     "5. If visual media is chosen:",
@@ -764,13 +768,13 @@ export function buildStorePublishGuideMarkdown(): string {
     "",
     "## Workflow B · Automated Version Update (发新版 / 自动版本升级)",
     "1. Call `botvis_store_status` to identify the target published listing (`cloudSlug`), current live version, review status, and linked local `botId`.",
-    "2. Call `botvis_store_inspect_bot` with `botIds` AND `cloudSlug`.",
+    "2. Call `botvis_store_inspect_bot` with `cloudSlug` to resolve the linked source Bots. Supply `botIds` when relinking.",
     "   - The tool automatically diffs local Bot(s) against the live cloud listing (instructions, skills added/updated/removed, schedules, quick commands, capabilities) and returns `updateDiff` with `recommendedBump` (`patch`/`minor`/`major`) and `suggestedNextVersion`.",
     "3. Draft the version update:",
     "   - Use `suggestedNextVersion` (must strictly increase for certified developers updating a published pack).",
     "   - Write a crisp bilingual-friendly `changelog` summarizing every real change detected in `updateDiff`.",
-    "   - Carry forward existing `i18n`, `demoVideo`, `category`, and `avatar` unless the Bot's capabilities or features changed; update `highlights`/`starterPrompts`/`chapters` automatically when new skills or workflows were added.",
-    "4. Show the change summary, proposed version number, changelog, and whether to refresh cover/video in a single `botvis_ask_form` confirmation card.",
+    "   - Review updateDiff.suggestedIdentity for single apps. Use the linked source Bot IDs, even when the name or icon was edited in DEV. Keep the slug, translations, demoVideo, category and unrelated listing copy. Refresh highlights and starter prompts for new workflows. Check descriptions, highlights and artwork for the previous name. Preserve suite branding and individual member names.",
+    "4. Show the proposed name and icon changes, version, changelog and media in one `botvis_ask_form` confirmation. Let the publisher edit either field or keep the previous value. To override automatic sync, pass keepListingName and/or keepListingAvatar with the confirmed i18n name and avatar. Verify the draft summary matches the confirmation before submitting.",
     "5. Run `botvis_store_prepare_pack` (`mode: 'update'`, `cloudSlug`) -> inspect sanitization & audit -> call `botvis_store_submit` (`draftId`, `mode: 'update'`, `cloudSlug`).",
     "6. Report the submitted version, review note (for certified developers, remind them the existing live version stays unaffected while the new version is under review), and store link.",
   ].join("\n");
@@ -873,17 +877,23 @@ function detectMediaHostingCapabilities(cp: BotvisControlPlane) {
   };
 }
 
+export function resolvePublishedStoreLink(bot: BotProfile, links: readonly LocalBotStoreLink[]) {
+  const candidates = links.filter(
+    (link) =>
+      link.role === "published" &&
+      (bot.appInstallChannel === "dev_local"
+        ? link.slug === bot.devSourceSlug
+        : link.botId === bot.id),
+  );
+  if (bot.appInstallChannel === "dev_local" || candidates.length === 1) return candidates[0];
+  // A standalone app can also be a member of a separately published suite.
+  return candidates.find((link) => link.slug === bot.id);
+}
+
 export async function getStorePublishStatus(cp: BotvisControlPlane) {
   const capability = detectStorePublishCapability(cp);
   const allBots = cp.store.listBots();
   const localLinks = cp.gateway.getLocalBotStoreLinks();
-  const publishedLinkByBotId = new Map<string, LocalBotStoreLink>();
-  for (const link of localLinks) {
-    if (link.role === "published") {
-      publishedLinkByBotId.set(link.botId, link);
-    }
-  }
-
   const exportableBots: Array<{
     readonly id: string;
     readonly name: string;
@@ -911,7 +921,7 @@ export async function getStorePublishStatus(cp: BotvisControlPlane) {
       });
       continue;
     }
-    const link = publishedLinkByBotId.get(bot.id);
+    const link = resolvePublishedStoreLink(bot, localLinks);
     exportableBots.push({
       id: bot.id,
       name: bot.name,
@@ -1042,26 +1052,37 @@ function extractCloudBotSnapshots(listing: CloudBotStoreListing) {
   };
 }
 
-export async function inspectBotsForStorePublish(
+function suggestedStoreIdentity(
   cp: BotvisControlPlane,
-  input: {
-    readonly botIds?: ReadonlyArray<string> | undefined;
-    readonly cloudSlug?: string | undefined;
-  },
+  bot: BotProfile,
+  live: CloudBotStoreListing,
 ) {
+  const edits = getDevStoreIdentityEdits(cp, live.slug);
+  const name = edits.name?.trim() || bot.name.trim();
+  const avatar = edits.avatar?.trim() || bot.avatar?.trim() || live.avatar || "sparkles";
+  return { name, avatar };
+}
+
+interface StorePublishTarget {
+  readonly botIds?: ReadonlyArray<string> | undefined;
+  readonly cloudSlug?: string | undefined;
+}
+
+function resolveStorePublishTarget(cp: BotvisControlPlane, input: StorePublishTarget) {
   const localLinks = cp.gateway.getLocalBotStoreLinks();
   let resolvedBotIds = [...(input.botIds ?? [])].map((id) => id.trim()).filter(Boolean);
   let resolvedCloudSlug = input.cloudSlug?.trim() || undefined;
 
-  if (resolvedBotIds.length === 0 && resolvedCloudSlug) {
+  const selected = resolvedBotIds.length === 1 ? cp.store.getBot(resolvedBotIds[0]!) : null;
+  if (selected) resolvedCloudSlug ??= resolvePublishedStoreLink(selected, localLinks)?.slug;
+  if (
+    resolvedCloudSlug &&
+    (resolvedBotIds.length === 0 ||
+      (selected?.appInstallChannel === "dev_local" && selected.devSourceSlug === resolvedCloudSlug))
+  ) {
     resolvedBotIds = localLinks
       .filter((l) => l.role === "published" && l.slug === resolvedCloudSlug)
       .map((l) => l.botId);
-  }
-  if (!resolvedCloudSlug && resolvedBotIds.length === 1) {
-    resolvedCloudSlug = localLinks.find(
-      (l) => l.role === "published" && l.botId === resolvedBotIds[0],
-    )?.slug;
   }
 
   if (resolvedBotIds.length === 0) {
@@ -1070,6 +1091,14 @@ export async function inspectBotsForStorePublish(
     );
   }
 
+  return { resolvedBotIds, resolvedCloudSlug };
+}
+
+export async function inspectBotsForStorePublish(
+  cp: BotvisControlPlane,
+  input: StorePublishTarget,
+) {
+  const { resolvedBotIds, resolvedCloudSlug } = resolveStorePublishTarget(cp, input);
   assertBotsExportable(cp, resolvedBotIds);
 
   const sanitized = buildSanitizedBotPack(cp, { botIds: resolvedBotIds });
@@ -1133,6 +1162,10 @@ export async function inspectBotsForStorePublish(
       const detail = await cp.gateway.getCloudBotStoreListing(resolvedCloudSlug);
       const live = detail.listing;
       const liveSnap = extractCloudBotSnapshots(live);
+      const identity =
+        live.kind === "single" && bots.length === 1
+          ? suggestedStoreIdentity(cp, bots[0]!, live)
+          : undefined;
 
       const localSkills = new Map<string, string>();
       for (const m of sanitized.manifest.bots) {
@@ -1204,7 +1237,14 @@ export async function inspectBotsForStorePublish(
         reviewNote: live.reviewNote ?? null,
         recommendedBump,
         suggestedNextVersion: bumpSemver(live.latestVersion, recommendedBump),
+        ...(identity ? { suggestedIdentity: identity } : {}),
         changes: {
+          ...(identity
+            ? {
+                nameChanged: identity.name !== live.name,
+                avatarChanged: identity.avatar !== live.avatar,
+              }
+            : {}),
           memberCountChanged,
           localMemberCount: sanitized.manifest.bots.length,
           cloudMemberCount: liveSnap.members.length,
@@ -1272,6 +1312,8 @@ export interface PrepareStorePackInput {
   readonly mode: "publish" | "update";
   readonly botIds: ReadonlyArray<string>;
   readonly cloudSlug?: string | undefined;
+  readonly keepListingName?: boolean | undefined;
+  readonly keepListingAvatar?: boolean | undefined;
   readonly slug?: string | undefined;
   readonly version: string;
   readonly category?: string | undefined;
@@ -1296,9 +1338,14 @@ export interface PrepareStorePackInput {
   readonly bundlePaths?: ReadonlyArray<BotPackBundlePathSpec> | undefined;
 }
 
-export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStorePackInput) {
+export async function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStorePackInput) {
   pruneExpiredDrafts();
-  assertBotsExportable(cp, input.botIds);
+  const requestedSlug = (input.cloudSlug || input.slug || "").trim().toLowerCase() || undefined;
+  const { resolvedBotIds: botIds, resolvedCloudSlug: effectiveSlug } =
+    input.mode === "update"
+      ? resolveStorePublishTarget(cp, { botIds: input.botIds, cloudSlug: requestedSlug })
+      : { resolvedBotIds: input.botIds, resolvedCloudSlug: requestedSlug };
+  assertBotsExportable(cp, botIds);
 
   const declaredLocales = normalizeDeclaredLocales(input.supportedLocales, input.i18n);
   const filteredI18n: Record<string, NonNullable<BotStoreI18n[string]>> = {};
@@ -1308,18 +1355,37 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
       filteredI18n[locKey] = entry;
     }
   }
-  const primaryLoc =
-    filteredI18n.zh ??
-    filteredI18n.en ??
-    Object.values(filteredI18n)[0] ??
-    input.i18n.zh ??
-    input.i18n.en ??
-    Object.values(input.i18n).find((v): v is NonNullable<BotStoreI18n[string]> => Boolean(v));
-  if (!primaryLoc) {
-    throw new Error("At least one locale entry in i18n (e.g. zh or en) is required.");
+  const locale = filteredI18n.zh ? "zh" : filteredI18n.en ? "en" : Object.keys(filteredI18n)[0];
+  if (!locale || !filteredI18n[locale]) {
+    throw new Error("At least one declared locale entry in i18n (e.g. zh or en) is required.");
+  }
+  let primaryLoc = filteredI18n[locale];
+  let avatar = input.avatar?.trim() || undefined;
+  let existingMemberKey: string | undefined;
+  if (input.mode === "update" && effectiveSlug && botIds.length === 1) {
+    const { listing } = await cp.gateway.getCloudBotStoreListing(effectiveSlug);
+    const bot = cp.store.getBot(botIds[0]!);
+    if (bot && listing.kind === "single") {
+      const snapshot = extractCloudBotSnapshots(listing);
+      const key = snapshot.members[0]?.logicalKey;
+      if (key && /^[a-z0-9_-]+$/iu.test(key)) existingMemberKey = key;
+      const identity = suggestedStoreIdentity(cp, bot, listing);
+      const previous = (snapshot.i18n as BotStoreI18n | null)?.[locale]?.name ?? listing.name;
+      const supplied = primaryLoc.name.trim();
+      // Preserve translations when a local name and the storefront use different scripts.
+      if (
+        !input.keepListingName &&
+        (supplied === previous || supplied === listing.name) &&
+        /\p{Script=Han}/u.test(previous) === /\p{Script=Han}/u.test(identity.name)
+      ) {
+        primaryLoc = { ...primaryLoc, name: identity.name };
+        filteredI18n[locale] = primaryLoc;
+      }
+      if (input.keepListingAvatar) avatar ??= listing.avatar;
+      else if (!avatar || avatar === listing.avatar) avatar = identity.avatar;
+    }
   }
 
-  const effectiveSlug = (input.cloudSlug || input.slug || "").trim().toLowerCase() || undefined;
   const fallbackHighlights =
     Object.values(filteredI18n).find((loc) => (loc.highlights?.length ?? 0) > 0)?.highlights ?? [];
   const mergedHighlights =
@@ -1328,11 +1394,11 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
       : [...(primaryLoc.highlights ?? fallbackHighlights)];
 
   const sanitizeInput: BotPackSanitizePreviewInput = {
-    botIds: input.botIds,
+    botIds,
     slug: effectiveSlug,
     name: primaryLoc.name.trim(),
     customRoleLabel: primaryLoc.customRoleLabel?.trim() || undefined,
-    avatar: input.avatar?.trim() || undefined,
+    avatar,
     category: input.category?.trim() || "general",
     description: normalizeStoreSingleLineCopy(primaryLoc.description),
     overview:
@@ -1358,7 +1424,7 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     bundlePaths: input.bundlePaths,
   };
 
-  const sanitized = buildSanitizedBotPack(cp, sanitizeInput);
+  const sanitized = buildSanitizedBotPack(cp, sanitizeInput, existingMemberKey);
   const mergedDomains = [
     ...new Set([
       ...sanitized.manifest.permissions.outboundDomains,
@@ -1368,6 +1434,14 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
 
   const manifest: BotPackManifestV2 = {
     ...sanitized.manifest,
+    bots:
+      sanitized.manifest.kind === "single"
+        ? sanitized.manifest.bots.map((member) => ({
+            ...member,
+            name: sanitized.manifest.name,
+            avatar: sanitized.manifest.avatar,
+          }))
+        : sanitized.manifest.bots,
     recommendedModelHint: input.recommendedModelHint?.trim(),
     permissions: {
       ...sanitized.manifest.permissions,
@@ -1383,7 +1457,7 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     createdAtMs: Date.now(),
     mode: input.mode,
     cloudSlug: input.cloudSlug?.trim() || (input.mode === "update" ? manifest.slug : undefined),
-    botIds: [...input.botIds],
+    botIds: [...botIds],
     manifest,
     findings: sanitized.findings,
     audit,
@@ -1407,6 +1481,7 @@ export function prepareStorePackDraft(cp: BotvisControlPlane, input: PrepareStor
     audit,
     portability,
     summary: {
+      name: manifest.name,
       supportedLocales: normalizeDeclaredLocales(manifest.supportedLocales, manifest.i18n),
       zhName: manifest.i18n?.zh?.name ?? "",
       enName: manifest.i18n?.en?.name ?? "",

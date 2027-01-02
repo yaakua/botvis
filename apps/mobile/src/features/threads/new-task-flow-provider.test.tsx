@@ -83,6 +83,7 @@ vi.mock("../../state/use-model-option-memory", () => ({
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
   composerDraftsLoadedAtom: Atom.make(true),
+  modelOptionMemoryAtom: Atom.make({}),
   useComposerDraft: mocks.drafts,
   getComposerDraftSnapshot: mocks.snapshot,
   createNewTaskDraft: mocks.createDraft,

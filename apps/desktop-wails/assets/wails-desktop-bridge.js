@@ -508,7 +508,7 @@
     onTrackpadScrollBegin: (listener) => subscribe(listeners.trackpadScrollBegin, listener),
     onTrackpadScrollEnd: (listener) => subscribe(listeners.trackpadScrollEnd, listener),
     revealWindow: () => ipcPost("revealWindow").then(() => undefined),
-    openNewWindow: () => ipcPost("openNewWindow").then(() => undefined),
+    openNewWindow: (route) => ipcPost("openNewWindow", { route }).then(() => undefined),
     setLocalEnvironmentEnabled: async (enabled) => {
       localEnvironmentEnabled = Boolean(enabled);
       await ipcPost("setLocalEnvironmentEnabled", { enabled: localEnvironmentEnabled });

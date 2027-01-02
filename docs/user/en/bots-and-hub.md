@@ -61,3 +61,5 @@ Certified developers and publishers can open **Developer Center** from the **AI 
 
 - **Overview & Versions**: Review `7d`, `30d`, and `90d` opted-in install success, readiness breakdown, first-run success, interactive failure rate, and per-version comparisons.
 - **Sanitized Issue Reports**: Filter grouped issues by status, source, severity, or version, load plain-text sanitized samples on demand, and mark issues resolved against an approved version so affected users see the fix in their diagnostic receipts.
+
+Type `/update-bot` in chat to update a published app. For a single app, the assistant compares the development name and icon with the store listing. You can change either before confirming the release. For example, ask to rename the app and keep the current store icon. When users upgrade, they keep any name or icon they customized locally.

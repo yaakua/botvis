@@ -1,5 +1,6 @@
 import {
   createReadLaterStore,
+  type createReadLaterSync,
   extractLatestReplyFromTurnItems,
   parseReadLaterDocument,
   type AnchoredSavedReplyState,
@@ -9,7 +10,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 import { useExternalStoreWhileVisible } from "../../lib/useExternalStoreWhileVisible";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -49,7 +50,21 @@ registerBotvisWorkspaceCacheClearListener((environmentId) => {
   }
 });
 
+let activeSync: ReturnType<typeof createReadLaterSync> | null = null;
+export function bindMobileReadingSync(sync: ReturnType<typeof createReadLaterSync>) {
+  activeSync = sync;
+  const stop = sync.start();
+  return () => {
+    stop();
+    activeSync = null;
+  };
+}
+
 export function useMobileReadLaterSnapshot(active = true): ReadLaterSnapshot {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pull host changes when the drawer or quick switcher opens
+  useEffect(() => {
+    if (active) void activeSync?.refresh();
+  }, [active]);
   return useExternalStoreWhileVisible(
     mobileReadLaterStore.subscribe,
     mobileReadLaterStore.getSnapshot,

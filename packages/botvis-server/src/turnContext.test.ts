@@ -283,6 +283,26 @@ describe("BotvisTurnContextLive & resolveBotvisTurnContext", () => {
             expect(updateRes.update).toContain("botvis_store_inspect_bot");
           }
 
+          const dev = cp.store.saveBot({
+            id: "dev-ops",
+            name: "New Ops",
+            enabled: true,
+            appInstallChannel: "dev_local",
+            devSourceSlug: "ops-cloud-bot",
+          });
+          const devConv = cp.store.inbox.createConversation({ botId: dev.id, title: "DEV" });
+          const devUpdate = yield* resolveBotvisTurnContext(
+            cp,
+            makeTurnInput({
+              threadId: ThreadId.make(`botvis:conv:${devConv.id}`),
+              projectId: ProjectId.make("botvis-chat-project"),
+              messageId: MessageId.make("dev-publish"),
+              text: "/publish-bot",
+            }),
+          );
+          expect(devUpdate.text).toContain('cloudSlug: "ops-cloud-bot"');
+          expect(devUpdate.text).toContain('mode: "update"');
+
           // Unrelated slash commands do not trigger Bot Store publish/update workflows
           for (const cmd of ["/publish-draft", "/update-deps"]) {
             const unrelated = yield* resolveBotvisTurnContext(

@@ -399,7 +399,11 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		}
 	}
 
-	newWindow := func(name string) *application.WebviewWindow {
+	newWindow := func(name, route string) *application.WebviewWindow {
+		windowURL := startURL
+		if route != "" {
+			windowURL += "#" + route
+		}
 		win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 			Name:               name,
 			Title:              appTitle,
@@ -407,7 +411,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 			Height:             920,
 			MinWidth:           960,
 			MinHeight:          640,
-			URL:                startURL,
+			URL:                windowURL,
 			DevToolsEnabled:    true,
 			ZoomControlEnabled: true,
 			EnableFileDrop:     true,
@@ -424,6 +428,11 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		return win
 	}
 
+	openSharedWindow := func(route string) {
+		nextWin := newWindow(fmt.Sprintf("shared-%d", windowNumber.Add(1)), route)
+		nextWin.Focus()
+	}
+
 	openNewWindowPrompt := func(win *application.WebviewWindow, labels resolvedApplicationMenu) {
 		if !newWindowDialogOpen.CompareAndSwap(false, true) {
 			return
@@ -434,8 +443,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		go func() {
 			defer newWindowDialogOpen.Store(false)
 			showNewWindowDialog(app, win, labels, func() {
-				nextWin := newWindow(fmt.Sprintf("shared-%d", windowNumber.Add(1)))
-				nextWin.Focus()
+				openSharedWindow("")
 			}, opts.Cfg, logger)
 		}()
 	}
@@ -519,7 +527,11 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		RevealWindow: func() {
 			showCurrentWindow()
 		},
-		OpenNewWindow: func(name string) {
+		OpenNewWindow: func(name, route string) {
+			if route != "" {
+				openSharedWindow(route)
+				return
+			}
 			trayMu.Lock()
 			menuState := currentMenuState
 			trayMu.Unlock()
@@ -643,7 +655,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		},
 	})
 
-	mainWin := newWindow("main")
+	mainWin := newWindow("main", "")
 	if !isProfile {
 		mainWin.RegisterHook(events.Common.WindowClosing, func(evt *application.WindowEvent) {
 			handleMainWindowClosing(runtime.GOOS, quitConfirmed.Load(), evt, mainWin)

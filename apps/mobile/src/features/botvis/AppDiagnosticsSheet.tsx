@@ -266,7 +266,7 @@ export function AppDiagnosticsSheet(props: AppDiagnosticsSheetProps) {
               <View className="flex-row items-center justify-between border-b border-border-subtle px-4 py-3">
                 <Text textRole="headline" className="font-t3-bold text-foreground">
                   {mode === "report"
-                    ? t("Report to Developer", "向开发者上报脱敏诊断")
+                    ? t("Report Issue to Developer", "向开发者上报问题（已保护隐私）")
                     : t("App Reports & Stats Privacy", "应用诊断与隐私")}
                 </Text>
                 <Pressable
@@ -315,7 +315,7 @@ export function AppDiagnosticsSheet(props: AppDiagnosticsSheetProps) {
                           tintColorClassName="accent-primary-text"
                         />
                         <Text textRole="headline" className="font-t3-bold text-foreground">
-                          {t("Sanitized report submitted", "脱敏诊断报告已提交")}
+                          {t("Issue report submitted", "问题诊断报告已提交")}
                         </Text>
                       </View>
                       <Text textRole="footnote" className="text-foreground-muted">
@@ -381,7 +381,10 @@ export function AppDiagnosticsSheet(props: AppDiagnosticsSheetProps) {
                         <View className="flex-row items-center justify-between gap-3">
                           <View className="min-w-0 flex-1">
                             <Text textRole="footnote" className="font-t3-medium text-foreground">
-                              {t("Include redacted log tail", "附带脱敏日志尾部")}
+                              {t(
+                                "Include privacy-safe error logs",
+                                "附带最近的问题日志（已隐藏隐私）",
+                              )}
                             </Text>
                           </View>
                           <Switch
@@ -430,7 +433,7 @@ export function AppDiagnosticsSheet(props: AppDiagnosticsSheetProps) {
                       <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5">
                         <View className="flex-row items-center justify-between">
                           <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                            {t("Exact payload to send", "即将发送的脱敏快照全文")}
+                            {t("Report content to send", "即将发送的诊断内容（已隐藏隐私）")}
                           </Text>
                           <Text textRole="micro" className="font-mono text-foreground-muted">
                             {snapshot.byteLength} / {snapshot.maxByteLength} B
@@ -443,7 +446,7 @@ export function AppDiagnosticsSheet(props: AppDiagnosticsSheetProps) {
                         </ScrollView>
                         {snapshot.omittedReasons.length > 0 ? (
                           <Text textRole="micro" className="text-foreground-muted">
-                            {t("Redacted / omitted: ", "已脱敏或未包含：")}
+                            {t("Hidden or omitted for privacy: ", "已隐藏或未包含的隐私项：")}
                             {snapshot.omittedReasons.join(", ")}
                           </Text>
                         ) : null}

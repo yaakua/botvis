@@ -54,6 +54,15 @@ import {
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
+import {
+  buildComposerMentionCategoryTabs,
+  buildComposerMentionSections,
+  filterComposerMentionItemsByCategory,
+  groupComposerMentionItems,
+  resolveActiveComposerMentionCategory,
+  stepComposerMentionCategory,
+  type ComposerMentionCategory,
+} from "@t3tools/client-runtime/composer-mention-categories";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { composerRecipientMention } from "../../composerRecipients/composerRecipients.logic";
 import { useComposerRecipientBanner } from "../../composerRecipients/composerRecipients";
@@ -1126,6 +1135,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [composerHighlightedSearchKey, setComposerHighlightedSearchKey] = useState<string | null>(
     null,
   );
+  const [selectedMentionCategory, setSelectedMentionCategory] =
+    useState<ComposerMentionCategory>("all");
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerFooterCompact, setIsComposerFooterCompact] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
@@ -1257,7 +1268,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerReviewComments.length === 0;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const {
-    items: composerMenuItems,
+    items: rawComposerMenuItems,
     isLoading: isComposerMenuLoading,
     emptyState: composerMenuEmptyState,
   } = useComposerMenuItems({
@@ -1284,9 +1295,39 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     disableWorkspacePathSearch,
   });
 
+  const groupedMentionItems =
+    composerTriggerKind === "path" ? groupComposerMentionItems(rawComposerMenuItems) : null;
+  const mentionCategoryTabs =
+    groupedMentionItems !== null
+      ? buildComposerMentionCategoryTabs({
+          grouped: groupedMentionItems,
+          isBotMode: props.isBotMode,
+        })
+      : [];
+  const activeMentionCategory: ComposerMentionCategory =
+    composerTriggerKind === "path"
+      ? resolveActiveComposerMentionCategory(selectedMentionCategory, mentionCategoryTabs)
+      : "all";
+  const hasMentionQuery =
+    composerTrigger?.kind === "path" && composerTrigger.query.trim().length > 0;
+  const composerMenuItems =
+    groupedMentionItems !== null
+      ? [...filterComposerMentionItemsByCategory(groupedMentionItems, activeMentionCategory)]
+      : rawComposerMenuItems;
+  const mentionSections =
+    groupedMentionItems !== null &&
+    activeMentionCategory === "all" &&
+    !hasMentionQuery &&
+    mentionCategoryTabs.length > 2
+      ? buildComposerMentionSections({
+          grouped: groupedMentionItems,
+          isBotMode: props.isBotMode,
+        })
+      : undefined;
+
   const composerMenuOpen = Boolean(composerTrigger);
   const composerMenuSearchKey = composerTrigger
-    ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
+    ? `${composerSuggestionListId}:${composerTrigger.kind}:${activeMentionCategory}:${composerTrigger.query.trim().toLowerCase()}`
     : null;
   const activeComposerMenuItemId = resolveComposerMenuActiveItemId({
     items: composerMenuItems,
@@ -1591,6 +1632,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }
   if (composerHighlightedSearchKey !== resolvedHighlightedSearchKey) {
     setComposerHighlightedSearchKey(resolvedHighlightedSearchKey);
+  }
+  if (composerTriggerKind !== "path" && selectedMentionCategory !== "all") {
+    setSelectedMentionCategory("all");
   }
 
   const lastSyncedPendingInputRef = useRef<{
@@ -2296,6 +2340,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const onComposerMenuItemHighlightedStable = useStableCallback(onComposerMenuItemHighlighted);
 
+  const onComposerMentionCategoryChange = (category: ComposerMentionCategory) => {
+    setSelectedMentionCategory(category);
+  };
+  const onComposerMentionCategoryChangeStable = useStableCallback(onComposerMentionCategoryChange);
+
+  const cycleComposerMentionCategory = () => {
+    if (composerTriggerKind !== "path" || mentionCategoryTabs.length <= 2) {
+      return false;
+    }
+    setSelectedMentionCategory(
+      stepComposerMentionCategory(mentionCategoryTabs, activeMentionCategory, "next"),
+    );
+    return true;
+  };
+
   const nudgeComposerMenuHighlight = (key: "ArrowDown" | "ArrowUp") => {
     const selectableItems = composerMenuItems.filter(
       (item) => !(item.type === "recipient" && item.disabled),
@@ -2590,6 +2649,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       setComposerHighlightedItemId,
       dismissComposerTrigger,
       nudgeComposerMenuHighlight,
+      cycleComposerMentionCategory,
       onSelectComposerItem,
       resolveActiveComposerTrigger,
       readComposerSnapshot,
@@ -4051,6 +4111,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     activeItemId={activeComposerMenuItem?.id ?? null}
                     onHighlightedItemChange={onComposerMenuItemHighlightedStable}
                     onSelect={onSelectComposerItemStable}
+                    mentionCategoryTabs={mentionCategoryTabs}
+                    activeMentionCategory={activeMentionCategory}
+                    onMentionCategoryChange={onComposerMentionCategoryChangeStable}
+                    mentionSections={mentionSections}
+                    showRecipientCategoryBadge={
+                      composerTriggerKind === "path" &&
+                      activeMentionCategory === "all" &&
+                      hasMentionQuery
+                    }
                   />
                 </ComposerCommandMenuLayer>
               )}

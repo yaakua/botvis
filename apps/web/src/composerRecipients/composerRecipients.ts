@@ -104,11 +104,14 @@ function composerRecipientItems(
   recipients: ReadonlyArray<ExperimentalWebComposerRecipient>,
   query: string,
 ): ComposerCommandItem[] {
-  return matchComposerRecipients(recipients, query).map((recipient) => ({
+  // Desktop presents `@` results inside a scrollable categorized drawer, so do not silently
+  // truncate projects, Bots, or schedules to 6 per group.
+  return matchComposerRecipients(recipients, query, { maxPerGroup: null }).map((recipient) => ({
     id: `recipient:${recipient.id}`,
     type: "recipient",
     recipientId: recipient.behavior === "inline-mention" ? recipient.name : recipient.id,
     name: recipient.name,
+    group: recipient.group,
     icon: recipient.icon,
     label: recipient.name,
     description: recipient.description,

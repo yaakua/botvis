@@ -195,11 +195,9 @@ function ColumnRow(props: {
   selected: boolean;
   /** The column's one tab stop: the selected level, else the first when none shows as selected. */
   tabStop: boolean;
-  isDefault?: boolean | undefined;
   disabled?: boolean;
   onPick: () => void;
 }) {
-  const gt = useGT();
   const rowProps = {
     type: "button",
     role: "radio",
@@ -216,20 +214,7 @@ function ColumnRow(props: {
   const content = (
     <>
       <span className="min-w-0 flex-1 truncate">{props.label}</span>
-      {props.selected ? (
-        <>
-          {props.isDefault ? (
-            <span className="sr-only">
-              {gt("Default", { $context: "marks the default option" })}
-            </span>
-          ) : null}
-          <CheckIcon aria-hidden="true" className="size-3.5" />
-        </>
-      ) : props.isDefault ? (
-        <span className="text-muted-foreground/70 text-xs">
-          {gt("Default", { $context: "marks the default option" })}
-        </span>
-      ) : null}
+      {props.selected ? <CheckIcon aria-hidden="true" className="size-3.5" /> : null}
     </>
   );
   if (!props.description) return <button {...rowProps}>{content}</button>;
@@ -357,7 +342,6 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
           selected={option.id === value}
           tabStop={shown ? option.id === value : index === 0}
           description={option.description}
-          isDefault={option.isDefault}
           disabled={locked}
           onPick={() => traits.changeSelect(control.descriptor, option.id)}
         />
@@ -469,7 +453,7 @@ function OptionMenuRow(props: {
                     </span>
                   ) : null}
                 </span>
-                {choice.isDefault ? (
+                {choice.isDefault && !isReasoningControl(descriptor) ? (
                   <span className="text-muted-foreground/70 text-xs">
                     {gt("Default", { $context: "marks the default option" })}
                   </span>

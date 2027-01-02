@@ -25,6 +25,7 @@ import {
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { openSessionWindow } from "../lib/openSessionWindow";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { resolveThreadNativeSession } from "../lib/threadSessionId";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -237,6 +238,9 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "open-window":
+          await openSessionWindow(threadRef);
+          return;
         case "find":
           onFind?.(threadRef);
           return;

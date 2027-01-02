@@ -1125,6 +1125,22 @@ function readBaseSnapshot(baseSnapshotDir: string): BaseSnapshotBundle | null {
   }
 }
 
+// An untouched DEV copy can lag behind the source Bot. Only use edits made since its last install.
+export function getDevStoreIdentityEdits(cp: BotvisControlPlane, slug: string) {
+  const lock = getInstalledBotPack(cp, `dev:${slug}`);
+  if (!lock || lock.kind !== "single" || !lock.baseSnapshotDir) return {};
+  const entry = Object.values(lock.memberMap)[0];
+  const dev = entry && cp.store.getBot(entry.botId);
+  if (!dev || dev.appInstallChannel !== "dev_local" || dev.devSourceSlug !== slug) return {};
+  const base = readBaseSnapshot(lock.baseSnapshotDir)?.manifest;
+  const member = base?.bots[0];
+  if (!member) return {};
+  return {
+    ...(dev.name !== member.name ? { name: dev.name } : {}),
+    ...(dev.avatar !== (member.avatar ?? base?.avatar ?? "sparkles") ? { avatar: dev.avatar } : {}),
+  };
+}
+
 // B5 · Capability Slot Local Probing & Reuse Substitution
 
 export function probeLocalCapabilitySlots(
@@ -2374,12 +2390,12 @@ export async function planBotPackUpdate(
 
   // Layer 1: User-private zones (100% skipped, never overwritten!)
   const userPrivateProtected = [
-    "Bot Memory & Knowledge Ontology (100% 保留)",
-    "Secret Vault 密钥库与个人凭据 (100% 保留)",
-    "本机项目绑定与 Project Scope (100% 保留)",
-    "本地连接器替代与 Capability Slot 绑定 (100% 保留)",
-    `隔离业务数据目录 ${lock.dataDir} (100% 保留)`,
-    "Bot 独立「本地追加规则区 (Local Override)」(100% 保留)",
+    "对话记忆与个人知识（完整保留）",
+    "密钥库与个人账号凭据（完整保留）",
+    "关联项目与工作区设置（完整保留）",
+    "已配置的工具与连接器（完整保留）",
+    "应用本地业务数据（完整保留）",
+    "个性化补充规则（完整保留）",
   ];
 
   const managedFilesPlan: BotPackManagedFilePlanItem[] = [];
@@ -3074,8 +3090,19 @@ export async function applyBotPackUpdate(
       resolutions,
     );
 
+    const previous = prevProtectedPayload?.manifest;
+    const original =
+      previous?.kind === "single" && targetManifest.kind === "single"
+        ? previous.bots.find((member) => member.logicalKey === upMember.logicalKey)
+        : undefined;
+    const originalAvatar = original?.avatar ?? previous?.avatar ?? "sparkles";
+
     // Layer 1 protection: DO NOT touch localOverride, projectScope, memoryPolicy, or user's model/provider!
     const updatedBot = cp.updateBot(localBot.id, {
+      ...(original && localBot.name === existingEntry.installedName ? { name: upMember.name } : {}),
+      ...(original && localBot.avatar === originalAvatar
+        ? { avatar: upMember.avatar ?? targetManifest.avatar ?? "sparkles" }
+        : {}),
       ...(newHubSlot &&
       hubBinding &&
       !localBot.connectorBindings?.[hubKey] &&
@@ -3210,6 +3237,7 @@ export async function applyBotPackUpdate(
 
     nextMemberMap[upMember.logicalKey] = {
       ...existingEntry,
+      ...(original ? { installedName: upMember.name } : {}),
       upstreamRemoved: false,
       upstreamRemovedAt: undefined,
       baseHashes: {
@@ -3403,7 +3431,11 @@ export function rollbackBotPackUpdate(
     const safeBot: BotProfile = isProtected
       ? { ...bot, instructions: "", protectionMode: "store_protected" }
       : bot;
+    const currentName = cp.store.getBot(bot.id)?.name;
     cp.store.saveBot(safeBot);
+    if (currentName && currentName !== safeBot.name) {
+      cp.store.inbox.renameDefaultBotConversations(bot.id, currentName, safeBot.name);
+    }
     cp.assetMirror.writeBot(safeBot);
     restoredBotIds.push(bot.id);
 

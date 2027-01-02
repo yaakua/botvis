@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   clipSearchMatchSnippet,
   createReadLaterStore,
+  createReadLaterSync,
   extractLatestReplyFromTurnItems,
   extractReplyByMessageIdFromTurnItems,
   hasNewerReplyThanBookmark,
@@ -184,4 +185,76 @@ describe("readLater", () => {
     expect(parsed.recentlyViewed).toHaveLength(1);
     expect(normalizeReplyExcerptText("```ts\nconst a = 1;\n```")).toBe("const a = 1;");
   });
+});
+
+it("keeps removals through offline hydration and allows undo on another device", () => {
+  let doc = parseReadLaterDocument(null);
+  const pc = createReadLaterStore({
+    save: (next) => {
+      doc = next;
+    },
+  });
+  const phone = createReadLaterStore();
+  const input = {
+    threadKey: "env:t",
+    environmentId: "env",
+    threadId: "t",
+    title: "Title",
+    replyText: "reply",
+  };
+  pc.saveForLater(input);
+  const stale = doc;
+  phone.hydrate(stale);
+  const undo = pc.markDone(input.threadKey)!;
+  phone.hydrate(doc);
+  phone.hydrate(stale);
+  expect(phone.getSnapshot().bookmarks).toHaveLength(0);
+  pc.restoreBookmark(undo);
+  phone.hydrate(doc);
+  expect(phone.getSnapshot().bookmarks).toHaveLength(1);
+});
+
+it("syncs only this environment's changes and retries offline views without echoing remote records", async () => {
+  const store = createReadLaterStore();
+  const input = {
+    environmentId: "a",
+    threadKey: "a:t",
+    threadId: "t",
+    title: "title",
+    replyText: "text",
+  };
+  store.saveForLater({ ...input, environmentId: "b", threadKey: "b:t" });
+  store.recordRecentlyViewed(input);
+  const remote = createReadLaterStore().saveForLater({
+    ...input,
+    environmentId: "other",
+    threadKey: "other:t",
+  });
+  const sent: string[][] = [];
+  let online = false;
+  const sync = createReadLaterSync(store, "a", async ({ since, changes }) => {
+    if (!online) throw new Error("offline");
+    sent.push(changes.map((change) => change.kind));
+    return {
+      revision: 1,
+      changes:
+        since === 0
+          ? [
+              {
+                kind: "bookmark",
+                threadId: "t",
+                at: Date.parse(remote.savedAt),
+                value: { ...remote },
+              },
+            ]
+          : [],
+    };
+  });
+  await sync.refresh();
+  online = true;
+  await sync.refresh();
+  await sync.refresh();
+  expect(sent).toEqual([[], ["view"], []]);
+  expect(store.getSnapshot().bookmarksByThreadKey["a:t"]?.environmentId).toBe("a");
+  expect(store.getSnapshot().bookmarksByThreadKey["b:t"]?.environmentId).toBe("b");
 });

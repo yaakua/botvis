@@ -5,7 +5,11 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useGT } from "gt-react-native";
 import { StoreShortcutIcon } from "./StoreShortcutIcon";
-import { isStoreInstalledAiApp } from "@t3tools/client-runtime/bot-source";
+import {
+  buildBotDeleteConfirmationCopy,
+  formatBotDeleteConfirmationMessage,
+  isStoreInstalledAiApp,
+} from "@t3tools/client-runtime/bot-source";
 import { pickRecommendedStoreApps, type StoreCatalogItem } from "@t3tools/client-runtime/bot-store";
 import {
   collectDeveloperDirectoryBotIds,
@@ -47,6 +51,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { SearchField } from "../../components/ui/SearchField";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { m } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import { MOBILE_PRESS_SCALE } from "../../lib/designTokens";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -2073,14 +2078,12 @@ export function BotsTabScreen(
 
   const handleDeleteBot = (bot: BotRosterItem) => {
     if (!primaryEnv.environmentId || bot.id === DEFAULT_BOT_ID) return;
+    const copy = buildBotDeleteConfirmationCopy(bot, m);
     Dialog.confirm({
-      title: t("Delete Bot", "删除 Bot"),
-      message: t(
-        `Delete "${bot.name}"? Its configuration will be removed.`,
-        `确定删除「${bot.name}」吗？删除后将移除该 Bot 配置。`,
-      ),
+      title: copy.title,
+      message: formatBotDeleteConfirmationMessage(copy),
       cancelText: t("Cancel", "取消"),
-      confirmText: t("Delete", "删除"),
+      confirmText: copy.confirmLabel,
       destructive: true,
       onConfirm: () => {
         if (!primaryEnv.environmentId) return;

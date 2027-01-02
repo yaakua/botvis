@@ -29,29 +29,29 @@ export function formatOmittedReason(reason: string, t: (en: string, zh: string) 
     case "no_dependency_snapshot":
       return t("No dependency snapshot", "无依赖快照");
     case "personal_paths_redacted":
-      return t("Personal paths redacted", "已脱敏个人路径");
+      return t("Personal paths hidden", "已隐藏个人路径");
     case "workspace_paths_redacted":
-      return t("Workspace paths redacted", "已脱敏工作区路径");
+      return t("Workspace paths hidden", "已隐藏工作区路径");
     case "cookies_redacted":
-      return t("Cookies redacted", "已脱敏 Cookie");
+      return t("Cookies hidden", "已隐藏登录 Cookie");
     case "auth_headers_redacted":
-      return t("Auth headers redacted", "已脱敏认证头");
+      return t("Auth headers hidden", "已隐藏认证信息");
     case "secret_refs_redacted":
-      return t("Secret refs redacted", "已脱敏密钥引用");
+      return t("Secret refs hidden", "已隐藏密钥引用");
     case "tokens_redacted":
-      return t("Tokens redacted", "已脱敏令牌");
+      return t("Tokens hidden", "已隐藏登录令牌");
     case "urls_redacted":
-      return t("URLs redacted", "已脱敏完整 URL");
+      return t("URLs hidden", "已隐藏完整网址");
     case "internal_urls_redacted":
-      return t("Internal URLs redacted", "已脱敏内网地址");
+      return t("Internal URLs hidden", "已隐藏内网地址");
     case "internal_ips_redacted":
-      return t("Private IPs redacted", "已脱敏私有 IP");
+      return t("Private IPs hidden", "已隐藏本机/内网 IP");
     case "emails_redacted":
-      return t("Emails redacted", "已脱敏邮箱");
+      return t("Emails hidden", "已隐藏邮箱");
     case "phone_numbers_redacted":
-      return t("Phone numbers redacted", "已脱敏手机号");
+      return t("Phone numbers hidden", "已隐藏手机号");
     case "sql_identifiers_redacted":
-      return t("SQL lines redacted", "已脱敏 SQL 语句");
+      return t("Database queries hidden", "已隐藏数据库查询语句");
     default:
       return reason;
   }
@@ -205,7 +205,7 @@ function AppDiagnosticReportDialogContent({
           <div className="flex items-center gap-2">
             <ShieldCheckIcon className="size-4 text-primary" />
             <h2 className="text-sm font-semibold text-foreground">
-              {t("Report Diagnostic Snapshot to Developer", "向应用开发者上报脱敏诊断")}
+              {t("Report Issue to App Developer", "向应用开发者上报问题（已保护隐私）")}
             </h2>
           </div>
           <Button
@@ -223,7 +223,7 @@ function AppDiagnosticReportDialogContent({
             <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
               <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
                 <CheckCircle2Icon className="size-4" />
-                <span>{t("Diagnostic report submitted", "脱敏诊断报告已送达")}</span>
+                <span>{t("Diagnostic report submitted", "问题诊断报告已送达")}</span>
               </div>
               <p className="text-muted-foreground">
                 {t(
@@ -254,7 +254,7 @@ function AppDiagnosticReportDialogContent({
             </div>
           ) : loading && !snapshot ? (
             <div className="py-10 text-center text-muted-foreground">
-              {t("Preparing sanitized diagnostic snapshot...", "正在生成脱敏诊断预览...")}
+              {t("Preparing privacy-safe report preview...", "正在生成隐私保护诊断预览...")}
             </div>
           ) : incident && !incident.canReportToDeveloper ? (
             <div className="space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
@@ -363,8 +363,8 @@ function AppDiagnosticReportDialogContent({
                   />
                   <span className={!incident?.hasLogBuffer ? "text-muted-foreground" : ""}>
                     {t(
-                      "Include sanitized log tail from this run (max 80 lines / 16 KiB)",
-                      "包含本次执行脱敏日志片段（默认不勾选，最多 80 行 / 16 KiB）",
+                      "Include privacy-safe error logs from this run (max 80 lines)",
+                      "附带本次运行的问题日志（已自动隐藏隐私，默认不勾选，最多 80 行）",
                     )}
                     {!incident?.hasLogBuffer ? ` (${t("No log buffer", "无本次执行日志")})` : ""}
                   </span>
@@ -374,8 +374,8 @@ function AppDiagnosticReportDialogContent({
               <div className="space-y-1">
                 <label className="font-medium text-foreground">
                   {t(
-                    "Optional reproduction note (max 500 chars)",
-                    "可选复现说明（最多 500 字，自动脱敏）",
+                    "Optional note (max 500 chars, private info hidden automatically)",
+                    "补充说明（选填，最多 500 字，自动隐藏敏感信息）",
                   )}
                 </label>
                 <div className="flex gap-2">

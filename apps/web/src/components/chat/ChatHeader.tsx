@@ -31,6 +31,8 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { formatSessionIdPreview, type ThreadNativeSessionInfo } from "~/lib/threadSessionId";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { openSessionWindow } from "~/lib/openSessionWindow";
 import { readLocalApi } from "~/localApi";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
@@ -281,17 +283,30 @@ export const ChatHeader = memo(function ChatHeader({
   };
   const handleHeaderContextMenu = (event: ReactMouseEvent) => {
     if (renamingTitle !== null) return;
-    if (!isServerThread && onOpenProjectSettings === undefined) return;
+    const draftId = !isServerThread
+      ? useComposerDraftStore.getState().getDraftIdByRef(activeThreadRef)
+      : null;
+    if (!isServerThread && !draftId && onOpenProjectSettings === undefined) return;
     event.preventDefault();
     if (!isServerThread) {
       const api = readLocalApi();
       if (!api) return;
       void api.contextMenu
-        .show([{ id: "project-settings", label: gt("Project settings"), icon: "settings" }], {
-          x: event.clientX,
-          y: event.clientY,
-        })
+        .show(
+          [
+            ...(draftId ? [{ id: "open-window", label: gt("Open in new window") }] : []),
+            ...(onOpenProjectSettings
+              ? [{ id: "project-settings", label: gt("Project settings"), icon: "settings" }]
+              : []),
+          ],
+          {
+            x: event.clientX,
+            y: event.clientY,
+          },
+        )
         .then((action) => {
+          if (action === "open-window" && draftId)
+            void openSessionWindow({ ...activeThreadRef, draftId });
           if (action === "project-settings") onOpenProjectSettings?.();
         });
       return;

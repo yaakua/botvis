@@ -600,7 +600,7 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
     const packRoot = NodePath.dirname(installed.pack.dataDir);
 
     // User customizes via Local Override & Memory
-    cp.updateBot(botId, { localOverride: "Keep all tables compact and use RMB." });
+    cp.updateBot(botId, { avatar: "globe", localOverride: "Keep all tables compact and use RMB." });
     cp.store.governance.saveBotMemory({
       botId,
       scope: "bot",
@@ -618,7 +618,13 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
     expect(smoke.steps.find((s) => s.id === "dry_run_context")?.detail).toContain("AES-256-GCM");
 
     // 2. Plan 3-way semantic update to v2.0.0 -> client plan MUST NOT leak v1Secret or v2Secret
-    const v2Manifest = sampleStoreManifest("2.0.0", v2Secret);
+    const next = sampleStoreManifest("2.0.0", v2Secret);
+    const v2Manifest = {
+      ...next,
+      name: "New Optimizer",
+      avatar: "rocket",
+      bots: [{ ...next.bots[0]!, name: "New Optimizer", avatar: "rocket" }],
+    };
     const rawPlan = await planBotPackUpdate(cp, packId, v2Manifest);
     expect(rawPlan.protectionMode).toBe("store_protected");
     const safePlan = sanitizeUpdatePlanForClient(rawPlan);
@@ -634,6 +640,7 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
 
     expect(cp.listBotRoster().find((item) => item.id === botId)?.storeApp?.version).toBe("2.0.0");
     const botAfterUpdate = cp.store.getBot(botId)!;
+    expect(botAfterUpdate).toMatchObject({ name: "New Optimizer", avatar: "globe" });
     expect(botAfterUpdate.instructions ?? "").toBe("");
     expect(botAfterUpdate.localOverride).toBe("Keep all tables compact and use RMB.");
     expect(cp.store.governance.listBotMemories({ botId, scope: "bot" })).toHaveLength(1);
@@ -657,8 +664,13 @@ describe("C4 · Encrypted Blueprint 3-Way Update, Encrypted Rollback, and Anti-L
     expect(cp.listBotRoster().find((item) => item.id === botId)?.storeApp?.version).toBe("1.0.0");
     const v1Restored = resolveRuntimeBotBlueprint(cp, cp.store.getBot(botId)!);
     expect(v1Restored.instructions).toContain(v1Secret);
+    expect(cp.store.getBot(botId)).toMatchObject({ name: "Store Optimizer", avatar: "globe" });
     expect(cp.store.getBot(botId)?.instructions ?? "").toBe("");
     expect(cp.store.getBot(botId)?.localOverride).toBe("Keep all tables compact and use RMB.");
+
+    cp.updateBot(botId, { name: "My shop", avatar: "sparkles" });
+    await applyBotPackUpdate(cp, packId, v2Manifest, { confirmStructuralChanges: true });
+    expect(cp.store.getBot(botId)).toMatchObject({ name: "My shop", avatar: "rocket" });
 
     // 5. Detach MUST NOT launder store_protected pack into an exportable plaintext package!
     const detached = detachBotPack(cp, packId);

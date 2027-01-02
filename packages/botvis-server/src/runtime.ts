@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import type { ReadLaterChange, ReadLaterSyncInput, ReadLaterSyncResult } from "@t3tools/contracts";
 import { discoverDataHub } from "./dataHubOntology.ts";
 import * as NodeEvents from "node:events";
 import * as NodeOS from "node:os";
@@ -95,11 +96,6 @@ import { hasBotResponsibilityPatchChanged } from "./botChatProfile.ts";
 import { listInstalledBotPacks } from "./botPackEngine.ts";
 import { isStoreProtectedBot, sanitizeBotForClient } from "./botPackProtection.ts";
 import { buildBotOnboardingPrompt, resolveOnboardingLocale } from "./botOnboarding.ts";
-import {
-  reconcileStaleBotvisChatMessages,
-  startBotvisScheduleRunner,
-  watchBotvisRestartContinuations,
-} from "./chatBridge.ts";
 import {
   deletedTasksBotKey,
   syncExternalBotsToBotvis,
@@ -909,6 +905,72 @@ export class BotvisControlPlane {
             : app,
       };
     });
+  }
+
+  syncReadLater(input: ReadLaterSyncInput): ReadLaterSyncResult {
+    if (
+      !Number.isSafeInteger(input?.since) ||
+      input.since < 0 ||
+      !Array.isArray(input.changes) ||
+      input.changes.length > 1024
+    )
+      throw new ValidationError("Invalid reading sync request");
+    const key = "botvis:reading:v1";
+    const raw = this.store.getMeta(key);
+    const state: { revision: number; entries: { revision: number; change: ReadLaterChange }[] } =
+      raw ? JSON.parse(raw) : { revision: 0, entries: [] };
+    const since = input.since > state.revision ? 0 : input.since;
+    if (!input.changes.length && since === state.revision)
+      return { revision: state.revision, changes: [] };
+    const entries = new Map(
+      state.entries.map((row) => [row.change.kind + ":" + row.change.threadId, row]),
+    );
+    const revision = state.revision + 1;
+    let dirty = false;
+    for (const change of input.changes) {
+      if (
+        !change ||
+        !["bookmark", "view"].includes(change.kind) ||
+        typeof change.threadId !== "string" ||
+        !change.threadId ||
+        change.threadId.length > 1024 ||
+        !Number.isSafeInteger(change.at) ||
+        change.at <= 0 ||
+        (change.value === null
+          ? change.kind !== "bookmark"
+          : !change.value ||
+            typeof change.value !== "object" ||
+            Array.isArray(change.value) ||
+            JSON.stringify(change.value).length > 32768)
+      )
+        throw new ValidationError("Invalid reading change");
+      const id = change.kind + ":" + change.threadId;
+      const prev = entries.get(id)?.change;
+      if (
+        prev &&
+        (prev.at > change.at ||
+          (prev.at === change.at && (prev.value === null || change.value !== null)))
+      )
+        continue;
+      entries.set(id, { revision, change });
+      dirty = true;
+    }
+    if (dirty) {
+      const counts = { view: 0, bookmark: 0, removed: 0 };
+      state.entries = [...entries.values()]
+        .sort((a, b) => b.change.at - a.change.at)
+        .filter(({ change }) => {
+          const group = change.value === null ? "removed" : change.kind;
+          return ++counts[group] <= { view: 120, bookmark: 200, removed: 512 }[group];
+        });
+      state.revision = revision;
+      this.store.setMeta(key, JSON.stringify(state));
+      this.publishDomainEvent("bot", "reading", "bot.reading_updated", { revision });
+    }
+    return {
+      revision: state.revision,
+      changes: state.entries.filter((row) => row.revision > since).map((row) => row.change),
+    };
   }
 
   getBotSidebarPreferences(): BotSidebarPreferences {
@@ -2874,8 +2936,6 @@ export const BotvisControlPlaneLive = Layer.effect(
       yield* registerExternalBotSyncListener((externalBots) => {
         syncExternalBotsToBotvis(cp, externalBots);
       });
-      yield* Effect.forkDetach(reconcileStaleBotvisChatMessages(cp).pipe(Effect.ignore));
-      yield* Effect.forkDetach(watchBotvisRestartContinuations(cp).pipe(Effect.ignore));
       yield* forkParked(
         Effect.tryPromise({
           try: () => {
@@ -2891,7 +2951,9 @@ export const BotvisControlPlaneLive = Layer.effect(
         }).pipe(Effect.ignore),
       );
       cp.businessDb.startAutoBackupScheduler();
-      yield* Effect.forkScoped(startBotvisScheduleRunner(cp).pipe(Effect.ignore));
+      // Host-service-dependent fibers (schedule runner, stale reconciliation, restart
+      // continuations) start in BotvisHostThreadWatcherLive so early memoization cannot
+      // hide ThreadManagementService, ProjectService, or ProviderRegistry.
       return cp;
     }),
     (controlPlane) => Effect.sync(() => controlPlane.close()),

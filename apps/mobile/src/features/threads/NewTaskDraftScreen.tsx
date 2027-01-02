@@ -18,6 +18,8 @@ import { scopedProjectKey } from "../../lib/scopedEntities";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
 import { AppBar } from "../../components/ui/AppBar";
+import { sessionTabs } from "@t3tools/client-runtime/state/session-tabs";
+import { useMobileSessionTabs } from "./SessionTabs";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -209,6 +211,15 @@ export function NewTaskDraftScreen(props: {
     );
     return scope?.title ?? selectedProject.title;
   })();
+  const sessionStrip = useMobileSessionTabs({
+    thread:
+      selectedProject && flow.draftKey
+        ? { environmentId: selectedProject.environmentId, threadId: ThreadId.make(flow.draftKey) }
+        : null,
+    draftId: flow.draftKey,
+    title: gt("New thread"),
+    owner: selectedProjectLabel ?? "",
+  });
   const { onReconnectEnvironment } = useRemoteConnections();
   const environmentRuntime = useRemoteEnvironmentRuntime(selectedProject?.environmentId ?? null);
   const connectionState = environmentRuntime?.connectionState ?? "offline";
@@ -815,6 +826,17 @@ export function NewTaskDraftScreen(props: {
     // delivery serializes behind the disk write via confirmQueued().
     onWillEnqueue?.(message.messageId);
     const enqueuePromise = enqueueThreadOutboxMessage(message);
+    sessionTabs.promoteDraft(
+      {
+        kind: "project",
+        environmentId: message.environmentId,
+        threadId: message.threadId,
+        draftId: null,
+        title: gt("New thread"),
+        owner: selectedProjectLabel ?? "",
+      },
+      draftKey,
+    );
     promptInputRef.current?.blur();
     navigation.dispatch(
       CommonActions.setParams(
@@ -1196,6 +1218,7 @@ export function NewTaskDraftScreen(props: {
   return (
     <>
       <ThreadScreenBinding
+        topBanner={sessionStrip}
         environmentId={selectedProject.environmentId}
         header={
           <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />

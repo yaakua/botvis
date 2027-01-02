@@ -888,6 +888,7 @@ type RouterService interface {
 	ListBotTemplates(ctx context.Context) []BotTemplate
 	ResolveBotProjects(ctx context.Context, botID string) (BotManagedProjectsResult, error)
 	ListBotRoster(ctx context.Context) ([]BotRosterItem, error)
+	SyncReadLater(context.Context, ReadLaterSyncInput) (ReadLaterSyncResult, error)
 	GetBotSidebarPreferences(ctx context.Context) (BotSidebarPreferences, error)
 	UpdateBotSidebarPreferences(ctx context.Context, input UpdateBotSidebarPreferencesInput) (BotSidebarPreferences, error)
 	MarkBotRead(ctx context.Context, botID string, input MarkBotReadInput) (MarkBotReadResult, error)
@@ -1038,4 +1039,19 @@ type RelayService interface {
 	GetRelayConfig(ctx context.Context) (*RelayConfig, error)
 	SaveRelayConfig(ctx context.Context, cfg RelayConfig) (RelayConfig, error)
 	GetRelayStatus(ctx context.Context) (RelayStatus, error)
+}
+
+type ReadLaterChange struct {
+	Kind     string         `json:"kind"`
+	ThreadID string         `json:"threadId"`
+	At       int64          `json:"at"`
+	Value    map[string]any `json:"value"`
+}
+type ReadLaterSyncInput struct {
+	Since   int64             `json:"since"`
+	Changes []ReadLaterChange `json:"changes"`
+}
+type ReadLaterSyncResult struct {
+	Revision int64             `json:"revision"`
+	Changes  []ReadLaterChange `json:"changes"`
 }

@@ -199,7 +199,7 @@ func TestAssetHandlerSetApplicationMenuStateIPC(t *testing.T) {
 }
 
 func TestAssetHandlerOpenNewWindowIPC(t *testing.T) {
-	var receivedWindow string
+	var receivedWindow, receivedRoute string
 	var called bool
 	handler, err := NewAssetHandler(AssetHandlerOptions{
 		BaseDir:         t.TempDir(),
@@ -207,7 +207,8 @@ func TestAssetHandlerOpenNewWindowIPC(t *testing.T) {
 		AppVersion:      "0.2.5",
 		BridgeNonce:     "window-nonce",
 		NativeUI: NativeShellHooks{
-			OpenNewWindow: func(windowName string) {
+			OpenNewWindow: func(windowName, route string) {
+				receivedRoute = route
 				called = true
 				receivedWindow = windowName
 			},
@@ -230,7 +231,22 @@ func TestAssetHandlerOpenNewWindowIPC(t *testing.T) {
 	if !called {
 		t.Fatal("expected OpenNewWindow hook to be called")
 	}
-	if receivedWindow != "shared-2" {
-		t.Fatalf("expected window name %q, got %q", "shared-2", receivedWindow)
+	if receivedWindow != "shared-2" || receivedRoute != "" {
+		t.Fatalf("unexpected generic window: %q %q", receivedWindow, receivedRoute)
+	}
+	for _, route := range []string{"/env/thread%3A1", "/botvis?botId=a&conversationId=b", "//outside", "https://outside", "/a#b"} {
+		called = false
+		raw, _ := json.Marshal(map[string]string{"route": route})
+		req := httptest.NewRequest(http.MethodPost, IPCPrefix+"openNewWindow", bytes.NewReader(raw))
+		req.Header.Set(BridgeNonceHeader, "window-nonce")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if route == "/env/thread%3A1" || route == "/botvis?botId=a&conversationId=b" {
+			if !called || receivedRoute != route || res.Code != http.StatusOK {
+				t.Errorf("wrong window target for %q: %q (%d)", route, receivedRoute, res.Code)
+			}
+		} else if called || res.Code != http.StatusBadRequest {
+			t.Errorf("accepted invalid route %q", route)
+		}
 	}
 }

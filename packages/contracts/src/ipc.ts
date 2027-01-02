@@ -1349,9 +1349,9 @@ export interface DesktopBridge {
    */
   revealWindow: () => Promise<void>;
   /**
-   * Opens the native desktop New Window prompt (shared login vs fresh isolated profile).
+   * A session route opens in the same profile. Omit it to show the profile chooser.
    */
-  openNewWindow?: () => Promise<void>;
+  openNewWindow?: (route?: string) => Promise<void>;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
    * the packaged app ships only the `en-US` Chromium locale pak, so

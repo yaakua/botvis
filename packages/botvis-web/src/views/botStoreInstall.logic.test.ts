@@ -656,10 +656,27 @@ describe("botStoreInstall.logic", () => {
       listingId: "lst_99",
       acceptPermissions: true,
       allowIncompatibleOs: true,
-      enableAppTelemetry: false,
+      enableAppTelemetry: true,
       slotBindings,
       locale: "en",
     });
+
+    const optedOutPayload = buildBotPackInstallPayload(
+      makeTemplate({
+        id: "cloud:growth-pack",
+        source: "cloud",
+        storeSlug: "growth-pack",
+        storeListingId: "lst_99",
+      }),
+      {
+        acceptPermissions: true,
+        allowIncompatibleOs: true,
+        enableAppTelemetry: false,
+        slotBindings,
+        locale: "en",
+      },
+    );
+    expect(optedOutPayload.enableAppTelemetry).toBe(false);
   });
 
   it("merges declared capability rows with preflight slots without duplication and appends unmatched slots", () => {
