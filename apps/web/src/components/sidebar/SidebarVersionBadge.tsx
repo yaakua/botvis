@@ -57,6 +57,8 @@ import {
   desktopOTATaskCount,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateManualDownloadUrl,
+  isDesktopUpdateManualOnly,
+  shouldShowDesktopUpdateManualDownload,
 } from "../desktopUpdate.logic";
 import { confirmDesktopOTA, openDesktopUpdateManualDownload } from "../desktopUpdate.toast";
 import { T3Wordmark } from "../T3Wordmark";
@@ -512,6 +514,8 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
       : presentation.fullVersion;
   const canCheck = hasDesktopBridge && canCheckForUpdate(state);
   const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(state);
+  const isManualOnly = isDesktopUpdateManualOnly(state);
+  const showManualDownload = shouldShowDesktopUpdateManualDownload(state);
   const isDownloadFailed =
     state?.errorContext === "download" &&
     (state.status === "error" || state.status === "available");
@@ -813,33 +817,6 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                       style={{ width: `${presentation.downloadPercent ?? 18}%` }}
                     />
                   </div>
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
-                      }
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      <span>
-                        <T>Manual download</T>
-                      </span>
-                      <ArrowUpRightIcon aria-hidden className="size-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => copyDownloadUrl(manualDownloadUrl, undefined)}
-                      aria-label={gt("Copy download link")}
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      {isDownloadUrlCopied ? (
-                        <CheckIcon aria-hidden className="size-3 text-success-foreground" />
-                      ) : (
-                        <CopyIcon aria-hidden className="size-3" />
-                      )}
-                      <span>{isDownloadUrlCopied ? <T>Copied</T> : <T>Copy link</T>}</span>
-                    </button>
-                  </div>
                 </div>
               ) : presentation.tone === "available" && presentation.isAppUpdate ? (
                 <div className="flex flex-col gap-2">
@@ -884,6 +861,13 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                         </span>
                       ) : null}
                     </p>
+                  ) : isManualOnly ? (
+                    <p className="text-2xs leading-4 text-muted-foreground">
+                      <T>
+                        Automatic update is not available for this platform. Download the installer
+                        manually.
+                      </T>
+                    </p>
                   ) : null}
                   {latestReleaseNotes.length > 0 ? (
                     <ul className="space-y-1 border-t border-border/50 pt-2 text-2xs leading-4 text-muted-foreground">
@@ -894,70 +878,91 @@ export const SidebarVersionBadge = memo(function SidebarVersionBadge({
                       ))}
                     </ul>
                   ) : null}
-                  <Button
-                    size="xs"
-                    className="w-full"
-                    disabled={pending}
-                    onClick={() => {
-                      updates.download();
-                    }}
-                  >
-                    <DownloadIcon aria-hidden className="size-3.5" />
-                    {isDownloadFailed ? (
-                      <T>Retry download</T>
-                    ) : presentation.showTargetDistinction ? (
-                      <T>Download client update</T>
-                    ) : (
-                      <T>Download update</T>
-                    )}
-                  </Button>
-                  <div className="flex flex-col gap-1 border-t border-border/50 pt-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
-                        }
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      >
-                        <span>
-                          <T>Manual download</T>
-                        </span>
-                        <ArrowUpRightIcon aria-hidden className="size-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => copyDownloadUrl(manualDownloadUrl, undefined)}
-                        aria-label={gt("Copy download link")}
-                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      >
-                        {isDownloadUrlCopied ? (
-                          <CheckIcon aria-hidden className="size-3 text-success-foreground" />
-                        ) : (
-                          <CopyIcon aria-hidden className="size-3" />
-                        )}
-                        <span>{isDownloadUrlCopied ? <T>Copied</T> : <T>Copy link</T>}</span>
-                      </button>
-                    </div>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
+                  {isManualOnly ? (
+                    <Button
+                      size="xs"
+                      className="w-full"
+                      onClick={() => {
+                        void openDesktopUpdateManualDownload(bridge, manualDownloadUrl);
+                      }}
+                    >
+                      <ArrowUpRightIcon aria-hidden className="size-3.5" />
+                      <T>Manual download</T>
+                    </Button>
+                  ) : (
+                    <Button
+                      size="xs"
+                      className="w-full"
+                      disabled={pending}
+                      onClick={() => {
+                        updates.download();
+                      }}
+                    >
+                      <RotateCwIcon aria-hidden className="size-3.5" />
+                      {isDownloadFailed ? (
+                        <T>Retry update</T>
+                      ) : presentation.showTargetDistinction ? (
+                        <T>Update client</T>
+                      ) : (
+                        <T>Update now</T>
+                      )}
+                    </Button>
+                  )}
+                  {showManualDownload ? (
+                    <div className="flex flex-col gap-1 border-t border-border/50 pt-2">
+                      <div className="flex items-center justify-between gap-2">
+                        {!isManualOnly ? (
                           <button
                             type="button"
                             onClick={() =>
                               void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
                             }
-                            className="w-full cursor-pointer truncate rounded-sm text-left font-mono text-2xs leading-4 text-muted-foreground/85 underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
-                            {manualDownloadUrl}
+                            <span>
+                              <T>Manual download</T>
+                            </span>
+                            <ArrowUpRightIcon aria-hidden className="size-3" />
                           </button>
-                        }
-                      />
-                      <TooltipPopup side="bottom" variant="code">
-                        <span className="block max-w-xs break-all">{manualDownloadUrl}</span>
-                      </TooltipPopup>
-                    </Tooltip>
-                  </div>
+                        ) : (
+                          <span className="text-2xs text-muted-foreground">
+                            <T>Installer link</T>
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => copyDownloadUrl(manualDownloadUrl, undefined)}
+                          aria-label={gt("Copy download link")}
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          {isDownloadUrlCopied ? (
+                            <CheckIcon aria-hidden className="size-3 text-success-foreground" />
+                          ) : (
+                            <CopyIcon aria-hidden className="size-3" />
+                          )}
+                          <span>{isDownloadUrlCopied ? <T>Copied</T> : <T>Copy link</T>}</span>
+                        </button>
+                      </div>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void openDesktopUpdateManualDownload(bridge, manualDownloadUrl)
+                              }
+                              className="w-full cursor-pointer truncate rounded-sm text-left font-mono text-2xs leading-4 text-muted-foreground/85 underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            >
+                              {manualDownloadUrl}
+                            </button>
+                          }
+                        />
+                        <TooltipPopup side="bottom" variant="code">
+                          <span className="block max-w-xs break-all">{manualDownloadUrl}</span>
+                        </TooltipPopup>
+                      </Tooltip>
+                    </div>
+                  ) : null}
                 </div>
               ) : presentation.tone === "error" ? (
                 <div className="flex flex-col gap-2">

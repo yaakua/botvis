@@ -86,6 +86,7 @@ export const BOTVIS_HTTP_ROUTES = {
   developerWorkspaceCheckout: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/checkout`,
   developerWorkspaceBundlePreview: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/bundle-preview`,
   developerWorkspaceRetryArtifacts: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/retry-artifacts`,
+  developerWorkspaceInstallDev: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/:slug/install-dev`,
   developerSandboxes: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes`,
   developerSandboxById: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/:sandboxId`,
   developerSandboxOpenUrl: `${BOTVIS_HTTP_BASE_PATH}/developer/sandboxes/:sandboxId/open-url`,

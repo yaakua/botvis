@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { SandboxEnvironmentInstance, SandboxEnvironmentMode } from "@botvis/contracts";
+import type { SandboxEnvironmentInstance } from "@botvis/contracts";
 import type {
   DeveloperSidebarAppEntry,
   DeveloperSidebarTree,
@@ -12,14 +12,12 @@ import {
   ChevronRightIcon,
   CloudDownloadIcon,
   Code2Icon,
-  ExternalLinkIcon,
+  DownloadIcon,
   FlaskConicalIcon,
   Link2Icon,
-  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
-  SquareIcon,
+  Trash2Icon,
   WrenchIcon,
 } from "lucide-react";
 
@@ -38,14 +36,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 
 import type { BotRosterItem } from "../api.ts";
 import { bumpBotvisEventVersion, useBotvisApi } from "../context/BotvisContext.tsx";
-import { useBotvisLocale, useBotvisText } from "../i18n.ts";
-import { closeReservedPopup, openExternalUrl, reserveBrowserPopup } from "../openExternalUrl.ts";
-import {
-  buildStartSandboxInput,
-  filterRelinkableBots,
-  sandboxModeLabel,
-  sandboxStatusLabel,
-} from "../views/developerCenter.logic.ts";
+import { useBotvisText } from "../i18n.ts";
+import { filterRelinkableBots } from "../views/developerCenter.logic.ts";
 import { BotvisBotAvatar } from "./BotvisBotAvatar.tsx";
 import { resolveBotCharacterState, resolveBotSidebarStatus } from "./BotvisSidebarSection.logic.ts";
 import { BreathingStatusDot } from "./StatusBadges.tsx";
@@ -110,9 +102,7 @@ export function DeveloperAppsSidebarDirectory({
 }: DeveloperAppsSidebarDirectoryProps) {
   const api = useBotvisApi();
   const navigate = useNavigate();
-  const locale = useBotvisLocale();
   const t = useBotvisText();
-  const lang: "zh" | "en" = locale === "zh" ? "zh" : "en";
 
   const [collapsed, setCollapsed] = useState<CollapsedState>(() => readCollapsedState());
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -125,18 +115,20 @@ export function DeveloperAppsSidebarDirectory({
   const [relinkBotIds, setRelinkBotIds] = useState<string[]>([]);
   const [relinkMode, setRelinkMode] = useState(false);
 
-  // Launch verification sandbox dialog
-  const [launchOpen, setLaunchOpen] = useState(false);
-  const [launchMode, setLaunchMode] = useState<SandboxEnvironmentMode>("persistent");
-  const [launchInheritHostMcp, setLaunchInheritHostMcp] = useState(true);
-  const [launchSideloadSlug, setLaunchSideloadSlug] = useState<string>("");
+  // Install / hot-reload DEV test app picker dialog
+  const [installDialogOpen, setInstallDialogOpen] = useState(false);
 
   const relinkableBots = useMemo(() => filterRelinkableBots(allBots), [allBots]);
   const linkedDevApps = useMemo(() => tree.devApps.filter((app) => app.linked), [tree.devApps]);
-  const persistentSandbox = useMemo(
-    () => tree.testSandboxes.find((sbx) => sbx.mode === "persistent") ?? null,
-    [tree.testSandboxes],
-  );
+  const devTestBotBySlug = useMemo(() => {
+    const map = new Map<string, (typeof tree.testBots)[number]>();
+    for (const entry of tree.testBots) {
+      if (entry.channel === "dev_local" && entry.slug) {
+        map.set(entry.slug, entry);
+      }
+    }
+    return map;
+  }, [tree.testBots]);
 
   if (!tree.visible) return null;
 
@@ -154,14 +146,6 @@ export function DeveloperAppsSidebarDirectory({
       params: { _splat: "developer-center" },
       ...(listingId ? { state: { developerListingId: listingId } } : {}),
     });
-  };
-
-  const openLaunchDialog = (presetMode: SandboxEnvironmentMode = "persistent", slug?: string) => {
-    setActionError(null);
-    setLaunchMode(presetMode);
-    setLaunchInheritHostMcp(true);
-    setLaunchSideloadSlug(slug ?? linkedDevApps[0]?.slug ?? "");
-    setLaunchOpen(true);
   };
 
   const handleCheckoutCloudApp = async (app: DeveloperSidebarAppEntry<BotRosterItem>) => {
@@ -218,89 +202,72 @@ export function DeveloperAppsSidebarDirectory({
     }
   };
 
-  const handleStartSandbox = async () => {
-    if (busyKey) return;
-    setBusyKey("sandbox:start");
-    setActionError(null);
-    try {
-      const input = buildStartSandboxInput({
-        mode: launchMode,
-        inheritHostMcp: launchInheritHostMcp,
-        autoSideload: Boolean(launchSideloadSlug),
-        slug: launchSideloadSlug || undefined,
-      });
-      const started = await api.startDeveloperSandbox(input);
-      setLaunchOpen(false);
-      await onRefresh();
-      if (started.status === "running") {
-        const { url } = await api.issueDeveloperSandboxOpenUrl(started.id);
-        await openExternalUrl(url);
-      }
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : t("Failed to launch sandbox", "启动测试环境失败"),
-      );
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleOpenSandbox = async (sandboxId: string) => {
-    if (busyKey) return;
-    setBusyKey(`sandbox:open:${sandboxId}`);
-    setActionError(null);
-    const pendingWindow = reserveBrowserPopup();
-    try {
-      const { url } = await api.issueDeveloperSandboxOpenUrl(sandboxId);
-      await openExternalUrl(url, { pendingWindow });
-    } catch (err) {
-      closeReservedPopup(pendingWindow);
-      setActionError(
-        err instanceof Error ? err.message : t("Failed to open sandbox", "打开测试环境失败"),
-      );
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleSandboxAction = async (
-    sbx: SandboxEnvironmentInstance,
-    action: "start" | "stop" | "reset",
+  const handleInstallDevTestApp = async (
+    slug: string,
+    options?: { readonly botIds?: ReadonlyArray<string> | undefined; readonly openAfter?: boolean },
   ) => {
     if (busyKey) return;
-    setBusyKey(`sandbox:${action}:${sbx.id}`);
+    setBusyKey(`install-dev:${slug}`);
     setActionError(null);
     try {
-      if (action === "start") {
-        const started = await api.startDeveloperSandbox({
-          mode: sbx.mode,
-          profileId: sbx.profileId,
-          label: sbx.label,
-          inheritHostMcp: sbx.inheritHostMcp,
-        });
-        await onRefresh();
-        if (started.status === "running") {
-          const { url } = await api.issueDeveloperSandboxOpenUrl(started.id);
-          await openExternalUrl(url);
-        }
-        return;
-      }
-      if (action === "stop") {
-        await api.stopDeveloperSandbox(sbx.id);
-      } else {
-        await api.resetDeveloperSandbox(sbx.id);
-      }
+      const result = await api.installDeveloperWorkspaceDevApp(slug, {
+        ...(options?.botIds && options.botIds.length > 0 ? { botIds: options.botIds } : {}),
+        autoStartSystems: true,
+      });
+      setInstallDialogOpen(false);
+      bumpBotvisEventVersion();
       await onRefresh();
+      if (options?.openAfter !== false && result.primaryBotId) {
+        onOpenBot(result.primaryBotId);
+      }
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : t("Sandbox action failed", "测试环境操作失败"),
+        err instanceof Error
+          ? err.message
+          : t("Failed to install DEV test app", "安装开发版测试应用失败"),
       );
     } finally {
       setBusyKey(null);
     }
   };
 
-  const testTotalCount = tree.testSandboxes.length + tree.testBots.length;
+  const handleUninstallDevTestApp = async (slug: string) => {
+    if (busyKey) return;
+    setBusyKey(`uninstall-dev:${slug}`);
+    setActionError(null);
+    try {
+      await api.uninstallDeveloperWorkspaceDevApp(slug);
+      bumpBotvisEventVersion();
+      await onRefresh();
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t("Failed to remove DEV test app", "移除开发版测试应用失败"),
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleOpenInstallEntry = () => {
+    setActionError(null);
+    if (linkedDevApps.length === 1 && linkedDevApps[0]) {
+      const single = linkedDevApps[0];
+      void handleInstallDevTestApp(single.slug, {
+        botIds: single.workspace?.linkedBotIds.length
+          ? single.workspace.linkedBotIds
+          : single.linkedBotId
+            ? [single.linkedBotId]
+            : undefined,
+        openAfter: true,
+      });
+      return;
+    }
+    setInstallDialogOpen(true);
+  };
+
+  const testTotalCount = tree.testBots.length;
 
   return (
     <div
@@ -323,18 +290,6 @@ export function DeveloperAppsSidebarDirectory({
           )}
           <Code2Icon className="size-3.5 shrink-0 text-primary" />
           <span className="min-w-0 flex-1 truncate">{t("Developer Apps", "开发者应用")}</span>
-          {tree.runningSandboxCount > 0 ? (
-            <span
-              aria-label={t(
-                `${tree.runningSandboxCount} test environment(s) running`,
-                `${tree.runningSandboxCount} 个测试环境运行中`,
-              )}
-              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
-            >
-              <span className="size-1.5 rounded-full bg-emerald-500" />
-              {tree.runningSandboxCount}
-            </span>
-          ) : null}
           <span className="shrink-0 font-mono text-[10px] tabular-nums text-sidebar-muted-foreground">
             {tree.devApps.length}
           </span>
@@ -408,6 +363,8 @@ export function DeveloperAppsSidebarDirectory({
                           unreadCount,
                         })
                       : null;
+                    const hasDevTestCopy = devTestBotBySlug.has(app.slug);
+                    const isInstallingThis = busyKey === `install-dev:${app.slug}`;
 
                     return (
                       <div
@@ -493,26 +450,46 @@ export function DeveloperAppsSidebarDirectory({
                           </div>
                         </button>
 
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={t("Test in sandbox", "在测试环境验证")}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  openLaunchDialog("persistent", app.linked ? app.slug : undefined);
-                                }}
-                                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/dev-app:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100"
-                              >
-                                <FlaskConicalIcon className="size-3" />
-                              </button>
-                            }
-                          />
-                          <TooltipPopup side="right">
-                            {t("Verify in Test Env", "启动测试环境验证")}
-                          </TooltipPopup>
-                        </Tooltip>
+                        {app.linked ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  disabled={busyKey !== null}
+                                  aria-label={
+                                    hasDevTestCopy
+                                      ? t("Hot-reload DEV test app", "热更新开发版并打开")
+                                      : t("Install DEV app to Testing", "安装开发版到测试环境")
+                                  }
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void handleInstallDevTestApp(app.slug, {
+                                      botIds: app.workspace?.linkedBotIds.length
+                                        ? app.workspace.linkedBotIds
+                                        : app.linkedBotId
+                                          ? [app.linkedBotId]
+                                          : undefined,
+                                      openAfter: true,
+                                    });
+                                  }}
+                                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/dev-app:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 disabled:opacity-50"
+                                >
+                                  {isInstallingThis ? (
+                                    <RefreshCwIcon className="size-3 animate-spin" />
+                                  ) : (
+                                    <FlaskConicalIcon className="size-3" />
+                                  )}
+                                </button>
+                              }
+                            />
+                            <TooltipPopup side="right">
+                              {hasDevTestCopy
+                                ? t("Hot-reload DEV & Open", "热更新开发版并打开")
+                                : t("Install DEV App to Testing", "安装开发版到测试环境")}
+                            </TooltipPopup>
+                          </Tooltip>
+                        ) : null}
                       </div>
                     );
                   })
@@ -542,169 +519,162 @@ export function DeveloperAppsSidebarDirectory({
                 </span>
               </button>
 
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={t("Launch test environment", "启动测试环境")}
-                      data-testid="sidebar-test-env-launch-btn"
-                      onClick={() => openLaunchDialog("persistent")}
-                      className="inline-flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                    >
-                      <PlusIcon className="size-3" />
-                    </button>
-                  }
-                />
-                <TooltipPopup side="right">
-                  {t("Launch Test Environment", "启动本机测试环境")}
-                </TooltipPopup>
-              </Tooltip>
+              {linkedDevApps.length > 0 ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        aria-label={t("Install DEV test app", "安装开发版测试应用")}
+                        data-testid="sidebar-test-env-launch-btn"
+                        onClick={handleOpenInstallEntry}
+                        className="inline-flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground disabled:opacity-50"
+                      >
+                        <PlusIcon className="size-3" />
+                      </button>
+                    }
+                  />
+                  <TooltipPopup side="right">
+                    {t("Install DEV App to Testing", "安装开发版到测试环境")}
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null}
             </div>
 
             {!collapsed.test ? (
               <div className="ml-2 flex flex-col gap-1 border-l border-sidebar-border/40 pl-1.5">
-                {/* Test / Store installed copies of developer apps in current runtime */}
-                {tree.testBots.map((entry) => {
-                  const active = isOnBotWorkspace && activeBotId === entry.bot.id;
-                  const isDevChannel = entry.channel === "dev_local";
-                  return (
-                    <button
-                      key={entry.bot.id}
-                      type="button"
-                      data-testid={`sidebar-test-bot-${entry.bot.id}`}
-                      onClick={() => onOpenBot(entry.bot.id)}
-                      className={`flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-                        active
-                          ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
-                          : "text-sidebar-foreground hover:bg-sidebar-row-hover/75"
-                      }`}
-                    >
-                      <BotvisBotAvatar
-                        avatar={entry.bot.avatar}
-                        botId={entry.bot.id}
-                        state={resolveBotCharacterState(entry.bot)}
-                        active={active}
-                        size={26}
-                        devApp={isDevChannel}
-                        storeApp={!isDevChannel}
-                        storeBadgeRingClassName="ring-sidebar"
-                        decorative
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1">
-                          <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                            {entry.bot.name}
-                          </span>
-                          <span
-                            className={
-                              isDevChannel
-                                ? "shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
-                                : "shrink-0 rounded bg-sky-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300"
-                            }
-                          >
-                            {isDevChannel ? t("DEV", "开发版") : t("Live", "线上版")}
-                          </span>
-                        </div>
-                        {entry.versionLabel ? (
-                          <div className="truncate font-mono text-[10px] text-sidebar-muted-foreground">
-                            v{entry.versionLabel}
+                {tree.testBots.length === 0 ? (
+                  <div className="px-2 py-1 text-[11px] text-sidebar-muted-foreground/75">
+                    {t(
+                      "Install a DEV build below to test like an installed app.",
+                      "暂无测试应用，可直接安装开发版进行验证",
+                    )}
+                  </div>
+                ) : (
+                  tree.testBots.map((entry) => {
+                    const active = isOnBotWorkspace && activeBotId === entry.bot.id;
+                    const isDevChannel = entry.channel === "dev_local";
+                    const entrySlug = entry.slug;
+                    const isUpdating = Boolean(entrySlug && busyKey === `install-dev:${entrySlug}`);
+                    const isRemoving = Boolean(
+                      entrySlug && busyKey === `uninstall-dev:${entrySlug}`,
+                    );
+                    return (
+                      <div key={entry.bot.id} className="group/test-bot flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          data-testid={`sidebar-test-bot-${entry.bot.id}`}
+                          onClick={() => onOpenBot(entry.bot.id)}
+                          className={`flex min-w-0 flex-1 cursor-pointer select-none items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                            active
+                              ? "bg-sidebar-row-selected text-sidebar-foreground ring-1 ring-inset ring-primary/15"
+                              : "text-sidebar-foreground hover:bg-sidebar-row-hover/75"
+                          }`}
+                        >
+                          <BotvisBotAvatar
+                            avatar={entry.bot.avatar}
+                            botId={entry.bot.id}
+                            state={resolveBotCharacterState(entry.bot)}
+                            active={active}
+                            size={26}
+                            devApp={isDevChannel}
+                            storeApp={!isDevChannel}
+                            storeBadgeRingClassName="ring-sidebar"
+                            decorative
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                                {entry.bot.name}
+                              </span>
+                              <span
+                                className={
+                                  isDevChannel
+                                    ? "shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
+                                    : "shrink-0 rounded bg-sky-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300"
+                                }
+                              >
+                                {isDevChannel ? t("DEV", "开发版") : t("Live", "线上版")}
+                              </span>
+                            </div>
+                            {entry.versionLabel ? (
+                              <div className="truncate font-mono text-[10px] text-sidebar-muted-foreground">
+                                v{entry.versionLabel}
+                              </div>
+                            ) : null}
+                          </div>
+                        </button>
+
+                        {isDevChannel && entrySlug ? (
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/test-bot:opacity-100 focus-within:opacity-100">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    disabled={busyKey !== null}
+                                    aria-label={t("Hot-reload DEV build", "热更新开发版")}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void handleInstallDevTestApp(entrySlug, { openAfter: false });
+                                    }}
+                                    className="inline-flex size-5.5 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground disabled:opacity-50"
+                                  >
+                                    <RefreshCwIcon
+                                      className={`size-3 ${isUpdating ? "animate-spin" : ""}`}
+                                    />
+                                  </button>
+                                }
+                              />
+                              <TooltipPopup side="right">
+                                {t("Hot-reload DEV build", "热更新开发版")}
+                              </TooltipPopup>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    disabled={busyKey !== null}
+                                    aria-label={t("Remove DEV test app", "卸载开发版")}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      void handleUninstallDevTestApp(entrySlug);
+                                    }}
+                                    className="inline-flex size-5.5 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
+                                  >
+                                    <Trash2Icon
+                                      className={`size-3 ${isRemoving ? "opacity-50" : ""}`}
+                                    />
+                                  </button>
+                                }
+                              />
+                              <TooltipPopup side="right">
+                                {t("Remove DEV test app", "卸载开发版")}
+                              </TooltipPopup>
+                            </Tooltip>
                           </div>
                         ) : null}
                       </div>
-                    </button>
-                  );
-                })}
+                    );
+                  })
+                )}
 
-                {/* Isolated Verification Sandboxes */}
-                {tree.testSandboxes.map((sbx) => {
-                  const isRunning = sbx.status === "running";
-                  const isStarting = sbx.status === "starting";
-                  return (
-                    <div
-                      key={sbx.id}
-                      data-testid={`sidebar-sandbox-row-${sbx.id}`}
-                      className="flex flex-col gap-1 rounded-lg border border-sidebar-border/60 bg-background/50 px-2 py-1.5 text-[11px]"
+                {linkedDevApps.length > 0 ? (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      data-testid="sidebar-install-dev-test-app"
+                      onClick={handleOpenInstallEntry}
+                      className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-md border border-dashed border-sidebar-border/80 px-2 py-1 text-[10.5px] text-sidebar-muted-foreground transition-colors hover:border-primary/40 hover:bg-sidebar-row-hover/60 hover:text-sidebar-foreground disabled:opacity-50"
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={
-                              isRunning
-                                ? "size-1.5 shrink-0 rounded-full bg-emerald-500"
-                                : isStarting
-                                  ? "size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500"
-                                  : "size-1.5 shrink-0 rounded-full bg-muted-foreground/45"
-                            }
-                          />
-                          <span className="truncate font-medium text-sidebar-foreground">
-                            {sbx.label}
-                          </span>
-                        </div>
-                        <span className="shrink-0 text-[10px] text-sidebar-muted-foreground">
-                          {sandboxModeLabel(sbx.mode, lang)}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <span className="truncate text-[10px] text-sidebar-muted-foreground">
-                          {sandboxStatusLabel(sbx.status, lang)}
-                          {sbx.sideloadedSlugs.length > 0
-                            ? ` · DEV: ${sbx.sideloadedSlugs.join(", ")}`
-                            : ""}
-                        </span>
-
-                        <div className="flex shrink-0 items-center gap-1">
-                          {isRunning ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={busyKey !== null}
-                                onClick={() => void handleOpenSandbox(sbx.id)}
-                                className="inline-flex cursor-pointer items-center gap-0.5 rounded bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
-                              >
-                                <ExternalLinkIcon className="size-2.5" />
-                                {t("Open", "打开")}
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={t("Stop", "停止")}
-                                disabled={busyKey !== null}
-                                onClick={() => void handleSandboxAction(sbx, "stop")}
-                                className="inline-flex cursor-pointer items-center rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-50"
-                              >
-                                <SquareIcon className="size-2.5" />
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busyKey !== null || isStarting}
-                              onClick={() => void handleSandboxAction(sbx, "start")}
-                              className="inline-flex cursor-pointer items-center gap-0.5 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                            >
-                              <PlayIcon className="size-2.5" />
-                              {t("Start", "启动")}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {/* Quick Launch Sandbox action bar */}
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  <button
-                    type="button"
-                    data-testid="sidebar-launch-persistent-sandbox"
-                    onClick={() => openLaunchDialog("persistent")}
-                    className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-md border border-dashed border-sidebar-border/80 px-2 py-1 text-[10.5px] text-sidebar-muted-foreground transition-colors hover:border-primary/40 hover:bg-sidebar-row-hover/60 hover:text-sidebar-foreground"
-                  >
-                    <FlaskConicalIcon className="size-3" />
-                    <span className="truncate">{t("Dev / Live Test", "启动测试环境")}</span>
-                  </button>
-                </div>
+                      <DownloadIcon className="size-3" />
+                      <span className="truncate">{t("Install DEV App", "安装开发版测试")}</span>
+                    </button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -837,141 +807,99 @@ export function DeveloperAppsSidebarDirectory({
         </DialogPopup>
       </Dialog>
 
-      {/* Launch Local Verification Sandbox Dialog */}
-      <Dialog open={launchOpen} onOpenChange={setLaunchOpen}>
-        <DialogPopup className="max-w-lg" data-testid="sidebar-launch-sandbox-dialog">
+      {/* Install / Hot-Reload DEV Test App Dialog */}
+      <Dialog open={installDialogOpen} onOpenChange={setInstallDialogOpen}>
+        <DialogPopup className="max-w-md" data-testid="sidebar-install-dev-dialog">
           <DialogHeader>
-            <DialogTitle>{t("Launch Test Environment", "启动本机测试环境")}</DialogTitle>
+            <DialogTitle>{t("Install DEV App to Testing", "安装开发版到测试环境")}</DialogTitle>
             <DialogDescription>
               {t(
-                "Runs an isolated Botvis environment with its own Data Hub and DB so you can test DEV builds and Store live versions side-by-side.",
-                "启动完全物理隔离的 Botvis 测试环境（独立数据中心与业务数据库），支持同时验证本机开发版（DEV）与商店线上正式版。",
+                "Installs an isolated DEV copy directly into this Botvis client (with its own DEV Data Hub space and system slot) so you can test just like an installed AI App without touching your source Bot or Store live version.",
+                "直接在本机当前客户端内安装独立的开发版测试副本（隔离的数据空间与系统槽位，带 DEV 角标），像普通应用一样点开对话验证与热更新，不影响开发源码或商店线上版。",
               )}
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="space-y-3 text-xs">
+          <DialogPanel className="space-y-2 text-xs">
             {actionError ? (
               <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
                 {actionError}
               </div>
             ) : null}
 
-            <div className="space-y-2">
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 hover:bg-muted/40">
-                <input
-                  type="radio"
-                  name="sidebar-sandbox-mode"
-                  value="persistent"
-                  checked={launchMode === "persistent"}
-                  onChange={() => setLaunchMode("persistent")}
-                  className="mt-0.5"
-                />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-foreground">
-                      {t("Persistent Test Environment", "复用已有测试环境")}
-                    </span>
-                    {persistentSandbox ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={busyKey !== null}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          void handleSandboxAction(persistentSandbox, "reset");
-                        }}
-                      >
-                        <RotateCcwIcon className="size-3" />
-                        <span>{t("Reset", "重置")}</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {t(
-                      "Keeps login session and test configs across restarts for fast DEV regression checks.",
-                      "保留登录态与测试配置，适合修改代码/提示词后高频回归验证。",
-                    )}
-                  </p>
-                </div>
-              </label>
-
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 hover:bg-muted/40">
-                <input
-                  type="radio"
-                  name="sidebar-sandbox-mode"
-                  value="fresh"
-                  checked={launchMode === "fresh"}
-                  onChange={() => setLaunchMode("fresh")}
-                  className="mt-0.5"
-                />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <span className="font-semibold text-foreground">
-                    {t("Fresh Clean Environment", "全新空白环境（模拟新用户线上安装）")}
-                  </span>
-                  <p className="text-[11px] text-muted-foreground">
-                    {t(
-                      "Zero login or history. Sign in with a test account to verify real Store installation and first-run flow.",
-                      "零登录、零历史记录起步，可用测试小号完整走一遍商店线上安装与首跑验证。",
-                    )}
-                  </p>
-                </div>
-              </label>
-            </div>
-
-            {linkedDevApps.length > 0 ? (
-              <label className="block space-y-1">
-                <span className="font-medium text-foreground">
-                  {t("Auto-sideload DEV build (optional)", "启动后自动侧载开发版（可选）")}
-                </span>
-                <select
-                  value={launchSideloadSlug}
-                  onChange={(event) => setLaunchSideloadSlug(event.target.value)}
-                  className="w-full rounded-lg border border-border bg-background px-2.5 py-2 text-xs text-foreground"
-                >
-                  <option value="">
-                    {t("None (test Store live version only)", "不侧载（仅验证线上版）")}
-                  </option>
-                  {linkedDevApps.map((app) => (
-                    <option key={app.slug} value={app.slug}>
-                      {app.name} ({app.slug})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-
-            <label className="flex cursor-pointer items-start gap-2 border-t border-border/70 pt-2.5">
-              <input
-                type="checkbox"
-                checked={launchInheritHostMcp}
-                onChange={(event) => setLaunchInheritHostMcp(event.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
+            {linkedDevApps.length === 0 ? (
+              <div className="py-4 text-center text-muted-foreground">
                 {t(
-                  "Reuse host MCP capabilities (read-only; never modifies host config)",
-                  "复用宿主机 MCP 能力（只读继承，不改动主环境配置）",
+                  "No locally linked developer apps yet. Check out or bind an app in Development first.",
+                  "当前没有已关联源码的开发者应用，请先在「开发环境」检出或绑定应用。",
                 )}
-              </span>
-            </label>
+              </div>
+            ) : (
+              <div className="max-h-72 space-y-1.5 overflow-y-auto">
+                {linkedDevApps.map((app) => {
+                  const existingDev = devTestBotBySlug.get(app.slug);
+                  const isInstalling = busyKey === `install-dev:${app.slug}`;
+                  return (
+                    <div
+                      key={app.slug}
+                      className="flex items-center justify-between gap-2.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <BotvisBotAvatar
+                          avatar={app.linkedBot?.avatar ?? app.avatar}
+                          botId={app.linkedBot?.id ?? `dev-app:${app.slug}`}
+                          state="idle"
+                          size={28}
+                          devApp
+                          decorative
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-foreground">{app.name}</div>
+                          <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+                            {app.latestVersion ? `v${app.latestVersion}` : app.slug}
+                            {existingDev ? ` · ${t("DEV installed", "已装开发版")}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant={existingDev ? "outline" : "default"}
+                        disabled={busyKey !== null}
+                        onClick={() =>
+                          void handleInstallDevTestApp(app.slug, {
+                            botIds: app.workspace?.linkedBotIds.length
+                              ? app.workspace.linkedBotIds
+                              : app.linkedBotId
+                                ? [app.linkedBotId]
+                                : undefined,
+                            openAfter: true,
+                          })
+                        }
+                      >
+                        {isInstalling ? (
+                          <RefreshCwIcon className="size-3 animate-spin" />
+                        ) : existingDev ? (
+                          <RefreshCwIcon className="size-3" />
+                        ) : (
+                          <DownloadIcon className="size-3" />
+                        )}
+                        <span>
+                          {isInstalling
+                            ? t("Installing...", "安装中...")
+                            : existingDev
+                              ? t("Hot-Reload & Open", "热更新并打开")
+                              : t("Install & Open", "安装并打开")}
+                        </span>
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </DialogPanel>
           <DialogFooter>
             <DialogClose render={<Button size="sm" variant="outline" />}>
-              {t("Cancel", "取消")}
+              {t("Close", "关闭")}
             </DialogClose>
-            <Button size="sm" disabled={busyKey !== null} onClick={() => void handleStartSandbox()}>
-              {busyKey === "sandbox:start" ? (
-                <RefreshCwIcon className="size-3.5 animate-spin" />
-              ) : (
-                <FlaskConicalIcon className="size-3.5" />
-              )}
-              <span>
-                {busyKey === "sandbox:start"
-                  ? t("Starting...", "启动中...")
-                  : t("Launch & Open", "启动并打开")}
-              </span>
-            </Button>
           </DialogFooter>
         </DialogPopup>
       </Dialog>

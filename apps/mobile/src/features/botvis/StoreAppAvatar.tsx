@@ -1,4 +1,5 @@
 import {
+  resolveStoreAppUpdate,
   storeAppSummary,
   isStoreAppListing,
   type StoreAppRef,
@@ -19,16 +20,20 @@ type StoreAvatarProps = BotvisMobileBotAvatarProps & {
   name: string;
 };
 
-function StoreAppDetails({
+export function StoreAppDetailsSheet({
   app,
   name,
   environmentId,
   onClose,
+  onTriggerUpdate,
+  updating = false,
 }: {
   app: StoreAppRef;
   name: string;
   environmentId: EnvironmentId;
   onClose: () => void;
+  onTriggerUpdate?: (() => void | Promise<void>) | undefined;
+  updating?: boolean | undefined;
 }) {
   const gt = useGT();
   const [detail, setDetail] = useState<Awaited<
@@ -53,11 +58,15 @@ function StoreAppDetails({
   }, [environmentId, id, detail]);
   const listing = detail?.listing && isStoreAppListing(app, detail.listing) ? detail.listing : null;
   const summary = storeAppSummary(app, name, detail === undefined ? undefined : listing, gt);
+  const hasUpdate = resolveStoreAppUpdate(app, listing) === "available";
   return (
     <BotStoreDetailSheet
       visible
       environmentId={environmentId}
       cloudListing={listing}
+      hasUpdate={hasUpdate}
+      updating={updating}
+      onTriggerUpdate={onTriggerUpdate}
       onClose={onClose}
       chatDetails={{
         summary,
@@ -99,8 +108,8 @@ export function StoreAppAvatar({ app, name, environmentId, ...props }: StoreAvat
         {avatar}
       </Pressable>
       {open ? (
-        <StoreAppDetails
-          key={`${environmentId}:${props.botId}:${app.listingId || app.slug}`}
+        <StoreAppDetailsSheet
+          key={`${environmentId}:${props.botId}:${app.listingId || app.slug}:${app.version}`}
           app={app}
           name={name}
           environmentId={environmentId}

@@ -197,3 +197,40 @@ func TestAssetHandlerSetApplicationMenuStateIPC(t *testing.T) {
 		t.Fatalf("unexpected received menu state: %+v", received)
 	}
 }
+
+func TestAssetHandlerOpenNewWindowIPC(t *testing.T) {
+	var receivedWindow string
+	var called bool
+	handler, err := NewAssetHandler(AssetHandlerOptions{
+		BaseDir:         t.TempDir(),
+		DesktopStateDir: t.TempDir(),
+		AppVersion:      "0.2.5",
+		BridgeNonce:     "window-nonce",
+		NativeUI: NativeShellHooks{
+			OpenNewWindow: func(windowName string) {
+				called = true
+				receivedWindow = windowName
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAssetHandler failed: %v", err)
+	}
+	defer handler.Close()
+
+	req := httptest.NewRequest(http.MethodPost, IPCPrefix+"openNewWindow", bytes.NewReader([]byte(`{}`)))
+	req.Header.Set(BridgeNonceHeader, "window-nonce")
+	req.Header.Set("X-Wails-Window-Name", "shared-2")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+
+	if res.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", res.Code)
+	}
+	if !called {
+		t.Fatal("expected OpenNewWindow hook to be called")
+	}
+	if receivedWindow != "shared-2" {
+		t.Fatalf("expected window name %q, got %q", "shared-2", receivedWindow)
+	}
+}

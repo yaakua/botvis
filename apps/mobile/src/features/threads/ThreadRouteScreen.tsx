@@ -145,6 +145,7 @@ import { ThreadHeader } from "./ThreadHeader";
 import { buildThreadHeaderActions } from "./threadHeader.logic";
 import { botvisMobileApi } from "../botvis/api";
 import { StoreAppAvatar } from "../botvis/StoreAppAvatar";
+import { StoreAppConversationBar } from "../botvis/StoreAppConversationBar";
 import { BotConversationsDrawer } from "../botvis/BotConversationsDrawer";
 import { resolveActiveBotForThread } from "../botvis/botConversations.logic";
 import {
@@ -2019,6 +2020,18 @@ function ThreadRouteContent(
                 projectSessionsOpen={projectSessionsVisible}
               />
             )
+          }
+          topBanner={
+            !props.inspectorPresentation &&
+            isBotThread &&
+            activeBot &&
+            isStoreInstalledAiApp(activeBot) ? (
+              <StoreAppConversationBar
+                key={activeBot.id}
+                environmentId={environmentId}
+                bot={activeBot}
+              />
+            ) : undefined
           }
           onLatestReplyChange={setLatestReplyForDock}
           bottomQuickDock={

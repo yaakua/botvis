@@ -1997,19 +1997,16 @@ export interface StoreAppRef {
 export function normalizeStoreAppRef(raw: unknown): StoreAppRef | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const value = raw as Record<string, unknown>;
-  if (
-    (value.role !== "installed" && value.role !== "published") ||
-    typeof value.listingId !== "string" ||
-    typeof value.slug !== "string" ||
-    typeof value.version !== "string" ||
-    !(value.listingId || value.slug)
-  )
+  const listingId = typeof value.listingId === "string" ? value.listingId.trim() : "";
+  const slug = typeof value.slug === "string" ? value.slug.trim() : "";
+  const version = typeof value.version === "string" ? value.version.trim() : "";
+  if ((value.role !== "installed" && value.role !== "published") || !(listingId || slug))
     return undefined;
   return {
     role: value.role,
-    listingId: value.listingId,
-    slug: value.slug,
-    version: value.version,
+    listingId,
+    slug,
+    version,
     title: typeof value.title === "string" ? value.title : undefined,
     memberKey: typeof value.memberKey === "string" ? value.memberKey : undefined,
     detached: value.detached === true,
@@ -2073,7 +2070,10 @@ export function resolveStoreAppUpdate(
 
 type StoreUpdateCatalog = {
   readonly items: ReadonlyArray<
-    Pick<CloudStoreListingLike, "id" | "slug" | "latestVersion" | "status">
+    Pick<CloudStoreListingLike, "id" | "slug" | "latestVersion" | "status"> & {
+      readonly name?: string | undefined;
+      readonly publisherType?: StorePublisherType | undefined;
+    }
   >;
   readonly localLinks: ReadonlyArray<{
     botId?: string;
@@ -2083,6 +2083,19 @@ type StoreUpdateCatalog = {
   }>;
   readonly remoteError: string | null;
 };
+
+export interface BotStoreUpdateInfo {
+  readonly botId: string;
+  readonly listingId: string;
+  readonly slug: string;
+  readonly appName: string | null;
+  readonly installedVersion: string | null;
+  readonly latestVersion: string | null;
+  readonly hasUpdate: boolean;
+  readonly detached: boolean;
+  readonly packInstanceId: string | null;
+  readonly publisherType: StorePublisherType | null;
+}
 
 function storeUpdateAvailable(installed: string | null | undefined, latest: string | undefined) {
   if (!installed || !latest || installed === latest) return false;
@@ -2100,23 +2113,94 @@ function collectStoreUpdates(
   );
   const botIds = new Set<string>();
   const updates = new Set<string>();
+  const byBotId = new Map<string, BotStoreUpdateInfo>();
+
+  const recordInfo = (targetBotIds: readonly string[], info: Omit<BotStoreUpdateInfo, "botId">) => {
+    for (const botId of targetBotIds) {
+      if (!botId) continue;
+      byBotId.set(botId, { botId, ...info });
+    }
+  };
+
   for (const item of catalog.items) {
     if (item.status !== "published") continue;
     const identity = { source: "cloud" as const, storeSlug: item.slug, storeListingId: item.id };
     const pack = findMatchingInstalledStorePack(identity, packs);
-    if (!pack && hasDetachedInstalledStorePack(identity, packs)) continue;
-    const link = installed.get(item.slug);
-    if (!storeUpdateAvailable(pack?.version ?? link?.version, item.latestVersion)) continue;
-    updates.add(item.id);
-    if (pack?.memberMap) {
-      for (const member of Object.values(pack.memberMap)) {
-        if (!member.upstreamRemoved) botIds.add(member.botId);
+    if (!pack && hasDetachedInstalledStorePack(identity, packs)) {
+      const detachedPack = packs.find(
+        (candidate) =>
+          candidate.detached &&
+          candidate.installChannel !== "dev_local" &&
+          ((candidate.listingId && candidate.listingId === item.id) ||
+            candidate.slug === item.slug),
+      );
+      if (detachedPack?.memberMap) {
+        const detachedBotIds = Object.values(detachedPack.memberMap)
+          .filter((member) => !member.upstreamRemoved)
+          .map((member) => member.botId);
+        recordInfo(detachedBotIds, {
+          listingId: item.id,
+          slug: item.slug,
+          appName: item.name?.trim() || null,
+          installedVersion: detachedPack.version || null,
+          latestVersion: item.latestVersion || null,
+          hasUpdate: false,
+          detached: true,
+          packInstanceId: detachedPack.packInstanceId,
+          publisherType: item.publisherType ?? null,
+        });
       }
-    } else if (link?.botId) {
-      botIds.add(link.botId);
+      continue;
+    }
+    const link = installed.get(item.slug);
+    if (!pack && !link) continue;
+    const installedVersion = pack?.version ?? link?.version ?? null;
+    const hasUpdate = storeUpdateAvailable(installedVersion, item.latestVersion);
+    const targetBotIds = pack?.memberMap
+      ? Object.values(pack.memberMap)
+          .filter((member) => !member.upstreamRemoved)
+          .map((member) => member.botId)
+      : link?.botId
+        ? [link.botId]
+        : [];
+    recordInfo(targetBotIds, {
+      listingId: item.id,
+      slug: item.slug,
+      appName: item.name?.trim() || null,
+      installedVersion,
+      latestVersion: item.latestVersion || null,
+      hasUpdate,
+      detached: false,
+      packInstanceId: pack?.packInstanceId ?? null,
+      publisherType: item.publisherType ?? null,
+    });
+    if (!hasUpdate) continue;
+    updates.add(item.id);
+    for (const botId of targetBotIds) {
+      botIds.add(botId);
     }
   }
-  return { count: updates.size, botIds };
+
+  for (const pack of packs) {
+    if (pack.installChannel === "dev_local" || !pack.memberMap) continue;
+    for (const member of Object.values(pack.memberMap)) {
+      if (member.upstreamRemoved || byBotId.has(member.botId)) continue;
+      byBotId.set(member.botId, {
+        botId: member.botId,
+        listingId: pack.listingId ?? "",
+        slug: pack.slug,
+        appName: null,
+        installedVersion: pack.version || null,
+        latestVersion: null,
+        hasUpdate: false,
+        detached: pack.detached,
+        packInstanceId: pack.packInstanceId,
+        publisherType: null,
+      });
+    }
+  }
+
+  return { count: updates.size, botIds, byBotId };
 }
 
 export function countStoreUpdates(
@@ -2128,9 +2212,15 @@ export function countStoreUpdates(
 
 // @effect-diagnostics-next-line globalDate:off - Shared browser and native foreground cache, outside an Effect runtime.
 const badgeTime = () => Date.now();
+const EMPTY_BOT_UPDATE_MAP: ReadonlyMap<string, BotStoreUpdateInfo> = new Map();
 const storeBadges = new Map<
   string,
-  { count: number; botIds: ReadonlySet<string>; checkedAt: number }
+  {
+    count: number;
+    botIds: ReadonlySet<string>;
+    byBotId: ReadonlyMap<string, BotStoreUpdateInfo>;
+    checkedAt: number;
+  }
 >();
 const badgeListeners = new Set<() => void>();
 
@@ -2149,6 +2239,10 @@ export function hasBotStoreUpdate(id: string | null, botId: string) {
   return id ? (storeBadges.get(id)?.botIds.has(botId) ?? false) : false;
 }
 
+export function getBotStoreUpdateInfo(id: string | null, botId: string): BotStoreUpdateInfo | null {
+  return id ? (storeBadges.get(id)?.byBotId.get(botId) ?? null) : null;
+}
+
 export function syncStoreUpdates(
   id: string,
   catalog: StoreUpdateCatalog,
@@ -2163,23 +2257,30 @@ export function syncStoreUpdates(
 export async function refreshStoreUpdates(
   id: string,
   load: () => Promise<readonly [StoreUpdateCatalog, readonly StoreInstalledPackLike[]]>,
-) {
+  options?: { readonly force?: boolean | undefined },
+): Promise<boolean> {
   const previous = storeBadges.get(id);
-  if (previous && badgeTime() - previous.checkedAt < 15 * 60_000) return;
+  if (!options?.force && previous && badgeTime() - previous.checkedAt < 15 * 60_000) return true;
   const pending = {
     count: previous?.count ?? 0,
     botIds: previous?.botIds ?? new Set<string>(),
+    byBotId: previous?.byBotId ?? EMPTY_BOT_UPDATE_MAP,
     checkedAt: badgeTime(),
   };
   storeBadges.set(id, pending);
   try {
     const [catalog, packs] = await load();
     // A store refresh after an install or update takes precedence over an older background request.
-    if (storeBadges.get(id) !== pending) return;
-    if (catalog.remoteError) pending.checkedAt = 0;
-    else syncStoreUpdates(id, catalog, packs);
+    if (storeBadges.get(id) !== pending) return !catalog.remoteError;
+    if (catalog.remoteError) {
+      pending.checkedAt = 0;
+      return false;
+    }
+    syncStoreUpdates(id, catalog, packs);
+    return true;
   } catch {
     if (storeBadges.get(id) === pending) pending.checkedAt = 0;
+    return false;
   }
 }
 
@@ -2190,6 +2291,115 @@ export type StoreAppListing = Pick<
 
 export function formatStoreVersion(value: string) {
   return value.startsWith("v") ? value : `v${value}`;
+}
+
+function extractStoreSlugFromTags(tags: ReadonlyArray<string> | null | undefined): string | null {
+  if (!Array.isArray(tags)) return null;
+  for (const raw of tags) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed.toLowerCase().startsWith("store:") && trimmed.length > 6) {
+      const slug = trimmed.slice(6).trim();
+      if (slug) return slug;
+    }
+  }
+  return null;
+}
+
+export type StoreAppBarUpdateState = "available" | "current" | "detached" | "unknown";
+
+export interface StoreAppBarModel {
+  readonly appTitle: string;
+  readonly showAppTitle: boolean;
+  readonly slug: string | null;
+  readonly listingId: string | null;
+  readonly installedVersion: string | null;
+  readonly installedVersionRaw: string | null;
+  readonly latestVersion: string | null;
+  readonly latestVersionRaw: string | null;
+  readonly updateState: StoreAppBarUpdateState;
+  readonly packInstanceId: string | null;
+  readonly publisherType: StorePublisherType | null;
+  readonly isProtected: boolean;
+  readonly storeAppRef: StoreAppRef | null;
+  readonly canUpdate: boolean;
+}
+
+export function resolveStoreAppBarModel(input: {
+  readonly bot: {
+    readonly id: string;
+    readonly name: string;
+    readonly storeApp?: StoreAppRef | undefined;
+    readonly packInstanceId?: string | null | undefined;
+    readonly protectionMode?: string | null | undefined;
+    readonly publisherType?: StorePublisherType | null | undefined;
+    readonly tags?: ReadonlyArray<string> | null | undefined;
+  };
+  readonly cachedUpdate?: BotStoreUpdateInfo | null | undefined;
+  readonly liveListing?: StoreAppListing | null | undefined;
+}): StoreAppBarModel {
+  const { bot, cachedUpdate, liveListing } = input;
+  const app = bot.storeApp;
+  const slug =
+    app?.slug?.trim() || cachedUpdate?.slug?.trim() || extractStoreSlugFromTags(bot.tags) || null;
+  const listingId = app?.listingId?.trim() || cachedUpdate?.listingId?.trim() || null;
+  const installedVersionRaw =
+    app?.version?.trim() || cachedUpdate?.installedVersion?.trim() || null;
+  const liveMatches =
+    liveListing &&
+    liveListing.status === "published" &&
+    (listingId ? liveListing.id === listingId : Boolean(slug) && liveListing.slug === slug)
+      ? liveListing
+      : null;
+  const latestVersionRaw =
+    liveMatches?.latestVersion?.trim() || cachedUpdate?.latestVersion?.trim() || null;
+  const detached = Boolean(app?.detached || cachedUpdate?.detached);
+  const updateState: StoreAppBarUpdateState = detached
+    ? "detached"
+    : installedVersionRaw && latestVersionRaw
+      ? storeUpdateAvailable(installedVersionRaw, latestVersionRaw)
+        ? "available"
+        : "current"
+      : cachedUpdate?.hasUpdate
+        ? "available"
+        : "unknown";
+  const appTitle =
+    liveMatches?.name?.trim() || cachedUpdate?.appName?.trim() || app?.title?.trim() || bot.name;
+  const normalizedBotName = bot.name.trim().toLowerCase();
+  const normalizedAppTitle = appTitle.trim().toLowerCase();
+  const showAppTitle = Boolean(normalizedAppTitle && normalizedAppTitle !== normalizedBotName);
+  const storeAppRef: StoreAppRef | null = app
+    ? app
+    : listingId || slug
+      ? {
+          role: "installed",
+          listingId: listingId ?? "",
+          slug: slug ?? "",
+          version: installedVersionRaw ?? "",
+          title: appTitle,
+          detached,
+        }
+      : null;
+  const packInstanceId =
+    cachedUpdate?.packInstanceId ??
+    (bot.packInstanceId && !bot.packInstanceId.startsWith("dev:") ? bot.packInstanceId : null);
+
+  return {
+    appTitle,
+    showAppTitle,
+    slug,
+    listingId,
+    installedVersion: installedVersionRaw ? formatStoreVersion(installedVersionRaw) : null,
+    installedVersionRaw,
+    latestVersion: latestVersionRaw ? formatStoreVersion(latestVersionRaw) : null,
+    latestVersionRaw,
+    updateState,
+    packInstanceId,
+    publisherType: bot.publisherType ?? cachedUpdate?.publisherType ?? null,
+    isProtected: bot.protectionMode === "store_protected",
+    storeAppRef,
+    canUpdate: updateState === "available" && Boolean(packInstanceId || slug),
+  };
 }
 
 export function storeAppSummary(

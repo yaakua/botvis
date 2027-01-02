@@ -1144,4 +1144,63 @@ describe("botStorePublisher", () => {
     expect(i18nZh?.description).toBe("省心上新。 多店复用。");
     expect(i18nZh?.overview).toBe("第一段。\n\n- 好处一\n- 好处二");
   });
+
+  it("ignores unrelated R2 buckets and prioritizes dedicated Botvis store R2 secrets", async () => {
+    const dir = createTempDir("botvis-r2-");
+    const mockCloud = createMockCloudStore("admin");
+    const cp = new BotvisControlPlane({
+      dataDir: dir,
+      disableAssetHubServer: true,
+      gatewayFetch: mockCloud.mockFetch,
+      gatewayWebUrl: "https://botvis.dev",
+      now: () => new Date(FIXED_NOW),
+    });
+    try {
+      cp.vault.upsertSecret({
+        key: "r2/yinziai-yt-downloads",
+        label: "Yinziai YT Downloads R2",
+        value: [
+          "R2_ENDPOINT=https://acct.r2.cloudflarestorage.com",
+          "R2_BUCKET=yinziai-yt-downloads",
+          "R2_ACCESS_KEY_ID=ak_yt",
+          "R2_SECRET_ACCESS_KEY=sk_yt",
+          "R2_PUBLIC_URL=https://yt-dl.youidian.com",
+        ].join("\n"),
+      });
+      const beforeStatus = await getStorePublishStatus(cp);
+      expect(beforeStatus.mediaHosting.r2SecretKeys).toEqual([]);
+      expect(beforeStatus.mediaHosting.r2Configured).toBe(false);
+
+      cp.vault.upsertSecret({
+        key: "r2/botvis-releases",
+        label: "Botvis Releases R2",
+        value: [
+          "BOTVIS_STORE_ARTIFACTS_R2_ENDPOINT=https://acct.r2.cloudflarestorage.com",
+          "BOTVIS_STORE_ARTIFACTS_R2_BUCKET=botvis-releases",
+          "BOTVIS_STORE_ARTIFACTS_R2_ACCESS_KEY_ID=ak_rel",
+          "BOTVIS_STORE_ARTIFACTS_R2_SECRET_ACCESS_KEY=sk_rel",
+        ].join("\n"),
+      });
+      cp.vault.upsertSecret({
+        key: "r2/botvis-store",
+        label: "Botvis Store R2",
+        value: [
+          "BOTVIS_R2_ENDPOINT=https://acct.r2.cloudflarestorage.com",
+          "BOTVIS_R2_BUCKET=botvis-store",
+          "BOTVIS_R2_ACCESS_KEY_ID=ak_store",
+          "BOTVIS_R2_SECRET_ACCESS_KEY=sk_store",
+          "BOTVIS_R2_PUBLIC_BASE_URL=https://store-assets.botvis.dev",
+        ].join("\n"),
+      });
+
+      const afterStatus = await getStorePublishStatus(cp);
+      expect(afterStatus.mediaHosting.r2Configured).toBe(true);
+      expect(afterStatus.mediaHosting.r2SecretKeys).toEqual([
+        "r2/botvis-store",
+        "r2/botvis-releases",
+      ]);
+    } finally {
+      cp.close();
+    }
+  });
 });

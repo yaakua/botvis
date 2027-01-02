@@ -10,6 +10,9 @@ import {
   syncStoreUpdates,
   getStoreUpdateCount,
   hasBotStoreUpdate,
+  getBotStoreUpdateInfo,
+  normalizeStoreAppRef,
+  resolveStoreAppBarModel,
   subscribeStoreUpdates,
   describeStoreSlotBindingSummary,
   extractCloudListingDetailMeta,
@@ -691,6 +694,132 @@ describe("store apps in chat", () => {
     expect(resolveStoreAppUpdate(app, { ...listing, id: "other" })).toBe("unknown");
     expect(resolveStoreAppUpdate(app, { ...listing, status: "draft" })).toBe("unknown");
     expect(resolveStoreAppUpdate({ ...app, detached: true }, listing)).toBe("detached");
+  });
+
+  it("normalizes legacy storeApp refs and resolves per-bot update info and conversation bar models", async () => {
+    expect(
+      normalizeStoreAppRef({ role: "installed", listingId: null, slug: "duoduopu", version: null }),
+    ).toEqual({
+      role: "installed",
+      listingId: "",
+      slug: "duoduopu",
+      version: "",
+      title: undefined,
+      memberKey: undefined,
+      detached: false,
+    });
+
+    const hostId = "store-bar-test";
+    const listingV2 = makeListing({
+      id: "botlst_ddp",
+      slug: "duoduopu",
+      name: "多多铺套件",
+      latestVersion: "1.2.0",
+      publisherType: "official",
+    });
+    syncStoreUpdates(
+      hostId,
+      {
+        items: [listingV2],
+        localLinks: [],
+        remoteError: null,
+      },
+      [
+        {
+          packInstanceId: "pack_ddp_1",
+          slug: "duoduopu",
+          listingId: "botlst_ddp",
+          version: "1.0.3",
+          detached: false,
+          memberMap: { main: { botId: "bot-ddp" } },
+        },
+      ],
+    );
+
+    const cached = getBotStoreUpdateInfo(hostId, "bot-ddp");
+    expect(cached).toMatchObject({
+      botId: "bot-ddp",
+      listingId: "botlst_ddp",
+      slug: "duoduopu",
+      installedVersion: "1.0.3",
+      latestVersion: "1.2.0",
+      hasUpdate: true,
+      detached: false,
+      packInstanceId: "pack_ddp_1",
+      publisherType: "official",
+    });
+
+    const barModel = resolveStoreAppBarModel({
+      bot: {
+        id: "bot-ddp",
+        name: "多多铺",
+        tags: ["store:duoduopu"],
+        protectionMode: "store_protected",
+      },
+      cachedUpdate: cached,
+    });
+    expect(barModel).toMatchObject({
+      appTitle: "多多铺套件",
+      showAppTitle: true,
+      slug: "duoduopu",
+      listingId: "botlst_ddp",
+      installedVersion: "v1.0.3",
+      latestVersion: "v1.2.0",
+      updateState: "available",
+      packInstanceId: "pack_ddp_1",
+      publisherType: "official",
+      isProtected: true,
+      canUpdate: true,
+    });
+    expect(barModel.storeAppRef).toMatchObject({
+      role: "installed",
+      listingId: "botlst_ddp",
+      slug: "duoduopu",
+      version: "1.0.3",
+    });
+
+    let loadCalls = 0;
+    await refreshStoreUpdates(hostId, async () => {
+      loadCalls += 1;
+      return [{ items: [listingV2], localLinks: [], remoteError: null }, []];
+    });
+    expect(loadCalls).toBe(0);
+
+    const forced = await refreshStoreUpdates(
+      hostId,
+      async () => {
+        loadCalls += 1;
+        return [
+          { items: [listingV2], localLinks: [], remoteError: null },
+          [
+            {
+              packInstanceId: "pack_ddp_1",
+              slug: "duoduopu",
+              listingId: "botlst_ddp",
+              version: "1.2.0",
+              detached: false,
+              memberMap: { main: { botId: "bot-ddp" } },
+            },
+          ],
+        ];
+      },
+      { force: true },
+    );
+    expect(forced).toBe(true);
+    expect(loadCalls).toBe(1);
+    const updatedInfo = getBotStoreUpdateInfo(hostId, "bot-ddp");
+    expect(updatedInfo?.hasUpdate).toBe(false);
+    expect(
+      resolveStoreAppBarModel({
+        bot: { id: "bot-ddp", name: "多多铺" },
+        cachedUpdate: updatedInfo,
+      }),
+    ).toMatchObject({
+      installedVersion: "v1.2.0",
+      latestVersion: "v1.2.0",
+      updateState: "current",
+      canUpdate: false,
+    });
   });
 });
 

@@ -14,8 +14,6 @@ import type {
   DeveloperOverviewResponse,
   DeveloperWorkspaceBundlePreview,
   IssueResolutionCode,
-  SandboxEnvironmentInstance,
-  SandboxEnvironmentMode,
 } from "@botvis/contracts";
 import {
   APP_ANALYTICS_RANGES,
@@ -30,7 +28,7 @@ import {
   BarChart3Icon,
   ChevronRightIcon,
   CloudDownloadIcon,
-  ExternalLinkIcon,
+  DownloadIcon,
   FlaskConicalIcon,
   GitBranchIcon,
   LayersIcon,
@@ -38,9 +36,7 @@ import {
   PackageCheckIcon,
   PlayIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
   ShieldAlertIcon,
-  SquareIcon,
   StoreIcon,
   Trash2Icon,
   UploadCloudIcon,
@@ -59,13 +55,16 @@ import {
   DialogPopup,
   DialogTitle,
 } from "~/components/ui/dialog";
+import { isDevLocalAiApp } from "@t3tools/client-runtime/bot-source";
 import type { BotRosterItem } from "../api.ts";
 import { BotvisShell } from "../components/BotvisShell.tsx";
-import { useBotvisApi } from "../context/BotvisContext.tsx";
-import { useBotvisLocale, useBotvisText } from "../i18n.ts";
-import { closeReservedPopup, openExternalUrl, reserveBrowserPopup } from "../openExternalUrl.ts";
 import {
-  buildStartSandboxInput,
+  bumpBotvisEventVersion,
+  selectBotvisBot,
+  useBotvisApi,
+} from "../context/BotvisContext.tsx";
+import { useBotvisLocale, useBotvisText } from "../i18n.ts";
+import {
   DEFAULT_DEVELOPER_ISSUE_FILTERS,
   type DeveloperCenterTab,
   type DeveloperIssueFilterState,
@@ -84,8 +83,6 @@ import {
   resetFiltersForAppSwitch,
   resolveDefaultCheckoutVersion,
   resolveSelectedAppWorkspace,
-  sandboxModeLabel,
-  sandboxStatusLabel,
   severityBadgeClass,
   shouldShowSystemStartMetric,
   sortOverviewApps,
@@ -167,9 +164,8 @@ export default function BotvisDeveloperCenterView() {
   const [patchBusy, setPatchBusy] = useState(false);
   const [patchError, setPatchError] = useState<string | null>(null);
 
-  // Source workspaces, cloud version artifacts, and local verification sandboxes
+  // Source workspaces, cloud version artifacts, and local DEV test installations
   const [workspaces, setWorkspaces] = useState<DeveloperAppWorkspaceStatus[]>([]);
-  const [sandboxes, setSandboxes] = useState<SandboxEnvironmentInstance[]>([]);
   const [appVersions, setAppVersions] = useState<DeveloperAppVersionItem[]>([]);
   const [localBots, setLocalBots] = useState<BotRosterItem[]>([]);
   const [workbenchError, setWorkbenchError] = useState<string | null>(null);
@@ -177,31 +173,23 @@ export default function BotvisDeveloperCenterView() {
   const [workbenchBusy, setWorkbenchBusy] = useState<string | null>(null);
   const [bundlePreview, setBundlePreview] = useState<DeveloperWorkspaceBundlePreview | null>(null);
 
-  // Checkout / Relink / Launch Sandbox dialog states
+  // Checkout / Relink dialog states
   const [gitRef, setGitRef] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [checkoutVersion, setCheckoutVersion] = useState("");
   const [relinkOpen, setRelinkOpen] = useState(false);
   const [relinkBotIds, setRelinkBotIds] = useState<string[]>([]);
-  const [launchOpen, setLaunchOpen] = useState(false);
-  const [launchMode, setLaunchMode] = useState<SandboxEnvironmentMode>("persistent");
-  const [launchInheritHostMcp, setLaunchInheritHostMcp] = useState(true);
-  const [launchAutoSideload, setLaunchAutoSideload] = useState(true);
 
   const reqSeqRef = useRef(0);
 
   const refreshWorkspacesAndSandboxes = useCallback(async () => {
-    const [wsRes, sbxRes, botsRes] = await Promise.allSettled([
+    const [wsRes, botsRes] = await Promise.allSettled([
       typeof api.listDeveloperWorkspaces === "function"
         ? api.listDeveloperWorkspaces()
-        : Promise.resolve([]),
-      typeof api.listDeveloperSandboxes === "function"
-        ? api.listDeveloperSandboxes()
         : Promise.resolve([]),
       typeof api.listBots === "function" ? api.listBots() : Promise.resolve([]),
     ]);
     if (wsRes.status === "fulfilled") setWorkspaces(wsRes.value);
-    if (sbxRes.status === "fulfilled") setSandboxes(sbxRes.value);
     if (botsRes.status === "fulfilled") setLocalBots(botsRes.value);
   }, [api]);
 
@@ -411,7 +399,14 @@ export default function BotvisDeveloperCenterView() {
   const selectedWorkspace = resolveSelectedAppWorkspace(workspaces, selectedApp);
   const isLinked = isWorkspaceLocallyLinked(selectedWorkspace);
   const relinkableBots = useMemo(() => filterRelinkableBots(localBots), [localBots]);
-  const persistentSandbox = sandboxes.find((s) => s.mode === "persistent") ?? null;
+  const installedDevBots = localBots.filter((bot) => isDevLocalAiApp(bot));
+  const installedDevBot = selectedApp
+    ? (installedDevBots.find(
+        (bot) =>
+          bot.devSourceSlug === selectedApp.slug ||
+          bot.packInstanceId === `dev:${selectedApp.slug}`,
+      ) ?? null)
+    : null;
   const artifactVersionByVer = useMemo(() => {
     const map = new Map<string, DeveloperAppVersionItem>();
     for (const item of appVersions) {
@@ -553,99 +548,83 @@ export default function BotvisDeveloperCenterView() {
     }
   };
 
-  const handleStartSandbox = async () => {
+  const openBotInWorkspace = (botId: string) => {
+    selectBotvisBot(botId);
+    void navigate({ to: "/$", params: { _splat: "botvis" } });
+  };
+
+  const handleInstallOrReloadDevAppBySlug = async (
+    slug: string,
+    openAfter: boolean,
+    botIds?: ReadonlyArray<string>,
+  ) => {
     if (workbenchBusy) return;
-    setWorkbenchBusy("launch");
+    setWorkbenchBusy(`${openAfter ? "install-dev" : "reload-dev"}:${slug}`);
     setWorkbenchError(null);
     setWorkbenchNotice(null);
     try {
-      const input = buildStartSandboxInput({
-        mode: launchMode,
-        inheritHostMcp: launchInheritHostMcp,
-        autoSideload: isLinked && launchAutoSideload,
-        slug: selectedApp?.slug,
+      const res = await api.installDeveloperWorkspaceDevApp(slug, {
+        ...(botIds && botIds.length > 0 ? { botIds } : {}),
+        autoStartSystems: true,
       });
-      const started = await api.startDeveloperSandbox(input);
-      setLaunchOpen(false);
-      setWorkbenchNotice(
-        t(
-          `Sandbox "${started.label}" started (${sandboxModeLabel(started.mode, lang)}).`,
-          `验证环境「${started.label}」已启动（${sandboxModeLabel(started.mode, lang)}）。`,
-        ),
-      );
+      bumpBotvisEventVersion();
       await refreshWorkspacesAndSandboxes();
-    } catch (err) {
-      setWorkbenchError(
-        err instanceof Error ? err.message : t("Failed to start sandbox", "启动验证环境失败"),
-      );
-    } finally {
-      setWorkbenchBusy(null);
-    }
-  };
-
-  const handleOpenSandbox = async (sandboxId: string) => {
-    setWorkbenchBusy(`open:${sandboxId}`);
-    setWorkbenchError(null);
-    const pendingWindow = reserveBrowserPopup();
-    try {
-      const { url } = await api.issueDeveloperSandboxOpenUrl(sandboxId);
-      await openExternalUrl(url, { pendingWindow });
-    } catch (err) {
-      closeReservedPopup(pendingWindow);
-      setWorkbenchError(
-        err instanceof Error ? err.message : t("Failed to open sandbox URL", "打开验证环境失败"),
-      );
-    } finally {
-      setWorkbenchBusy(null);
-    }
-  };
-
-  const handleSideloadSandbox = async (sandboxId: string) => {
-    if (!selectedApp || workbenchBusy) return;
-    setWorkbenchBusy(`sideload:${sandboxId}`);
-    setWorkbenchError(null);
-    setWorkbenchNotice(null);
-    try {
-      const res = await api.sideloadDeveloperSandboxApp(sandboxId, {
-        slug: selectedApp.slug,
-        ...(selectedWorkspace?.linkedBotIds.length
-          ? { botIds: selectedWorkspace.linkedBotIds }
-          : {}),
-      });
       setWorkbenchNotice(
-        t(
-          `Hot-updated DEV build v${res.devBuildVersion} into sandbox.`,
-          `已热更新开发版 v${res.devBuildVersion} 至验证环境。`,
-        ),
+        res.updated
+          ? t(
+              `Hot-updated DEV build v${res.devBuildVersion} in Testing.`,
+              `已热更新测试环境开发版 v${res.devBuildVersion}。`,
+            )
+          : t(
+              `Installed DEV build v${res.devBuildVersion} into Testing.`,
+              `已将开发版 v${res.devBuildVersion} 安装到测试环境。`,
+            ),
       );
-      await refreshWorkspacesAndSandboxes();
+      if (openAfter && res.primaryBotId) {
+        openBotInWorkspace(res.primaryBotId);
+      }
     } catch (err) {
       setWorkbenchError(
         err instanceof Error
           ? err.message
-          : t("Failed to hot-reload DEV build", "热更新开发版失败"),
+          : t("Failed to install DEV test app", "安装开发版测试应用失败"),
       );
     } finally {
       setWorkbenchBusy(null);
     }
   };
 
-  const handleSandboxAction = async (sandboxId: string, action: "stop" | "reset" | "destroy") => {
-    setWorkbenchBusy(`${action}:${sandboxId}`);
+  const handleInstallOrReloadDevApp = async (openAfter: boolean) => {
+    if (!selectedApp) return;
+    await handleInstallOrReloadDevAppBySlug(
+      selectedApp.slug,
+      openAfter,
+      selectedWorkspace?.linkedBotIds,
+    );
+  };
+
+  const handleUninstallDevAppBySlug = async (slug: string) => {
+    if (workbenchBusy) return;
+    setWorkbenchBusy(`uninstall-dev:${slug}`);
     setWorkbenchError(null);
     setWorkbenchNotice(null);
     try {
-      if (action === "stop") await api.stopDeveloperSandbox(sandboxId);
-      else if (action === "reset") await api.resetDeveloperSandbox(sandboxId);
-      else await api.destroyDeveloperSandbox(sandboxId);
+      await api.uninstallDeveloperWorkspaceDevApp(slug);
+      bumpBotvisEventVersion();
       await refreshWorkspacesAndSandboxes();
+      setWorkbenchNotice(t("Removed DEV test app from Testing.", "已从测试环境移除开发版。"));
     } catch (err) {
       setWorkbenchError(
-        err instanceof Error ? err.message : t(`Failed to ${action} sandbox`, "验证环境操作失败"),
+        err instanceof Error ? err.message : t("Failed to remove DEV test app", "移除开发版失败"),
       );
     } finally {
       setWorkbenchBusy(null);
     }
+  };
+
+  const handleUninstallDevApp = async () => {
+    if (!selectedApp) return;
+    await handleUninstallDevAppBySlug(selectedApp.slug);
   };
 
   const openCheckoutDialog = () => {
@@ -659,13 +638,6 @@ export default function BotvisDeveloperCenterView() {
   const openRelinkDialog = () => {
     setRelinkBotIds(selectedWorkspace?.linkedBotIds ? [...selectedWorkspace.linkedBotIds] : []);
     setRelinkOpen(true);
-  };
-
-  const openLaunchDialog = () => {
-    setLaunchMode("persistent");
-    setLaunchInheritHostMcp(true);
-    setLaunchAutoSideload(isLinked);
-    setLaunchOpen(true);
   };
 
   const mergedVersionRows = useMemo(() => {
@@ -785,10 +757,10 @@ export default function BotvisDeveloperCenterView() {
           </div>
         ) : null}
 
-        {/* Always-accessible Local Verification Sandbox bar when not inside a specific app's full workbench */}
+        {/* Local DEV Test Apps summary when not inside a specific app's full workbench */}
         {!analytics ? (
           <section
-            data-testid="developer-global-sandbox-section"
+            data-testid="developer-global-dev-test-section"
             className="space-y-3 rounded-xl border border-border bg-card p-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -797,30 +769,21 @@ export default function BotvisDeveloperCenterView() {
                   <FlaskConicalIcon className="size-4 text-primary" />
                   <h2 className="text-sm font-semibold text-foreground">
                     {t(
-                      "Local Verification Sandboxes (Dev & Live Test)",
-                      "本机验证测试环境（开发版 & 线上版验证）",
+                      "Local DEV Test Apps (In-App Testing)",
+                      "本机开发版测试应用（客户端内直接验证）",
                     )}
                   </h2>
                   <Badge variant="secondary" size="sm">
-                    {sandboxes.length}
+                    {installedDevBots.length}
                   </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {t(
-                    "Launch an isolated Persistent or Fresh sandbox to verify local DEV builds alongside live Store versions.",
-                    "启动独立的复用或全新空白沙盒环境，同时验证本机开发版（DEV）与商店线上正式版。点击下方具体应用可管理源码与一键热更新。",
+                    "Install DEV copies directly into this client's Testing directory to chat, test embedded workbenches, and hot-reload without touching source Bots or live Store installs.",
+                    "开发版会像普通应用一样直接安装到侧栏「测试环境」（带 DEV 角标、独立数据空间与系统槽位），点开即可对话验证与热更新。选择下方具体应用可安装或管理源码。",
                   )}
                 </p>
               </div>
-              <Button
-                size="xs"
-                variant="default"
-                disabled={workbenchBusy !== null}
-                onClick={openLaunchDialog}
-              >
-                <FlaskConicalIcon className="size-3.5" />
-                <span>{t("Launch Sandbox", "启动本机验证环境")}</span>
-              </Button>
             </div>
 
             {workbenchError ? (
@@ -835,53 +798,71 @@ export default function BotvisDeveloperCenterView() {
               </div>
             ) : null}
 
-            {sandboxes.length > 0 ? (
+            {installedDevBots.length > 0 ? (
               <div className="space-y-2">
-                {sandboxes.map((sbx) => {
-                  const isSbxRunning = sbx.status === "running";
-                  const isSbxStarting = sbx.status === "starting";
+                {installedDevBots.map((bot) => {
+                  const devSlug =
+                    bot.devSourceSlug ||
+                    (bot.packInstanceId?.startsWith("dev:") ? bot.packInstanceId.slice(4) : null);
                   return (
                     <div
-                      key={sbx.id}
+                      key={bot.id}
                       className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs"
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-foreground">{sbx.label}</span>
-                          <Badge variant="outline" size="sm">
-                            {sandboxModeLabel(sbx.mode, lang)}
+                          <span className="font-medium text-foreground">{bot.name}</span>
+                          <Badge
+                            variant="outline"
+                            size="sm"
+                            className="border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                          >
+                            {t("DEV", "开发版")}
                           </Badge>
-                          <Badge variant={isSbxRunning ? "default" : "secondary"} size="sm">
-                            {sandboxStatusLabel(sbx.status, lang)}
-                          </Badge>
-                          {sbx.sideloadedSlugs.length > 0 ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              · DEV: {sbx.sideloadedSlugs.join(", ")}
+                          {bot.devBuildVersion ? (
+                            <Badge variant="secondary" size="sm" className="font-mono">
+                              v{bot.devBuildVersion}
+                            </Badge>
+                          ) : null}
+                          {devSlug ? (
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              · {devSlug}
                             </span>
                           ) : null}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {isSbxRunning ? (
-                          <Button
-                            size="xs"
-                            disabled={workbenchBusy !== null}
-                            onClick={() => void handleOpenSandbox(sbx.id)}
-                          >
-                            <ExternalLinkIcon className="size-3" />
-                            <span>{t("Open Sandbox", "打开验证环境")}</span>
-                          </Button>
-                        ) : null}
-                        {isSbxRunning || isSbxStarting ? (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={workbenchBusy !== null}
-                            onClick={() => void handleSandboxAction(sbx.id, "stop")}
-                          >
-                            <SquareIcon className="size-3" />
-                            <span>{t("Stop", "停止")}</span>
-                          </Button>
+                        <Button
+                          size="xs"
+                          disabled={workbenchBusy !== null}
+                          onClick={() => openBotInWorkspace(bot.id)}
+                        >
+                          <PlayIcon className="size-3" />
+                          <span>{t("Open", "打开")}</span>
+                        </Button>
+                        {devSlug ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={workbenchBusy !== null}
+                              onClick={() => void handleInstallOrReloadDevAppBySlug(devSlug, false)}
+                            >
+                              <RefreshCwIcon
+                                className={`size-3 ${workbenchBusy === `reload-dev:${devSlug}` ? "animate-spin" : ""}`}
+                              />
+                              <span>{t("Hot-Reload", "热更新")}</span>
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={workbenchBusy !== null}
+                              onClick={() => void handleUninstallDevAppBySlug(devSlug)}
+                            >
+                              <Trash2Icon className="size-3" />
+                              <span>{t("Remove", "卸载")}</span>
+                            </Button>
+                          </>
                         ) : null}
                       </div>
                     </div>
@@ -1118,15 +1099,46 @@ export default function BotvisDeveloperCenterView() {
                       </Button>
                     </>
                   )}
-                  <Button
-                    size="xs"
-                    variant={isLinked ? "default" : "outline"}
-                    disabled={workbenchBusy !== null}
-                    onClick={openLaunchDialog}
-                  >
-                    <FlaskConicalIcon className="size-3.5" />
-                    <span>{t("Launch Sandbox", "启动本机验证环境")}</span>
-                  </Button>
+                  {isLinked ? (
+                    installedDevBot ? (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={workbenchBusy !== null}
+                          onClick={() => void handleInstallOrReloadDevApp(false)}
+                        >
+                          <RefreshCwIcon
+                            className={`size-3.5 ${workbenchBusy?.startsWith("reload-dev:") ? "animate-spin" : ""}`}
+                          />
+                          <span>{t("Hot-Reload DEV", "热更新开发版")}</span>
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          disabled={workbenchBusy !== null}
+                          onClick={() => openBotInWorkspace(installedDevBot.id)}
+                        >
+                          <PlayIcon className="size-3.5" />
+                          <span>{t("Open DEV App", "打开开发版")}</span>
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="default"
+                        disabled={workbenchBusy !== null}
+                        onClick={() => void handleInstallOrReloadDevApp(true)}
+                      >
+                        {workbenchBusy?.startsWith("install-dev:") ? (
+                          <RefreshCwIcon className="size-3.5 animate-spin" />
+                        ) : (
+                          <DownloadIcon className="size-3.5" />
+                        )}
+                        <span>{t("Install DEV Test", "安装开发版测试")}</span>
+                      </Button>
+                    )
+                  ) : null}
                 </div>
               </div>
 
@@ -1325,124 +1337,82 @@ export default function BotvisDeveloperCenterView() {
                 </div>
               ) : null}
 
-              {/* Active / Saved Sandboxes List */}
+              {/* Local DEV Test Installation */}
               <div className="space-y-2 border-t border-border/70 pt-3">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-foreground">
-                    {t("Verification Sandboxes", "本机验证环境列表")} ({sandboxes.length})
+                  <span className="flex items-center gap-1.5 font-medium text-foreground">
+                    <FlaskConicalIcon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>{t("Local DEV Test App", "本机开发版测试应用")}</span>
                   </span>
                 </div>
-                {sandboxes.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-border/70 px-3 py-2 text-xs text-muted-foreground">
-                    {t(
-                      "No verification sandboxes yet. Launch a Persistent or Fresh sandbox to test DEV and Store builds side-by-side.",
-                      "暂无本机验证环境。点击「启动本机验证环境」可创建复用环境或全新空白环境，同时验证开发版与正式版。",
-                    )}
+                {installedDevBot ? (
+                  <div
+                    data-testid={`dev-test-bot-row-${installedDevBot.id}`}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-medium text-foreground">{installedDevBot.name}</span>
+                        <Badge
+                          variant="outline"
+                          size="sm"
+                          className="border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                        >
+                          {t("DEV", "开发版")}
+                        </Badge>
+                        {installedDevBot.devBuildVersion ? (
+                          <Badge variant="secondary" size="sm" className="font-mono">
+                            v{installedDevBot.devBuildVersion}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {t(
+                          "Installed inside this Botvis client with an isolated DEV data space and system slot.",
+                          "已直接安装到当前客户端「测试环境」（独立数据空间与系统槽位，不影响开发源码和线上版）。",
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        size="xs"
+                        disabled={workbenchBusy !== null}
+                        onClick={() => openBotInWorkspace(installedDevBot.id)}
+                      >
+                        <PlayIcon className="size-3" />
+                        <span>{t("Open", "打开")}</span>
+                      </Button>
+                      {isLinked ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={workbenchBusy !== null}
+                          onClick={() => void handleInstallOrReloadDevApp(false)}
+                        >
+                          <RefreshCwIcon
+                            className={`size-3 ${workbenchBusy?.startsWith("reload-dev:") ? "animate-spin" : ""}`}
+                          />
+                          <span>{t("Hot-Reload DEV", "热更新开发版")}</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={workbenchBusy !== null}
+                        onClick={() => void handleUninstallDevApp()}
+                      >
+                        <Trash2Icon className="size-3" />
+                        <span>{t("Remove", "卸载")}</span>
+                      </Button>
+                    </div>
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    {sandboxes.map((sbx) => {
-                      const isSbxRunning = sbx.status === "running";
-                      const isSbxStarting = sbx.status === "starting";
-                      return (
-                        <div
-                          key={sbx.id}
-                          data-testid={`sandbox-row-${sbx.id}`}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-medium text-foreground">{sbx.label}</span>
-                              <Badge variant="outline" size="sm">
-                                {sandboxModeLabel(sbx.mode, lang)}
-                              </Badge>
-                              <Badge variant={isSbxRunning ? "default" : "secondary"} size="sm">
-                                {sandboxStatusLabel(sbx.status, lang)}
-                              </Badge>
-                              <Badge variant="outline" size="sm">
-                                {sbx.inheritHostMcp
-                                  ? t("Host MCP Read-Only", "宿主 MCP 只读复用")
-                                  : t("No Host MCP", "未继承宿主 MCP")}
-                              </Badge>
-                              {sbx.assetHubPort ? (
-                                <Badge variant="outline" size="sm" className="font-mono">
-                                  Data Hub: {sbx.assetHubPort}
-                                </Badge>
-                              ) : null}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                              <span className="font-mono">{sbx.profileId}</span>
-                              {sbx.sideloadedSlugs.length > 0 ? (
-                                <span>
-                                  · {t("Sideloaded", "已侧载")}: {sbx.sideloadedSlugs.join(", ")}
-                                </span>
-                              ) : null}
-                              {sbx.error ? (
-                                <span className="text-destructive">· {sbx.error}</span>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {isSbxRunning ? (
-                              <>
-                                <Button
-                                  size="xs"
-                                  disabled={workbenchBusy !== null}
-                                  onClick={() => void handleOpenSandbox(sbx.id)}
-                                >
-                                  <ExternalLinkIcon className="size-3" />
-                                  <span>{t("Open Sandbox", "打开验证环境")}</span>
-                                </Button>
-                                {selectedApp && isLinked ? (
-                                  <Button
-                                    size="xs"
-                                    variant="outline"
-                                    disabled={workbenchBusy !== null}
-                                    onClick={() => void handleSideloadSandbox(sbx.id)}
-                                  >
-                                    <PlayIcon className="size-3" />
-                                    <span>{t("Hot-Reload DEV", "热更新开发版")}</span>
-                                  </Button>
-                                ) : null}
-                              </>
-                            ) : null}
-                            {isSbxRunning || isSbxStarting ? (
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                disabled={workbenchBusy !== null}
-                                onClick={() => void handleSandboxAction(sbx.id, "stop")}
-                              >
-                                <SquareIcon className="size-3" />
-                                <span>{t("Stop", "停止")}</span>
-                              </Button>
-                            ) : null}
-                            {sbx.mode === "persistent" ? (
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                disabled={workbenchBusy !== null}
-                                onClick={() => void handleSandboxAction(sbx.id, "reset")}
-                              >
-                                <RotateCcwIcon className="size-3" />
-                                <span>{t("Reset", "重置")}</span>
-                              </Button>
-                            ) : (
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                disabled={workbenchBusy !== null}
-                                onClick={() => void handleSandboxAction(sbx.id, "destroy")}
-                              >
-                                <Trash2Icon className="size-3" />
-                                <span>{t("Destroy", "销毁")}</span>
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
+                  <div className="rounded-lg border border-dashed border-border/70 px-3 py-2 text-xs text-muted-foreground">
+                    {t(
+                      "No DEV test copy installed yet. Click Install DEV Test to install it into Testing just like a regular AI App.",
+                      "尚未安装开发版测试副本。点击「安装开发版测试」即可像普通应用一样直接装入侧边栏「测试环境」进行对话验证与热更新。",
+                    )}
                   </div>
                 )}
               </div>
@@ -2187,135 +2157,6 @@ export default function BotvisDeveloperCenterView() {
             >
               <Link2Icon className="size-3.5" />
               <span>{t("Bind Selected", "绑定所选 Bot")}</span>
-            </Button>
-          </DialogFooter>
-        </DialogPopup>
-      </Dialog>
-
-      {/* Launch Verification Sandbox Modal */}
-      <Dialog open={launchOpen} onOpenChange={setLaunchOpen}>
-        <DialogPopup className="max-w-lg" data-testid="launch-sandbox-dialog">
-          <DialogHeader>
-            <DialogTitle>{t("Launch Local Verification Sandbox", "启动本机验证环境")}</DialogTitle>
-            <DialogDescription>
-              {t(
-                "Runs an isolated Botvis Server with its own Data Hub and business database. Host data is never modified.",
-                "启动独立的 Botvis Server 子进程，数据中心与业务数据库完全物理隔离，绝不触碰宿主机主环境数据。",
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel className="space-y-3 text-xs">
-            <div className="space-y-2">
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 hover:bg-muted/40">
-                <input
-                  type="radio"
-                  name="sandbox-mode"
-                  value="persistent"
-                  checked={launchMode === "persistent"}
-                  onChange={() => setLaunchMode("persistent")}
-                  className="mt-0.5"
-                />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-foreground">
-                      {t("Reuse Persistent Sandbox", "复用已有验证环境")}
-                    </span>
-                    {persistentSandbox ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={workbenchBusy !== null}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          void handleSandboxAction(persistentSandbox.id, "reset");
-                        }}
-                      >
-                        <RotateCcwIcon className="size-3" />
-                        <span>{t("Reset", "重置")}</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                  <p className="text-[11px] text-muted-foreground">
-                    {t(
-                      "Keeps login session, test config, and sandbox DB across restarts for fast regression checks.",
-                      "跨重启保留验证环境的登录态、测试配置与沙盒数据库，适合高频回归验证。",
-                    )}
-                  </p>
-                </div>
-              </label>
-
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 hover:bg-muted/40">
-                <input
-                  type="radio"
-                  name="sandbox-mode"
-                  value="fresh"
-                  checked={launchMode === "fresh"}
-                  onChange={() => setLaunchMode("fresh")}
-                  className="mt-0.5"
-                />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <span className="font-semibold text-foreground">
-                    {t("Fresh Clean Sandbox", "全新空白环境")}
-                  </span>
-                  <p className="text-[11px] text-muted-foreground">
-                    {t(
-                      "Starts with zero login or history so you can sign in with a test account and walk through the real user install flow.",
-                      "零登录、零历史记录起步，可用测试小号完整走一遍普通用户的商店安装与首跑流程。",
-                    )}
-                  </p>
-                </div>
-              </label>
-            </div>
-
-            <div className="space-y-2 border-t border-border/70 pt-3">
-              <label className="flex cursor-pointer items-start gap-2">
-                <input
-                  type="checkbox"
-                  checked={launchInheritHostMcp}
-                  onChange={(e) => setLaunchInheritHostMcp(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  {t(
-                    "Reuse host MCP capabilities (read-only inheritance; never modifies host config)",
-                    "复用宿主机 MCP 能力（只读继承，不改动主环境配置）",
-                  )}
-                </span>
-              </label>
-
-              <label className="flex cursor-pointer items-start gap-2">
-                <input
-                  type="checkbox"
-                  checked={isLinked && launchAutoSideload}
-                  disabled={!isLinked}
-                  onChange={(e) => setLaunchAutoSideload(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span className={!isLinked ? "text-muted-foreground" : undefined}>
-                  {t(
-                    "Auto-sideload current app DEV build after startup (icon shows DEV badge)",
-                    "启动后自动侧载当前应用开发版（Icon 带 DEV 标识）",
-                  )}
-                </span>
-              </label>
-            </div>
-          </DialogPanel>
-          <DialogFooter>
-            <DialogClose render={<Button size="sm" variant="outline" />}>
-              {t("Cancel", "取消")}
-            </DialogClose>
-            <Button
-              size="sm"
-              disabled={workbenchBusy !== null}
-              onClick={() => void handleStartSandbox()}
-            >
-              <FlaskConicalIcon className="size-3.5" />
-              <span>
-                {workbenchBusy === "launch"
-                  ? t("Starting...", "启动中...")
-                  : t("Launch Sandbox", "启动验证环境")}
-              </span>
             </Button>
           </DialogFooter>
         </DialogPopup>

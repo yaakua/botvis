@@ -99,6 +99,7 @@ import {
 import { EmbeddedAppView } from "./EmbeddedAppView.tsx";
 import { BotDeclarativeWorkbench } from "./BotDeclarativeWorkbench.tsx";
 import { DeveloperBotWorkbenchBar } from "./DeveloperBotWorkbenchBar.tsx";
+import { StoreAppConversationBar } from "./StoreAppConversationBar.tsx";
 import { ChatGptDotConversationBar } from "./ChatGptDotSettings.tsx";
 import {
   convertChatGptDotMessagesToTimelineEntries,
@@ -1508,35 +1509,16 @@ export function BotvisBotChatView({
             ) : null}
           </>
         ) : null}
-        {isActiveBotDevApp ? (
-          <div
-            data-botvis-dev-app-banner=""
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="inline-flex shrink-0 items-center rounded-full bg-amber-500 px-2 py-0.5 text-[10px] leading-none font-bold tracking-tight text-white">
-                {t("DEV", "开发版")}
-              </span>
-              <span className="font-medium">
-                {activeBot.devBuildVersion
-                  ? t(
-                      `Local dev build · v${activeBot.devBuildVersion}`,
-                      `本地开发版 · v${activeBot.devBuildVersion}`,
-                    )
-                  : t("Local dev build (from source workspace)", "本地开发版（来自本机源码）")}
-              </span>
-              {activeBot.devSourceSlug ? (
-                <span className="font-mono text-[11px] opacity-80">{activeBot.devSourceSlug}</span>
-              ) : null}
-            </div>
-          </div>
-        ) : (
-          <DeveloperBotWorkbenchBar
-            activeBot={activeBot}
-            allBots={bots ?? [activeBot]}
-            onTriggerPublishPrompt={applyStarterPrompt}
-          />
-        )}
+        <DeveloperBotWorkbenchBar
+          activeBot={activeBot}
+          allBots={bots ?? [activeBot]}
+          onTriggerPublishPrompt={applyStarterPrompt}
+        />
+        <StoreAppConversationBar
+          key={activeBot.id}
+          activeBot={activeBot}
+          onRefreshHub={onRefreshHub}
+        />
         <BotConnectorGapBanner
           bot={activeBot}
           onOpenConnectorsPanel={() => {

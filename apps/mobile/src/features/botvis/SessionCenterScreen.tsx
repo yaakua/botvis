@@ -377,10 +377,10 @@ function BucketFooterActions({
           style={{ minHeight: 36 }}
           className="flex-row items-center justify-center gap-0.5 rounded-lg px-2 active:bg-subtle"
         >
-          <Text textRole="caption" className="font-t3-medium text-primary-text">
+          <Text textRole="caption" className="font-t3-medium text-foreground-muted">
             {viewAllLabel}
           </Text>
-          <SymbolView name="chevron.right" size={11} tintColorClassName="accent-primary-text" />
+          <SymbolView name="chevron.right" size={11} tintColorClassName="accent-icon-muted" />
         </Pressable>
       ) : null}
     </View>

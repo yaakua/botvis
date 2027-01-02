@@ -31,6 +31,7 @@ export * from "./codexAudioGen.ts";
 export * from "./officialCodexSetup.ts";
 export * from "./officialClaudeSetup.ts";
 export * from "./appSourceWorkspace.ts";
+export * from "./localDevAppInstaller.ts";
 export * from "./sandboxManager.ts";
 export * from "./distributionHttp.ts";
 export * from "./youtubePublisher.ts";

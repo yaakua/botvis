@@ -530,28 +530,49 @@ export function BotStoreDetailSheet(props: BotStoreDetailSheetProps) {
                     </View>
 
                     {chatDetails ? (
-                      <View className="flex-row flex-wrap items-center justify-between gap-2 border-y border-border-subtle py-3">
-                        <Text textRole="footnote" className="tabular-nums text-foreground">
-                          {chatDetails.summary.versionLabel} {chatDetails.summary.version}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          hitSlop={8}
-                          onPress={() => setActiveTab("security")}
-                          className="flex-row items-center gap-1 active:opacity-70"
-                        >
-                          <Text
-                            textRole="footnote"
-                            className="font-t3-medium tabular-nums text-primary-text"
-                          >
-                            {chatDetails.summary.status}
+                      <View className="gap-2.5 border-y border-border-subtle py-3">
+                        <View className="flex-row flex-wrap items-center justify-between gap-2">
+                          <Text textRole="footnote" className="tabular-nums text-foreground">
+                            {chatDetails.summary.versionLabel} {chatDetails.summary.version}
                           </Text>
-                          <SymbolView
-                            name="chevron.right"
-                            size={12}
-                            tintColorClassName="accent-icon"
+                          <Pressable
+                            accessibilityRole="button"
+                            hitSlop={8}
+                            onPress={() => setActiveTab("security")}
+                            className="flex-row items-center gap-1 active:opacity-70"
+                          >
+                            <Text
+                              textRole="footnote"
+                              className="font-t3-medium tabular-nums text-primary-text"
+                            >
+                              {chatDetails.summary.status}
+                            </Text>
+                            <SymbolView
+                              name="chevron.right"
+                              size={12}
+                              tintColorClassName="accent-icon"
+                            />
+                          </Pressable>
+                        </View>
+                        {hasUpdate && onTriggerUpdate ? (
+                          <Button
+                            size="compact"
+                            label={
+                              updating
+                                ? t("Updating...", "更新中...")
+                                : effectiveItem?.version
+                                  ? t(
+                                      `Update to v${effectiveItem.version}`,
+                                      `更新至 v${effectiveItem.version}`,
+                                    )
+                                  : t("Update", "立即更新")
+                            }
+                            disabled={updating}
+                            onPress={() => {
+                              void onTriggerUpdate();
+                            }}
                           />
-                        </Pressable>
+                        ) : null}
                       </View>
                     ) : null}
 

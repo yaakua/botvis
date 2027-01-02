@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useGT } from "gt-react";
 import {
   isStoreAppListing,
+  resolveStoreAppUpdate,
   storeAppSummary,
   type StoreAppRef,
 } from "@t3tools/client-runtime/bot-store";
@@ -16,7 +17,21 @@ const DetailPage = lazy(async () => ({
   default: (await import("../views/BotStoreDetailPageView.tsx")).BotStoreDetailPageView,
 }));
 
-function StoreAppDetails({ app, name }: { app: StoreAppRef; name: string }) {
+interface StoreAppDetailsUpdateProps {
+  readonly onUpdate?: (() => void | Promise<void>) | undefined;
+  readonly updating?: boolean | undefined;
+  readonly updateNotice?: string | null | undefined;
+  readonly updateError?: string | null | undefined;
+}
+
+function StoreAppDetails({
+  app,
+  name,
+  onUpdate,
+  updating = false,
+  updateNotice = null,
+  updateError = null,
+}: { app: StoreAppRef; name: string } & StoreAppDetailsUpdateProps) {
   const gt = useGT();
   const api = useBotvisApi();
   const locale = useBotvisLocale();
@@ -42,6 +57,7 @@ function StoreAppDetails({ app, name }: { app: StoreAppRef; name: string }) {
   }, [api, id, detail]);
   const listing = detail?.listing && isStoreAppListing(app, detail.listing) ? detail.listing : null;
   const summary = storeAppSummary(app, name, detail === undefined ? undefined : listing, gt);
+  const hasUpdate = resolveStoreAppUpdate(app, listing) === "available";
   const fallback = (
     <div className="flex flex-col items-center gap-3 p-6 text-sm">
       <span className="font-medium">{summary.title}</span>
@@ -69,6 +85,11 @@ function StoreAppDetails({ app, name }: { app: StoreAppRef; name: string }) {
             <DetailPage
               template={cloudListingToBotTemplate(listing, locale)}
               cloudListing={listing}
+              hasUpdate={hasUpdate}
+              updating={updating}
+              updateNotice={updateNotice}
+              updateError={updateError}
+              onUpdate={onUpdate}
               chatDetails={{ summary, versions: detail.versions ?? [] }}
             />
           </Suspense>
@@ -77,6 +98,45 @@ function StoreAppDetails({ app, name }: { app: StoreAppRef; name: string }) {
         )}
       </div>
     </>
+  );
+}
+
+export function StoreAppDetailsDialog({
+  open,
+  onOpenChange,
+  app,
+  name,
+  botId,
+  onUpdate,
+  updating,
+  updateNotice,
+  updateError,
+}: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly app: StoreAppRef;
+  readonly name: string;
+  readonly botId: string;
+} & StoreAppDetailsUpdateProps) {
+  return (
+    <Dialog
+      key={`${botId}:${app.listingId || app.slug}:${app.version}`}
+      open={open}
+      onOpenChange={onOpenChange}
+    >
+      <DialogPopup className="h-[min(90dvh,960px)] max-w-6xl">
+        {open ? (
+          <StoreAppDetails
+            app={app}
+            name={name}
+            onUpdate={onUpdate}
+            updating={updating}
+            updateNotice={updateNotice}
+            updateError={updateError}
+          />
+        ) : null}
+      </DialogPopup>
+    </Dialog>
   );
 }
 
@@ -89,7 +149,7 @@ export function StoreAppAvatar({
   const avatar = <BotvisBotAvatar {...props} />;
   if (!app) return avatar;
   return (
-    <Dialog key={`${props.botId}:${app.listingId || app.slug}`}>
+    <Dialog key={`${props.botId}:${app.listingId || app.slug}:${app.version}`}>
       <DialogTrigger
         aria-label={gt("App info")}
         title={gt("App info")}

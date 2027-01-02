@@ -2633,6 +2633,45 @@ export const botvisMobileApi = {
       restoredBotIds: Array.isArray(raw.restoredBotIds) ? raw.restoredBotIds : [],
     };
   },
+
+  async installDeveloperWorkspaceDevApp(
+    environmentId: EnvironmentId,
+    slug: string,
+    input?: {
+      readonly botIds?: ReadonlyArray<string> | undefined;
+      readonly versionLabel?: string | undefined;
+      readonly autoStartSystems?: boolean | undefined;
+    },
+  ): Promise<{
+    readonly ok: true;
+    readonly slug: string;
+    readonly packInstanceId: string;
+    readonly primaryBotId: string;
+    readonly installedBotIds: ReadonlyArray<string>;
+    readonly devBuildVersion: string;
+    readonly updated: boolean;
+  }> {
+    return requestEnvironmentJson(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/${encodeURIComponent(slug)}/install-dev`,
+      method: "POST",
+      body: input ?? {},
+    });
+  },
+
+  async uninstallDeveloperWorkspaceDevApp(
+    environmentId: EnvironmentId,
+    slug: string,
+  ): Promise<{
+    readonly ok: true;
+    readonly slug: string;
+    readonly packInstanceId: string;
+    readonly deletedBotIds: ReadonlyArray<string>;
+  }> {
+    return requestEnvironmentJson(environmentId, {
+      path: `${BOTVIS_HTTP_BASE_PATH}/developer/workspaces/${encodeURIComponent(slug)}/install-dev`,
+      method: "DELETE",
+    });
+  },
 };
 
 function parseAccountBalanceSummary(raw: unknown): {

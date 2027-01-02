@@ -584,7 +584,7 @@ function BucketFooterRow({
           type="button"
           data-testid={viewAllTestId}
           onClick={onViewAll}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-sidebar-row-hover"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
         >
           <span>{viewAllLabel}</span>
           <ArrowUpRightIcon className="size-3 shrink-0" />

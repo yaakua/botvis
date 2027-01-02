@@ -11,7 +11,7 @@ import type { ManagedSystem } from "@botvis/contracts";
 
 import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
-import { managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
+import { checkManagedAppEntry, managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
 import { useBotvisApi, useBotvisBaseUrl, useBotvisStore } from "../context/BotvisContext.tsx";
 import { useBotvisText } from "../i18n.ts";
 import { createClientBridgeResponse, validateClientBridgeMessage } from "./botvisBridge.logic.ts";
@@ -56,25 +56,80 @@ export function EmbeddedAppView({
       return window.location.origin;
     }
   })();
-  const [launch, setLaunch] = useState<{ url: string; nonce: number; src: string } | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mints a scoped desktop app launch URL from the local gateway endpoint for the mounted iframe
+  const [launch, setLaunch] = useState<{
+    url: string;
+    nonce: number;
+    startedAt: string | null;
+    result: "ready" | "unauthorized" | "unavailable" | "failed";
+    src?: string;
+    error?: string;
+  } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- obtain the scoped URL and verify the app before navigating the iframe
   useEffect(() => {
     if (system.status !== "running") return;
-    let active = true;
-    void managedAppUrl(botvisBaseUrl, system.proxyBasePath)
-      .then((src) => {
-        if (active) setLaunch({ url: resolvedProxyUrl, nonce: reloadNonce, src });
-      })
-      .catch((error: unknown) => {
-        if (active) setLaunch({ url: resolvedProxyUrl, nonce: reloadNonce, src: "" });
-        if (active) setStartError(String(error));
-      });
-    return () => {
-      active = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const open = async () => {
+      const request = { url: resolvedProxyUrl, nonce: reloadNonce, startedAt: system.startedAt };
+      try {
+        const src = await managedAppUrl(botvisBaseUrl, system.proxyBasePath);
+        if (signal.aborted) return;
+        const result = await checkManagedAppEntry(src, signal);
+        if (!signal.aborted) setLaunch({ ...request, result, src });
+      } catch (error) {
+        if (!signal.aborted)
+          setLaunch({
+            ...request,
+            result:
+              error instanceof DOMException && error.name === "NotAllowedError"
+                ? "unauthorized"
+                : "failed",
+            error: String(error),
+          });
+      }
     };
-  }, [botvisBaseUrl, system.proxyBasePath, system.status, resolvedProxyUrl, reloadNonce]);
-  const iframeSrc =
-    launch?.url === resolvedProxyUrl && launch.nonce === reloadNonce ? launch.src : null;
+    void open();
+    return () => controller.abort();
+  }, [
+    botvisBaseUrl,
+    system.proxyBasePath,
+    system.status,
+    system.startedAt,
+    resolvedProxyUrl,
+    reloadNonce,
+  ]);
+  const current =
+    system.status === "running" &&
+    launch?.url === resolvedProxyUrl &&
+    launch.startedAt === system.startedAt &&
+    launch.nonce === reloadNonce
+      ? launch
+      : null;
+  const running = system.status === "running";
+  const busy = starting || system.status === "starting";
+  const retry = () => {
+    setStartError(null);
+    setReloadNonce((n) => n + 1);
+  };
+  const start = async () => {
+    setStarting(true);
+    setStartError(null);
+    try {
+      const updated = await api.startManagedSystem(system.id);
+      await onSystemChanged?.();
+      if (updated.status !== "running") {
+        setStartError(updated.lastError || t("App failed to start", "应用启动失败"));
+      } else if (running && updated.startedAt === system.startedAt) {
+        retry();
+      }
+    } catch (error) {
+      setStartError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setStarting(false);
+    }
+  };
+  const unauthorized = current?.result === "unauthorized";
+  const preferStart = !running || current?.result === "unavailable";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to same-origin window postMessage events from the mounted iframe (send-to-ai + controlled botvisBridge)
   useEffect(() => {
@@ -261,9 +316,11 @@ export function EmbeddedAppView({
             </Button>
           ) : null}
           <span className="truncate text-xs font-semibold text-foreground">{system.name}</span>
-          <Badge variant="outline" size="sm">
-            {system.schemaName}
-          </Badge>
+          <span className="hidden sm:inline-flex">
+            <Badge variant="outline" size="sm">
+              {system.schemaName}
+            </Badge>
+          </span>
           <Badge variant="outline" size="sm" className="gap-1">
             <ShieldCheckIcon className="size-2.5 text-emerald-500" />
             botvisBridge
@@ -279,17 +336,18 @@ export function EmbeddedAppView({
             type="button"
             size="icon-xs"
             variant="ghost"
+            disabled={busy}
             title={t("Reload embedded view", "刷新内嵌界面")}
             onClick={() => {
+              if (!running) onSystemChanged?.();
               const win = iframeRef.current?.contentWindow;
               if (win) {
                 win.postMessage(
                   buildEmbeddedAppRefreshMessage(system.slug, { reason: "manual_reload" }),
-                  window.location.origin,
+                  expectedIframeOrigin,
                 );
               }
-              setStartError(null);
-              setReloadNonce((n) => n + 1);
+              retry();
             }}
           >
             <RefreshCwIcon className="size-3.5" />
@@ -298,6 +356,7 @@ export function EmbeddedAppView({
             type="button"
             size="icon-xs"
             variant="ghost"
+            disabled={!running || busy}
             title={t("Open in browser tab", "在新标签页打开")}
             onClick={() => {
               void openManagedApp(botvisBaseUrl, system.proxyBasePath).catch((error: unknown) =>
@@ -317,61 +376,76 @@ export function EmbeddedAppView({
         </div>
       ) : null}
 
-      {system.status !== "running" ? (
+      {running && !current ? (
+        <div role="status" className="m-auto text-xs text-muted-foreground">
+          {t("Opening app…", "正在打开应用…")}
+        </div>
+      ) : !running || current?.result !== "ready" || startError ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
-          <p className="font-medium text-foreground">
-            {t("System is not running", "该关联系统尚未运行")}
+          <p role="status" className="font-medium text-foreground">
+            {busy
+              ? t("Starting app…", "正在启动应用…")
+              : !running
+                ? t("App is not running", "应用尚未运行")
+                : unauthorized
+                  ? t("App authorization failed", "应用访问认证失败")
+                  : t("Could not open app", "暂时无法打开应用")}
           </p>
-          <p>
-            {t(
-              "Start the system first to open its embedded management UI.",
-              "请先启动该系统后再打开内嵌管理界面。",
-            )}
-          </p>
-          {startError || system.lastError ? (
-            <p className="max-w-md rounded-md border border-destructive/30 bg-destructive/8 px-3 py-1.5 text-[11px] text-destructive">
-              {startError ?? system.lastError}
+          {unauthorized && running ? (
+            <p>
+              {t(
+                "Retry to request a new session. If this persists, reconnect to the environment.",
+                "重试将重新申请访问权限。如果仍然失败，请重新连接环境。",
+              )}
             </p>
           ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="default"
-            disabled={starting}
-            onClick={() => {
-              setStarting(true);
-              setStartError(null);
-              void api
-                .startManagedSystem(system.id)
-                .then(() => {
-                  onSystemChanged?.();
-                  setReloadNonce((n) => n + 1);
-                })
-                .catch((err) => {
-                  setStartError(err instanceof Error ? err.message : String(err));
-                })
-                .finally(() => setStarting(false));
-            }}
-          >
-            <PlayIcon className="size-3.5" />
-            {starting ? t("Starting...", "正在启动...") : t("Start System", "启动系统")}
-          </Button>
+          {running && current?.result === "unavailable" ? (
+            <p>
+              {t(
+                "The app did not respond successfully. You can check and start it again.",
+                "应用服务未正常响应，可检查并启动应用。",
+              )}
+            </p>
+          ) : null}
+          {startError || (!running && system.lastError) || current?.result === "failed" ? (
+            <p role="alert" className="max-w-md break-all text-destructive">
+              {startError ?? (running ? current?.error : system.lastError)}
+            </p>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={preferStart ? "default" : "outline"}
+              disabled={busy}
+              onClick={() => void start()}
+            >
+              <PlayIcon className="size-3.5" />
+              {busy
+                ? t("Starting…", "正在启动…")
+                : running
+                  ? t("Check and start", "检查并启动")
+                  : t("Start app", "启动应用")}
+            </Button>
+            {running ? (
+              <Button
+                type="button"
+                size="sm"
+                variant={preferStart ? "outline" : "default"}
+                disabled={busy}
+                onClick={retry}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                {t("Retry", "重试")}
+              </Button>
+            ) : null}
+          </div>
         </div>
-      ) : iframeSrc === null ? null : !iframeSrc || startError ? (
-        <button
-          type="button"
-          onClick={() => {
-            setStartError(null);
-            setReloadNonce((n) => n + 1);
-          }}
-        >
-          {startError} · {t("Retry", "重试")}
-        </button>
       ) : (
         <iframe
           ref={iframeRef}
           title={system.name}
-          src={iframeSrc}
+          src={current.src}
           // oxlint-disable-next-line react/iframe-missing-sandbox -- same-origin reverse-proxied Golden App requires both scripts and same-origin fetch/postMessage
           sandbox="allow-same-origin allow-scripts allow-forms allow-downloads allow-popups"
           className="min-h-0 w-full flex-1 border-0 bg-background"

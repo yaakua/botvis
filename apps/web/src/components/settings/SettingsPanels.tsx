@@ -63,8 +63,10 @@ import {
   getDesktopUpdateManualDownloadUrl,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
+  isDesktopUpdateManualOnly,
   normalizeDesktopUpdateProgressPercent,
   resolveDesktopUpdateButtonAction,
+  shouldShowDesktopUpdateManualDownload,
 } from "../../components/desktopUpdate.logic";
 import {
   confirmDesktopOTA,
@@ -160,7 +162,9 @@ import {
   compareNormalizedVersions,
   normalizeVersionString,
 } from "../sidebar/sidebarVersionBadge.logic";
-import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { downloadAndInstallLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
+import { runningThreadCountAtom } from "../sidebar/UpdateEverythingDialog";
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
 import { awaitsTrackSwitch, channelSwitchLabel } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
@@ -432,7 +436,39 @@ function AboutVersionSection() {
     const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
 
     if (action === "download") {
-      void downloadLocalUpdate(bridge, { notifyDownloaded: false });
+      if (isDesktopUpdateManualOnly(updateState)) {
+        void openDesktopUpdateManualDownload(
+          bridge,
+          getDesktopUpdateManualDownloadUrl(updateState),
+        );
+        return;
+      }
+      void downloadAndInstallLocalUpdate(bridge, {
+        confirmBeforeInstall: async (downloadedState) => {
+          const runningThreads = localEnvironmentId
+            ? appAtomRegistry.get(runningThreadCountAtom(localEnvironmentId))
+            : 0;
+          if (runningThreads <= 0) return true;
+          try {
+            return await ensureLocalApi().dialogs.confirm(
+              getDesktopUpdateInstallConfirmationMessage(downloadedState),
+              { initialFocus: "confirm" },
+            );
+          } catch (error) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt("Could not confirm update"),
+                description:
+                  error instanceof Error
+                    ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+                    : gt("Update confirmation failed."),
+              }),
+            );
+            return false;
+          }
+        },
+      });
       return;
     }
 
@@ -509,7 +545,11 @@ function AboutVersionSection() {
       ? !canCheckForUpdate(updateState)
       : isDesktopUpdateButtonDisabled(updateState);
 
-  const actionLabel: Record<string, string> = { download: gt("Download"), install: gt("Install") };
+  const isManualOnly = isDesktopUpdateManualOnly(updateState);
+  const actionLabel: Record<string, string> = {
+    download: isManualOnly ? gt("Manual download") : gt("Update"),
+    install: gt("Install"),
+  };
   const statusLabel: Record<string, string> = {
     checking: gt("Checking…"),
     downloading: gt("Downloading…"),
@@ -529,10 +569,7 @@ function AboutVersionSection() {
       : (actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt("Check for Updates"));
   const manualDownloadUrl = getDesktopUpdateManualDownloadUrl(updateState);
   const showManualDownloadLink =
-    hasDesktopBridge &&
-    (action === "download" ||
-      updateState?.status === "downloading" ||
-      updateState?.status === "error");
+    hasDesktopBridge && shouldShowDesktopUpdateManualDownload(updateState) && !isManualOnly;
   const installDetail = updateState?.installing
     ? formatDesktopUpdateInstallDetail(updateState, messages)
     : null;

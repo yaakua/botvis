@@ -194,6 +194,20 @@ export async function downloadLocalUpdate(
     reportError,
   }: { readonly notifyDownloaded: boolean; readonly reportError?: ReportLocalUpdateError },
 ): Promise<boolean> {
+  const outcome = await downloadLocalUpdateWithState(bridge, {
+    notifyDownloaded,
+    ...(reportError ? { reportError } : {}),
+  });
+  return outcome.completed;
+}
+
+async function downloadLocalUpdateWithState(
+  bridge: DesktopBridge,
+  {
+    notifyDownloaded,
+    reportError,
+  }: { readonly notifyDownloaded: boolean; readonly reportError?: ReportLocalUpdateError },
+): Promise<{ readonly completed: boolean; readonly state: DesktopUpdateState | null }> {
   try {
     const result = await bridge.downloadUpdate();
     if (result.completed && notifyDownloaded) {
@@ -214,7 +228,7 @@ export async function downloadLocalUpdate(
         toastUpdateDownloadError(bridge, title, actionError, result.state);
       }
     }
-    return result.completed;
+    return { completed: result.completed, state: result.state };
   } catch (error) {
     const title = m(msg("Could not start update download"));
     const errorText = plainErrorSentence(error);
@@ -231,8 +245,42 @@ export async function downloadLocalUpdate(
     } else {
       toastUpdateDownloadError(bridge, title, errorText, fallbackState);
     }
-    return false;
+    return { completed: false, state: fallbackState };
   }
+}
+
+/**
+ * Downloads the available desktop update and immediately proceeds to install/restart
+ * once verified. When `confirmBeforeInstall` returns false (for example, active tasks are
+ * running and the user chooses not to interrupt them), keeps the update downloaded and
+ * notifies the user.
+ */
+export async function downloadAndInstallLocalUpdate(
+  bridge: DesktopBridge,
+  options: {
+    readonly reportError?: ReportLocalUpdateError;
+    readonly confirmBeforeInstall?: (state: DesktopUpdateState) => Promise<boolean> | boolean;
+  } = {},
+): Promise<boolean> {
+  const { completed, state } = await downloadLocalUpdateWithState(bridge, {
+    notifyDownloaded: false,
+    ...(options.reportError ? { reportError: options.reportError } : {}),
+  });
+  if (!completed || !state || state.status !== "downloaded") {
+    return completed;
+  }
+  if (options.confirmBeforeInstall) {
+    const confirmed = await options.confirmBeforeInstall(state);
+    if (!confirmed) {
+      showDesktopUpdateDownloadedToast(bridge, state);
+      return true;
+    }
+  }
+  return installLocalUpdate(
+    bridge,
+    options.reportError,
+    getDesktopUpdateDownloadedVersion(state) ?? undefined,
+  );
 }
 
 export async function installLocalUpdate(

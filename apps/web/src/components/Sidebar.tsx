@@ -4577,76 +4577,94 @@ export default function Sidebar({
                                   ),
                                 );
                               }
-                              if (folder.hiddenThreadCount > 0 || folder.canCollapseThreads) {
+                              const hasThreadToggle =
+                                folder.hiddenThreadCount > 0 || folder.canCollapseThreads;
+                              const hasAllSessionsLink =
+                                folder.overflowThreadCount > 0 && hasBotvisFeature;
+                              if (hasThreadToggle || hasAllSessionsLink) {
                                 const showMore = folder.hiddenThreadCount > 0;
+                                const isPaired = hasThreadToggle && hasAllSessionsLink;
                                 items.push(
                                   <li
-                                    key={`project-folder-threads:${folder.group.projectKey}:toggle`}
-                                    className="list-none pb-0.5"
+                                    key={`project-folder-threads:${folder.group.projectKey}:footer`}
+                                    className="flex h-7.5 list-none items-center justify-between gap-1 ps-4 pe-1 pb-0.5"
                                   >
-                                    <button
-                                      type="button"
-                                      data-sidebar-row={
-                                        showMore
-                                          ? `project-folder-threads:${folder.group.projectKey}:more`
-                                          : `project-folder-threads:${folder.group.projectKey}:less`
-                                      }
-                                      data-sidebar-parent={sidebarFolderRowId(
-                                        folder.group.projectKey,
-                                      )}
-                                      onClick={() => {
-                                        toggleProjectFolderThreadsExpanded(
+                                    {hasThreadToggle ? (
+                                      <button
+                                        type="button"
+                                        data-sidebar-row={
+                                          showMore
+                                            ? `project-folder-threads:${folder.group.projectKey}:more`
+                                            : `project-folder-threads:${folder.group.projectKey}:less`
+                                        }
+                                        data-sidebar-parent={sidebarFolderRowId(
                                           folder.group.projectKey,
-                                          showMore,
-                                        );
-                                      }}
-                                      className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) ps-6 pe-2 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                                    >
-                                      <ChevronDownIcon
-                                        aria-hidden
-                                        className={cn(
-                                          "size-3.5 shrink-0 transition-transform",
-                                          !showMore && "rotate-180",
                                         )}
-                                      />
-                                      {showMore ? (
-                                        gt(
-                                          "{count, plural, one {Show {count} more thread} other {Show {count} more threads}}",
-                                          { count: folder.hiddenThreadCount },
-                                        )
-                                      ) : (
-                                        <T>Show fewer threads</T>
-                                      )}
-                                    </button>
-                                  </li>,
-                                );
-                              }
-                              if (folder.overflowThreadCount > 0 && hasBotvisFeature) {
-                                items.push(
-                                  <li
-                                    key={`project-folder-threads:${folder.group.projectKey}:all-sessions`}
-                                    className="list-none pb-0.5"
-                                  >
-                                    <button
-                                      type="button"
-                                      data-sidebar-row={`project-folder-threads:${folder.group.projectKey}:all-sessions`}
-                                      data-sidebar-parent={sidebarFolderRowId(
-                                        folder.group.projectKey,
-                                      )}
-                                      onClick={() => {
-                                        void router.navigate({
-                                          to: "/$",
-                                          params: { _splat: "sessions" },
-                                          search: { projectKey: folder.group.projectKey } as never,
-                                        });
-                                      }}
-                                      className="flex h-7.5 w-full cursor-pointer items-center gap-1.5 rounded-(--control-radius) ps-6 pe-2 text-left text-xs font-medium text-primary outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                                    >
-                                      <span className="truncate">
-                                        <T>All Sessions</T> ({folder.totalThreadCount})
-                                      </span>
-                                      <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
-                                    </button>
+                                        onClick={() => {
+                                          toggleProjectFolderThreadsExpanded(
+                                            folder.group.projectKey,
+                                            showMore,
+                                          );
+                                        }}
+                                        className={cn(
+                                          "flex h-full min-w-0 cursor-pointer items-center gap-1.5 rounded-(--control-radius) px-2 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                          !isPaired && "w-full",
+                                        )}
+                                      >
+                                        <ChevronDownIcon
+                                          aria-hidden
+                                          className={cn(
+                                            "size-3.5 shrink-0 transition-transform",
+                                            !showMore && "rotate-180",
+                                          )}
+                                        />
+                                        <span className="truncate">
+                                          {showMore ? (
+                                            isPaired ? (
+                                              gt("Show {count} more", {
+                                                count: folder.hiddenThreadCount,
+                                              })
+                                            ) : (
+                                              gt(
+                                                "{count, plural, one {Show {count} more thread} other {Show {count} more threads}}",
+                                                { count: folder.hiddenThreadCount },
+                                              )
+                                            )
+                                          ) : isPaired ? (
+                                            gt("Show fewer")
+                                          ) : (
+                                            <T>Show fewer threads</T>
+                                          )}
+                                        </span>
+                                      </button>
+                                    ) : null}
+                                    {hasAllSessionsLink ? (
+                                      <button
+                                        type="button"
+                                        data-sidebar-row={`project-folder-threads:${folder.group.projectKey}:all-sessions`}
+                                        data-sidebar-parent={sidebarFolderRowId(
+                                          folder.group.projectKey,
+                                        )}
+                                        onClick={() => {
+                                          void router.navigate({
+                                            to: "/$",
+                                            params: { _splat: "sessions" },
+                                            search: {
+                                              projectKey: folder.group.projectKey,
+                                            } as never,
+                                          });
+                                        }}
+                                        className={cn(
+                                          "inline-flex h-full shrink-0 cursor-pointer items-center gap-1 rounded-(--control-radius) px-2 text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                          !isPaired && "w-full justify-start",
+                                        )}
+                                      >
+                                        <span className="truncate tabular-nums">
+                                          <T>All Sessions</T> ({folder.totalThreadCount})
+                                        </span>
+                                        <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
+                                      </button>
+                                    ) : null}
                                   </li>,
                                 );
                               }

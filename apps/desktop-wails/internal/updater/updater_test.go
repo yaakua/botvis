@@ -1426,3 +1426,78 @@ func TestRejectsHeadlessServerBinaryArtifacts(t *testing.T) {
 		t.Fatalf("expected InstallUpdate to refuse raw server binary without invoking opener, res=%+v opened=%v", installRes, opened)
 	}
 }
+
+func TestWin32Arm64FallsBackToX64InstallerArtifact(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/updates/latest":
+			arch := r.URL.Query().Get("arch")
+			if arch == "arm64" {
+				_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+					UpdateAvailable: true,
+					CurrentVersion:  "26.1228.4",
+					LatestVersion:   "27.102.3",
+					Channel:         "latest",
+					ReleaseURL:      "https://botvis.dev/changelog#v27.102.3",
+					Artifact:        nil,
+				})
+				return
+			}
+			if arch == "x64" {
+				_ = json.NewEncoder(w).Encode(LatestReleaseResponse{
+					UpdateAvailable: true,
+					CurrentVersion:  "26.1228.4",
+					LatestVersion:   "27.102.3",
+					Channel:         "latest",
+					ReleaseURL:      "https://botvis.dev/changelog#v27.102.3",
+					Artifact: &Artifact{
+						URL:      "https://downloads.botvis.dev/v27.102.3/Botvis-27.102.3-win32-x64-setup.exe",
+						Format:   "exe",
+						Filename: "Botvis-27.102.3-win32-x64-setup.exe",
+					},
+				})
+				return
+			}
+			http.NotFound(w, r)
+		case "/latest.json":
+			_, _ = w.Write([]byte(`{
+				"version": "27.102.3",
+				"releaseUrl": "https://botvis.dev/changelog#v27.102.3",
+				"artifacts": {
+					"win32-x64": {
+						"filename": "Botvis-27.102.3-win32-x64-setup.exe",
+						"format": "exe",
+						"r2Url": "https://downloads.botvis.dev/v27.102.3/Botvis-27.102.3-win32-x64-setup.exe"
+					}
+				}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(Options{
+		BackendURL:          srv.URL,
+		FallbackManifestURL: srv.URL + "/latest.json",
+		CurrentVersion:      "26.1228.4",
+		Channel:             "latest",
+		Platform:            "win32",
+		Arch:                "arm64",
+		StateDir:            t.TempDir(),
+	})
+
+	checkRes := mgr.CheckForUpdate(context.Background())
+	if !checkRes.Checked || checkRes.State.Status != "available" {
+		t.Fatalf("expected available update on win32-arm64, got %+v", checkRes)
+	}
+	wantURL := "https://downloads.botvis.dev/v27.102.3/Botvis-27.102.3-win32-x64-setup.exe"
+	if checkRes.State.DownloadURL == nil || *checkRes.State.DownloadURL != wantURL {
+		t.Fatalf("expected win32-x64 fallback installer URL %q, got %v", wantURL, checkRes.State.DownloadURL)
+	}
+
+	if rel, ok := mgr.fetchFallbackManifestRelease(context.Background(), "latest", "26.1228.4"); !ok || rel.Artifact == nil || rel.Artifact.URL != wantURL {
+		t.Fatalf("expected fallback manifest win32-arm64 -> win32-x64 artifact %q, got ok=%v rel=%+v", wantURL, ok, rel)
+	}
+}

@@ -30,6 +30,8 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateManualDownloadUrl,
   getDesktopUpdateReleaseUrl,
+  isDesktopUpdateManualOnly,
+  shouldShowDesktopUpdateManualDownload,
 } from "../components/desktopUpdate.logic";
 import {
   openDesktopUpdateManualDownload,
@@ -711,9 +713,17 @@ function NotificationsPanel({
     const app = state ? describeAppUpdateCard(state, action, gt, localClientLabel) : null;
     if (state && app) {
       if (app.action === "install" || action !== "none") pendingUpdates += 1;
+      const isManualOnly = isDesktopUpdateManualOnly(state);
+      const showManualDownload = shouldShowDesktopUpdateManualDownload(state);
       const runAction =
         app.action === "download"
-          ? updates.download
+          ? isManualOnly
+            ? () =>
+                void openDesktopUpdateManualDownload(
+                  window.desktopBridge,
+                  getDesktopUpdateManualDownloadUrl(state),
+                )
+            : updates.download
           : app.action === "install"
             ? () => {
                 onClose();
@@ -745,7 +755,9 @@ function NotificationsPanel({
                       ? state.ota?.phase === "waiting"
                         ? gt("Update now")
                         : gt("Restart")
-                      : gt("Download")}
+                      : isManualOnly
+                        ? gt("Manual download")
+                        : gt("Update")}
                 </NotificationButton>
               ) : null
             }
@@ -754,7 +766,7 @@ function NotificationsPanel({
                 <ManualDownloadButton state={state} />
               ) : (
                 <>
-                  {app.action === "download" || app.kind === "failed" ? (
+                  {showManualDownload && !isManualOnly ? (
                     <ManualDownloadButton state={state} />
                   ) : null}
                   <ReleaseNotesLink state={state} title={app.title} />

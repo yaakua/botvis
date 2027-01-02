@@ -3,8 +3,13 @@ import {
   type DeveloperWorkspaceCheckoutInput,
   type DeveloperWorkspaceRelinkInput,
   type DeveloperWorkspaceSyncInput,
+  type InstallLocalDevAppInput,
 } from "@botvis/contracts";
-import { AuthOrchestrationReadScope, AuthProvidersManageScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
+} from "@t3tools/contracts";
 import type { AppSourceWorkspaceService } from "./appSourceWorkspace.ts";
 import { ValidationError } from "./errors.ts";
 import {
@@ -13,6 +18,7 @@ import {
   requireParam,
   type BotvisRequestContext,
 } from "./httpHelpers.ts";
+import { installLocalDevApp, uninstallLocalDevApp } from "./localDevAppInstaller.ts";
 
 type WithAppSourceWorkspace = {
   readonly appSourceWorkspace?: AppSourceWorkspaceService | undefined;
@@ -181,6 +187,48 @@ export const BOTVIS_DEVELOPER_WORKSPACE_ROUTES = [
     },
     {
       requiredScopes: [AuthProvidersManageScope],
+      requireDeveloperAccountAuthority: true,
+    },
+  ),
+
+  defineBotvisRoute(
+    "developer.workspaces.install-dev",
+    "POST",
+    BOTVIS_HTTP_ROUTES.developerWorkspaceInstallDev,
+    async (ctx) => {
+      const slug = requireParam(ctx.params, "slug");
+      const rawBody = ctx.readBody<Partial<InstallLocalDevAppInput>>();
+      const input: InstallLocalDevAppInput = {
+        ...(Array.isArray(rawBody.botIds)
+          ? { botIds: rawBody.botIds.map((id) => String(id)) }
+          : {}),
+        ...(typeof rawBody.versionLabel === "string" && rawBody.versionLabel.trim()
+          ? { versionLabel: rawBody.versionLabel.trim() }
+          : {}),
+        ...(typeof rawBody.autoStartSystems === "boolean"
+          ? { autoStartSystems: rawBody.autoStartSystems }
+          : {}),
+      };
+      const result = await installLocalDevApp(ctx.cp, slug, input);
+      return jsonResponse(result, 200);
+    },
+    {
+      requiredScopes: [AuthOrchestrationOperateScope],
+      requireDeveloperAccountAuthority: true,
+    },
+  ),
+
+  defineBotvisRoute(
+    "developer.workspaces.uninstall-dev",
+    "DELETE",
+    BOTVIS_HTTP_ROUTES.developerWorkspaceInstallDev,
+    async (ctx) => {
+      const slug = requireParam(ctx.params, "slug");
+      const result = await uninstallLocalDevApp(ctx.cp, slug);
+      return jsonResponse(result, 200);
+    },
+    {
+      requiredScopes: [AuthOrchestrationOperateScope],
       requireDeveloperAccountAuthority: true,
     },
   ),

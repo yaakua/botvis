@@ -172,3 +172,29 @@ export interface SideloadSandboxAppResult {
   readonly devBuildVersion: string;
   readonly systemSlugs: ReadonlyArray<string>;
 }
+
+export interface InstallLocalDevAppInput {
+  readonly botIds?: ReadonlyArray<string> | undefined;
+  readonly versionLabel?: string | undefined;
+  readonly autoStartSystems?: boolean | undefined;
+}
+
+export interface InstallLocalDevAppResult {
+  readonly ok: true;
+  readonly slug: string;
+  readonly packInstanceId: string;
+  readonly primaryBotId: string;
+  readonly installedBotIds: ReadonlyArray<string>;
+  readonly devBuildVersion: string;
+  readonly systemSlugs: ReadonlyArray<string>;
+  readonly updated: boolean;
+  readonly warnings: ReadonlyArray<string>;
+}
+
+export interface UninstallLocalDevAppResult {
+  readonly ok: true;
+  readonly slug: string;
+  readonly packInstanceId: string;
+  readonly deletedBotIds: ReadonlyArray<string>;
+  readonly deletedSystemSlugs: ReadonlyArray<string>;
+}

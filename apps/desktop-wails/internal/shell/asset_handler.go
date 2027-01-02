@@ -101,6 +101,7 @@ type NativeShellHooks struct {
 	PickThemeFiles                func(ctx context.Context) ([]string, error)
 	SaveFile                      func(ctx context.Context, defaultFilename string, defaultDirectory string) (string, error)
 	RevealWindow                  func()
+	OpenNewWindow                 func(windowName string)
 	ToggleWindowMaximise          func(windowName string)
 	SetTheme                      func(windowName, theme string)
 	GetNotificationPermission     func() string
@@ -1346,6 +1347,12 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
+	case "openNewWindow":
+		if hooks.OpenNewWindow != nil {
+			hooks.OpenNewWindow(r.Header.Get("X-Wails-Window-Name"))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+
 	case "toggleWindowMaximise":
 		if hooks.ToggleWindowMaximise != nil {
 			hooks.ToggleWindowMaximise(r.Header.Get("X-Wails-Window-Name"))
@@ -1795,6 +1802,9 @@ func (h *AssetHandler) serveIPC(w http.ResponseWriter, r *http.Request) {
 		}
 		result := h.updater.CheckForUpdate(r.Context())
 		result.State = h.updater.State()
+		if result.Checked && result.State.Status == "available" {
+			go h.updater.StartAutoDownloadIfEnabled(h.updaterCtx)
+		}
 		writeJSON(w, http.StatusOK, result)
 
 	case "applyPendingOTA":

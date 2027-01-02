@@ -180,7 +180,7 @@ it("offers a manual download fallback action when update download fails", async 
 });
 
 it("labels the local client explicitly in update toasts when a remote host is active", async () => {
-  using _ctx = setup(
+  using ctx = setup(
     makeUpdateState({
       status: "available",
       autoDownload: false,
@@ -198,5 +198,14 @@ it("labels the local client explicitly in update toasts when a remote host is ac
   );
 
   await expect.element(page.getByText(/: update available/)).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Download client update" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Update client" })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Manual download" }))
+    .not.toBeInTheDocument();
+
+  await userEvent.click(page.getByRole("button", { name: "Update client" }));
+  await vi.waitFor(() => {
+    expect(window.desktopBridge?.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(ctx.installUpdate).toHaveBeenCalledWith("1.1.29");
+  });
 });

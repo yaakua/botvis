@@ -60,7 +60,6 @@ export function useMobileDeveloperAppsDirectory(params: {
     [],
   );
   const [workspaces, setWorkspaces] = useState<ReadonlyArray<MobileDeveloperWorkspaceStatus>>([]);
-  const [sandboxes, setSandboxes] = useState<ReadonlyArray<MobileSandboxEnvironmentInstance>>([]);
 
   const refresh = useCallback(async () => {
     if (!environmentId || !isConnected) {
@@ -69,7 +68,6 @@ export function useMobileDeveloperAppsDirectory(params: {
       setOwnedListings([]);
       setLocalStoreLinks([]);
       setWorkspaces([]);
-      setSandboxes([]);
       return;
     }
 
@@ -80,7 +78,6 @@ export function useMobileDeveloperAppsDirectory(params: {
       setOwnedListings([]);
       setLocalStoreLinks([]);
       setWorkspaces([]);
-      setSandboxes([]);
       return;
     }
 
@@ -95,18 +92,15 @@ export function useMobileDeveloperAppsDirectory(params: {
     if (!canAccessDeveloperCenter(acct, links, owned)) {
       setOverviewApps([]);
       setWorkspaces([]);
-      setSandboxes([]);
       return;
     }
 
-    const [ovRes, wsRes, sbxRes] = await Promise.allSettled([
+    const [ovRes, wsRes] = await Promise.allSettled([
       botvisMobileApi.getDeveloperOverview(environmentId, "30d"),
       botvisMobileApi.listDeveloperWorkspaces(environmentId),
-      botvisMobileApi.listDeveloperSandboxes(environmentId),
     ]);
     if (ovRes.status === "fulfilled") setOverviewApps(ovRes.value.apps);
     if (wsRes.status === "fulfilled") setWorkspaces(wsRes.value);
-    if (sbxRes.status === "fulfilled") setSandboxes(sbxRes.value);
   }, [environmentId, isConnected]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads developer apps directory when host connects or Bots tab activates
@@ -125,11 +119,11 @@ export function useMobileDeveloperAppsDirectory(params: {
         overviewApps,
         ownedListings,
         workspaces,
-        sandboxes,
+        sandboxes: [],
         localStoreLinks,
         bots,
       }),
-    [accountState, bots, localStoreLinks, overviewApps, ownedListings, sandboxes, workspaces],
+    [accountState, bots, localStoreLinks, overviewApps, ownedListings, workspaces],
   );
 
   return { tree, refresh };
@@ -158,6 +152,16 @@ export function MobileDeveloperAppsDirectorySection({
   const [error, setError] = useState<string | null>(null);
   const [checkoutTarget, setCheckoutTarget] =
     useState<DeveloperSidebarAppEntry<BotRosterItem> | null>(null);
+  const [installPickerOpen, setInstallPickerOpen] = useState(false);
+
+  const linkedDevApps = useMemo(() => tree.devApps.filter((app) => app.linked), [tree.devApps]);
+  const devTestSlugs = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of tree.testBots) {
+      if (entry.channel === "dev_local" && entry.slug) set.add(entry.slug);
+    }
+    return set;
+  }, [tree.testBots]);
 
   if (!tree.visible) return null;
 
@@ -178,49 +182,53 @@ export function MobileDeveloperAppsDirectorySection({
     setBusyKey(null);
   };
 
-  const handleToggleSandbox = async (
-    sbx: MobileSandboxEnvironmentInstance,
-    action: "start" | "stop",
-  ) => {
+  const handleInstallDevApp = async (slug: string, botIds?: ReadonlyArray<string>) => {
     if (!environmentId || busyKey) return;
-    setBusyKey(`sbx:${action}:${sbx.id}`);
+    setBusyKey(`install-dev:${slug}`);
     setError(null);
+    const payload =
+      botIds && botIds.length > 0 ? { botIds, autoStartSystems: true } : { autoStartSystems: true };
     try {
-      if (action === "start") {
-        await botvisMobileApi.startDeveloperSandbox(environmentId, {
-          mode: sbx.mode,
-          profileId: sbx.profileId,
-          label: sbx.label,
-          inheritHostMcp: sbx.inheritHostMcp,
-        });
-      } else {
-        await botvisMobileApi.stopDeveloperSandbox(environmentId, sbx.id);
-      }
-      await onRefresh();
+      await botvisMobileApi.installDeveloperWorkspaceDevApp(environmentId, slug, payload);
+      setInstallPickerOpen(false);
+      await Promise.all([onRefreshBots(), onRefresh()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
     setBusyKey(null);
   };
 
-  const handleQuickStartSandbox = async (mode: "persistent" | "fresh") => {
+  const handleUninstallDevApp = async (slug: string) => {
     if (!environmentId || busyKey) return;
-    setBusyKey(`sbx:new:${mode}`);
+    setBusyKey(`uninstall-dev:${slug}`);
     setError(null);
-    const firstLinked = tree.devApps.find((app) => app.linked);
-    const payload = firstLinked
-      ? { mode, inheritHostMcp: true, autoSideloadSlug: firstLinked.slug }
-      : { mode, inheritHostMcp: true };
     try {
-      await botvisMobileApi.startDeveloperSandbox(environmentId, payload);
-      await onRefresh();
+      await botvisMobileApi.uninstallDeveloperWorkspaceDevApp(environmentId, slug);
+      await Promise.all([onRefreshBots(), onRefresh()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
     setBusyKey(null);
   };
 
-  const testCount = tree.testSandboxes.length + tree.testBots.length;
+  const handleOpenInstallEntry = () => {
+    setError(null);
+    if (linkedDevApps.length === 1 && linkedDevApps[0]) {
+      const single = linkedDevApps[0];
+      void handleInstallDevApp(
+        single.slug,
+        single.workspace?.linkedBotIds.length
+          ? single.workspace.linkedBotIds
+          : single.linkedBotId
+            ? [single.linkedBotId]
+            : undefined,
+      );
+      return;
+    }
+    setInstallPickerOpen(true);
+  };
+
+  const testCount = tree.testBots.length;
 
   return (
     <>
@@ -245,14 +253,6 @@ export function MobileDeveloperAppsDirectorySection({
           <Text textRole="footnote" className="min-w-0 flex-1 font-t3-semibold text-foreground">
             {t("Developer Apps", "开发者应用")}
           </Text>
-          {tree.runningSandboxCount > 0 ? (
-            <View className="flex-row items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5">
-              <View className="size-1.5 rounded-full bg-emerald-500" />
-              <Text textRole="micro" className="font-mono font-t3-semibold text-emerald-600">
-                {tree.runningSandboxCount}
-              </Text>
-            </View>
-          ) : null}
           <Text textRole="micro" className="font-mono font-t3-medium text-foreground-tertiary">
             {tree.devApps.length}
           </Text>
@@ -379,92 +379,93 @@ export function MobileDeveloperAppsDirectorySection({
 
             {testExpanded ? (
               <View className="ml-3 gap-1.5 border-l border-border-subtle pl-2 pr-2.5 pb-1">
-                {tree.testBots.map((entry) => {
-                  const isDev = entry.channel === "dev_local";
-                  return (
-                    <Pressable
-                      key={entry.bot.id}
-                      onPress={() => onOpenBot(entry.bot)}
-                      className="min-h-[40px] flex-row items-center justify-between gap-2 rounded-xl px-2 py-1.5 active:bg-subtle/70"
-                    >
-                      <View className="min-w-0 flex-1 flex-row items-center gap-2">
-                        <Text
-                          textRole="footnote"
-                          numberOfLines={1}
-                          className="min-w-0 flex-1 font-t3-medium text-foreground"
+                {tree.testBots.length === 0 ? (
+                  <Text textRole="caption" className="py-1 text-foreground-tertiary">
+                    {t(
+                      "Install a DEV build below to test like a regular app.",
+                      "暂无测试应用，可直接安装开发版进行验证",
+                    )}
+                  </Text>
+                ) : (
+                  tree.testBots.map((entry) => {
+                    const isDev = entry.channel === "dev_local";
+                    const entrySlug = entry.slug;
+                    return (
+                      <View
+                        key={entry.bot.id}
+                        className="flex-row items-center justify-between gap-2 rounded-xl px-2 py-1.5"
+                      >
+                        <Pressable
+                          onPress={() => onOpenBot(entry.bot)}
+                          className="min-h-[38px] min-w-0 flex-1 flex-row items-center gap-2 active:opacity-75"
                         >
-                          {entry.bot.name}
-                        </Text>
-                        <View
-                          className={cn(
-                            "rounded px-1.5 py-0.5",
-                            isDev ? "bg-amber-500/15" : "bg-sky-500/15",
-                          )}
-                        >
-                          <Text
-                            textRole="micro"
-                            className={cn(
-                              "font-t3-semibold",
-                              isDev ? "text-amber-600" : "text-sky-600",
-                            )}
-                          >
-                            {isDev ? t("DEV", "开发版") : t("Live", "线上版")}
-                          </Text>
-                        </View>
+                          <View className="min-w-0 flex-1">
+                            <View className="flex-row items-center gap-1.5">
+                              <Text
+                                textRole="footnote"
+                                numberOfLines={1}
+                                className="min-w-0 flex-1 font-t3-medium text-foreground"
+                              >
+                                {entry.bot.name}
+                              </Text>
+                              <View
+                                className={cn(
+                                  "rounded px-1.5 py-0.5",
+                                  isDev ? "bg-amber-500/15" : "bg-sky-500/15",
+                                )}
+                              >
+                                <Text
+                                  textRole="micro"
+                                  className={cn(
+                                    "font-t3-semibold",
+                                    isDev ? "text-amber-600" : "text-sky-600",
+                                  )}
+                                >
+                                  {isDev ? t("DEV", "开发版") : t("Live", "线上版")}
+                                </Text>
+                              </View>
+                            </View>
+                            {entry.versionLabel ? (
+                              <Text textRole="micro" className="font-mono text-foreground-muted">
+                                v{entry.versionLabel}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </Pressable>
+                        {isDev && entrySlug ? (
+                          <View className="flex-row items-center gap-1">
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              disabled={busyKey !== null}
+                              label={t("Reload", "热更新")}
+                              onPress={() => void handleInstallDevApp(entrySlug)}
+                            />
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              disabled={busyKey !== null}
+                              label={t("Remove", "卸载")}
+                              onPress={() => void handleUninstallDevApp(entrySlug)}
+                            />
+                          </View>
+                        ) : null}
                       </View>
-                    </Pressable>
-                  );
-                })}
+                    );
+                  })
+                )}
 
-                {tree.testSandboxes.map((sbx) => {
-                  const isRunning = sbx.status === "running";
-                  return (
-                    <View
-                      key={sbx.id}
-                      className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-2.5 py-2"
-                    >
-                      <View className="min-w-0 flex-1">
-                        <Text
-                          textRole="caption"
-                          numberOfLines={1}
-                          className="font-t3-semibold text-foreground"
-                        >
-                          {sbx.label}
-                        </Text>
-                        <Text textRole="micro" className="text-foreground-muted">
-                          {sbx.mode === "fresh"
-                            ? t("Fresh", "全新模式")
-                            : t("Persistent", "复用模式")}{" "}
-                          · {isRunning ? t("Running", "运行中") : t("Stopped", "已停止")}
-                        </Text>
-                      </View>
-                      <Button
-                        size="compact"
-                        tone={isRunning ? "secondary" : "primary"}
-                        disabled={busyKey !== null}
-                        label={isRunning ? t("Stop", "停止") : t("Start", "启动")}
-                        onPress={() => void handleToggleSandbox(sbx, isRunning ? "stop" : "start")}
-                      />
-                    </View>
-                  );
-                })}
-
-                <View className="flex-row gap-2 pt-0.5">
-                  <Button
-                    size="compact"
-                    tone="secondary"
-                    disabled={busyKey !== null}
-                    label={t("Persistent Test", "启动复用测试")}
-                    onPress={() => void handleQuickStartSandbox("persistent")}
-                  />
-                  <Button
-                    size="compact"
-                    tone="secondary"
-                    disabled={busyKey !== null}
-                    label={t("Fresh Test", "启动全新空白")}
-                    onPress={() => void handleQuickStartSandbox("fresh")}
-                  />
-                </View>
+                {linkedDevApps.length > 0 ? (
+                  <View className="flex-row gap-2 pt-0.5">
+                    <Button
+                      size="compact"
+                      tone="secondary"
+                      disabled={busyKey !== null}
+                      label={t("Install DEV App", "安装开发版测试")}
+                      onPress={handleOpenInstallEntry}
+                    />
+                  </View>
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -510,6 +511,81 @@ export function MobileDeveloperAppsDirectorySection({
                     : t("Checkout Source", "检出源码")
                 }
                 onPress={() => checkoutTarget && void handleCheckout(checkoutTarget)}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={installPickerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInstallPickerOpen(false)}
+      >
+        <View className="flex-1 items-center justify-center bg-black/50 px-5">
+          <View className="w-full max-w-sm gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+            <Text textRole="headline" className="font-t3-bold text-foreground">
+              {t("Install DEV App to Testing", "安装开发版到测试环境")}
+            </Text>
+            <Text textRole="footnote" className="text-foreground-muted">
+              {t(
+                "Install an isolated DEV copy into Testing so you can test and hot-reload it just like a regular AI App.",
+                "直接将开发版装入「测试环境」（带 DEV 角标、独立数据空间），像普通应用一样点开对话验证与热更新。",
+              )}
+            </Text>
+            <View className="gap-2">
+              {linkedDevApps.map((app) => {
+                const alreadyInstalled = devTestSlugs.has(app.slug);
+                return (
+                  <View
+                    key={app.slug}
+                    className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 py-2"
+                  >
+                    <View className="min-w-0 flex-1">
+                      <Text
+                        textRole="footnote"
+                        numberOfLines={1}
+                        className="font-t3-medium text-foreground"
+                      >
+                        {app.name}
+                      </Text>
+                      <Text textRole="micro" className="font-mono text-foreground-muted">
+                        {app.latestVersion ? `v${app.latestVersion}` : app.slug}
+                      </Text>
+                    </View>
+                    <Button
+                      size="compact"
+                      tone={alreadyInstalled ? "secondary" : "primary"}
+                      disabled={busyKey !== null}
+                      label={
+                        busyKey === `install-dev:${app.slug}`
+                          ? t("Installing...", "安装中...")
+                          : alreadyInstalled
+                            ? t("Reload", "热更新")
+                            : t("Install", "安装")
+                      }
+                      onPress={() =>
+                        void handleInstallDevApp(
+                          app.slug,
+                          app.workspace?.linkedBotIds.length
+                            ? app.workspace.linkedBotIds
+                            : app.linkedBotId
+                              ? [app.linkedBotId]
+                              : undefined,
+                        )
+                      }
+                    />
+                  </View>
+                );
+              })}
+            </View>
+            <View className="flex-row justify-end">
+              <Button
+                size="compact"
+                tone="secondary"
+                label={t("Close", "关闭")}
+                onPress={() => setInstallPickerOpen(false)}
               />
             </View>
           </View>

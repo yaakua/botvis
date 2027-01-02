@@ -7,12 +7,15 @@ import {
   formatDesktopUpdateInstallDetail,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateCheckBusy,
+  isDesktopUpdateDirectInstallerUrl,
+  isDesktopUpdateManualOnly,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateManualDownloadUrl,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
   resolveDesktopInstallOutcome,
   resolveDesktopUpdateButtonAction,
+  shouldShowDesktopUpdateManualDownload,
 } from "./desktopUpdate.logic";
 
 const baseState: DesktopUpdateState = {
@@ -144,10 +147,66 @@ describe("desktop update UI helpers", () => {
     ).toBe("https://downloads.botvis.dev/v2.0.11/Botvis-2.0.11-win32-x64-setup.exe");
 
     expect(
+      getDesktopUpdateManualDownloadUrl(
+        {
+          ...baseState,
+          availableVersion: "27.102.3",
+          downloadUrl: "https://botvis.dev/changelog#v27.102.3",
+        },
+        "win32",
+      ),
+    ).toBe("https://downloads.botvis.dev/v27.102.3/Botvis-27.102.3-win32-x64-setup.exe");
+
+    expect(
       getDesktopUpdateManualDownloadUrl({ ...baseState, availableVersion: "2.0.11" }, "linux"),
     ).toBe("https://github.com/yaakua/botvis/releases/tag/v2.0.11");
 
     expect(getDesktopUpdateManualDownloadUrl(null, "darwin")).toBe("https://botvis.dev/download/");
+  });
+
+  it("shows manual download only on failures or when no direct installer artifact exists", () => {
+    expect(
+      isDesktopUpdateDirectInstallerUrl(
+        "https://downloads.botvis.dev/v27.102.3/Botvis-27.102.3-win32-x64-setup.exe",
+      ),
+    ).toBe(true);
+    expect(isDesktopUpdateDirectInstallerUrl("https://botvis.dev/changelog#v27.102.3")).toBe(false);
+
+    const normalAvailable: DesktopUpdateState = {
+      ...baseState,
+      status: "available",
+      availableVersion: "27.102.3",
+      downloadUrl: "https://downloads.botvis.dev/v27.102.3/Botvis-27.102.3-win32-x64-setup.exe",
+    };
+    expect(isDesktopUpdateManualOnly(normalAvailable)).toBe(false);
+    expect(shouldShowDesktopUpdateManualDownload(normalAvailable)).toBe(false);
+    expect(
+      shouldShowDesktopUpdateManualDownload({ ...normalAvailable, status: "downloading" }),
+    ).toBe(false);
+
+    const failedDownload: DesktopUpdateState = {
+      ...normalAvailable,
+      errorContext: "download",
+      message: "network timeout",
+      canRetry: true,
+    };
+    expect(shouldShowDesktopUpdateManualDownload(failedDownload)).toBe(true);
+    expect(
+      shouldShowDesktopUpdateManualDownload({
+        ...baseState,
+        status: "error",
+        errorContext: "check",
+      }),
+    ).toBe(true);
+
+    const manualOnly: DesktopUpdateState = {
+      ...baseState,
+      status: "available",
+      availableVersion: "27.102.3",
+      downloadUrl: "https://botvis.dev/changelog#v27.102.3",
+    };
+    expect(isDesktopUpdateManualOnly(manualOnly)).toBe(true);
+    expect(shouldShowDesktopUpdateManualDownload(manualOnly)).toBe(true);
   });
 });
 

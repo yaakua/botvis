@@ -827,14 +827,30 @@ function detectStorePublishCapability(cp: BotvisControlPlane) {
   };
 }
 
+function rankBotvisStoreR2SecretKey(rawKey: string): number | null {
+  const key = rawKey.trim().toLowerCase();
+  if (!/(?:^|\/)r2(?:\/|$|_|-)/u.test(key)) return null;
+  if (!key.includes("botvis")) return null;
+  if (/(?:^|\/|-|_)(?:yt-?dl|yt-?downloads?|temp|tmp)(?:$|\/|-|_)/u.test(key)) return null;
+  if (key.includes("store")) return 0;
+  if (/(?:media|assets|cdn)/u.test(key)) return 1;
+  if (key.includes("release")) return 2;
+  return 3;
+}
+
+function listEligibleBotvisStoreR2SecretKeys(cp: BotvisControlPlane): string[] {
+  return cp.vault
+    .listSecrets()
+    .filter((s) => !getSecretExpirationInfo(s.expiresAt).isExpired)
+    .map((s) => ({ key: s.key, rank: rankBotvisStoreR2SecretKey(s.key) }))
+    .filter((entry): entry is { key: string; rank: number } => entry.rank !== null)
+    .sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key))
+    .map((entry) => entry.key);
+}
+
 function detectMediaHostingCapabilities(cp: BotvisControlPlane) {
   const secrets = cp.vault.listSecrets();
-  const r2Secrets = secrets
-    .filter(
-      (s) =>
-        !getSecretExpirationInfo(s.expiresAt).isExpired && /(?:^|\/)r2(?:\/|$|_|-)/iu.test(s.key),
-    )
-    .map((s) => s.key);
+  const r2Secrets = listEligibleBotvisStoreR2SecretKeys(cp);
   const imgtoSecrets = secrets
     .filter((s) => !getSecretExpirationInfo(s.expiresAt).isExpired && /imgto/iu.test(s.key))
     .map((s) => s.key);
@@ -1685,15 +1701,23 @@ function resolveR2Config(cp: BotvisControlPlane, r2SecretKey?: string): R2Upload
     env: Record<string, string | undefined>,
     source: string,
   ): R2UploadConfig | null => {
-    const bucket = env.BOTVIS_R2_BUCKET || env.R2_BUCKET || env.CF_R2_BUCKET || env.S3_BUCKET || "";
+    const bucket =
+      env.BOTVIS_R2_BUCKET ||
+      env.BOTVIS_STORE_ARTIFACTS_R2_BUCKET ||
+      env.R2_BUCKET ||
+      env.CF_R2_BUCKET ||
+      env.S3_BUCKET ||
+      "";
     const accessKeyId =
       env.BOTVIS_R2_ACCESS_KEY_ID ||
+      env.BOTVIS_STORE_ARTIFACTS_R2_ACCESS_KEY_ID ||
       env.R2_ACCESS_KEY_ID ||
       env.CF_R2_ACCESS_KEY_ID ||
       env.AWS_ACCESS_KEY_ID ||
       "";
     const secretAccessKey =
       env.BOTVIS_R2_SECRET_ACCESS_KEY ||
+      env.BOTVIS_STORE_ARTIFACTS_R2_SECRET_ACCESS_KEY ||
       env.R2_SECRET_ACCESS_KEY ||
       env.CF_R2_SECRET_ACCESS_KEY ||
       env.AWS_SECRET_ACCESS_KEY ||
@@ -1701,6 +1725,7 @@ function resolveR2Config(cp: BotvisControlPlane, r2SecretKey?: string): R2Upload
     const accountId = env.BOTVIS_R2_ACCOUNT_ID || env.R2_ACCOUNT_ID || env.CF_ACCOUNT_ID || "";
     const endpoint = (
       env.BOTVIS_R2_ENDPOINT ||
+      env.BOTVIS_STORE_ARTIFACTS_R2_ENDPOINT ||
       env.R2_ENDPOINT ||
       env.S3_ENDPOINT ||
       (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : "")
@@ -1742,19 +1767,13 @@ function resolveR2Config(cp: BotvisControlPlane, r2SecretKey?: string): R2Upload
   const envConfig = fromMap(process.env, "env");
   if (envConfig) return envConfig;
 
-  const r2Candidates = cp.vault
-    .listSecrets()
-    .filter(
-      (s) =>
-        !getSecretExpirationInfo(s.expiresAt).isExpired && /(?:^|\/)r2(?:\/|$|_|-)/iu.test(s.key),
-    );
-  for (const cand of r2Candidates) {
+  for (const key of listEligibleBotvisStoreR2SecretKeys(cp)) {
     try {
       const resolved = cp.vault.resolveSecretForRuntime({
-        secretRef: cand.key,
+        secretRef: key,
         actor: "bot_store_upload_media",
       });
-      const parsed = fromMap(parseEnvBundle(resolved.value), `vault:${cand.key}`);
+      const parsed = fromMap(parseEnvBundle(resolved.value), `vault:${key}`);
       if (parsed) return parsed;
     } catch {
       // Skip restricted/expired entries

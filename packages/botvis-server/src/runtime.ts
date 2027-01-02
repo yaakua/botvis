@@ -856,29 +856,44 @@ export class BotvisControlPlane {
 
   listBotRoster() {
     const apps = new Map<string, BotStoreAppRef>();
+    const packsByInstanceId = new Map<string, BotStoreAppRef>();
     for (const { botId, role, listingId, slug, version } of this.gateway.getLocalBotStoreLinks()) {
-      if (role === "installed" || !apps.has(botId))
-        apps.set(botId, { role, listingId, slug, version });
+      if (role === "installed" || !apps.has(botId)) {
+        apps.set(botId, {
+          role,
+          listingId: listingId ?? "",
+          slug,
+          version: version ?? "",
+        });
+      }
     }
     // A pack update or rollback can leave the original download link at an older version.
     for (const pack of listInstalledBotPacks(this)) {
-      if (pack.source !== "cloud" || pack.installChannel === "dev_local") continue;
+      if ((pack.source !== "cloud" && !pack.listingId) || pack.installChannel === "dev_local") {
+        continue;
+      }
+      const packRef: BotStoreAppRef = {
+        role: "installed",
+        listingId: pack.listingId ?? "",
+        slug: pack.slug,
+        version: pack.version,
+        title: pack.name,
+        detached: pack.detached,
+      };
+      packsByInstanceId.set(pack.packInstanceId, packRef);
       for (const [key, member] of Object.entries(pack.memberMap)) {
         if (member.upstreamRemoved) continue;
         apps.set(member.botId, {
-          role: "installed",
-          listingId: pack.listingId ?? "",
-          slug: pack.slug,
-          version: pack.version,
-          title: pack.name,
-          detached: pack.detached,
+          ...packRef,
           memberKey: pack.kind === "cluster" ? key : undefined,
         });
       }
     }
     return buildBotRoster(this.store, this.orchestrator).map((item) => {
       const bot = sanitizeBotForClient(this, item);
-      const app = apps.get(bot.id);
+      const app =
+        apps.get(bot.id) ??
+        (bot.packInstanceId ? packsByInstanceId.get(bot.packInstanceId) : undefined);
       if (
         !app ||
         bot.appInstallChannel === "dev_local" ||

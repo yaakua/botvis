@@ -614,6 +614,15 @@ func (m *Manager) runBackgroundCheck(ctx context.Context, enforceWorkingHours bo
 	m.maybeStartAutoDownload(ctx)
 }
 
+// StartAutoDownloadIfEnabled triggers a background download for the currently available
+// release when automatic downloads are enabled and an installable artifact exists.
+func (m *Manager) StartAutoDownloadIfEnabled(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.maybeStartAutoDownload(ctx)
+}
+
 func (m *Manager) maybeStartAutoDownload(ctx context.Context) {
 	m.mu.RLock()
 	shouldDownload := m.enabled &&
@@ -1033,7 +1042,7 @@ func (m *Manager) SetChannel(ctx context.Context, channel string) State {
 	normalized := normalizeChannel(channel)
 
 	m.mu.Lock()
-	if m.installing {
+	if m.installing || m.downloading {
 		snap := cloneState(m.state)
 		m.mu.Unlock()
 		return snap
@@ -1549,8 +1558,36 @@ func (m *Manager) failInstall(message string, canRetry bool) ActionResult {
 	return ActionResult{Accepted: false, Completed: false, State: snap}
 }
 
+func fallbackArtifactArch(platform, arch string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "win32", "windows":
+		if strings.EqualFold(strings.TrimSpace(arch), "arm64") {
+			return "x64"
+		}
+	}
+	return ""
+}
+
 func (m *Manager) fetchLatestRelease(ctx context.Context, channel, currentVersion string) (LatestReleaseResponse, error) {
-	endpoint, err := m.buildLatestURL(channel, currentVersion)
+	payload, err := m.fetchLatestReleaseForArch(ctx, channel, currentVersion, m.arch)
+	if err != nil {
+		return LatestReleaseResponse{}, err
+	}
+	if payload.Artifact == nil && strings.TrimSpace(payload.LatestVersion) != "" {
+		if fallbackArch := fallbackArtifactArch(m.platform, m.arch); fallbackArch != "" {
+			if fallbackPayload, fallbackErr := m.fetchLatestReleaseForArch(ctx, channel, currentVersion, fallbackArch); fallbackErr == nil &&
+				fallbackPayload.Artifact != nil &&
+				isInstallableDesktopArtifact(m.platform, fallbackPayload.Artifact) &&
+				strings.TrimSpace(fallbackPayload.LatestVersion) == strings.TrimSpace(payload.LatestVersion) {
+				payload.Artifact = fallbackPayload.Artifact
+			}
+		}
+	}
+	return payload, nil
+}
+
+func (m *Manager) fetchLatestReleaseForArch(ctx context.Context, channel, currentVersion, arch string) (LatestReleaseResponse, error) {
+	endpoint, err := m.buildLatestURLForArch(channel, currentVersion, arch)
 	if err != nil {
 		return LatestReleaseResponse{}, fmt.Errorf("Invalid update service URL: %v", err)
 	}
@@ -1654,7 +1691,21 @@ func (m *Manager) fetchFallbackManifestRelease(ctx context.Context, channel, cur
 
 	var art *Artifact
 	platformKey := m.platform + "-" + m.arch
-	if obj, ok := manifest.Artifacts[platformKey]; ok {
+	obj, ok := manifest.Artifacts[platformKey]
+	if !ok {
+		if fallbackArch := fallbackArtifactArch(m.platform, m.arch); fallbackArch != "" {
+			if fallbackObj, fallbackOK := manifest.Artifacts[m.platform+"-"+fallbackArch]; fallbackOK {
+				obj = fallbackObj
+				ok = true
+			} else if strings.EqualFold(m.platform, "windows") {
+				if fallbackObj, fallbackOK := manifest.Artifacts["win32-"+fallbackArch]; fallbackOK {
+					obj = fallbackObj
+					ok = true
+				}
+			}
+		}
+	}
+	if ok {
 		dlURL := strings.TrimSpace(obj.R2URL)
 		if dlURL == "" {
 			dlURL = strings.TrimSpace(obj.DirectURL)
@@ -1731,6 +1782,10 @@ func isInstallableDesktopFile(platform, filePath string) bool {
 }
 
 func (m *Manager) buildLatestURL(channel, currentVersion string) (string, error) {
+	return m.buildLatestURLForArch(channel, currentVersion, m.arch)
+}
+
+func (m *Manager) buildLatestURLForArch(channel, currentVersion, arch string) (string, error) {
 	parsed, err := url.Parse(m.backendURL + "/api/v1/updates/latest")
 	if err != nil {
 		return "", err
@@ -1738,7 +1793,7 @@ func (m *Manager) buildLatestURL(channel, currentVersion string) (string, error)
 	q := parsed.Query()
 	q.Set("channel", normalizeChannel(channel))
 	q.Set("platform", m.platform)
-	q.Set("arch", m.arch)
+	q.Set("arch", arch)
 	q.Set("currentVersion", currentVersion)
 	parsed.RawQuery = q.Encode()
 	return parsed.String(), nil

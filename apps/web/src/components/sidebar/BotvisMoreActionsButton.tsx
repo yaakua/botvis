@@ -146,6 +146,15 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
     void navigate({ to: "/$", params: { _splat: "feedback" } });
   };
 
+  const openNewWindow =
+    typeof window === "undefined" ? undefined : window.desktopBridge?.openNewWindow;
+  const handleOpenNewWindow = openNewWindow
+    ? () => {
+        closeMobileSidebar();
+        void openNewWindow().catch(() => undefined);
+      }
+    : undefined;
+
   const renderMoreMenuHeader = (close: () => void) => (
     <BotvisSidebarMoreMenu
       close={close}
@@ -172,6 +181,7 @@ export const BotvisMoreActionsButton = memo(function BotvisMoreActionsButton({
       onNavigateConnectors={handleConnectorsClick}
       onNavigateSchedules={handleSchedulesClick}
       onNavigateVault={handleVaultClick}
+      onOpenNewWindow={handleOpenNewWindow}
       onNavigateUsage={handleUsageClick}
       onNavigateFeedback={handleFeedbackClick}
       onNavigatePullRequests={handlePullRequestsClick}

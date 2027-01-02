@@ -3918,6 +3918,7 @@ async function installOrUpdateDevEmbeddedSystem(
   let buildCommand = spec.buildCommand || "npm run build";
   let stack: "botvis-golden-v1" | "custom" = spec.stack === "custom" ? "custom" : GOLDEN_STACK_ID;
 
+  let hasReleaseFiles = false;
   if (rawBase64) {
     const entries = parseZipBuffer(Buffer.from(rawBase64, "base64"));
     const migPrefix = `systems/${spec.slug}/migrations/`;
@@ -3935,7 +3936,8 @@ async function installOrUpdateDevEmbeddedSystem(
     const distPrefix = `systems/${spec.slug}/dist/`;
     const releaseId = `rel_dev_${Date.now().toString(36)}_${NodeCrypto.randomUUID().slice(0, 6)}`;
     const releaseDir = NodePath.join(releasesDir, releaseId);
-    writeZipEntriesWithPrefix(entries, distPrefix, releaseDir);
+    const writtenDistCount = writeZipEntriesWithPrefix(entries, distPrefix, releaseDir);
+    hasReleaseFiles = writtenDistCount > 0;
 
     const appManifestEntry = entries.get(`systems/${spec.slug}/botvis-app.json`);
     if (appManifestEntry) {
@@ -4029,7 +4031,7 @@ async function installOrUpdateDevEmbeddedSystem(
     appId: savedRow.id,
   });
 
-  if (autoStartNow && rawBase64) {
+  if (autoStartNow && hasReleaseFiles) {
     if (existingRow?.pid) {
       await cp.managedSystems.restartSystem(savedRow.id);
     } else {
@@ -4355,23 +4357,50 @@ export async function installOrUpdateDevLocalBotPack(
   for (const spec of embeddedSpecs) {
     const ownerBotId =
       (spec.ownerLogicalKey ? memberMap[spec.ownerLogicalKey]?.botId : undefined) ?? primaryBotId;
-    const devSysSlug = await installOrUpdateDevEmbeddedSystem(
-      cp,
-      ownerBotId,
-      spec,
-      Boolean(input.autoStartSystems && spec.autoStart !== false),
-    );
+    let devSysSlug: string;
+    try {
+      devSysSlug = await installOrUpdateDevEmbeddedSystem(
+        cp,
+        ownerBotId,
+        spec,
+        Boolean(input.autoStartSystems && spec.autoStart !== false),
+      );
+    } catch (err) {
+      devSysSlug = toDevSystemSlug(spec.slug);
+      warnings.push(
+        `DEV embedded system "${devSysSlug}" failed to start automatically: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     systemSlugs.push(devSysSlug);
     const ownerBot = cp.store.getBot(ownerBotId);
-    if (ownerBot && !ownerBot.uiSurface) {
-      cp.updateBot(ownerBotId, {
-        uiSurface: {
-          defaultView: "workspace_app",
-          kind: "embedded_app",
-          embeddedAppSlug: devSysSlug,
-          allowViewSwitch: true,
-        },
-      });
+    if (ownerBot) {
+      let updatedOwner: BotProfile | null = null;
+      if (!ownerBot.uiSurface) {
+        updatedOwner = cp.updateBot(ownerBotId, {
+          uiSurface: {
+            defaultView: "chat",
+            kind: "embedded_app",
+            embeddedAppSlug: devSysSlug,
+            allowViewSwitch: true,
+          },
+        });
+      } else if (
+        ownerBot.uiSurface.kind === "embedded_app" &&
+        (!ownerBot.uiSurface.embeddedAppSlug ||
+          ownerBot.uiSurface.embeddedAppSlug === spec.slug ||
+          ownerBot.uiSurface.embeddedAppSlug === devSysSlug)
+      ) {
+        updatedOwner = cp.updateBot(ownerBotId, {
+          uiSurface: {
+            ...ownerBot.uiSurface,
+            embeddedAppSlug: devSysSlug,
+          },
+        });
+      }
+      if (updatedOwner) {
+        const botIdx = bots.findIndex((b) => b.id === ownerBotId);
+        if (botIdx >= 0) bots[botIdx] = updatedOwner;
+      }
     }
   }
 

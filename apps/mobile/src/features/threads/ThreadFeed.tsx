@@ -431,6 +431,7 @@ export interface ThreadFeedProps {
   readonly contentSideInsets?: { readonly left: number; readonly right: number };
   readonly layoutVariant?: LayoutVariant;
   readonly usesAutomaticContentInsets?: boolean;
+  readonly suppressTopContentInset?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
@@ -3527,10 +3528,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const columnTopInset = useContentTopInset();
   const bottomContentInset = props.contentBottomInset ?? 18;
   const usesNativeAutomaticInsets =
-    props.usesAutomaticContentInsets === true && Platform.OS === "ios";
+    props.usesAutomaticContentInsets === true &&
+    !props.suppressTopContentInset &&
+    Platform.OS === "ios";
   // Without the native contentInset, a list-header spacer clears the bar the column lays content under.
-  const topContentInset = usesNativeAutomaticInsets ? 0 : columnTopInset;
-  const anchorTopInset = usesNativeAutomaticInsets ? barInset : topContentInset;
+  const topContentInset = props.suppressTopContentInset
+    ? 0
+    : usesNativeAutomaticInsets
+      ? 0
+      : columnTopInset;
+  const anchorTopInset = props.suppressTopContentInset
+    ? 0
+    : usesNativeAutomaticInsets
+      ? barInset
+      : topContentInset;
 
   const theme = useUniwindTheme();
   const iconSubtleColor = theme["--color-icon-subtle"];

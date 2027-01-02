@@ -179,6 +179,7 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 	var runningTasksState RunningTasksState
 	var quitConfirmed atomic.Bool
 	var quitDialogOpen atomic.Bool
+	var newWindowDialogOpen atomic.Bool
 	var deepLinkMu sync.Mutex
 	var pendingDeepLinkRoute string
 	var windowRuntimeReady atomic.Bool
@@ -390,7 +391,9 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 				case menuUpdateActionInstall:
 					_ = mgr.InstallUpdate(ctx, "")
 				case menuUpdateActionCheck:
-					_ = mgr.CheckForUpdate(ctx)
+					if res := mgr.CheckForUpdate(ctx); res.Checked && res.State.Status == "available" {
+						mgr.StartAutoDownloadIfEnabled(ctx)
+					}
 				}
 			}()
 		}
@@ -421,12 +424,25 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		return win
 	}
 
+	openNewWindowPrompt := func(win *application.WebviewWindow, labels resolvedApplicationMenu) {
+		if !newWindowDialogOpen.CompareAndSwap(false, true) {
+			return
+		}
+		if win == nil {
+			win = currentWindow()
+		}
+		go func() {
+			defer newWindowDialogOpen.Store(false)
+			showNewWindowDialog(app, win, labels, func() {
+				nextWin := newWindow(fmt.Sprintf("shared-%d", windowNumber.Add(1)))
+				nextWin.Focus()
+			}, opts.Cfg, logger)
+		}()
+	}
+
 	menuCallbacks := applicationMenuCallbacks{
 		NewWindow: func(labels resolvedApplicationMenu) {
-			showNewWindowDialog(app, currentWindow(), labels, func() {
-				win := newWindow(fmt.Sprintf("shared-%d", windowNumber.Add(1)))
-				win.Focus()
-			}, opts.Cfg, logger)
+			openNewWindowPrompt(currentWindow(), labels)
 		},
 		EmitMenuAction: emitMenuAction,
 		NavigateRoute:  navigateRoute,
@@ -502,6 +518,13 @@ func runWailsApp(ctx context.Context, opts AppOptions) error {
 		},
 		RevealWindow: func() {
 			showCurrentWindow()
+		},
+		OpenNewWindow: func(name string) {
+			trayMu.Lock()
+			menuState := currentMenuState
+			trayMu.Unlock()
+			labels := resolveApplicationMenuLabels(menuState, appVersion, stageLabel)
+			openNewWindowPrompt(requestWindow(name), labels)
 		},
 		ToggleWindowMaximise: func(name string) {
 			if win := requestWindow(name); win != nil && !win.IsFullscreen() {

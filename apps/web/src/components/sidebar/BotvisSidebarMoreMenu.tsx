@@ -1,4 +1,5 @@
 import {
+  AppWindowIcon,
   ArrowRightIcon,
   BotIcon,
   CalendarClockIcon,
@@ -53,6 +54,7 @@ export interface BotvisSidebarMoreMenuProps {
   readonly onNavigateConnectors: () => void;
   readonly onNavigateSchedules: () => void;
   readonly onNavigateVault: () => void;
+  readonly onOpenNewWindow?: () => void;
   readonly onNavigateUsage: () => void;
   readonly onNavigateFeedback?: () => void;
   readonly onNavigatePullRequests: () => void;
@@ -80,6 +82,7 @@ export function BotvisSidebarMoreMenu({
   onNavigateConnectors,
   onNavigateSchedules,
   onNavigateVault,
+  onOpenNewWindow,
   onNavigateUsage,
   onNavigateFeedback,
   onNavigatePullRequests,
@@ -518,6 +521,21 @@ export function BotvisSidebarMoreMenu({
             <T>Secret Vault</T>
           </span>
         </button>
+        {onOpenNewWindow ? (
+          <button
+            type="button"
+            data-testid="sidebar-more-new-window"
+            data-track="sidebar.more.new_window"
+            onClick={() => {
+              close();
+              onOpenNewWindow();
+            }}
+            className="flex h-7.5 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-foreground transition-colors outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <AppWindowIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{gt("New Window")}</span>
+          </button>
+        ) : null}
         {onNavigateFeedback ? (
           <button
             type="button"

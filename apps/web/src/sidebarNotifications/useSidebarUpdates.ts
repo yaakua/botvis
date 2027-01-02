@@ -21,7 +21,11 @@ import {
 import { showDesktopUpdateDownloadedToast } from "../components/desktopUpdate.toast";
 import { errorToastDescription } from "../components/errors/ErrorDetails";
 import { confirmDesktopOTA } from "../components/desktopUpdate.toast";
-import { downloadLocalUpdate, installLocalUpdate } from "../components/sidebar/SidebarUpdatePill";
+import {
+  downloadAndInstallLocalUpdate,
+  downloadLocalUpdate,
+  installLocalUpdate,
+} from "../components/sidebar/SidebarUpdatePill";
 import { runningThreadCountAtom } from "../components/sidebar/UpdateEverythingDialog";
 import { useUpdateEverythingRun } from "../components/sidebar/updateEverythingRun";
 import { useUpdateEverything } from "../components/sidebar/useUpdateEverything";
@@ -33,6 +37,7 @@ import {
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { ensureLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { useDesktopUpdateState } from "../state/desktopUpdate";
 import { useServerConfigs } from "../state/entities";
 import { useEnvironmentProviders, useEnvironments } from "../state/environments";
@@ -212,7 +217,23 @@ export function useSidebarUpdates() {
   const download = () => {
     if (!bridge) return;
     setPending(true);
-    void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() => setPending(false));
+    void downloadAndInstallLocalUpdate(bridge, {
+      confirmBeforeInstall: async (downloadedState) => {
+        const localEnvId = appAtomRegistry.get(localEnvironmentIdAtom);
+        const runningThreads = localEnvId
+          ? appAtomRegistry.get(runningThreadCountAtom(localEnvId))
+          : 0;
+        if (runningThreads <= 0) return true;
+        try {
+          return await ensureLocalApi().dialogs.confirm(
+            getDesktopUpdateInstallConfirmationMessage(downloadedState),
+          );
+        } catch (error) {
+          toastError(gt("Could not confirm update"), plainErrorSentence(error));
+          return false;
+        }
+      },
+    }).finally(() => setPending(false));
   };
 
   const install = async () => {

@@ -887,20 +887,44 @@ export function BotStoreDetailPageView({
             </div>
 
             {chatDetails ? (
-              <div className="flex flex-wrap items-center gap-3 pt-1 text-sm tabular-nums">
-                <span>
-                  {chatDetails.summary.versionLabel} {chatDetails.summary.version}
-                </span>
-                <button
-                  type="button"
-                  className="inline-flex cursor-pointer items-center gap-1 text-primary hover:underline"
-                  onClick={() => {
-                    setActiveTab("versions");
-                    tabsRef.current?.scrollIntoView({ block: "start" });
-                  }}
-                >
-                  {chatDetails.summary.status} <ArrowRightIcon className="size-3.5" />
-                </button>
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center gap-3 text-sm tabular-nums">
+                  <span>
+                    {chatDetails.summary.versionLabel} {chatDetails.summary.version}
+                  </span>
+                  <button
+                    type="button"
+                    className="inline-flex cursor-pointer items-center gap-1 text-primary hover:underline"
+                    onClick={() => {
+                      setActiveTab("versions");
+                      tabsRef.current?.scrollIntoView({ block: "start" });
+                    }}
+                  >
+                    {chatDetails.summary.status} <ArrowRightIcon className="size-3.5" />
+                  </button>
+                  {hasUpdate && onUpdate ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={updating}
+                      onClick={() => void onUpdate()}
+                    >
+                      <ArrowUpCircleIcon className="size-3.5" />
+                      <span>
+                        {updating
+                          ? t("Updating...", "更新中...")
+                          : t(
+                              `Update to v${effectiveTemplate.version}`,
+                              `更新至 v${effectiveTemplate.version}`,
+                            )}
+                      </span>
+                    </Button>
+                  ) : null}
+                </div>
+                {updateNotice ? (
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300">{updateNotice}</p>
+                ) : null}
+                {updateError ? <p className="text-xs text-destructive">{updateError}</p> : null}
               </div>
             ) : (
               <>

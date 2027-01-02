@@ -28,7 +28,7 @@ Download the prebuilt native binary from [GitHub Releases](https://github.com/ya
 
 ### Open another local window
 
-Choose **File → New Window → Use Current Login** to share your Botvis account, projects and chats. To test with a different account, choose **Fresh Window**. Each fresh window creates a separate local profile that stays on disk when you close it.
+Open the sidebar **More** menu (or **File** on macOS) and choose **New Window → Use Current Login** to share your Botvis account, projects and chats. To test with a different account, choose **Fresh Window**. Each fresh window creates a separate local profile that stays on disk when you close it.
 
 Choose **Set Up Manually** to start over or **Reuse Providers** to use your local AI providers and CLI sign-ins. Botvis providers tied to the original account stay behind. Switching accounts or signing out of a shared CLI affects both windows. If you open the same folder in both windows, edits to its files are visible in both.
 

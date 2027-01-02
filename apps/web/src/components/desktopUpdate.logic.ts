@@ -38,8 +38,56 @@ function detectDesktopDownloadPlatform(
   return null;
 }
 
+const DIRECT_INSTALLER_URL_PATTERN = /\.(dmg|exe|msi|zip|appimage|deb|rpm|tar\.gz|tgz|tar\.xz)$/i;
+
 function isHttpDownloadUrl(value: string | null | undefined): value is string {
   return typeof value === "string" && /^https?:\/\//i.test(value.trim());
+}
+
+/** Reports whether a URL points directly to a downloadable desktop installer archive/package. */
+export function isDesktopUpdateDirectInstallerUrl(value: string | null | undefined): boolean {
+  if (!isHttpDownloadUrl(value)) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return DIRECT_INSTALLER_URL_PATTERN.test(parsed.pathname);
+  } catch {
+    const stripped = value.trim().split(/[?#]/, 1)[0] ?? "";
+    return DIRECT_INSTALLER_URL_PATTERN.test(stripped);
+  }
+}
+
+/**
+ * True when the updater reported an available update without a direct installer artifact
+ * (for example, `downloadUrl` fell back to a changelog or release page), so in-app
+ * self-update cannot download and install automatically.
+ */
+export function isDesktopUpdateManualOnly(
+  state:
+    | Pick<DesktopUpdateState, "status" | "downloadedVersion" | "downloadUrl">
+    | null
+    | undefined,
+): boolean {
+  if (!state) return false;
+  if (state.status === "downloaded" || Boolean(state.downloadedVersion)) return false;
+  return (
+    isHttpDownloadUrl(state.downloadUrl) && !isDesktopUpdateDirectInstallerUrl(state.downloadUrl)
+  );
+}
+
+/**
+ * Manual download is a fallback: show it only when automatic update/download failed
+ * or when no automatic installer artifact exists for this platform.
+ */
+export function shouldShowDesktopUpdateManualDownload(
+  state:
+    | Pick<DesktopUpdateState, "status" | "errorContext" | "downloadedVersion" | "downloadUrl">
+    | null
+    | undefined,
+): boolean {
+  if (!state) return false;
+  if (state.status === "error" || state.errorContext !== null) return true;
+  if (state.status === "available" && isDesktopUpdateManualOnly(state)) return true;
+  return false;
 }
 
 /** Resolves a direct installer or download page URL for manual update fallback. */
@@ -53,8 +101,8 @@ export function getDesktopUpdateManualDownloadUrl(
     | undefined,
   platformHint?: DesktopDownloadPlatform | null,
 ): string {
-  if (isHttpDownloadUrl(state?.downloadUrl)) {
-    return state.downloadUrl.trim();
+  if (isDesktopUpdateDirectInstallerUrl(state?.downloadUrl)) {
+    return state!.downloadUrl!.trim();
   }
   const rawVersion = state ? getDesktopUpdateDownloadedVersion(state) : null;
   const normalizedVersion = rawVersion?.trim().replace(/^[vV]/, "") ?? "";
@@ -68,7 +116,13 @@ export function getDesktopUpdateManualDownloadUrl(
     if (platform === "win32") {
       return `${BOTVIS_DOWNLOADS_ORIGIN}/v${encodedVersion}/Botvis-${encodedVersion}-win32-x64-setup.exe`;
     }
+    if (isHttpDownloadUrl(state?.downloadUrl)) {
+      return state.downloadUrl.trim();
+    }
     return `${BOTVIS_GITHUB_RELEASES_BASE_URL}/tag/v${encodedVersion}`;
+  }
+  if (isHttpDownloadUrl(state?.downloadUrl)) {
+    return state.downloadUrl.trim();
   }
   return BOTVIS_DOWNLOAD_PAGE_URL;
 }

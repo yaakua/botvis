@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
+import { checkManagedAppEntry, managedAppUrl, openManagedApp } from "./managedAppLaunch.ts";
 const openExternal = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("~/localApi", () => ({ readLocalApi: () => ({ shell: { openExternal } }) }));
 vi.mock("../context/BotvisContext.tsx", () => ({
@@ -18,7 +18,7 @@ it("uses separate scoped URLs for the frame and external browser without passing
     .mockResolvedValueOnce(new Response("a".repeat(48)))
     .mockResolvedValueOnce(new Response("b".repeat(48)));
   vi.stubGlobal("fetch", request);
-  expect(await managedAppUrl(base, path)).toBe(
+  expect(await managedAppUrl(base, path + "/")).toBe(
     base + "/_botvis_app/" + "a".repeat(48) + path + "/",
   );
   await openManagedApp(base, path);
@@ -35,3 +35,25 @@ it("leaves remote environments untouched and rejects failed local launches", asy
   expect(request).not.toHaveBeenCalled();
   await expect(managedAppUrl(base, path)).rejects.toThrow("401");
 });
+
+it.each([404, 405])("does not navigate without a scoped grant on HTTP %i", async (status) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
+  await expect(managedAppUrl(base, path)).rejects.toThrow(String(status));
+});
+
+it.each([
+  [401, "unauthorized"],
+  [403, "unauthorized"],
+  [503, "unavailable"],
+  [502, "unavailable"],
+  [200, "ready"],
+] as const)(
+  "checks the managed app entry before navigation on HTTP %i",
+  async (status, expected) => {
+    const request = vi.fn().mockResolvedValue(new Response(null, { status }));
+    vi.stubGlobal("fetch", request);
+    expect(await checkManagedAppEntry(base + path + "/", new AbortController().signal)).toBe(
+      expected,
+    );
+  },
+);

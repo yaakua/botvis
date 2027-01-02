@@ -85,6 +85,7 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
   const onNavigateBotStore = vi.fn();
   const onNavigateConnectors = vi.fn();
   const onNavigateUsage = vi.fn();
+  const onOpenNewWindow = vi.fn();
   const onNavigateFeedback = vi.fn();
   const noop = vi.fn();
 
@@ -101,6 +102,7 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
       onNavigateConnectors={onNavigateConnectors}
       onNavigateSchedules={noop}
       onNavigateVault={noop}
+      onOpenNewWindow={onOpenNewWindow}
       onNavigateUsage={onNavigateUsage}
       onNavigateFeedback={onNavigateFeedback}
       onNavigatePullRequests={noop}
@@ -153,6 +155,9 @@ it("renders signed-in account summary and dispatches secondary menu navigation",
 
   await userEvent.click(screen.getByText("Settings"));
   expect(onNavigateSettings).toHaveBeenCalledTimes(1);
+
+  await userEvent.click(screen.getByTestId("sidebar-more-new-window"));
+  expect(onOpenNewWindow).toHaveBeenCalledTimes(1);
 
   expect(screen.container.querySelector('[data-testid="sidebar-more-feedback-badge"]')).toBeNull();
   setSidebarFeedbackUnreadCount(2);
@@ -332,4 +337,6 @@ it("surfaces sign-in prompt, recent sessions, and environments without a redunda
 
   await userEvent.click(screen.getByTestId("sidebar-more-environments"));
   expect(onNavigateEnvironments).toHaveBeenCalledTimes(1);
+
+  expect(screen.container.querySelector('[data-testid="sidebar-more-new-window"]')).toBeNull();
 });

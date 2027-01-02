@@ -567,7 +567,7 @@ export function BotManagedSystemsPanel({
       <EmbeddedAppView
         system={embeddedSystem}
         onBack={() => setEmbeddedSystemId(null)}
-        onSystemChanged={() => void loadData()}
+        onSystemChanged={loadData}
         onSendToAi={(prompt, autoSend) => {
           if (autoSend && onSendPrompt) onSendPrompt(prompt);
           else if (onInsertPrompt) onInsertPrompt(prompt);

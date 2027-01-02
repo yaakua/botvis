@@ -279,11 +279,14 @@ import {
   DeveloperWorkspaceRelinkResult,
   DeveloperWorkspaceSyncInput,
   DeveloperWorkspaceSyncResult,
+  InstallLocalDevAppInput,
+  InstallLocalDevAppResult,
   SandboxEnvironmentInstance,
   SandboxRuntimeBannerInfo,
   SideloadSandboxAppInput,
   SideloadSandboxAppResult,
   StartSandboxEnvironmentInput,
+  UninstallLocalDevAppResult,
   VaultImportStrategy,
 } from "@botvis/contracts";
 
@@ -4476,6 +4479,23 @@ export function createBotvisApiClient(options: BotvisApiClientOptions = {}) {
         method: "POST",
         body: {},
       });
+    },
+
+    async installDeveloperWorkspaceDevApp(
+      slug: string,
+      input?: InstallLocalDevAppInput,
+    ): Promise<InstallLocalDevAppResult> {
+      return request<InstallLocalDevAppResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceInstallDev, { slug }),
+        { method: "POST", body: input ?? {} },
+      );
+    },
+
+    async uninstallDeveloperWorkspaceDevApp(slug: string): Promise<UninstallLocalDevAppResult> {
+      return request<UninstallLocalDevAppResult>(
+        fillRoute(BOTVIS_HTTP_ROUTES.developerWorkspaceInstallDev, { slug }),
+        { method: "DELETE" },
+      );
     },
 
     async listDeveloperSandboxes(): Promise<SandboxEnvironmentInstance[]> {

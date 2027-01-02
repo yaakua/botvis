@@ -9,9 +9,12 @@ import {
   desktopOTA,
   describeDesktopOTA,
   desktopOTATaskCount,
+  getDesktopUpdateInstallConfirmationMessage,
   getDesktopUpdateManualDownloadUrl,
   getDesktopUpdateReleaseUrl,
+  isDesktopUpdateManualOnly,
   normalizeDesktopUpdateProgressPercent,
+  shouldShowDesktopUpdateManualDownload,
 } from "../desktopUpdate.logic";
 import {
   ManualDownloadLink,
@@ -19,8 +22,9 @@ import {
   openDesktopUpdateManualDownload,
   ReleaseNotesLink,
 } from "../desktopUpdate.toast";
+import { ensureLocalApi } from "../../localApi";
 import { resolveLocalClientLabel } from "../sidebar/sidebarVersionBadge.logic";
-import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
+import { downloadAndInstallLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   readUpdatePromptSnooze,
@@ -154,7 +158,18 @@ export function DesktopUpdatePromptCoordinator() {
     if (!bridge || busyActionRef.current) return;
     busyActionRef.current = true;
     closeActiveToast(activeToastRef);
-    void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() => {
+    void downloadAndInstallLocalUpdate(bridge, {
+      confirmBeforeInstall: async (downloadedState) => {
+        if (runningTaskCount <= 0) return true;
+        try {
+          return await ensureLocalApi().dialogs.confirm(
+            getDesktopUpdateInstallConfirmationMessage(downloadedState),
+          );
+        } catch {
+          return false;
+        }
+      },
+    }).finally(() => {
       busyActionRef.current = false;
     });
   });
@@ -404,6 +419,9 @@ export function DesktopUpdatePromptCoordinator() {
         return;
       }
 
+      const isManualOnly = isDesktopUpdateManualOnly(effectiveState);
+      const showManualDownload = shouldShowDesktopUpdateManualDownload(effectiveState);
+
       const toastId = toastManager.add(
         stackedThreadToast({
           type: rawTarget.failedDownload ? "warning" : "info",
@@ -421,8 +439,13 @@ export function DesktopUpdatePromptCoordinator() {
                   gt("Download failed for {version}. Retry or download manually.", {
                     version: rawTarget.version,
                   }))
-                : gt("Update {version} ready to download", { version: rawTarget.version })}
-              {manualDownloadLink}
+                : isManualOnly
+                  ? gt(
+                      "Automatic update is not available for this platform. Download {version} manually.",
+                      { version: rawTarget.version },
+                    )
+                  : gt("Update {version} is available.", { version: rawTarget.version })}
+              {showManualDownload && !isManualOnly ? manualDownloadLink : null}
               {releaseLink}
             </>
           ),
@@ -430,10 +453,19 @@ export function DesktopUpdatePromptCoordinator() {
           actionProps: {
             children: rawTarget.failedDownload
               ? gt("Retry")
-              : showClientDistinction
-                ? gt("Download client update")
-                : gt("Download update"),
-            onClick: () => handleDownloadNow(),
+              : isManualOnly
+                ? gt("Manual download")
+                : showClientDistinction
+                  ? gt("Update client")
+                  : gt("Update now"),
+            onClick: () => {
+              if (isManualOnly && !rawTarget.failedDownload) {
+                closeActiveToast(activeToastRef);
+                void openDesktopUpdateManualDownload(bridge, manualDownloadUrl);
+                return;
+              }
+              handleDownloadNow();
+            },
           },
           data: {
             dismissAfterVisibleMs: UPDATE_NOTICE_VISIBLE_MS,
